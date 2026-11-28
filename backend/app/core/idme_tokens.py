@@ -102,8 +102,9 @@ def _verify_id_token(raw_token: str, keys: dict[str, Any], config: IdmeConfig, n
     if not isinstance(audiences, list) or not audiences or any(not isinstance(item, str) for item in audiences):
         raise IdmeError("ID.me ID token audience is invalid")
     authorized_party = claims.get("azp")
+    expected_audience = config.tefca_audience or config.client_id
     if (
-        config.client_id not in audiences
+        expected_audience not in audiences
         or (authorized_party is not None and authorized_party != config.client_id)
         or (len(audiences) > 1 and authorized_party != config.client_id)
     ):
