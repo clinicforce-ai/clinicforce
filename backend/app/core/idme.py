@@ -47,6 +47,7 @@ class IdmeConfig:
     scope: str
     issuer: str
     token_endpoint_auth_method: str = "client_secret_post"
+    tefca_audience: str | None = None
 
 
 @dataclass(frozen=True)
@@ -69,6 +70,7 @@ def _configured_value() -> IdmeConfig:
     redirect_uri = os.getenv("IDME_REDIRECT_URI", "").strip()
     public_base_url = os.getenv("PUBLIC_BASE_URL", "").strip().rstrip("/")
     scope = " ".join(os.getenv("IDME_SCOPE", "").split())
+    tefca_audience = os.getenv("IDME_TEFCA_AUDIENCE", "").strip()
     issuer = _DISCOVERY_ISSUERS.get(discovery_url)
     redirect = urlsplit(redirect_uri)
     public_base = urlsplit(public_base_url)
@@ -88,6 +90,7 @@ def _configured_value() -> IdmeConfig:
         or public_base.query
         or public_base.fragment
         or redirect_uri != expected_redirect_uri
+        or (tefca_audience and not re.fullmatch(r"urn:oid:[0-9]+(?:\.[0-9]+)+", tefca_audience))
     ):
         raise IdmeError("ID.me is not configured")
     if (
@@ -105,6 +108,7 @@ def _configured_value() -> IdmeConfig:
         or len(scopes) != len(set(scopes))
         or len(scope) > 1_000
         or any(not _SCOPE_PATTERN.fullmatch(item) for item in scopes)
+        or (tefca_audience and "tefca" not in scopes)
     ):
         raise IdmeError("ID.me scope is invalid")
     return IdmeConfig(
@@ -115,6 +119,7 @@ def _configured_value() -> IdmeConfig:
         scope,
         issuer,
         token_endpoint_auth_method,
+        tefca_audience or None,
     )
 
 
@@ -326,7 +331,10 @@ async def complete_authorization(
             nonce,
         )
     if intent == "tefca_ias" and (
-        identity.assurance_level is None or not identity.jti_present
+        not config.tefca_audience
+        or "tefca" not in config.scope.split()
+        or identity.assurance_level is None
+        or not identity.jti_present
     ):
         raise IdmeError("ID.me TEFCA identity claims are incomplete")
     return identity
