@@ -287,6 +287,33 @@ assert.match(teleTable, /20(?:\.0)?% telemedicine reference; in-person rate not 
 assert.match(teleTable, /Illustrative coinsurance before cap.*\$15\.11/)
 assert.match(teleTable, /Amount to collect at visit.*\$0\.00/)
 assert.doesNotMatch(teleTable, /verification pending|do not collect yet|Match this plan and rendering provider/i)
+const assumedVideo = {
+  ...teleCapped, aetna_office_planning: null,
+  appointment_context: { place_of_service: '10' },
+  telehealth: { place_of_service: '10', modality: 'audio_video' },
+  benefits: { ...teleCapped.benefits, service_date_matches: false,
+    network_status: 'unknown', network_source: null, oop_remaining_cents: 761 },
+  collection_guidance: { amount_cents: 761, status: 'estimated',
+    basis: 'aetna_clinic_assumed_televisit', reference_total_cents: 761,
+    assumed_coinsurance_percent: '20', assumed_gross_coinsurance_cents: 1511,
+    assumed_copay_cents: 0, reason: 'Clinic-assumed video advance.',
+    collection_rule: { mode: 'aetna_clinic_assumed_televisit' }, services: [] },
+  encounter_summary: { collect_today_cents: 761, payments_verified_cents: 0 },
+}
+const assumedView = deriveCommercialEstimateView({ result: assumedVideo,
+  appointments: [], selectedVisit: null, busy: null, error: null, readOnly: true,
+  recovering: false })
+assert.equal(assumedView.supportedAmount, true)
+const assumedTable = renderToStaticMarkup(React.createElement(CommercialCostBreakdown,
+  { model: assumedView, result: assumedVideo }))
+assert.match(assumedTable, /Amount to collect at visit.*\$7\.61/)
+assert.match(assumedTable, /20% × clinic fee = \$15\.11/)
+const assumedRequirements = commercialRequirementRows(assumedVideo, false, false)
+assert.match(assumedRequirements.find((row) => row.label === 'Referral').value, /assumed cleared for check-in/)
+assert.match(assumedRequirements.find((row) => row.label === 'Prior authorization').value, /assumed cleared for check-in/)
+const assumedArrival = renderToStaticMarkup(React.createElement(ArrivalAmountSummary,
+  { model: assumedView, result: assumedVideo, partialCopay: null, visibleAmount: true }))
+assert.match(assumedArrival, /\$7\.61/)
 assert.equal(aetnaPriorDateReferenceCopay({ ...unknownNetworkPriorDay, benefits: {
   ...unknownNetworkPriorDay.benefits, reported_options: [{
     ...priorDay.benefits.reported_options[0], amount_cents: 6500 }] } }, model), null)

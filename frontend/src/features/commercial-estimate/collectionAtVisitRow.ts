@@ -460,6 +460,10 @@ export function collectionAtVisitRow(
               ? result.collection_guidance.reason
               : 'The payer returned no financial terms. This refundable advance uses the selected CPTs’ BCBS Texas fee references; it is separate from estimated patient liability. Apply it to the processed claim and refund any excess.'
   }
+  if (model.supportedAmount && result.collection_guidance?.basis === 'aetna_clinic_assumed_televisit') {
+    row.label = 'Amount to collect at visit'
+    row.detail = result.collection_guidance.reason
+  }
   if (pendingHumanaCopay != null) {
     row.label = 'Amount approved to collect at visit'
     row.value = money(0)

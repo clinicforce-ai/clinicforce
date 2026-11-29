@@ -21,6 +21,70 @@ def scenario(amount=3800):
                     'requirements': {kind: {'required': 'unknown', 'cleared': False} for kind in ('referral', 'authorization')}}}]}}
 
 
+def test_aetna_home_video_clinic_assumption_collects_capped_coinsurance():
+    person = {'status': 'matched', 'binding': 'synthetic-person', 'match_version': 2}
+    rows = [
+        {'id': 'tele-coinsurance', 'kind': 'coinsurance', 'service_type_code': '98',
+         'percent': '20.0', 'coverage_level': 'INDIVIDUAL', 'network': 'IN_AND_OUT_OF_NETWORK',
+         'places_of_service': ['02'], 'payer_note': 'Specialist visit by telemedicine'},
+        {'id': 'tele-copay', 'kind': 'copay', 'service_type_code': '98', 'amount_cents': 0,
+         'coverage_level': 'INDIVIDUAL', 'network': 'IN_AND_OUT_OF_NETWORK',
+         'places_of_service': ['02'], 'payer_note': 'Specialist visit by telemedicine'},
+        {'id': 'deductible', 'kind': 'deductible', 'service_type_code': '30',
+         'amount_cents': 0, 'coverage_level': 'INDIVIDUAL',
+         'network': 'IN_AND_OUT_OF_NETWORK', 'time_period': 'REMAINING',
+         'plan_association': 'medical'},
+        {'id': 'oop', 'kind': 'out_of_pocket', 'service_type_code': '30',
+         'amount_cents': 761, 'coverage_level': 'INDIVIDUAL',
+         'network': 'IN_AND_OUT_OF_NETWORK', 'time_period': 'REMAINING',
+         'plan_association': 'medical'},
+    ]
+    benefits = {'active': True, 'identity': person, 'service_date_matches': False,
+                'returned_service_dates': {'start': '2026-11-29'},
+                'plan_details': {'names': ['Synthetic Low Deductible']},
+                'network_status': 'unknown', 'deductible_remaining_cents': 0,
+                'deductible_id': 'deductible', 'oop_id': 'oop',
+                'oop_remaining_cents': 761, 'reported_options': rows}
+    line = {'id': 'office', 'code': '99213', 'units': 1, 'modifiers': [],
+            'allowed_cents': 7553, 'allowed_basis': 'aetna_fee_schedule',
+            'benefits': {'active': True, 'identity': person, 'service_date_matches': False}}
+    result = {'payer': 'Aetna', 'checked_at': '2026-11-29T22:11:35Z',
+              'service_date': '2026-11-30', 'payment_mode': 'insurance',
+              'nmct_fixed_office_copay_advance_enabled': True,
+              'telehealth': {'place_of_service': '10', 'modality': 'audio_video'},
+              'appointment_context': {'place_of_service': '10'},
+              'plan_details': {'stedi': {'names': ['Synthetic Low Deductible']}},
+              'identity': person, 'benefits': benefits,
+              'codes': [{'id': 'office', 'code': '99213', 'units': 1, 'modifiers': []}],
+              'price_range': {'mode': 'services', 'complete': False, 'lines': [line]}}
+    guidance = collection_guidance.build(result)
+    assert guidance['amount_cents'] == 761
+    assert guidance['basis'] == 'aetna_clinic_assumed_televisit'
+    assert 'assum' in guidance['reason'].lower()
+    assert encounter_summary.build({**result, 'collection_guidance': guidance})['collect_today_cents'] == 761
+    paid_review = {'payments': {'reference': 'synthetic-receipt', 'amount_cents': 200}}
+    paid_guidance = collection_guidance.build(result, paid_review)
+    assert paid_guidance['amount_cents'] == 561
+    assert encounter_summary.build({**result, 'collection_guidance': paid_guidance}, paid_review)['collect_today_cents'] == 561
+    corrupt = {**guidance, 'amount_cents': 762}
+    corrupt_summary = encounter_summary.build({**result, 'collection_guidance': corrupt})
+    assert corrupt_summary['collect_today_cents'] is None
+    assert corrupt_summary['integrity_error'] == 'collection_amount_mismatch'
+
+    for change in (
+        lambda value: value['benefits'].update(active=False),
+        lambda value: value['benefits'].update(has_secondary=True),
+        lambda value: value['benefits'].update(oop_remaining_cents=None),
+        lambda value: value['benefits'].update(source_errors=[{'kind': 'invalid_source'}]),
+        lambda value: value['benefits'].update(network_status='out_of_network'),
+        lambda value: value['benefits'].update(coverage_status_conflict=True),
+        lambda value: value['price_range']['lines'][0].update(allowed_basis='unrelated_fee'),
+    ):
+        blocked = deepcopy(result)
+        change(blocked)
+        assert collection_guidance.build(blocked)['amount_cents'] is None
+
+
 @pytest.mark.parametrize('gap', ['prior_date', 'identity', 'unpriced', 'no_payer_benefits', 'no_ecw_policy'])
 def test_unresolved_insured_visit_has_pending_collection_without_zero_patient_share(gap):
     result = scenario()
