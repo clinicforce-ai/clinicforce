@@ -144,7 +144,7 @@ def get_epic_endpoint(endpoint_id: str) -> EpicEndpoint | None:
 from app.core.patient_documents import _attach_document_id, add_document, list_documents, get_document, get_document_by_id, remove_documents, update_document_locator, save_drive_file_crypto, get_drive_file_crypto, delete_drive_file_crypto, add_pending_drive_deletion, list_pending_drive_deletions, clear_pending_drive_deletion, revoke_patient_manifests, update_document_extraction, list_documents_requiring_extraction
 
 
-from app.core.patient_records import add_record, list_records, generate_manifest_token, create_manifest, list_epic_manifests, revoke_epic_manifest, get_manifest, verify_manifest_pin, add_doctor_report, get_doctor_report
+from app.core.patient_records import add_record, list_records, generate_manifest_token, create_manifest, list_epic_manifests, revoke_epic_manifest, get_manifest, get_direct_shl_payload, verify_manifest_pin, add_doctor_report, get_doctor_report
 
 
 from app.core.patient_oauth_state import save_drive_oauth_state, save_google_login_state, consume_drive_oauth_state, consume_google_login_state

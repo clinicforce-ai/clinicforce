@@ -75,10 +75,14 @@ def initialize_records_and_shares(cursor) -> None:
     cursor.execute("ALTER TABLE shl_manifests ADD COLUMN IF NOT EXISTS revoked_at TEXT")
     cursor.execute("ALTER TABLE shl_manifests ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'local'")
     cursor.execute("ALTER TABLE shl_manifests ADD COLUMN IF NOT EXISTS expires_at TEXT")
-    # Compatibility-test shares deliberately omit the SHL ``P`` flag and
-    # therefore have no PIN to hash.  Existing PIN-bearing shares retain
-    # their hashes unchanged.
+    # Direct-file shares use the SHL ``U`` flag and have no PIN to hash.
     cursor.execute("ALTER TABLE shl_manifests ALTER COLUMN hashed_pin DROP NOT NULL")
+    cursor.execute("""CREATE TABLE IF NOT EXISTS shl_access_events (
+        id BIGSERIAL PRIMARY KEY,
+        manifest_id TEXT NOT NULL REFERENCES shl_manifests(manifest_id) ON DELETE CASCADE,
+        recipient TEXT NOT NULL,
+        accessed_at TEXT NOT NULL
+    )""")
     cursor.execute("""CREATE TABLE IF NOT EXISTS doctor_reports (
         id TEXT PRIMARY KEY, patient_id TEXT NOT NULL REFERENCES patients(patient_id),
         filename TEXT NOT NULL, s3_key TEXT NOT NULL, created_at TEXT NOT NULL

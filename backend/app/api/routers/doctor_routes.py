@@ -1,6 +1,8 @@
 """Doctor routes for the ClinicForce API."""
 from __future__ import annotations
 
+from fastapi import Query
+
 from app.api import application as _api
 
 @_api.app.post("/api/test/integration")
@@ -52,6 +54,30 @@ async def test_integration(request: _api.IntegrationTestRequest) -> dict[str, _a
     except _api.IntegrationFailure as exc:
         _api.log_error(exc.component, exc.cause)
         raise _api.HTTPException(status_code=_api.status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+
+
+@_api.app.get(
+    "/manifest/{manifest_id}",
+    response_class=_api.Response,
+    responses={200: {"description": "Compact encrypted JWE", "content": {"application/jose": {"schema": {"type": "string"}}}}},
+)
+async def retrieve_direct_shl_file(
+    manifest_id: str,
+    recipient: str = Query(min_length=1, max_length=512, description="Name of the receiving organization, recorded in the share access audit."),
+) -> _api.Response:
+    """Return an active eClinicalTouch SMART Health Link's encrypted FHIR file.
+
+    The U-flag receiver requests this URL with GET and a recipient query value.
+    Return application/jose containing one compact JWE. Expired, revoked, PIN-
+    protected and other shares return 404; an absent recipient returns 422.
+    This confirms retrieval, not eCW chart import or structured-field updates.
+    """
+    if not recipient.strip() or not recipient.isprintable():
+        raise _api.HTTPException(status_code=422, detail="Recipient is required")
+    encrypted_jwe = await _api.asyncio.to_thread(_api.get_direct_shl_payload, manifest_id, recipient.strip())
+    if encrypted_jwe is None:
+        raise _api.HTTPException(status_code=404, detail="Shared record is no longer available")
+    return _api.Response(content=encrypted_jwe, media_type="application/jose", headers={"Access-Control-Allow-Origin": "*"})
 
 
 @_api.app.post("/manifest/{manifest_id}")
