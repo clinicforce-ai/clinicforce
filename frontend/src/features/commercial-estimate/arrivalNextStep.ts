@@ -70,8 +70,10 @@ export function nextStep(model: CommercialEstimateModel, result: PrevisitEstimat
           ? 'Request visit-date office cost sharing and provider participation from the plan administrator.'
           : 'Request visit-date cost sharing and provider participation from the plan administrator.',
     }
-  if (result.benefits?.original_medicare !== true &&
-      !/^in network|^out of network/i.test(model.networkLabel || ''))
+  if (
+    result.benefits?.original_medicare !== true &&
+    !/^in network|^out of network/i.test(model.networkLabel || '')
+  )
     return { title: 'Verify network', hint: 'Confirm this plan and provider’s network tier.' }
   if (model.requirementIssue)
     return {

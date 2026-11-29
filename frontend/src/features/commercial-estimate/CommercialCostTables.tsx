@@ -240,10 +240,14 @@ export default function CommercialCostTables({
     result.benefits.qmb_status !== 'protected' &&
     result.benefits.deductible_remaining_cents === 0 &&
     Number(result.benefits.coinsurance_percent) === 20
-      ? result.price_range?.lines?.find((line) =>
-          line.code === '96372' && line.units === 1 &&
-          line.allowed_basis === 'medicare_fee_schedule' &&
-          typeof line.allowed_cents === 'number' && line.allowed_cents > 0)
+      ? result.price_range?.lines?.find(
+          (line) =>
+            line.code === '96372' &&
+            line.units === 1 &&
+            line.allowed_basis === 'medicare_fee_schedule' &&
+            typeof line.allowed_cents === 'number' &&
+            line.allowed_cents > 0,
+        )
       : null
   if (medicareInjection?.allowed_cents != null) {
     const rowIndex = costRows.findIndex((row) => row.label === 'Estimated patient share')
@@ -289,7 +293,8 @@ export default function CommercialCostTables({
             !!lppo ||
             !!nmOffice ||
             !!planning ||
-            result.collection_guidance?.collection_rule?.mode === 'original_medicare_injection_deferral' ||
+            result.collection_guidance?.collection_rule?.mode ===
+              'original_medicare_injection_deferral' ||
             result.collection_guidance?.basis === 'published_uhc_tx_qmb_office') &&
           !cash
         }
