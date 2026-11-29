@@ -34,4 +34,14 @@ const row = collectionAtVisitRow(result, model, {})
 assert.equal(row.value, '$0 authorized now')
 assert.match(row.detail, /Confirm eligibility and the specialist copay before collecting/)
 assert.equal(nextStep(model, { ...result, card_check: undefined }).title, 'Coverage inactive for visit')
+const active = {
+  ...result,
+  benefits: { active: true, network_status: 'in_network' },
+  collection_guidance: { amount_cents: 3500, basis: 'office_copay', status: 'estimated',
+    reason: 'Collect the sourced office copay.' },
+}
+assert.equal(collectionAtVisitRow(active, { ...model, supportedAmount: true }, {}).value, '$35.00')
+const metOop = { ...active, collection_guidance: { amount_cents: 0,
+  basis: 'out_of_pocket_limit', status: 'zero_advance', reason: 'Individual OOP met.' } }
+assert.equal(collectionAtVisitRow(metOop, { ...model, supportedAmount: true }, {}).value, '$0.00')
 console.log('Card office reference with inactive coverage: representative cases passed')
