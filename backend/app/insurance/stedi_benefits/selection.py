@@ -72,8 +72,8 @@ def select_benefit_rows(payload: dict[str, Any], service_type_code: str,
             service_type_code = '98'
             entries = [row for row in entries if '98' not in (row.get('serviceTypeCodes') or []) or row in diagnostic_rows]
     office = office_visit or procedure_code in {str(n) for n in (*range(99202, 99206), *range(99212, 99216))}
-    if office and original_medicare_271(payload):
-        # Part A's inpatient deductible shares STC 30 with Part B office care.
+    if office:
+        # Part A hospital coverage cannot establish another payer or cost share for a physician office visit.
         entries = [row for row in entries if row.get('insuranceType') != 'MEDICARE_PART_A']
     # Choice Plus labels its specialist physician-office copay "Provider Role
     # OTHER" under BY. The generic 98 schedule includes other provider roles.

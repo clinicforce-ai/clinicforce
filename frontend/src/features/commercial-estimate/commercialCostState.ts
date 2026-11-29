@@ -37,6 +37,15 @@ export function supportedOfficeCopayShare(
     : null
 }
 
+export function unresolvedShareDetail(result: PrevisitEstimate) {
+  const lines = result.price_range?.mode === 'services' ? result.price_range.lines || [] : []
+  return lines.length === 1 &&
+    lines[0].benefits.oop_remaining_cents != null &&
+    lines[0].benefits.deductible_remaining_cents == null
+    ? 'Full share awaits the applicable office deductible balance or waiver'
+    : 'Full share awaits applicable deductible and out-of-pocket terms'
+}
+
 export function supportedHumanaSpecialistAdvance(
   result: PrevisitEstimate,
   model: CommercialEstimateModel,
