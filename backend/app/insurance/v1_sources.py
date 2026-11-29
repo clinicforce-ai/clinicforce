@@ -89,6 +89,10 @@ def card_fields(pages: list[tuple[int, str]]) -> tuple[dict, dict]:
                     quote += "\n" + value
                 if key in {"member_id", "group_number"} and not re.fullmatch(r"[A-Z0-9-]{3,40}", value, re.I):
                     continue
+                if key == "member_name" and re.match(r"Subscriber\s+Name\b", line, re.I):
+                    # Some BCBSTX cards print the plan label immediately after the
+                    # subscriber name on the same OCR line.
+                    value = re.sub(r"\s+(?:Low|High)\s+Deductible\s+Plan$", "", value, flags=re.I)
                 if key == "member_name" and not re.fullmatch(r"[A-Z][A-Z .,'-]{2,100}", value, re.I):
                     continue
                 if key == "birth_date":
