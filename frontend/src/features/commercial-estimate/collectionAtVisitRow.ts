@@ -80,8 +80,13 @@ export function collectionAtVisitRow(
   if (zero) return zero
   const cardOfficePair = result.card_check?.office_visit_copay_pair
   const officeLines = result.price_range?.mode === 'services' ? result.price_range.lines || [] : []
-  if (result.payment_mode !== 'cash' && result.benefits?.active !== true && cardOfficePair &&
-      officeLines.length === 1 && /^992(?:0[2-5]|1[2-5])$/.test(officeLines[0].code))
+  if (
+    result.payment_mode !== 'cash' &&
+    result.benefits?.active !== true &&
+    cardOfficePair &&
+    officeLines.length === 1 &&
+    /^992(?:0[2-5]|1[2-5])$/.test(officeLines[0].code)
+  )
     return {
       label: 'Amount to collect at visit · insurance verification pending',
       value: '$0 authorized now',
