@@ -42,11 +42,15 @@ export function nextStep(model: CommercialEstimateModel, result: PrevisitEstimat
       title: 'Reconcile patient and policy',
       hint: 'The payer details are not bound to this patient and policy. Recheck the member details with the payer before setting a collection amount.',
     }
-  if (result.collection_guidance?.basis === 'aetna_clinic_assumed_televisit' &&
-      model.supportedAmount)
+  if (
+    result.collection_guidance?.basis === 'aetna_clinic_assumed_televisit' &&
+    model.supportedAmount
+  )
     return {
       title: 'Collect clinic-assumed advance',
-      hint: result.collection_guidance.reason || 'Apply the advance to the Aetna claim and refund any excess.',
+      hint:
+        result.collection_guidance.reason ||
+        'Apply the advance to the Aetna claim and refund any excess.',
     }
   if (
     result.benefits.service_date_matches === false &&

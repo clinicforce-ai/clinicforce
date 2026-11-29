@@ -35,7 +35,8 @@ export function requirementStatus(result: PrevisitEstimate, kind: 'referral' | '
         lineRule.verified_at
       const clinicAssumed =
         result.collection_guidance?.basis === 'aetna_clinic_assumed_televisit' &&
-        evidence?.status !== 'Required' && lineRule?.required !== 'required'
+        evidence?.status !== 'Required' &&
+        lineRule?.required !== 'required'
       const status =
         (clinicAssumed ? 'assumed cleared for check-in under clinic rule' : null) ??
         aetnaReferenceRequirement(result, kind, line.code) ??
