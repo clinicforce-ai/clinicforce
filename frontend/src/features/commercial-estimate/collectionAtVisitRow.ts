@@ -8,6 +8,7 @@ import type { bluecardOfficeDeductibleScenario } from './bluecardOfficeDeductibl
 import { cignaBtxOfficeScenario } from './cignaBtxOfficeScenario'
 import { healthselectOfficeBiopsy, healthselectZero } from './healthselectRows'
 import { officeOnlyCollectionRow } from './officeOnlyAmount'
+import { cardOfficeCollectionRow } from './cardOfficeCollectionRow'
 
 export { pendingBluecardOfficeCopay, pendingCignaOfficeCopay } from './pendingOfficeCopays'
 import { pendingCignaOfficeCopay } from './pendingOfficeCopays'
@@ -78,21 +79,8 @@ export function collectionAtVisitRow(
   if (officeOnly) return officeOnly
   const zero = zeroCollectionRow(result, model)
   if (zero) return zero
-  const cardOfficePair = result.card_check?.office_visit_copay_pair
-  const officeLines = result.price_range?.mode === 'services' ? result.price_range.lines || [] : []
-  if (
-    result.payment_mode !== 'cash' &&
-    result.benefits?.active !== true &&
-    cardOfficePair &&
-    officeLines.length === 1 &&
-    /^992(?:0[2-5]|1[2-5])$/.test(officeLines[0].code)
-  )
-    return {
-      label: 'Amount to collect at visit · insurance verification pending',
-      value: '$0 authorized now',
-      detail: `The card prints ${cardOfficePair} for office visits; it does not label the amounts or verify this member’s coverage. The payer returned no active office benefit for this visit. Confirm eligibility and the specialist copay before collecting.`,
-      emphasis: true,
-    }
+  const cardOffice = cardOfficeCollectionRow(result)
+  if (cardOffice) return cardOffice
   if (officePlanning?.status === 'planning_only' && officePlanning.collectable === false) {
     const balance = Math.max(
       0,
