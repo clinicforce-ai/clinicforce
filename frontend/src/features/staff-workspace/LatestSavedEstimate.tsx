@@ -1,6 +1,10 @@
 import { useEffect, useState } from 'react'
 import { getPatientAppointments } from '../../services/api/staff-patients'
-import { commercialSavedPrevisit } from '../../services/api/commercial-estimator'
+import {
+  commercialPrevisit,
+  commercialSavedPrevisit,
+  commercialVisitReview,
+} from '../../services/api/commercial-estimator'
 import {
   getStaffInsuranceCheck,
   type InsuranceCheckSnapshot,
@@ -30,11 +34,36 @@ export default function LatestSavedEstimate({
   const [featured, setFeatured] = useState<FeaturedEstimate | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(false)
+  const [checking, setChecking] = useState(false)
+  const [checkError, setCheckError] = useState('')
   const [attempt, setAttempt] = useState(0)
   function refresh() {
     setLoading(true)
     setError(false)
     setAttempt((value) => value + 1)
+  }
+
+  async function checkInsuranceVisit() {
+    const appointmentId = featured?.snapshot.result.appointment_id
+    if (!appointmentId || checking) return
+    const { intakeId } = featured
+    setChecking(true)
+    setCheckError('')
+    try {
+      let checked = await commercialPrevisit(appointmentId, true, intakeId)
+      if (checked.payment_mode === 'cash') {
+        checked = await commercialVisitReview(checked, { payment_mode: 'insurance' }, intakeId)
+      }
+      refresh()
+    } catch (caught) {
+      setCheckError(
+        caught instanceof Error
+          ? caught.message
+          : 'The insurance check could not be completed. Refresh the saved estimate before trying again.',
+      )
+    } finally {
+      setChecking(false)
+    }
   }
 
   useEffect(() => {
@@ -85,7 +114,7 @@ export default function LatestSavedEstimate({
     >
       <div className="staff-section-heading">
         <h2 id="latest-saved-estimate-title">Latest saved visit estimate</h2>
-        <button type="button" disabled={loading} onClick={refresh}>
+        <button type="button" disabled={loading || checking} onClick={refresh}>
           Refresh
         </button>
       </div>
@@ -120,17 +149,23 @@ export default function LatestSavedEstimate({
             Recheck the current visit before collecting today; final responsibility follows the
             processed claim.
           </p>
-          {featured.snapshot.result.benefits?.active !== true &&
-            featured.snapshot.result.appointment_id && (
-              <button
-                type="button"
-                onClick={() =>
-                  onRecheck(featured.intakeId, featured.snapshot.result.appointment_id)
-                }
-              >
-                Check current coverage for this visit
-              </button>
-            )}
+          {featured.snapshot.result.appointment_id &&
+          ((featured.snapshot.result.payment_mode === 'cash' &&
+            featured.snapshot.result.benefits?.active === true) ||
+            featured.snapshot.result.identity?.status === 'review') ? (
+            <button type="button" disabled={checking} onClick={() => void checkInsuranceVisit()}>
+              {checking ? 'Checking insurance…' : 'Use insurance and check this visit'}
+            </button>
+          ) : featured.snapshot.result.benefits?.active !== true &&
+            featured.snapshot.result.appointment_id ? (
+            <button
+              type="button"
+              onClick={() => onRecheck(featured.intakeId, featured.snapshot.result.appointment_id)}
+            >
+              Check current coverage for this visit
+            </button>
+          ) : null}
+          {checkError && <p role="alert">{checkError}</p>}
           <CommercialEstimator
             saved={featured.snapshot}
             intakeId={featured.intakeId}

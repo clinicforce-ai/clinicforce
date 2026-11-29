@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
 const cardPreviewCase = process.env.CARD_PREVIEW_CASE === '1'
+const insuranceRecheckCase = process.env.INSURANCE_RECHECK_CASE === '1'
 const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME_PATH })
 const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } })
 const errors = []
@@ -31,9 +32,13 @@ const savedCheck = {
   service_date: today, created_at: `${today}T12:00:00Z`, label: 'Visit estimate', pending: false,
 }
 const olderCheck = { ...savedCheck, id: 'older-estimate', created_at: `${past}T12:00:00Z` }
-let savedAmount = 5000
-let projectedAmount = 5000
+let savedAmount = insuranceRecheckCase ? 15000 : 5000
+let projectedAmount = savedAmount
 let savedResult
+let paymentMode = insuranceRecheckCase ? 'cash' : 'insurance'
+let identityStatus = insuranceRecheckCase ? 'review' : 'matched'
+let payerCalls = 0
+let reviewCalls = 0
 let dashboardReads = 0
 let appointmentReads = 0
 let todayReads = 0
@@ -146,7 +151,8 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
         payer: 'Example Health', plan: 'Example PPO', benefit_source: 'synthetic payer response',
         checked_at: `${today}T12:25:00Z`, issues: [], suggestions: null,
         patient_details: { ecw_account_number: '0006', address: { city: 'Example City', state: 'TX' } },
-        identity: { match_version: 2, status: 'matched', binding: 'synthetic identity match', can_confirm: true, differences: [] },
+        identity: { match_version: 2, status: identityStatus, binding: identityStatus === 'review' ? null : 'synthetic identity match', can_confirm: true, differences: [] },
+        payment_mode: paymentMode,
         codes: [{ id: '99204', code: '99204', units: 1, source: 'synthetic visit' }],
         service_plan: { kind: 'office', groups: [], recommended_ids: ['99204'], selection_source: 'clinician', recommendation_basis: 'Synthetic visit', history_count: 0, assumptions: [] },
         insurance_details: { member_id: 'SYNTHETIC', payer_subscriber: { firstName: 'Patient', lastName: '06' }, payer_patient: { firstName: 'Patient', lastName: '06', dateOfBirth: '2000-01-01' }, payer_relationship: 'SELF' },
@@ -170,6 +176,20 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
       collection_guidance: { ...savedResult.collection_guidance, amount_cents: projectedAmount },
       encounter_summary: { collect_today_cents: projectedAmount },
     }
+  } else if (insuranceRecheckCase && path === '/api/doctor/insurance/commercial/appointments/previsit') {
+    const request = route.request().postDataJSON()
+    assert.equal(request.appointment_id, 'today-6')
+    assert.equal(request.refresh_benefits, true)
+    payerCalls += 1
+    identityStatus = 'reconciled'
+    body = { ...savedResult, payment_mode: 'cash', identity: { ...savedResult.identity, status: identityStatus, binding: 'synthetic identity match' } }
+  } else if (insuranceRecheckCase && path === '/api/doctor/insurance/commercial/cases/saved-estimate/visit-review') {
+    assert.equal(route.request().postDataJSON().payment_mode, 'insurance')
+    assert.equal(payerCalls, 1)
+    reviewCalls += 1
+    paymentMode = 'insurance'
+    projectedAmount = 5000
+    body = { ...savedResult, payment_mode: paymentMode, identity: { ...savedResult.identity, status: identityStatus, binding: 'synthetic identity match' }, collection_guidance: { ...savedResult.collection_guidance, amount_cents: projectedAmount } }
   } else if (path === '/api/staff/intakes/current-card-intake/cards') {
     cardReads.push(route.request().url())
     body = { cards: [{ id: 'synthetic-card', intake_id: 'current-card-intake', title: 'synthetic-card.pdf', content_type: 'application/pdf', source: 'clinicforce_upload', url: '/api/staff/intakes/current-card-intake/documents/synthetic-card' }], message: '' }
@@ -202,7 +222,20 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
 
 try {
   await page.goto(process.env.UI_URL || 'http://127.0.0.1:5182/?staff')
-  if (process.env.PAUSE_ON_ESTIMATE) {
+  if (insuranceRecheckCase) {
+    await page.locator('#clinical-today-title + .clinical-visit-group .clinical-patient-open')
+      .filter({ hasText: 'Patient 06' }).click()
+    const summary = page.getByRole('region', { name: 'Latest saved collection estimate' })
+    await summary.getByRole('button', { name: 'Use insurance and check this visit' }).waitFor()
+    assert.equal(payerCalls, 0)
+    await summary.getByRole('button', { name: 'Use insurance and check this visit' }).click()
+    await summary.locator('.arrival-total > strong').getByText('$50.00').waitFor()
+    assert.equal(payerCalls, 1)
+    assert.equal(reviewCalls, 1)
+    assert.equal(await summary.getByRole('button', { name: 'Use insurance and check this visit' }).count(), 0)
+    assert.deepEqual(errors, [])
+    console.log('PASS: saved active PPO identity difference triggers one payer check, switches to insurance, and displays the office copay')
+  } else if (process.env.PAUSE_ON_ESTIMATE) {
     await page.locator('#clinical-today-title + .clinical-visit-group .clinical-patient-open')
       .filter({ hasText: 'Patient 06' }).click()
     await page.getByRole('button', { name: 'Open insurance review' }).first().click()
