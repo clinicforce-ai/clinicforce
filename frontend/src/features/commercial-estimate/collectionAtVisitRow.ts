@@ -8,6 +8,7 @@ import type { bluecardOfficeDeductibleScenario } from './bluecardOfficeDeductibl
 import { cignaBtxOfficeScenario } from './cignaBtxOfficeScenario'
 import { healthselectOfficeBiopsy, healthselectZero } from './healthselectRows'
 import { officeOnlyCollectionRow } from './officeOnlyAmount'
+import { selfPayOption } from './selfPayOption'
 
 export { pendingBluecardOfficeCopay, pendingCignaOfficeCopay } from './pendingOfficeCopays'
 import { pendingCignaOfficeCopay } from './pendingOfficeCopays'
@@ -78,6 +79,14 @@ export function collectionAtVisitRow(
   if (officeOnly) return officeOnly
   const zero = zeroCollectionRow(result, model)
   if (zero) return zero
+  const cashOption = selfPayOption(result)
+  if (cashOption != null)
+    return {
+      label: 'Amount to collect at visit · self-pay option',
+      value: `${money(cashOption)} if Cash is selected`,
+      detail: 'Clinic cash price for the selected office visit, less verified payments. Select Cash to confirm self-pay before collecting. This is not the insured patient share.',
+      emphasis: true,
+    }
   if (officePlanning?.status === 'planning_only' && officePlanning.collectable === false) {
     const balance = Math.max(
       0,

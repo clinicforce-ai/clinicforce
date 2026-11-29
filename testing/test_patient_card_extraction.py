@@ -8,7 +8,7 @@ from unittest.mock import patch
 import fitz
 from PIL import Image
 
-from app.insurance import patient_card_extraction
+from app.insurance import patient_card_extraction, v1_sources
 
 
 def scanned_pdf() -> bytes:
@@ -24,6 +24,14 @@ def scanned_pdf() -> bytes:
 
 
 class PatientCardExtractionTests(unittest.TestCase):
+    def test_subscriber_name_does_not_include_adjacent_plan_label(self):
+        fields, evidence = v1_sources.card_fields([(1,
+            'Blue Cross and Blue Shield of Texas\n'
+            'Subscriber Name: FERNANDO EXAMPLE Low Deductible Plan\n'
+            'Member ID: ABC123456\nGroup Number: 123456')])
+        self.assertEqual(fields['member_name'], 'FERNANDO EXAMPLE')
+        self.assertEqual(evidence['member_name']['value'], 'FERNANDO EXAMPLE')
+
     def test_two_scanned_pages_keep_selectable_dob(self):
         with patch.object(patient_card_extraction.golden, "_image_text",
                           side_effect=["Member Name: ALEX EXAMPLE\nMember ID: SAMPLE123", "Back of card"]) as ocr:
