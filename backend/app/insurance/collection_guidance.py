@@ -78,8 +78,7 @@ def build(result: dict, review: dict | None = None) -> dict:
     identity = result.get('identity') or benefits.get('identity') or {}
     if zero_oop.apply(result, guidance, lines, planning): return guidance
     if guidance['network'] == 'Not reported' and lines and all(line.get('benefits', {}).get('network_independent') for line in lines):
-        guidance['network'] = 'Same benefits in / out of network'
-        guidance['network_source'] = 'Payer benefit schedule. Provider participation not reported.'
+        guidance.update(network='Same benefits in / out of network', network_source='Payer benefit schedule. Provider participation not reported.')
     adverse = summarize_requirements(result, lines, guidance, actions)
     line_blocker = selected_service_blocker(benefits.get('network_status') or 'unknown', identity, lines)
     unresolved_order, same_policy_conflict, primary_secondary_copay, medicare_secondary = secondary_order.state(result)
