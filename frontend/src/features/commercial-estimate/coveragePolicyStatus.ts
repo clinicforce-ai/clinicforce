@@ -25,6 +25,13 @@ export function coveragePolicyStatus({
     result.insurance_diagnosis?.reasonCodes.includes('ECW_UPSTREAM_NO_COVERAGE')
   )
     return 'No eCW insurance on file · Self Pay'
+  if (
+    !tooEarly &&
+    result?.collection_guidance?.check_in_decision === 'inactive_policy_self_pay_recommended'
+  )
+    return 'Payer policy inactive for visit · self-pay recommended'
+  if (!tooEarly && result?.collection_guidance?.check_in_decision === 'inactive_policy_hold')
+    return 'Payer policy inactive for visit'
   const benefits = result?.benefits
   const policyStatus = tooEarly
     ? 'Check closer to visit'

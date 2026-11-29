@@ -21,6 +21,8 @@ import ClinicZeroArrival from './ClinicZeroArrival'
 import { isClinicZeroArrival } from './isClinicZeroArrival'
 import StediOfficeArrival from './StediOfficeArrival'
 import { isStediOfficeArrival } from './arrivalEvidence'
+import InactivePolicyArrival from './InactivePolicyArrival'
+import OfficeOnlyArrival from './OfficeOnlyArrival'
 
 export default function ArrivalAmountSummary({
   model,
@@ -37,22 +39,12 @@ export default function ArrivalAmountSummary({
   referenceOnly?: boolean
   visibleAmount: boolean
 }) {
+  if (result.collection_guidance?.check_in_decision)
+    return <InactivePolicyArrival guidance={result.collection_guidance} />
   if (isClinicZeroArrival(result, model)) return <ClinicZeroArrival result={result} />
   if (isStediOfficeArrival(result, model)) return <StediOfficeArrival result={result} />
   if (model.supportedAmount && result.collection_guidance?.scope === 'office_only')
-    return (
-      <>
-        <span>Amount to collect at visit · office only</span>
-        <strong role="status">{money(result.collection_guidance.amount_cents!)}</strong>
-        <p>{result.collection_guidance.reason}</p>
-        {result.collection_guidance.unresolved_service_issues?.length ? (
-          <p>
-            Other services still need review:{' '}
-            {result.collection_guidance.unresolved_service_issues.join('; ')}
-          </p>
-        ) : null}
-      </>
-    )
+    return <OfficeOnlyArrival guidance={result.collection_guidance} />
   const lppo =
     !model.cash && !model.previousEstimate && !model.calculating
       ? uhcLppoOfficeScenario(result)

@@ -225,6 +225,8 @@ def build(result: dict, guidance: dict, review: dict | None = None) -> dict:
                     f"This is NMCT’s cash price{', after the recorded payment' if paid else ''} because {cause}"
                     if amount is not None else
                     f"NMCT has no cash rate for {', '.join(unpriced) if unpriced else 'the selected services'}, and insurance pricing is unavailable because {cause}")
+    elif guidance.get('check_in_decision') in {'inactive_policy_hold', 'inactive_policy_self_pay_recommended'}:
+        sentence, code = (guidance['reason'], guidance['check_in_decision'])
     elif amount is not None:
         if basis == 'medicare_primary_coinsurance_advance': code, sentence = medicare_primary_sentence(amount, lines[0] if len(lines) == 1 else {}, guidance)
         elif basis == 'aetna_clinic_assumed_televisit': code, sentence = aetna_assumed_sentence(amount)

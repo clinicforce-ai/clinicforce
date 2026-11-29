@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from app.insurance.collection import stedi_office_copay
+from app.insurance.identity import patient_benefits_bound
 
 
 def apply(result: dict, guidance: dict, review: dict | None = None) -> dict:
@@ -29,6 +30,33 @@ def apply(result: dict, guidance: dict, review: dict | None = None) -> dict:
             pending['potential_office_collection'] = potential
         return pending
     amount = guidance.get('amount_cents')
+    benefits = result.get('benefits') or {}
+    coverage = benefits.get('coverage_evidence') or {}
+    recovery = result.get('recovery') or {}
+    visit_date = result.get('service_date')
+    if (result.get('payment_mode') != 'cash' and amount is None and result.get('checked_at')
+            and benefits.get('active') is False and coverage.get('status') == 'INACTIVE'
+            and coverage.get('end') and visit_date and coverage['end'] < visit_date
+            and patient_benefits_bound(identity) and not benefits.get('coverage_status_conflict')
+            and not benefits.get('has_secondary')
+            and not recovery.get('active_policy_count')
+            and not any(candidate.get('active_medical') is True for candidate in recovery.get('candidates') or [])):
+        pending = {**guidance, 'check_in_collection_cents': 0,
+                   'check_in_decision': 'inactive_policy_hold',
+                   'reason': f'The payer reports this policy inactive for the {visit_date} visit; its eligibility ended {coverage["end"]}. Collect $0 as an insured copay under this policy. Final patient responsibility is unknown.',
+                   'patient_message': 'No insured copay is due under this inactive policy. A cash quote can be used if no replacement coverage applies.'}
+        price = result.get('price_range') or {}
+        cash_amount = price.get('cash_min_cents')
+        if (price.get('cash_complete') and not price.get('service_issues')
+                and type(cash_amount) is int and cash_amount > 0
+                and cash_amount == price.get('cash_max_cents')):
+            payments = (review or {}).get('payments') or {}
+            paid = payments.get('amount_cents', 0) if payments.get('reference') else 0
+            pending['self_pay_recommendation'] = {'amount_cents': max(0, cash_amount - paid),
+                'source': 'practice_cash_schedule'}
+            pending['check_in_decision'] = 'inactive_policy_self_pay_recommended'
+            pending['reason'] += f' The clinic cash quote is ${cash_amount / 100:.2f} for the planned services; select Cash if no replacement coverage applies.'
+        return pending
     if result.get('nmct_fixed_office_copay_advance_enabled') is not True:
         return guidance
     if type(amount) is int and 0 <= amount <= 100_000_000:

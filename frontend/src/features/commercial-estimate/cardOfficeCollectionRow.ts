@@ -1,7 +1,26 @@
 import type { PrevisitEstimate } from '../../services/api/commercial-estimator'
 import type { CostBreakdownRow } from '../insurance-estimate/CostBreakdownTable'
+import { money } from './format'
 
 export function cardOfficeCollectionRow(result: PrevisitEstimate): CostBreakdownRow | null {
+  const guidance = result.collection_guidance
+  if (
+    guidance?.check_in_decision === 'inactive_policy_self_pay_recommended' &&
+    guidance.self_pay_recommendation
+  )
+    return {
+      label: 'Recommended self-pay amount at visit · select Cash',
+      value: money(guidance.self_pay_recommendation.amount_cents),
+      detail: guidance.reason,
+      emphasis: true,
+    }
+  if (guidance?.check_in_decision === 'inactive_policy_hold')
+    return {
+      label: 'Amount to collect at visit · inactive policy',
+      value: money(guidance.check_in_collection_cents || 0),
+      detail: guidance.reason,
+      emphasis: true,
+    }
   const pair = result.card_check?.office_visit_copay_pair
   const lines = result.price_range?.mode === 'services' ? result.price_range.lines || [] : []
   if (

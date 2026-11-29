@@ -1,4 +1,5 @@
 from copy import deepcopy
+import hashlib
 from unittest.mock import patch
 
 import pytest
@@ -6,6 +7,7 @@ from fastapi import HTTPException
 from app.insurance import amount_explanation, arrival_zero_default, collection_guidance, commercial, encounter_summary, evidence_resolution, identity, visit_estimate
 from app.api.routers import commercial_estimator as api
 from app.api.routers.commercial_flow.commercial_previsit_reuse import saved_benefits_for_review
+from app.api.routers.commercial_flow.commercial_previsit_saved_pricing import refresh_saved_expired_inactive_coverage
 from test_visit_estimate import DAY, payload as synthetic_271
 from testing.synthetic_policy import ADVANCE_POLICY, COPAY_POLICY
 
@@ -121,6 +123,70 @@ def test_unresolved_insured_visit_has_pending_collection_without_zero_patient_sh
     assert summary['complete'] is False
     assert summary['estimated_total_patient_min_cents'] is None
     assert 'Collect $0' not in amount_explanation.build(result, guidance)['sentence']
+
+
+def test_expired_inactive_policy_has_zero_check_in_hold_without_zero_patient_share():
+    result = scenario()
+    result.update(payment_mode='insurance', service_date='2026-11-30', checked_at='2026-11-29T15:00:00Z')
+    result['identity'].update(status='matched')
+    result['benefits'].update(active=False, identity=result['identity'],
+        coverage_evidence={'status': 'INACTIVE', 'reported_status': 'INACTIVE',
+                           'start': '2026-11-30', 'end': '2026-10-31'})
+    result['price_range'].update(cash_complete=True, cash_min_cents=15000,
+                                 cash_max_cents=15000)
+    guidance = arrival_zero_default.apply(result, collection_guidance.build(result))
+    assert guidance['amount_cents'] is None
+    assert guidance['check_in_collection_cents'] == 0
+    assert guidance['check_in_decision'] == 'inactive_policy_self_pay_recommended'
+    assert guidance['self_pay_recommendation']['amount_cents'] == 15000
+    assert '2026-10-31' in guidance['reason']
+    assert amount_explanation.build(result, guidance)['reason_code'] == 'inactive_policy_self_pay_recommended'
+    summary = encounter_summary.build({**result, 'collection_guidance': guidance})
+    assert summary['collect_today_cents'] is None
+    assert summary['estimated_total_patient_min_cents'] is None
+
+    alternate = deepcopy(result)
+    alternate['recovery'] = {'active_policy_count': 1}
+    assert 'check_in_decision' not in arrival_zero_default.apply(alternate, collection_guidance.build(alternate))
+    unbound = deepcopy(result)
+    unbound['identity']['status'] = 'review'
+    assert 'check_in_decision' not in arrival_zero_default.apply(unbound, collection_guidance.build(unbound))
+    unpriced = deepcopy(result)
+    unpriced['price_range']['cash_complete'] = False
+    hold = arrival_zero_default.apply(unpriced, collection_guidance.build(unpriced))
+    assert hold['check_in_decision'] == 'inactive_policy_hold'
+    assert 'self_pay_recommendation' not in hold
+
+
+def test_saved_expired_policy_reprojects_verified_raw_before_recommending_cash():
+    result = scenario()
+    result.update(payment_mode='insurance', service_date='2026-11-30', checked_at='2026-11-29T15:00:00Z')
+    result['price_range'].update(cash_complete=True, cash_min_cents=15000, cash_max_cents=15000)
+    result['benefits'].update(active=None, coverage_status_conflict=True,
+        coverage_evidence={'status': 'CONFLICT', 'reported_status': 'INACTIVE', 'end': '2026-10-31'})
+    fresh = deepcopy(result['benefits'])
+    fresh.update(active=False, coverage_status_conflict=False,
+        coverage_evidence={'status': 'INACTIVE', 'reported_status': 'INACTIVE', 'end': '2026-10-31'},
+        identity={**result['identity'], 'status': 'matched'})
+    raw = b'{"synthetic":true}'
+    case = {'previsit': {'request_state': 'complete'},
+            'previsit_raw_object_key': 'synthetic/saved-271',
+            'previsit_raw_sha256': hashlib.sha256(raw).hexdigest(),
+            'previsit_context': {'inputs': {'service_date': '2026-11-30'}, 'source': {}}}
+    with patch('app.api.routers.commercial_estimator.object_store.get_object_bytes', return_value=raw), \
+         patch('app.api.routers.commercial_estimator._case_benefits', return_value=fresh):
+        refresh_saved_expired_inactive_coverage(result, case)
+    guidance = arrival_zero_default.apply(result, collection_guidance.build(result))
+    assert result['benefits']['active'] is False
+    assert guidance['self_pay_recommendation']['amount_cents'] == 15000
+    assert guidance['amount_cents'] is None
+
+    tampered = deepcopy(result)
+    tampered['benefits'].update(active=None, coverage_status_conflict=True,
+        coverage_evidence={'status': 'CONFLICT', 'reported_status': 'INACTIVE', 'end': '2026-10-31'})
+    with patch('app.api.routers.commercial_estimator.object_store.get_object_bytes', return_value=b'changed'):
+        refresh_saved_expired_inactive_coverage(tampered, case)
+    assert tampered['benefits']['active'] is None
 
 
 def test_payer_name_recheck_without_supported_advance_stays_pending():

@@ -110,6 +110,7 @@ jobs:
           node ../testing/fep-standard-office-ui.mjs
           node ../testing/fep-standard-office-ui.mjs --basic
           node testing/bluecard-office-collection-ui.mjs
+          node testing/inactive-policy-hold-ui.mjs
           node testing/bcbstx-epo-unmatched-ui.mjs
           node testing/bcbstx-epo-copay-ui.mjs
           node testing/hand-paresthesia-options-ui.mjs

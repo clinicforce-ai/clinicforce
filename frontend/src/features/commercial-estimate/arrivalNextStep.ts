@@ -4,6 +4,19 @@ import { patientBenefitsBound } from './identityBinding'
 
 export function nextStep(model: CommercialEstimateModel, result: PrevisitEstimate) {
   const lines = result.price_range?.mode === 'services' ? result.price_range.lines || [] : []
+  if (
+    result.collection_guidance?.check_in_decision === 'inactive_policy_self_pay_recommended' &&
+    result.collection_guidance.self_pay_recommendation
+  )
+    return {
+      title: 'Use Cash if no new coverage',
+      hint: result.collection_guidance.reason,
+    }
+  if (result.collection_guidance?.check_in_decision === 'inactive_policy_hold')
+    return {
+      title: 'Coverage inactive for visit',
+      hint: result.collection_guidance.reason,
+    }
   if (result.benefits?.active !== true && result.card_check?.office_visit_copay_pair)
     return {
       title: `Card office visit ${result.card_check.office_visit_copay_pair}`,
