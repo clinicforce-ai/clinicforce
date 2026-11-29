@@ -395,9 +395,7 @@ def coverage_evidence(payload: dict, service_date: str | None, entries: list[dic
     statuses = [row for row in rows if row.get('code') in {'status', '1', '2', '3', '4', '5', '6', '7', '8', 'I'}]
     text = ' '.join(str(row.get('status') or '') for row in statuses).lower()
     inactive = any(row.get('code') in {'6', '7', '8', 'I'} for row in statuses) or bool(re.search(r'\b(inactive|ineligible|terminated|cancelled|canceled|expired)\b', text))
-    active = any(row.get('code') in {'1', '2', '3', '4', '5'}
-                 or str(row.get('status') or '').upper() == 'ACTIVE_COVERAGE'
-                 for row in statuses) or bool(re.search(r'\b(active|eligible)\b', text))
+    active = any(row.get('code') in {'1', '2', '3', '4', '5'} for row in statuses) or bool(re.search(r'\b(active|eligible)\b', text))
     reported = 'CONFLICT' if active and inactive else 'INACTIVE' if inactive else 'ACTIVE' if active else 'UNKNOWN'
     bounds = [payload.get('planDateInformation') or {},
               ((payload.get('dependent') or payload.get('subscriber') or {}).get('dates') or {})]

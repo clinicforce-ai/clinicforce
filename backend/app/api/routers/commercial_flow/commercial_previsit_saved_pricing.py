@@ -10,40 +10,6 @@ from app.insurance.stedi_benefits.normalize import ambiguous_combined_zero_oop
 from app.api.routers.commercial_flow.commercial_previsit_medicare import refresh_saved_original_medicare, restore_saved_humana_hmo_product, restore_saved_part_a_office_coverage
 
 
-def refresh_saved_expired_inactive_coverage(result: dict, case: dict) -> None:
-    """Reclassify a legacy date/status conflict from its verified saved 271."""
-    old = result.get('benefits') or {}
-    evidence = old.get('coverage_evidence') or {}
-    visit_date = result.get('service_date')
-    if (not old.get('coverage_status_conflict') or evidence.get('reported_status') != 'INACTIVE'
-            or not evidence.get('end') or not visit_date or evidence['end'] >= visit_date
-            or case.get('previsit', {}).get('request_state') != 'complete'
-            or not case.get('previsit_raw_object_key') or not case.get('previsit_raw_sha256')):
-        return
-    try:
-        raw = _api.object_store.get_object_bytes(case['previsit_raw_object_key'])
-        if _api.hashlib.sha256(raw).hexdigest() != case['previsit_raw_sha256']:
-            return
-        context = case.get('previsit_context') or {}
-        inputs = context.get('inputs') or {}
-        fresh = _api._case_benefits(_api.json.loads(raw), inputs, context.get('source') or {}, case)
-    except Exception:
-        return
-    current = fresh.get('coverage_evidence') or {}
-    member = fresh.get('identity') or {}
-    if (fresh.get('active') is not False or fresh.get('coverage_status_conflict')
-            or current.get('status') != 'INACTIVE' or current.get('end') != evidence['end']
-            or not insurance_identity.patient_benefits_bound(member)):
-        return
-    result['benefits'] = fresh
-    result['identity'] = member
-    price = result.get('price_range') or {}
-    price.update(complete=False, patient_min_cents=None, patient_max_cents=None,
-                 plan_min_cents=None, plan_max_cents=None)
-    for line in price.get('lines') or []:
-        line['calculation'] = None
-
-
 def refresh_saved_aetna_identity(result: dict, case: dict) -> None:
     """Rebind a narrow legacy review from the hash-verified saved Aetna 271."""
     context = case.get('previsit_context') or {}

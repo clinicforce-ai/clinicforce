@@ -45,7 +45,7 @@ def test_expired_inactive_medical_coverage_is_not_an_active_inactive_conflict():
 
 def test_actual_active_and_inactive_medical_rows_remain_a_conflict():
     payload = {"plans": [{"name": "Example Medical PPO", "benefits": {"statuses": [
-        {"status": "ACTIVE_COVERAGE", "service": {"system": "STC", "value": "30"}},
+        {"status": "Active", "service": {"system": "STC", "value": "30"}},
         {"status": "INACTIVE", "service": {"system": "STC", "value": "30"}},
     ]}}]}
 

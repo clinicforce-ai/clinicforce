@@ -7,7 +7,7 @@ from fastapi import HTTPException
 from app.insurance import amount_explanation, arrival_zero_default, collection_guidance, commercial, encounter_summary, evidence_resolution, identity, visit_estimate
 from app.api.routers import commercial_estimator as api
 from app.api.routers.commercial_flow.commercial_previsit_reuse import saved_benefits_for_review
-from app.api.routers.commercial_flow.commercial_previsit_saved_pricing import refresh_saved_expired_inactive_coverage
+from app.api.routers.commercial_flow.commercial_previsit_benefits import refresh_saved_expired_inactive_coverage
 from test_visit_estimate import DAY, payload as synthetic_271
 from testing.synthetic_policy import ADVANCE_POLICY, COPAY_POLICY
 
@@ -174,7 +174,7 @@ def test_saved_expired_policy_reprojects_verified_raw_before_recommending_cash()
             'previsit_raw_sha256': hashlib.sha256(raw).hexdigest(),
             'previsit_context': {'inputs': {'service_date': '2026-11-30'}, 'source': {}}}
     with patch('app.api.routers.commercial_estimator.object_store.get_object_bytes', return_value=raw), \
-         patch('app.api.routers.commercial_estimator._case_benefits', return_value=fresh):
+         patch('app.api.routers.commercial_flow.commercial_previsit_benefits.case_benefits', return_value=fresh):
         refresh_saved_expired_inactive_coverage(result, case)
     guidance = arrival_zero_default.apply(result, collection_guidance.build(result))
     assert result['benefits']['active'] is False
