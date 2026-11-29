@@ -46,6 +46,13 @@ class PatientCardExtractionTests(unittest.TestCase):
         self.assertIn('R12345678', evidence['member_id']['quote'])
         self.assertTrue(v1_sources.pharmacy_heading('RxlIN'))
         self.assertNotIn('member_id', v1_sources.card_fields([(1, 'Member ID\nRxIIN')])[0])
+    def test_subscriber_name_does_not_include_adjacent_plan_label(self):
+        fields, evidence = v1_sources.card_fields([(1,
+            'Blue Cross and Blue Shield of Texas\n'
+            'Subscriber Name: FERNANDO EXAMPLE Low Deductible Plan\n'
+            'Member ID: ABC123456\nGroup Number: 123456')])
+        self.assertEqual(fields['member_name'], 'FERNANDO EXAMPLE')
+        self.assertEqual(evidence['member_name']['value'], 'FERNANDO EXAMPLE')
 
     def test_two_scanned_pages_keep_selectable_dob(self):
         with patch.object(patient_card_extraction.golden, "_image_text",
