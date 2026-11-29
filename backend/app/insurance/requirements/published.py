@@ -369,15 +369,12 @@ def _published_rule(kind: str, result: dict, context: dict, plans: list[str], co
         if kind == 'referral':
             return rule('Not required', 'Aetna PPO guidance permits direct specialist office visits without a PCP referral.', AETNA_PPO_REFERRAL_SOURCE)
         return rule('Not required', 'Routine office CPT 99204 is absent from Aetna’s 2026 participating-provider precertification list.', AETNA_2026_OFFICE_PRECERT_SOURCE)
-    if (bcbstx_ppo_follow_up and kind == 'authorization' and len(codes) == 1
-            and codes <= bcbstx_ppo.ROUTINE_OFFICE_CODES
-            and (codes <= {'99213', '99214'} or day >= '2026-11-29')
-            and str(context.get('pos') or '') == '11'):
+    if (bcbstx_ppo_follow_up and kind == 'authorization' and len(codes) == 1 and codes <= bcbstx_ppo.ROUTINE_OFFICE_CODES
+            and (codes <= {'99213', '99214'} or day >= '2026-11-29') and str(context.get('pos') or '') == '11'):
         code = next(iter(codes))
         product = bcbstx_ppo.member_product_key(plans, exact)
-        source = (BCBSTX_PPO_99213_AUTH_SOURCE if code == '99213' else
-                  bcbstx_ppo.AUTH_SOURCE_99214 if code == '99214' else
-                  bcbstx_ppo.ROUTINE_OFFICE_AUTH_SOURCE)
+        source = (BCBSTX_PPO_99213_AUTH_SOURCE if code == '99213' else bcbstx_ppo.AUTH_SOURCE_99214
+                  if code == '99214' else bcbstx_ppo.ROUTINE_OFFICE_AUTH_SOURCE)
         return rule('Not required', f'Clinic-confirmed BCBSTX PPO rule: CPT {code} alone does not require prior authorization for an in-network physician-office visit.',
                     source, source_type='clinic_confirmation')
     if len(exact) != 1 and benefits.get('original_medicare') is not True:
