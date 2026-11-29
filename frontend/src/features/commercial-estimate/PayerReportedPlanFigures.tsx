@@ -67,7 +67,7 @@ export default function PayerReportedPlanFigures({ result }: { result: PrevisitE
           {money(result.collection_guidance?.amount_cents || 0)}.
         </p>
       )}
-      {!providerTierEstablished && (
+      {!providerTierEstablished && benefits.original_medicare !== true && (
         <p>
           Match this plan and rendering provider’s network tier before using these figures for
           collection.

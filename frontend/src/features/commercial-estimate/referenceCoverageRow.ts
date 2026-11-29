@@ -165,6 +165,17 @@ export function payerOrderRow(
       detail:
         'The eCW policy sequence and general TRICARE coordination rule agree; confirm this member’s claim order before billing. The $0 check-in decision is separate from final liability.',
     }
+  if (
+    benefits?.has_secondary &&
+    result.recovery?.reason_code !== 'multiple_active_policies' &&
+    result.coverage_records?.filter((row) => row.status === 'active').length === 1
+  )
+    return {
+      label: 'Payer order',
+      value: 'Other coverage reported · claim order not verified',
+      detail:
+        'eCW lists one active policy; the payer reports other coverage. Reconcile the additional policy for claim billing.',
+    }
   return benefits?.has_secondary || result.recovery?.reason_code === 'multiple_active_policies'
     ? { label: 'Payer order', value: 'Multiple active policies · order not verified' }
     : null

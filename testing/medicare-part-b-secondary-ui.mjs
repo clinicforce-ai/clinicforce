@@ -11,9 +11,12 @@ async function load(path) {
 }
 const { collectionAtVisitRow } = await load('../frontend/src/features/commercial-estimate/collectionAtVisitRow.ts')
 const { nextStep } = await load('../frontend/src/features/commercial-estimate/arrivalNextStep.ts')
+const { firstSelectedCptIssue } = await load('../frontend/src/features/commercial-estimate/selectedCptIssue.ts')
 const { deriveCommercialEstimateView } = await load('../frontend/src/features/commercial-estimate/deriveCommercialEstimateView.ts')
 const { default: ArrivalAmountSummary } = await load('../frontend/src/features/commercial-estimate/ArrivalAmountSummary.tsx')
 const { default: CommercialCostBreakdown } = await load('../frontend/src/features/commercial-estimate/CommercialCostBreakdown.tsx')
+const { default: PayerReportedPlanFigures } = await load('../frontend/src/features/commercial-estimate/PayerReportedPlanFigures.tsx')
+const { payerOrderRow } = await load('../frontend/src/features/commercial-estimate/referenceCoverageRow.ts')
 const React = require('react')
 const { renderToStaticMarkup } = require('react-dom/server')
 
@@ -142,7 +145,14 @@ assert.match(qmbTable, /\$0\.00/)
 
 const qmbWithAdditionalCoverage = structuredClone(qmbPrimary)
 qmbWithAdditionalCoverage.benefits.has_secondary = true
-qmbWithAdditionalCoverage.recovery = { reason_code: 'multiple_active_policies', active_policy_count: 2 }
+qmbWithAdditionalCoverage.price_range.lines[0].benefits.has_secondary = true
+qmbWithAdditionalCoverage.coverage_records = [{ status: 'active', order: 1 }]
+assert.equal(payerOrderRow(qmbWithAdditionalCoverage, qmbWithAdditionalCoverage.benefits)?.value,
+  'Other coverage reported · claim order not verified')
+assert.equal(firstSelectedCptIssue(qmbWithAdditionalCoverage), null)
+const nonQmbAdditionalCoverage = structuredClone(qmbWithAdditionalCoverage)
+nonQmbAdditionalCoverage.collection_guidance.basis = 'anticipated_services'
+assert.match(firstSelectedCptIssue(nonQmbAdditionalCoverage), /other coverage/)
 const qmbAdditionalModel = deriveCommercialEstimateView({ result: qmbWithAdditionalCoverage,
   appointments: [], selectedVisit: null, busy: false, error: null,
   readOnly: false, recovering: false })
@@ -157,9 +167,22 @@ const qmbArrival = renderToStaticMarkup(React.createElement(ArrivalAmountSummary
 assert.match(qmbArrival, /Amount to collect (?:now|at visit)/)
 assert.match(qmbArrival, /\$0\.00/)
 assert.doesNotMatch(qmbArrival, /Confirm payer order/)
+const qmbSourceRows = renderToStaticMarkup(React.createElement(PayerReportedPlanFigures,
+  { result: qmbWithAdditionalCoverage }))
+assert.doesNotMatch(qmbSourceRows, /network tier before using these figures/)
+const qmbWithMultiplePolicies = structuredClone(qmbWithAdditionalCoverage)
+qmbWithMultiplePolicies.recovery = { reason_code: 'multiple_active_policies', active_policy_count: 2 }
+assert.equal(deriveCommercialEstimateView({ result: qmbWithMultiplePolicies,
+  appointments: [], selectedVisit: null, busy: false, error: null,
+  readOnly: false, recovering: false }).supportedAmount, true)
 const staleQmb = structuredClone(qmbWithAdditionalCoverage)
 staleQmb.benefits.service_date_matches = false
 assert.equal(deriveCommercialEstimateView({ result: staleQmb,
+  appointments: [], selectedVisit: null, busy: false, error: null,
+  readOnly: false, recovering: false }).supportedAmount, false)
+const inactiveQmbLine = structuredClone(qmbWithAdditionalCoverage)
+inactiveQmbLine.price_range.lines[0].benefits.active = false
+assert.equal(deriveCommercialEstimateView({ result: inactiveQmbLine,
   appointments: [], selectedVisit: null, busy: false, error: null,
   readOnly: false, recovering: false }).supportedAmount, false)
 
