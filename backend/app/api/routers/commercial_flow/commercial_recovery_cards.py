@@ -132,6 +132,9 @@ def _compare_card_hints(card: dict, inputs: dict, source: dict) -> dict:
         _api.stedi_discovery.normalized(inputs['member_id']) == _api.stedi_discovery.normalized(fields.get('member_id')))
     patient_bound = bool(card.get('count') in {1, 2} and source.get('_patient_id') and
                          source.get('coverage_id') and source.get('active_coverages') == 1)
+    if (patient_bound and member_matches and group_matches and not card.get('reference_only')
+            and fields.get('office_visit_copay_pair')):
+        result['office_visit_copay_pair'] = fields['office_visit_copay_pair']
     base, extended = sorted((_api.stedi_discovery.normalized(inputs.get('member_id')),
                              _api.stedi_discovery.normalized(fields.get('member_id'))), key=len)
     cigna_suffix_card = bool(patient_bound and name_matches and (not card_dob or dob_matches)

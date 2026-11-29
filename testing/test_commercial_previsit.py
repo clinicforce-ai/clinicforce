@@ -358,6 +358,18 @@ class PrevisitFlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(check['conflicts'], ['member_id'])
         self.assertEqual(inputs['member_id'], 'ECW-123')
 
+    def test_patient_bound_card_keeps_unlabeled_office_pair_as_reference(self):
+        card = {'status': 'read', 'count': 1, 'fields': {'payer': 'Blue Cross Blue Shield of Texas',
+            'member_name': 'Other Example', 'member_id': 'ABC123', 'group_number': 'GRP123',
+            'office_visit_copay_pair': '$25/$35'}}
+        inputs = {'member_id': 'ABC123', 'group_number': 'GRP123', 'relationship': '18',
+            'patient': {'patient_first_name': 'Pat', 'patient_last_name': 'Example'}, 'subscriber': {}}
+        source = {'payer': 'Blue Cross Blue Shield TX', '_patient_id': 'patient-1',
+            'coverage_id': 'policy-1', 'active_coverages': 1}
+        self.assertEqual(_compare_card_hints(card, inputs, source)['office_visit_copay_pair'], '$25/$35')
+        self.assertNotIn('office_visit_copay_pair', _compare_card_hints(
+            {**card, 'fields': {**card['fields'], 'group_number': 'OTHER'}}, inputs, source))
+
     def test_presbyterian_card_with_aetna_network_logo_starts_card_payer_review(self):
         from app.insurance.v1_sources import card_fields
         fields, _ = card_fields([(1, 'Presbyterian Health Plan\nMember Name: Pat Example\n'
