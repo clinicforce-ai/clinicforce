@@ -204,6 +204,36 @@ def test_original_medicare_not_marked_out_of_network_by_missing_commercial_contr
     assert benefits['network_status'] == 'unknown'
 
 
+def test_original_medicare_mixed_injection_visit_defers_unpriced_share():
+    identity = {'status': 'matched', 'binding': 'synthetic', 'match_version': 2}
+    benefits = {'active': True, 'original_medicare': True, 'has_secondary': False,
+                'service_date_matches': True, 'network_status': 'unknown',
+                'deductible_remaining_cents': 0, 'coinsurance_percent': '20',
+                'identity': identity}
+    result = {'payer': 'Medicare of Texas', 'service_date': '2026-11-30',
+              'stedi_payer': {'id': 'JDNSN'}, 'identity': identity, 'benefits': benefits,
+              'service_selection_status': 'preview',
+              'service_plan': {'recommended_ids': ['office', 'injection']},
+              'codes': [{'id': 'office', 'code': '99212', 'units': 1},
+                        {'id': 'injection', 'code': '96372', 'units': 1}],
+              'price_range': {'mode': 'services', 'complete': False, 'lines': [
+                  {'id': 'office', 'code': '99212', 'units': 1, 'allowed_cents': None,
+                   'calculation': None, 'benefits': benefits},
+                  {'id': 'injection', 'code': '96372', 'units': 1,
+                   'allowed_cents': 1547, 'allowed_basis': 'medicare_fee_schedule',
+                   'calculation': None, 'benefits': benefits}]}}
+    guidance = collection_guidance.build(result)
+    assert guidance['amount_cents'] == 0
+    assert guidance['basis'] == 'claim_after_service'
+    assert guidance['collection_rule']['mode'] == 'original_medicare_injection_deferral'
+    assert 'injection' in guidance['reason'].lower()
+    assert encounter_summary.build({**result, 'collection_guidance': guidance})['collect_today_cents'] == 0
+    for changed in ({'active': False}, {'service_date_matches': False},
+                    {'source_errors': [{'kind': 'rejected'}]}):
+        unsafe = {**result, 'benefits': {**benefits, **changed}}
+        assert collection_guidance.build(unsafe)['amount_cents'] is None
+
+
 def test_pending_medicare_eligibility_has_no_saved_zero_amount():
     result = {'nmct_fixed_office_copay_advance_enabled': True,
               'eligibility_request_state': 'pending', 'payment_mode': 'insurance'}

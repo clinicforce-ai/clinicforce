@@ -10,6 +10,7 @@ async function load(path) {
   return import(`data:text/javascript;base64,${Buffer.from(compiled.output[0].code).toString('base64')}`)
 }
 const { collectionAtVisitRow } = await load('../frontend/src/features/commercial-estimate/collectionAtVisitRow.ts')
+const { nextStep } = await load('../frontend/src/features/commercial-estimate/arrivalNextStep.ts')
 const { deriveCommercialEstimateView } = await load('../frontend/src/features/commercial-estimate/deriveCommercialEstimateView.ts')
 const { default: ArrivalAmountSummary } = await load('../frontend/src/features/commercial-estimate/ArrivalAmountSummary.tsx')
 const { default: CommercialCostBreakdown } = await load('../frontend/src/features/commercial-estimate/CommercialCostBreakdown.tsx')
@@ -169,6 +170,7 @@ texasPartB.encounter_summary = { collect_today_cents: null, complete: false }
 const texasModel = deriveCommercialEstimateView({ result: texasPartB,
   appointments: [], selectedVisit: null, busy: false, error: null,
   readOnly: false, recovering: false })
+assert.notEqual(nextStep(texasModel, texasPartB).title, 'Verify network')
 const texasTable = renderToStaticMarkup(React.createElement(CommercialCostBreakdown,
   { model: texasModel, result: texasPartB }))
 assert.match(texasTable, /Provider billing status/)
@@ -176,6 +178,33 @@ assert.match(texasTable, /Original Medicare has no plan network tier/)
 assert.match(texasTable, /Amount to collect at visit/)
 assert.doesNotMatch(texasTable, /Amount to collect at visit[^]*?\$0\.00/)
 assert.doesNotMatch(texasTable, /cash option|self-pay price/i)
+
+const injectionVisit = structuredClone(texasPartB)
+injectionVisit.price_range.lines = [
+  { id: 'office', code: '99212', units: 1, allowed_cents: null,
+    rate_resolution: { status: 'MISSING' }, benefits: { active: true } },
+  { id: 'injection', code: '96372', units: 1, allowed_cents: 1547,
+    allowed_basis: 'medicare_fee_schedule', benefits: { active: true } },
+]
+injectionVisit.collection_guidance = { amount_cents: 0, status: 'zero_advance',
+  basis: 'claim_after_service', reason: 'No advance for the injection visit while coding and the claim price remain unconfirmed.',
+  services: [],
+  collection_rule: { mode: 'original_medicare_injection_deferral', reference: 'Clinic Medicare policy' } }
+injectionVisit.encounter_summary.collect_today_cents = 0
+const injectionModel = deriveCommercialEstimateView({ result: injectionVisit,
+  appointments: [], selectedVisit: null, busy: false, error: null,
+  readOnly: false, recovering: false })
+assert.equal(injectionModel.supportedAmount, true)
+assert.notEqual(nextStep(injectionModel, injectionVisit).title, 'Verify network')
+const injectionTable = renderToStaticMarkup(React.createElement(CommercialCostBreakdown,
+  { model: injectionModel, result: injectionVisit }))
+assert.match(injectionTable, /Visit cost and collection[^]*?open=""/)
+assert.match(injectionTable, /Provider billing status/)
+assert.match(injectionTable, /96372-only illustration/)
+assert.match(injectionTable, /\$3\.09 before other coverage/)
+assert.match(injectionTable, /Amount to collect at visit/)
+assert.match(injectionTable, /\$0\.00/)
+assert.match(injectionTable, /No advance for the injection visit/)
 
 const texasAlternatives = structuredClone(texasPartB)
 texasAlternatives.service_date = '2026-10-13'

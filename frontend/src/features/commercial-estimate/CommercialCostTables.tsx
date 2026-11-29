@@ -234,6 +234,25 @@ export default function CommercialCostTables({
       : visibleRows
   const potential = result.collection_guidance?.potential_office_collection
   const costRows = [...finalRows]
+  const medicareInjection =
+    result.collection_guidance?.collection_rule?.mode === 'original_medicare_injection_deferral' &&
+    result.benefits?.original_medicare === true &&
+    result.benefits.qmb_status !== 'protected' &&
+    result.benefits.deductible_remaining_cents === 0 &&
+    Number(result.benefits.coinsurance_percent) === 20
+      ? result.price_range?.lines?.find((line) =>
+          line.code === '96372' && line.units === 1 &&
+          line.allowed_basis === 'medicare_fee_schedule' &&
+          typeof line.allowed_cents === 'number' && line.allowed_cents > 0)
+      : null
+  if (medicareInjection?.allowed_cents != null) {
+    const rowIndex = costRows.findIndex((row) => row.label === 'Estimated patient share')
+    costRows.splice(rowIndex < 0 ? costRows.length : rowIndex, 0, {
+      label: '96372-only illustration',
+      value: `${money(Math.round(medicareInjection.allowed_cents * 0.2))} before other coverage`,
+      detail: `20% × ${money(medicareInjection.allowed_cents)} clinic Medicare fee with $0 deductible remaining. This applies only if 96372 is the sole covered service and the claim uses that allowance; it is not the amount to collect at arrival. Confirm any QMB or secondary protection before billing.`,
+    })
+  }
   if (!cash && potential && result.collection_guidance?.amount_cents === 0) {
     const collectionIndex = costRows.findIndex((row) =>
       row.label.startsWith('Amount to collect at visit'),
@@ -270,6 +289,7 @@ export default function CommercialCostTables({
             !!lppo ||
             !!nmOffice ||
             !!planning ||
+            result.collection_guidance?.collection_rule?.mode === 'original_medicare_injection_deferral' ||
             result.collection_guidance?.basis === 'published_uhc_tx_qmb_office') &&
           !cash
         }

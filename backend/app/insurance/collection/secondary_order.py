@@ -131,6 +131,13 @@ def apply_original_medicare_deferral(result: dict, guidance: dict, source_errors
     payer_id = (result.get('stedi_payer') or {}).get('id')
     names = ((benefits.get('plan_details') or {}).get('names') or
              ((result.get('plan_details') or {}).get('stedi') or {}).get('names'))
+    office_codes = {'99202', '99203', '99204', '99205',
+                    '99212', '99213', '99214', '99215'}
+    injection_plan = (price.get('mode') == 'services' and price.get('complete') is not True
+                      and len(lines) in {1, 2}
+                      and sum(line.get('code') == '96372' for line in lines) == 1
+                      and all(line.get('code') in office_codes | {'96372'}
+                              and line.get('units') == 1 for line in lines))
     if ((benefits.get('original_medicare') is True or
          original_medicare_route({'stediId': payer_id})
          and classify(names, payer_id=payer_id) == 'original_medicare')
@@ -142,17 +149,19 @@ def apply_original_medicare_deferral(result: dict, guidance: dict, source_errors
             and not result.get('eligibility_failure')
             and price.get('mode') in {'services', 'alternatives'} and lines
             and guidance.get('amount_cents') is None
-            and (price.get('mode') == 'alternatives' or benefits.get('has_secondary')
+            and (price.get('mode') == 'alternatives' or injection_plan or benefits.get('has_secondary')
                  or (result.get('recovery') or {}).get('reason_code') == 'multiple_active_policies')
-            and all(line.get('code') in {'99202', '99203', '99204', '99205',
-                                         '99212', '99213', '99214', '99215'}
-                    and line.get('units') == 1 for line in lines)):
+            and (injection_plan or all(line.get('code') in office_codes
+                                       and line.get('units') == 1 for line in lines))):
         guidance.update(amount_cents=0, status='zero_advance', basis='claim_after_service',
-            reason='Clinic policy collects no advance for a verified Original Medicare office visit. Submit the claim and use the remittance to determine any later patient balance.',
+            reason=('Clinic policy collects no advance for this unpriced Original Medicare injection visit. Confirm the route, medication, any separately billable E/M service and complete claim price; submit the claim and use the remittance to determine any later patient balance.'
+                    if injection_plan else
+                    'Clinic policy collects no advance for a verified Original Medicare office visit. Submit the claim and use the remittance to determine any later patient balance.'),
             patient_message='No payment is requested at arrival. Final responsibility follows the processed Medicare claim and member protections.')
         guidance.pop('policy_setup_required', None)
         guidance.pop('positive_advance_policy_missing', None)
-        guidance['collection_rule'] = {'mode': 'original_medicare_office_deferral',
+        guidance['collection_rule'] = {'mode': 'original_medicare_injection_deferral' if injection_plan
+                                         else 'original_medicare_office_deferral',
             'reference': 'Clinic Original Medicare collection policy'}
 
 
