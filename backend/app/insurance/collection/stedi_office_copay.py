@@ -21,9 +21,14 @@ def eligible(result: dict, review: dict | None = None) -> tuple[int, int, str] |
     identity = result.get('identity') or benefits.get('identity') or {}
     day = str(result.get('service_date') or '')
     returned = str((benefits.get('returned_service_dates') or {}).get('start') or '')
+    coverage = benefits.get('coverage_evidence') or {}
     try:
         date.fromisoformat(returned)
     except ValueError:
+        return None
+    if (coverage.get('status') in {'INACTIVE', 'EXPIRED', 'FUTURE', 'CONFLICT'}
+            or coverage.get('start') and coverage['start'] > day
+            or coverage.get('end') and coverage['end'] < day):
         return None
     names = (((result.get('plan_details') or {}).get('stedi') or {}).get('names') or [])
     if (result.get('nmct_fixed_office_copay_advance_enabled') is not True
@@ -61,7 +66,10 @@ def eligible(result: dict, review: dict | None = None) -> tuple[int, int, str] |
                                                 for value in line.get('conditions') or [])
             or len(selected) != 1
             or not (result.get('service_selection_status') == 'approved'
-                    or selected[0].get('source') == 'eCW scheduled service')):
+                    or selected[0].get('source') == 'eCW scheduled service'
+                    or result.get('service_selection_status') == 'preview'
+                    and len(result.get('codes') or []) == 1
+                    and (result.get('service_plan') or {}).get('recommended_ids') == [line.get('id')])):
         return None
     terms = line.get('benefits') or {}
     copay = terms.get('copay_cents')
@@ -70,12 +78,10 @@ def eligible(result: dict, review: dict | None = None) -> tuple[int, int, str] |
             or terms.get('coverage_dates_invalid') or terms.get('has_secondary')
             or type(copay) is not int or not 0 < copay <= 100_000
             or terms.get('copay_period') not in {'VISIT', '27'}
-            or terms.get('deductible_applies') is True and terms.get('deductible_remaining_cents') != 0
-            or terms.get('coinsurance_percent') not in {None, '0', '0.0', '0.00'}
-            or terms.get('cost_share') in {'coinsurance', 'cumulative'}
             or type(terms.get('oop_remaining_cents')) is not int
             or terms.get('oop_remaining_cents') <= 0
-            or any('date' not in str(reason).lower()
+            or any(not any(word in str(reason).lower()
+                           for word in ('date', 'deductible', 'coinsurance'))
                    for reason in terms.get('review_reasons') or [])):
         return None
     rows = [row for row in terms.get('reported_options') or benefits.get('reported_options') or []
@@ -128,8 +134,9 @@ def apply(result: dict, guidance: dict, review: dict | None = None) -> dict:
             'collection_rule': {'mode': 'nmct_stedi_provisional_office_copay',
                                 'reference': 'NMCT provisional office-copay collection from returned Stedi benefits'},
             'reason': ('Collect the Stedi-reported office copay as a provisional advance using the returned '
-                       f'{returned} benefit date, less verified payments. The provider network tier may remain '
-                       'unconfirmed; reconcile the visit-date claim and refund any excess.'),
+                       f'{returned} benefit date, capped by the remaining individual out-of-pocket balance '
+                       'and less verified payments. Additional deductible or coinsurance may follow the claim. '
+                       'Reconcile the processed claim and refund any excess.'),
             'patient_message': ('The clinic requests a provisional office copay from the payer benefit response '
                                 f'dated {returned}; final responsibility follows the processed claim.')}
 
