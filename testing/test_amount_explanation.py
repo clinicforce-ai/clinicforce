@@ -57,6 +57,16 @@ def test_prior_date_with_resolved_office_fee_does_not_claim_price_is_unknown():
     assert 'price' not in explanation['sentence'].lower()
 
 
+def test_aetna_future_date_echo_names_cost_share_verification_instead_of_recheck():
+    action = _collection_action('payer_service_date_mismatch', {
+        'payer': 'Aetna', 'telehealth': {'place_of_service': '10'}})
+    assert 'current-date benefits' in action
+    assert 'telehealth' in action
+    assert 'scheduled visit date' not in action
+    assert 'scheduled visit date' in _collection_action(
+        'payer_service_date_mismatch', {'payer': 'Other payer'})
+
+
 def test_missing_identity_fields_name_the_actual_payer():
     result = {'payer': 'Blue Cross Blue Shield Tx',
               'identity': {'missing_fields': ['member_id', 'patient_demographics']}}

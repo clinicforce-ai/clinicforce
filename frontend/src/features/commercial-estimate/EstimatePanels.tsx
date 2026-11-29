@@ -5,7 +5,7 @@ import RequirementSourceLink from './RequirementSourceLink'
 import { money, visitDate } from './format'
 import { patientBenefitsBound } from './identityBinding'
 import ConflictingOopRows from './ConflictingOopRows'
-
+import AssumedAetnaRequirements from './AssumedAetnaRequirements'
 export function ApplicableBenefits({
   result,
   readOnly = false,
@@ -442,7 +442,6 @@ export function RequirementCard({
     </div>
   )
 }
-
 export function RequirementCards({
   result,
   readOnly = false,
@@ -453,6 +452,8 @@ export function RequirementCards({
   payerName?: string | null
 }) {
   const plannedCodes = result.codes?.map((row) => row.code)
+  if (result.collection_guidance?.basis === 'aetna_clinic_assumed_televisit')
+    return <AssumedAetnaRequirements />
   const needsCodeSelection = result.price_range?.mode === 'alternatives'
   const bothAwaitCode =
     result.requirement_evidence?.referral?.status === 'Verification required' &&

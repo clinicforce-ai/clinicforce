@@ -74,6 +74,32 @@ export default function CommercialCostTables({
   const visibleRows = displayedRows
     .filter((row) => cash || row.label !== 'Cash alternative')
     .map((row) => {
+      const assumed =
+        result.collection_guidance?.basis === 'aetna_clinic_assumed_televisit'
+          ? result.collection_guidance
+          : null
+      if (assumed && row.label === 'Copay')
+        return {
+          ...row,
+          value: '$0.00 · POS 02 telemedicine reference',
+          detail:
+            'The clinic assumes this returned telemedicine copay applies to the planned POS 10 video visit.',
+        }
+      if (assumed && row.label === 'Coinsurance')
+        return {
+          ...row,
+          value: `${assumed.assumed_coinsurance_percent}% × clinic fee = ${money(assumed.assumed_gross_coinsurance_cents!)}`,
+          detail:
+            'The clinic assumes the returned POS 02 specialist telemedicine term applies to this POS 10 visit.',
+        }
+      if (assumed && row.label === 'Estimated patient share')
+        return {
+          ...row,
+          label: 'Clinic-assumed patient share',
+          value: money(assumed.reference_total_cents!),
+          detail:
+            'Coinsurance capped at the returned medical out-of-pocket remainder; before recorded payments.',
+        }
       if (!planning || (model.supportedAmount && !cappedOffice)) return row
       if (row.label === 'Total payer allowed')
         return {

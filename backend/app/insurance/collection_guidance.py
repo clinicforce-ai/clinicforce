@@ -14,7 +14,7 @@ from app.insurance.collection.billing_note import apply_billing_note
 from app.insurance.collection.benefit_gates import apply_aetna_televisit_oop_deferral, apply_family_oop_deferrals, apply_trs_hd_office_refundable_deposit, prepare_benefit_evidence, preview_zero_individual_oop_applies
 from app.insurance.collection.healthselect_zero import applies as healthselect_zero_applies
 from app.insurance.collection.humana_office import apply as apply_humana_office_copay
-from app.insurance.collection import secondary_order, blue_advantage_hmo_deposit, uhc_qmb_office
+from app.insurance.collection import secondary_order, blue_advantage_hmo_deposit, uhc_qmb_office, aetna_televisit_assumption
 from app.insurance.identity import patient_benefits_bound
 from app.insurance.benefit_review import annual_oop_conflict_with_known_remaining, selected_service_blocker, selected_service_detail
 from app.insurance.network_participation import participation_conflict, verified_in_network, verified_out_of_network
@@ -78,8 +78,7 @@ def build(result: dict, review: dict | None = None) -> dict:
     identity = result.get('identity') or benefits.get('identity') or {}
     if zero_oop.apply(result, guidance, lines, planning): return guidance
     if guidance['network'] == 'Not reported' and lines and all(line.get('benefits', {}).get('network_independent') for line in lines):
-        guidance['network'] = 'Same benefits in / out of network'
-        guidance['network_source'] = 'Payer benefit schedule. Provider participation not reported.'
+        guidance.update(network='Same benefits in / out of network', network_source='Payer benefit schedule. Provider participation not reported.')
     adverse = summarize_requirements(result, lines, guidance, actions)
     line_blocker = selected_service_blocker(benefits.get('network_status') or 'unknown', identity, lines)
     unresolved_order, same_policy_conflict, primary_secondary_copay, medicare_secondary = secondary_order.state(result)
@@ -458,6 +457,7 @@ def build(result: dict, review: dict | None = None) -> dict:
     apply_blue_ppo_family_quote(result, guidance, review, assumptions, safe=bool(safe))
     apply_cigna_quotes(result, guidance, review, assumptions, safe=bool(safe))
     apply_humana_office_copay(result, guidance, review, allowed=not any((qmb_protected, qmb_unresolved, adverse, source_errors, line_blocker, same_policy_conflict, unresolved_order, unconfirmed_zero_oop)))
+    aetna_televisit_assumption.apply(result, guidance, review, source_errors, assumptions, bool(adverse))
     for line in lines:
         mapped = 'needs mapping' not in line.get('benefit_basis', '')
         terms = (line.get('benefits') or {}) if mapped else {}

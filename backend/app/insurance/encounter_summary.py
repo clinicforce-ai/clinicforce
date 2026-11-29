@@ -151,12 +151,23 @@ def build(result: dict, review: dict | None = None) -> dict:
             and (type(guidance.get('payer_reported_office_copay_cents')) is not int
                  or collect != max(0, guidance['payer_reported_office_copay_cents'] - (paid or 0)))):
         integrity_error = 'collection_amount_mismatch'
+    if (guidance.get('basis') == 'aetna_clinic_assumed_televisit' and collect is not None
+            and (type(guidance.get('reference_total_cents')) is not int
+                 or collect != max(0, guidance['reference_total_cents'] - (paid or 0)))):
+        integrity_error = 'collection_amount_mismatch'
+    aetna_assumed_advance = (guidance.get('basis') == 'aetna_clinic_assumed_televisit'
+        and (guidance.get('collection_rule') or {}).get('mode') == 'aetna_clinic_assumed_televisit'
+        and type(guidance.get('reference_total_cents')) is int
+        and collect == max(0, guidance['reference_total_cents'] - (paid or 0))
+        and patient_benefits_bound(identity) and benefits.get('active') is True
+        and not benefits.get('has_secondary') and not benefits.get('source_errors')
+        and not participation_conflict(benefits))
     stedi_office_copay = (guidance.get('collection_rule') or {}).get('mode') == 'nmct_stedi_provisional_office_copay'
     stedi_office_decision = stedi_office_copay_eligible(result, review) if stedi_office_copay else None
     stedi_office_copay = bool(stedi_office_decision
         and (collect, guidance.get('payer_reported_office_copay_cents'), guidance.get('payer_response_date'))
             == stedi_office_decision and not integrity_error)
-    if (integrity_error and guidance.get('basis') in {'patient_obligations', 'anticipated_services', 'bcbstx_proxy_advance', 'cigna_fee_proxy_advance',
+    if (integrity_error and guidance.get('basis') in {'patient_obligations', 'anticipated_services', 'bcbstx_proxy_advance', 'cigna_fee_proxy_advance', 'aetna_clinic_assumed_televisit',
                                                       'bcbstx_refundable_advance', 'cigna_refundable_office_copay', 'calculation_conflict'} and not clinic_zero_instruction):
         collect = None
     office_line = next((line for line in lines if line.get('id') == guidance.get('office_only_line_id')), None)
@@ -175,7 +186,7 @@ def build(result: dict, review: dict | None = None) -> dict:
         and not benefits.get('source_errors') and not (office_line.get('benefits') or {}).get('source_errors')
         and selected_service_blocker(benefits.get('network_status') or 'unknown', identity, [office_line]) is None
         and not participation_conflict(benefits))
-    if (unsupported_insurance or requirement_blocker(result) is not None) and collect is not None and not clinic_zero_instruction and not office_only_collection and not stedi_office_copay and not medicare_advance:
+    if (unsupported_insurance or requirement_blocker(result) is not None) and collect is not None and not clinic_zero_instruction and not office_only_collection and not stedi_office_copay and not medicare_advance and not aetna_assumed_advance:
         collect = None
     office = [line for line in lines if str(line.get('code') or '').isdigit() and
               (99202 <= int(line['code']) <= 99205 or 99212 <= int(line['code']) <= 99215)]
@@ -190,6 +201,7 @@ def build(result: dict, review: dict | None = None) -> dict:
             and not original_medicare_share
             and not medicare_advance
             and not stedi_office_copay
+            and not aetna_assumed_advance
             and not (refundable_advance and not verified_out_of_network(benefits))):
         collect = None
     if guidance.get('basis') == 'office_copay' and components['copay_cents'] is None:

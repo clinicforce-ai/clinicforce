@@ -53,6 +53,16 @@ export function commercialAllowedTotalRow(
         'The clinic fee row prices the proposed CPT; telehealth coding and the final Aetna allowance follow the claim.',
     }
   }
+  if (
+    price?.lines?.length &&
+    price.lines.every((line) => line.allowed_basis === 'aetna_fee_schedule')
+  )
+    return {
+      label: 'Clinic Aetna fee reference',
+      value: lineAllowedTotal == null ? 'Fee unavailable' : money(lineAllowedTotal),
+      detail:
+        'Clinic-approved fee schedule; the final Aetna allowance follows the processed claim.',
+    }
   const clinicQuote =
     result.fee_proxy_estimate?.basis === 'cigna_clinic_fee_quote' ? result.fee_proxy_estimate : null
   if (result.collection_guidance?.basis === 'healthselect_ma_zero_office_biopsy')

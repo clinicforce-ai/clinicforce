@@ -238,6 +238,7 @@ export function deriveCommercialEstimateView({
     result?.encounter_summary?.collect_today_cents === 0
   const clinicInstructionAmount =
     healthselectZeroArrival ||
+    guidance?.basis === 'aetna_clinic_assumed_televisit' ||
     (guidance?.basis === 'published_uhc_tx_qmb_office' && guidance.amount_cents === 0) ||
     (guidance?.basis === 'qmb_protection' &&
       guidance.amount_cents === 0 &&

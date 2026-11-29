@@ -49,3 +49,9 @@ def medicare_primary_sentence(amount: int, line: dict, guidance: dict) -> tuple[
                 f'{_money(guidance.get("primary_medicare_share_cents") or 0)} before recorded payments. '
                 'eCW lists Medicare first; any secondary payment and final patient balance follow the claims')
     return 'medicare_primary_coinsurance_advance', sentence
+
+
+def aetna_assumed_sentence(amount: int) -> tuple[str, str]:
+    return ('aetna_clinic_assumed_televisit', f'Collect {_money(amount)} as the clinic-assumed Aetna video-visit advance. '
+            'The clinic applies the returned specialist telemedicine coinsurance and medical out-of-pocket cap '
+            'to its CPT 99213 fee reference; reconcile and refund any excess after the claim.')
