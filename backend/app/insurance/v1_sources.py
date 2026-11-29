@@ -65,6 +65,10 @@ def card_fields(pages: list[tuple[int, str]]) -> tuple[dict, dict]:
                 if member:
                     add("member_id", member[1].upper(), page, line + "\n" + following)
                 continue  # The pharmacy column heading is never the member ID.
+            if match := re.search(r"\bOffice\s+Visit\s+(\$\d{1,3})\s*/\s*(\$\d{1,3})\b", line, re.I):
+                # Preserve the printed order. The card does not label either
+                # amount as a specialist copay or establish eligibility.
+                add('office_visit_copay_pair', f'{match[1]}/{match[2]}', page, line)
             if re.search(r'\bHumana\b', text, re.I) and re.match(r'Member\s+ID\s*:', line, re.I) and index:
                 printed = lines[index - 1]
                 if re.fullmatch(r"[A-Z][A-Z'-]+(?:\s+[A-Z])?\s+[A-Z][A-Z'-]+", printed):
@@ -106,8 +110,6 @@ def card_fields(pages: list[tuple[int, str]]) -> tuple[dict, dict]:
                 if key == "member_id" and pharmacy_heading(value):
                     continue
                 if key == "member_name" and re.match(r"Subscriber\s+Name\b", line, re.I):
-                    # Some BCBSTX cards print the plan label immediately after the
-                    # subscriber name on the same OCR line.
                     value = re.sub(r"\s+(?:Low|High)\s+Deductible\s+Plan$", "", value, flags=re.I)
                 if key == "member_name" and not re.fullmatch(r"[A-Z][A-Z .,'-]{2,100}", value, re.I):
                     continue

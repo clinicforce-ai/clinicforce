@@ -1,25 +1,18 @@
 import type { PrevisitEstimate } from '../../services/api/commercial-estimator'
 import type { CommercialEstimateModel } from './useCommercialEstimateModel'
 import { patientBenefitsBound } from './identityBinding'
-import { money } from './format'
-import { selfPayOption } from './selfPayOption'
 
 export function nextStep(model: CommercialEstimateModel, result: PrevisitEstimate) {
   const lines = result.price_range?.mode === 'services' ? result.price_range.lines || [] : []
-  const cashOption = selfPayOption(result)
-  if (cashOption != null)
+  if (result.benefits?.active !== true && result.card_check?.office_visit_copay_pair)
     return {
-      title: `${money(cashOption)} self-pay option`,
-      hint: 'Select Cash to confirm this clinic price before collecting; insurance coverage is unresolved.',
+      title: `Card office visit ${result.card_check.office_visit_copay_pair}`,
+      hint: 'The card shows an office-visit pair, but the payer has not confirmed active coverage or this visit’s copay. Recheck eligibility before collecting.',
     }
-  if (result.payment_mode === 'cash' && result.collection_guidance?.amount_cents != null)
-    return { title: 'Review self-pay amount', hint: 'Use the clinic cash price shown for the selected services.' }
-  if (result.payment_mode === 'cash')
-    return { title: 'Check clinic cash price', hint: 'Confirm an active cash price for the selected services.' }
   if (result.benefits?.active === false && result.checked_at)
     return {
       title: 'Coverage inactive for visit',
-      hint: 'The payer did not confirm active coverage for this date. Review the policy or choose Cash for the clinic self-pay price.',
+      hint: 'The payer returned inactive medical coverage for this date. Resolve the plan before collecting an insured copay.',
     }
   if (result.benefits?.active !== true)
     return {

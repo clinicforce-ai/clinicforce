@@ -37,6 +37,7 @@ export type CommercialCardCheck = {
   independent_ecw_check?: boolean
   payer_comparison?: { ecw: string; card: string }
   office_copay_cents?: number
+  office_visit_copay_pair?: string
   cigna_card_reference?: CignaCardReference
   patient_name_matches?: boolean
   cms_plan_id?: string

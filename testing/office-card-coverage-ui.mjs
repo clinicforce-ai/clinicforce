@@ -1,0 +1,37 @@
+import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
+
+const require = createRequire(new URL('../frontend/package.json', import.meta.url))
+const { rolldown } = require('rolldown')
+const root = new URL('../frontend/src/features/commercial-estimate/', import.meta.url).pathname
+const bundle = await rolldown({
+  input: 'virtual:card-office',
+  plugins: [{
+    name: 'card-office-entry',
+    resolveId(id) { if (id === 'virtual:card-office') return id },
+    load(id) {
+      if (id === 'virtual:card-office') return [
+        `export { nextStep } from ${JSON.stringify(root + 'arrivalNextStep.ts')}`,
+        `export { collectionAtVisitRow } from ${JSON.stringify(root + 'collectionAtVisitRow.ts')}`,
+      ].join('\n')
+    },
+  }],
+})
+const compiled = await bundle.generate({ format: 'es' })
+const { nextStep, collectionAtVisitRow } = await import(
+  `data:text/javascript;base64,${Buffer.from(compiled.output[0].code).toString('base64')}`
+)
+const result = {
+  payment_mode: 'insurance', checked_at: '2026-11-29T12:00:00Z',
+  benefits: { active: false },
+  card_check: { status: 'read', office_visit_copay_pair: '$25/$35' },
+  price_range: { mode: 'services', lines: [{ code: '99214', units: 1 }] },
+  collection_guidance: { amount_cents: null },
+}
+const model = { supportedAmount: false, previousEstimate: false, calculating: false }
+assert.equal(nextStep(model, result).title, 'Card office visit $25/$35')
+const row = collectionAtVisitRow(result, model, {})
+assert.equal(row.value, '$0 authorized now')
+assert.match(row.detail, /Confirm eligibility and the specialist copay before collecting/)
+assert.equal(nextStep(model, { ...result, card_check: undefined }).title, 'Coverage inactive for visit')
+console.log('Card office reference with inactive coverage: representative cases passed')
