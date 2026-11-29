@@ -12,6 +12,7 @@ async function load(path) {
 const { aetnaOfficePlanningCopay } = await load('../frontend/src/features/commercial-estimate/payerReportedPartialCopay.ts')
 const { aetnaPriorDateReferenceCopay } = await load('../frontend/src/features/commercial-estimate/aetnaPriorDateReferenceCopay.ts')
 const { collectionAtVisitRow } = await load('../frontend/src/features/commercial-estimate/collectionAtVisitRow.ts')
+const { commercialAllowedTotalRow } = await load('../frontend/src/features/commercial-estimate/commercialCptRows.ts')
 const { deriveCommercialEstimateView } = await load('../frontend/src/features/commercial-estimate/deriveCommercialEstimateView.ts')
 const { commercialOopRows } = await load('../frontend/src/features/commercial-estimate/commercialOopRows.ts')
 const { default: PayerReportedPlanFigures } = await load('../frontend/src/features/commercial-estimate/PayerReportedPlanFigures.tsx')
@@ -38,6 +39,14 @@ const result = { payer: 'Aetna', service_date: '2026-11-06',
   collection_guidance: { amount_cents: null, basis: 'missing_collection_inputs',
     positive_advance_policy_missing: true, reason: 'The payer route needs an approved advance policy.' } }
 const model = { cash: false, calculating: false, previousEstimate: false, supportedAmount: false }
+const aetnaFee = { ...result, price_range: { ...result.price_range,
+  lines: [{ ...result.price_range.lines[0], allowed_cents: 7553,
+    allowed_basis: 'aetna_fee_schedule' }] } }
+assert.equal(commercialAllowedTotalRow(aetnaFee, {
+  healthselectZero: false, cardPlanningCopay: null, dsnpOffice: false,
+  automaticCashFallback: false, lineAllowedTotal: 7553,
+  bluecardDeductible: null, botoxPreview: null,
+}).label, 'Clinic Aetna fee reference')
 const planning = aetnaOfficePlanningCopay(result, model, result.price_range.lines)
 assert.equal(planning, 4000)
 assert.equal(aetnaOfficePlanningCopay({ ...result, price_range: { ...result.price_range,
