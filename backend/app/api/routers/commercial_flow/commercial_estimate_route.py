@@ -241,6 +241,10 @@ async def previsit_estimate(value: _api.PrevisitInput, request: _api.Request, ba
     an applicable original contract PDF page. Referral referral_obtained and
     authorization pa_approval report member-specific clearance separately from
     the published requirement; legacy approval_status remains for older clients.
+    A single BCBSTX PPO physician-office E/M CPT 99202-99205 or 99212-99215
+    may have Not required referral and authorization decisions under scoped
+    clinic rules only with active, patient-bound, in-network visit coverage;
+    inactive coverage or a conflicting exact payer signal does not inherit them.
     Official rule sources include URL, version, effective dates, verification
     date and applied product/CPT scope. Its procedures array reports
     the same conservative decision for each returned planned or conditional CPT; a visit with any
