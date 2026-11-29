@@ -136,6 +136,69 @@ def test_nmct_can_collect_sourced_stedi_office_copay_with_a_date_or_roster_misma
         assert (blocked.get('collection_rule') or {}).get('mode') != 'nmct_stedi_provisional_office_copay', change
 
 
+def test_active_in_network_office_copay_is_collected_before_other_cost_sharing():
+    result = scenario()
+    result.pop('collection_policy')
+    result.update(payment_mode='insurance', payer='Example PPO', service_date='2026-11-30',
+                  appointment_context={'place_of_service': '11'},
+                  nmct_fixed_office_copay_advance_enabled=True,
+                  service_selection_status='approved',
+                  codes=[{'id': 'office', 'code': '99203', 'units': 1}])
+    result['benefits'].update(identity=result['identity'], service_date_matches=True,
+        returned_service_dates={'start': '2026-11-30'},
+        coverage_evidence={'status': 'ACTIVE', 'start': '2026-01-01'},
+        oop_remaining_cents=10000)
+    price = result['price_range']
+    price.update(complete=False, patient_min_cents=None, patient_max_cents=None)
+    line = price['lines'][0]
+    line.update(allowed_cents=11156, allowed_basis='clinic_contract',
+                rate_resolution={'status': 'RESOLVED'}, calculation=None)
+    row = {'id': 'office-copay', 'kind': 'copay', 'service_type_code': '98',
+           'network': 'IN_NETWORK', 'coverage_level': 'INDIVIDUAL',
+           'time_period': 'VISIT', 'amount_cents': 3500,
+           'places_of_service': ['11'], 'payer_note': 'Office specialist visit'}
+    line['benefits'].update(active=True, network_status='in_network',
+        copay_cents=3500, copay_id='office-copay', copay_period='VISIT',
+        deductible_applies=True, deductible_remaining_cents=50000,
+        coinsurance_percent='20', cost_share='cumulative',
+        oop_remaining_cents=10000, reported_options=[row])
+    result['benefits']['reported_options'] = [row]
+
+    guidance = arrival_zero_default.apply(result, collection_guidance.build(result))
+    assert guidance['amount_cents'] == 3500
+    assert guidance['basis'] == 'office_copay'
+    assert guidance['collection_rule']['mode'] == 'nmct_stedi_provisional_office_copay'
+
+    recommended = deepcopy(result)
+    recommended['service_selection_status'] = 'preview'
+    recommended['codes'][0]['source'] = 'LLM proposal'
+    recommended['service_plan'] = {'recommended_ids': ['office']}
+    proposed = arrival_zero_default.apply(recommended, collection_guidance.build(recommended))
+    assert proposed['amount_cents'] == 3500
+
+    near_limit = deepcopy(result)
+    near_limit['benefits']['oop_remaining_cents'] = 2000
+    near_limit['price_range']['lines'][0]['benefits']['oop_remaining_cents'] = 2000
+    assert arrival_zero_default.apply(near_limit, collection_guidance.build(near_limit))['amount_cents'] == 2000
+
+    met = deepcopy(result)
+    met['benefits'].update(oop_remaining_cents=0, oop_id='payer-individual-oop')
+    met['price_range']['lines'][0]['benefits']['oop_remaining_cents'] = 0
+    zero = arrival_zero_default.apply(met, collection_guidance.build(met))
+    assert zero['amount_cents'] == 0
+    assert zero['basis'] == 'claim_after_service'
+
+    inactive = deepcopy(result)
+    inactive['benefits'].update(active=False,
+        coverage_evidence={'status': 'INACTIVE', 'start': '2026-01-01', 'end': '2026-10-31'})
+    blocked = arrival_zero_default.apply(inactive, collection_guidance.build(inactive))
+    assert blocked['amount_cents'] != 3500
+
+    expired = deepcopy(result)
+    expired['benefits']['coverage_evidence']['end'] = '2026-10-31'
+    assert arrival_zero_default.apply(expired, collection_guidance.build(expired))['amount_cents'] != 3500
+
+
 def test_nmct_reports_potential_office_copay_with_exact_blockers():
     result = scenario()
     result.update(payment_mode='insurance', payer='Aetna', service_date='2026-11-23',

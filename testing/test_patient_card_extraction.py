@@ -46,6 +46,14 @@ class PatientCardExtractionTests(unittest.TestCase):
         self.assertIn('R12345678', evidence['member_id']['quote'])
         self.assertTrue(v1_sources.pharmacy_heading('RxlIN'))
         self.assertNotIn('member_id', v1_sources.card_fields([(1, 'Member ID\nRxIIN')])[0])
+    def test_office_pair_and_subscriber_are_read_without_claiming_eligibility(self):
+        fields, evidence = v1_sources.card_fields([(1,
+            'Subscriber Name:\nFERNANDO EXAMPLE Low Deductible Plan\n'
+            'Group Number: 123456 office Visit $25/$35\nCoverage Date: 01/01/26')])
+        self.assertEqual(fields['member_name'], 'FERNANDO EXAMPLE')
+        self.assertEqual(fields['office_visit_copay_pair'], '$25/$35')
+        self.assertIn('office Visit $25/$35', evidence['office_visit_copay_pair']['quote'])
+        self.assertNotIn('specialist_copay', fields)
 
     def test_two_scanned_pages_keep_selectable_dob(self):
         with patch.object(patient_card_extraction.golden, "_image_text",

@@ -4,6 +4,16 @@ import { patientBenefitsBound } from './identityBinding'
 
 export function nextStep(model: CommercialEstimateModel, result: PrevisitEstimate) {
   const lines = result.price_range?.mode === 'services' ? result.price_range.lines || [] : []
+  if (result.benefits?.active !== true && result.card_check?.office_visit_copay_pair)
+    return {
+      title: `Card office visit ${result.card_check.office_visit_copay_pair}`,
+      hint: 'The card shows an office-visit pair, but the payer has not confirmed active coverage or this visit’s copay. Recheck eligibility before collecting.',
+    }
+  if (result.benefits?.active === false && result.checked_at)
+    return {
+      title: 'Coverage inactive for visit',
+      hint: 'The payer returned inactive medical coverage for this date. Resolve the plan before collecting an insured copay.',
+    }
   if (result.benefits?.active !== true)
     return {
       title: 'Check coverage',

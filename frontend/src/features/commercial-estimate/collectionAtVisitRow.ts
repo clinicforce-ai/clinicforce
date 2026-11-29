@@ -8,6 +8,7 @@ import type { bluecardOfficeDeductibleScenario } from './bluecardOfficeDeductibl
 import { cignaBtxOfficeScenario } from './cignaBtxOfficeScenario'
 import { healthselectOfficeBiopsy, healthselectZero } from './healthselectRows'
 import { officeOnlyCollectionRow } from './officeOnlyAmount'
+import { cardOfficeCollectionRow } from './cardOfficeCollectionRow'
 
 export { pendingBluecardOfficeCopay, pendingCignaOfficeCopay } from './pendingOfficeCopays'
 import { pendingCignaOfficeCopay } from './pendingOfficeCopays'
@@ -78,6 +79,8 @@ export function collectionAtVisitRow(
   if (officeOnly) return officeOnly
   const zero = zeroCollectionRow(result, model)
   if (zero) return zero
+  const cardOffice = cardOfficeCollectionRow(result)
+  if (cardOffice) return cardOffice
   if (officePlanning?.status === 'planning_only' && officePlanning.collectable === false) {
     const balance = Math.max(
       0,

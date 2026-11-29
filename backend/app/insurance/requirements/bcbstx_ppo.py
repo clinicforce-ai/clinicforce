@@ -7,6 +7,7 @@ from app.insurance.requirements.evidence import _key
 PAYER_NAMES = {'bcbstx', 'bcbstexas', 'bluecrossblueshieldoftexas',
                'bluecrossandblueshieldoftexas', 'bluecrossblueshieldtx',
                'bluecrossblueshieldtexas'}
+ROUTINE_OFFICE_CODES = {str(code) for code in (*range(99202, 99206), *range(99212, 99216))}
 
 AUTH_SOURCE_99214 = {
     'label': 'Clinic-confirmed BCBSTX PPO CPT 99214 office authorization rule',
@@ -14,12 +15,19 @@ AUTH_SOURCE_99214 = {
     'verified_at': '2026-11-17', 'effective_from': '2026-11-17',
     'effective_to': '2026-12-31',
 }
+ROUTINE_OFFICE_AUTH_SOURCE = {
+    'label': 'Clinic-confirmed BCBSTX PPO routine office E/M authorization rule',
+    'source_version': 'Clinic instruction for routine new and established office visits, received 2026-11-29',
+    'verified_at': '2026-11-29', 'effective_from': '2026-11-29',
+    'effective_to': '2026-12-31',
+}
 
 
 def same_day_visit(kind: str, result: dict, benefits: dict, context: dict,
                    codes: set[str], payer_names: set[str]) -> bool:
     day = str(context.get('service_date') or '')
-    return ((kind == 'referral' or kind == 'authorization' and codes in ({'99213'}, {'99214'})
+    return ((kind == 'referral' or kind == 'authorization' and len(codes) == 1
+             and codes <= ROUTINE_OFFICE_CODES
              and str(context.get('pos') or '') == '11')
             and benefits.get('service_date_matches') is None
             and benefits.get('network_status') == 'in_network'
