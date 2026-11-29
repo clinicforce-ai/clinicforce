@@ -284,8 +284,7 @@ def preferred_fep_office(benefits: dict, rules: dict, service_date: str, code: s
     return (product in {'FEP Blue Basic PSHB', 'FEP Blue Standard FEHB'}
             and provider_bound and verified_in_network(benefits)
             and benefits.get('active') is True
-            and (benefits.get('service_date_matches') is True or
-                 product == 'FEP Blue Standard FEHB' and benefits.get('service_date_matches') is None)
+            and benefits.get('service_date_matches') is not False
             and patient_benefits_bound(benefits.get('identity') or {})
             and not benefits.get('has_secondary')
             and rule['effective_from'] <= service_date <= rule['effective_to']

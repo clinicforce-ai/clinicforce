@@ -86,6 +86,11 @@ export function nextStep(model: CommercialEstimateModel, result: PrevisitEstimat
       hint: 'Confirm the diagnosis and applicable specialist copay.',
     }
   if (lines.some((line) => line.rate_resolution?.status !== 'RESOLVED'))
-    return { title: 'Check CPT prices', hint: 'Match payer rates to the selected services.' }
+    return {
+      title: 'Visit amount unavailable',
+      hint:
+        result.collection_guidance?.reason ||
+        'The current evidence does not establish an amount to collect.',
+    }
   return { title: 'Review estimate', hint: 'See the missing item in the table below.' }
 }

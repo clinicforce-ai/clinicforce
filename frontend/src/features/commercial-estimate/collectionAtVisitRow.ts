@@ -202,7 +202,7 @@ export function collectionAtVisitRow(
   const pendingCollectionAction =
     namedCollectionAction ||
     collectionBlocker?.sentence ||
-    'Review selected CPT, benefits and clinic rate before collecting'
+    'Visit amount unavailable from current plan evidence'
   const row = {
     label:
       result.collection_guidance?.basis === 'cigna_clinic_fee_quote' &&

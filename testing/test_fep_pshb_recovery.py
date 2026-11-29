@@ -9,7 +9,7 @@ from app.api.routers import commercial_estimator as api
 from app.api.routers.commercial_flow.commercial_previsit_saved_pricing import (
     _reprice_saved_new_network, restore_saved_fep_standard_product,
     saved_fep_standard_office_needs_reprice)
-from app.insurance import commercial
+from app.insurance import collection_guidance, commercial, fep_preferred
 
 
 DAY = '2026-10-21'
@@ -122,15 +122,38 @@ def test_published_copay_requires_approved_collection_policy():
     assert result['collection_guidance']['published_copay_policy_missing'] is True
 
 
-def test_basic_date_requirement_remains_explicit():
+def test_basic_active_visit_inquiry_without_date_echo_uses_published_office_copay():
     payload, inputs, source = evidence()
     payload['subscriber'].pop('dates')
-    assert finish(payload, inputs, source)['collection_guidance']['amount_cents'] is None
+    assert finish(payload, inputs, source)['collection_guidance']['amount_cents'] == 5000
 
 
-def test_basic_published_copay_still_needs_fixed_copay_policy():
+def test_basic_published_copay_uses_approved_supported_advance_policy():
     result = finish(*evidence(), policy_mode='collect_supported_advance')
-    assert result['collection_guidance']['amount_cents'] is None
+    assert result['collection_guidance']['amount_cents'] == 5000
+
+
+def test_basic_preferred_provider_uses_scoped_blue_choice_agreement_and_fep_manual():
+    result = finish(*evidence())
+    benefits = {**result['benefits'], 'network_source': 'clinic_group_agreement'}
+    source = {'payer_plan_bound': True, 'payer_plan_names': ['FEP Blue Basic PSHB'],
+              'billing_provider': {'npi': '1111111111'}, 'location_id': 'synthetic-office'}
+    rules = {'provider_npi': NPI, 'place_of_service': '11'}
+    network = {'decision': 'in_network_contract_supported',
+               'product_network_source': 'official_payer_provider_manual',
+               'document_id': 'synthetic-agreement', 'document_sha256': 'synthetic-hash',
+               'product': 'FEP Blue Basic PSHB', 'rendering_npi': NPI,
+               'billing_npi': '1111111111', 'location_id': 'synthetic-office',
+               'place_of_service': '11', 'service_date': DAY}
+    assert fep_preferred.provider_verified(benefits, source, {'service_date': DAY}, rules, network)
+    assert not fep_preferred.provider_verified(benefits, source, {'service_date': DAY}, rules,
+                                               {**network, 'rendering_npi': '2222222222'})
+
+
+def test_basic_card_member_conflict_blocks_published_copay_advance():
+    result = finish(*evidence(), policy_mode='collect_supported_advance')
+    result['card_check'] = {'status': 'conflict', 'conflicts': ['member_id']}
+    assert collection_guidance.build(result)['amount_cents'] is None
 
 
 def standard_evidence():
