@@ -10,7 +10,7 @@ import {
   provisionalEstimateAmounts,
   provisionalSummaryExplanation,
 } from './provisionalEstimateAmounts'
-import { networkEvidenceStatus } from './networkEvidenceStatus'
+import { networkDisplayTone, networkEvidenceStatus } from './networkEvidenceStatus'
 import { arrivalNetworkSource, stediOfficeAdvance } from './arrivalEvidence'
 import { emgOptionPresentation } from './emgOptionPresentation'
 import { healthselectZero } from './healthselectRows'
@@ -148,50 +148,43 @@ export function deriveCommercialEstimateView({
   const contractCandidate =
     benefits?.network_status === 'unknown' ? result?.mapping_candidate?.network : null
   const networkLabel =
-    result?.network_evidence?.decision === 'out_of_network_by_clinic_contract_inventory'
-      ? 'Out of network for estimation · clinic inventory'
-      : result?.network_evidence?.decision === 'excluded_under_available_agreement'
-        ? 'Excluded under uploaded agreement'
-        : result?.network_evidence?.decision === 'in_network_contract_supported' &&
-            patientBenefitsBound
-          ? 'In network · clinic agreement'
-          : benefits?.network_source === 'clinic_attested_aetna_office' && patientBenefitsBound
-            ? 'In network · clinic attestation'
-            : benefits?.network_source === 'clinic_attested_cigna_ppo' && patientBenefitsBound
+    benefits?.original_medicare === true && benefits.active === true
+      ? 'Original Medicare · no plan network tier'
+      : result?.network_evidence?.decision === 'out_of_network_by_clinic_contract_inventory'
+        ? 'Out of network for estimation · clinic inventory'
+        : result?.network_evidence?.decision === 'excluded_under_available_agreement'
+          ? 'Excluded under uploaded agreement'
+          : result?.network_evidence?.decision === 'in_network_contract_supported' &&
+              patientBenefitsBound
+            ? 'In network · clinic agreement'
+            : benefits?.network_source === 'clinic_attested_aetna_office' && patientBenefitsBound
               ? 'In network · clinic attestation'
-              : benefits?.active === true &&
-                  !patientBenefitsBound &&
-                  ['in_network', 'out_of_network'].includes(benefits.network_status || '')
-                ? 'Patient plan not matched'
-                : benefits?.network_status === 'in_network'
-                  ? networkConfirmed
-                    ? 'In network'
-                    : 'Provider network tier missing'
-                  : benefits?.network_status === 'out_of_network'
-                    ? outOfNetworkConfirmed
-                      ? 'Out of network'
+              : benefits?.network_source === 'clinic_attested_cigna_ppo' && patientBenefitsBound
+                ? 'In network · clinic attestation'
+                : benefits?.active === true &&
+                    !patientBenefitsBound &&
+                    ['in_network', 'out_of_network'].includes(benefits.network_status || '')
+                  ? 'Patient plan not matched'
+                  : benefits?.network_status === 'in_network'
+                    ? networkConfirmed
+                      ? 'In network'
                       : 'Provider network tier missing'
-                    : contractCandidate
-                      ? 'Contract match unavailable'
-                      : 'Provider network tier missing'
-  let networkTone =
-    !result || tooEarly || result.recovery?.state === 'pending'
-      ? ''
-      : benefits?.active === true && !patientBenefitsBound
-        ? 'is-review'
-        : benefits?.network_status === 'in_network'
-          ? networkConfirmed
-            ? 'is-confirmed'
-            : 'is-review'
-          : benefits?.network_status === 'out_of_network'
-            ? outOfNetworkConfirmed
-              ? benefits.network_source === 'clinic_contract_inventory'
-                ? 'is-review'
-                : 'is-missing'
-              : 'is-review'
-            : 'is-review'
-  if (referenceBenefits?.active === true && networkLabel === 'Provider network tier missing')
-    networkTone = 'is-unknown'
+                    : benefits?.network_status === 'out_of_network'
+                      ? outOfNetworkConfirmed
+                        ? 'Out of network'
+                        : 'Provider network tier missing'
+                      : contractCandidate
+                        ? 'Contract match unavailable'
+                        : 'Provider network tier missing'
+  const networkTone = networkDisplayTone({
+    result,
+    tooEarly,
+    patientBenefitsBound,
+    networkConfirmed,
+    outOfNetworkConfirmed,
+    networkLabel,
+    referenceActive: referenceBenefits?.active === true,
+  })
   const unavailableReason = error
     ? 'Current benefits could not be loaded.'
     : failure?.detail || 'The insured advance has not been calculated for the selected services.'
@@ -246,6 +239,13 @@ export function deriveCommercialEstimateView({
   const clinicInstructionAmount =
     healthselectZeroArrival ||
     (guidance?.basis === 'published_uhc_tx_qmb_office' && guidance.amount_cents === 0) ||
+    (guidance?.basis === 'qmb_protection' &&
+      guidance.amount_cents === 0 &&
+      benefits?.active === true &&
+      benefits.service_date_matches !== false &&
+      patientBenefitsBound &&
+      payerEvidenceSafe &&
+      financialSourceValid) ||
     guidance?.basis === 'claim_after_service' ||
     (guidance?.basis === 'ecw_billing_note' &&
       (guidance.amount_cents === 0 || benefits?.active !== true))

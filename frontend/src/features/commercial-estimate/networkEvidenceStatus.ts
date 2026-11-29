@@ -45,3 +45,35 @@ export function networkEvidenceStatus(result: PrevisitEstimate | null) {
     )
   return { participationConflict, networkConfirmed, outOfNetworkConfirmed, outOfNetworkAllowance }
 }
+
+export function networkDisplayTone({
+  result,
+  tooEarly,
+  patientBenefitsBound,
+  networkConfirmed,
+  outOfNetworkConfirmed,
+  networkLabel,
+  referenceActive,
+}: {
+  result: PrevisitEstimate | null
+  tooEarly: boolean
+  patientBenefitsBound: boolean
+  networkConfirmed: boolean
+  outOfNetworkConfirmed: boolean
+  networkLabel: string
+  referenceActive: boolean
+}) {
+  if (referenceActive && networkLabel === 'Provider network tier missing') return 'is-unknown'
+  if (!result || tooEarly || result.recovery?.state === 'pending') return ''
+  const benefits = result.benefits
+  if (benefits?.original_medicare === true && benefits.active === true && patientBenefitsBound)
+    return 'is-reported'
+  if (benefits?.active === true && !patientBenefitsBound) return 'is-review'
+  if (benefits?.network_status === 'in_network')
+    return networkConfirmed ? 'is-confirmed' : 'is-review'
+  if (benefits?.network_status === 'out_of_network')
+    return outOfNetworkConfirmed && benefits.network_source !== 'clinic_contract_inventory'
+      ? 'is-missing'
+      : 'is-review'
+  return 'is-review'
+}

@@ -114,6 +114,29 @@ assert.match(qmbTable, /Confirmed QMB protection makes Medicare cost sharing \$0
 assert.match(qmbTable, /Amount to collect at visit/)
 assert.match(qmbTable, /\$0\.00/)
 
+const qmbWithAdditionalCoverage = structuredClone(qmbPrimary)
+qmbWithAdditionalCoverage.benefits.has_secondary = true
+qmbWithAdditionalCoverage.recovery = { reason_code: 'multiple_active_policies', active_policy_count: 2 }
+const qmbAdditionalModel = deriveCommercialEstimateView({ result: qmbWithAdditionalCoverage,
+  appointments: [], selectedVisit: null, busy: false, error: null,
+  readOnly: false, recovering: false })
+assert.equal(qmbAdditionalModel.supportedAmount, true)
+assert.equal(qmbAdditionalModel.amountText, '$0.00')
+assert.equal(qmbAdditionalModel.networkLabel, 'Original Medicare · no plan network tier')
+assert.equal(qmbAdditionalModel.networkTone, 'is-reported')
+const qmbArrival = renderToStaticMarkup(React.createElement(ArrivalAmountSummary, {
+  model: qmbAdditionalModel, result: qmbWithAdditionalCoverage,
+  partialCopay: null, visibleAmount: true,
+}))
+assert.match(qmbArrival, /Amount to collect (?:now|at visit)/)
+assert.match(qmbArrival, /\$0\.00/)
+assert.doesNotMatch(qmbArrival, /Confirm payer order/)
+const staleQmb = structuredClone(qmbWithAdditionalCoverage)
+staleQmb.benefits.service_date_matches = false
+assert.equal(deriveCommercialEstimateView({ result: staleQmb,
+  appointments: [], selectedVisit: null, busy: false, error: null,
+  readOnly: false, recovering: false }).supportedAmount, false)
+
 const medicareWithSecondary = structuredClone(primary)
 medicareWithSecondary.benefits.has_secondary = true
 medicareWithSecondary.price_range.complete = false
