@@ -55,6 +55,13 @@ class PatientCardExtractionTests(unittest.TestCase):
         self.assertIn('office Visit $25/$35', evidence['office_visit_copay_pair']['quote'])
         self.assertNotIn('specialist_copay', fields)
 
+    def test_office_pair_on_line_below_label_is_read_as_unlabeled_reference(self):
+        fields, evidence = v1_sources.card_fields([(1,
+            'Office Visit\n$25/$35\nCoverage Date:\n01/01/26')])
+        self.assertEqual(fields['office_visit_copay_pair'], '$25/$35')
+        self.assertEqual(evidence['office_visit_copay_pair']['quote'], 'Office Visit\n$25/$35')
+        self.assertNotIn('specialist_copay', fields)
+
     def test_two_scanned_pages_keep_selectable_dob(self):
         with patch.object(patient_card_extraction.golden, "_image_text",
                           side_effect=["Member Name: ALEX EXAMPLE\nMember ID: SAMPLE123", "Back of card"]) as ocr:

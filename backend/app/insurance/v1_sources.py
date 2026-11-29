@@ -69,6 +69,10 @@ def card_fields(pages: list[tuple[int, str]]) -> tuple[dict, dict]:
                 # Preserve the printed order. The card does not label either
                 # amount as a specialist copay or establish eligibility.
                 add('office_visit_copay_pair', f'{match[1]}/{match[2]}', page, line)
+            elif re.fullmatch(r"Office\s+Visit:?", line, re.I) and (
+                    match := re.fullmatch(r"(\$\d{1,3})\s*/\s*(\$\d{1,3})", following)):
+                add('office_visit_copay_pair', f'{match[1]}/{match[2]}', page,
+                    line + '\n' + following)
             if re.search(r'\bHumana\b', text, re.I) and re.match(r'Member\s+ID\s*:', line, re.I) and index:
                 printed = lines[index - 1]
                 if re.fullmatch(r"[A-Z][A-Z'-]+(?:\s+[A-Z])?\s+[A-Z][A-Z'-]+", printed):
