@@ -105,7 +105,7 @@ def build(result: dict, source: dict) -> list[dict]:
         ('Clinical Library fee schedule and active rate versions',
          f'{rate_count} of {len(lines)} candidate line(s) priced' if matched_network else
          'rate selection held until product and network scope is established'),
-        ('network and product scope', 'established' if matched_network else 'not established'),
+        ('network and product scope', 'matched' if matched_network else 'no product/provider match'),
     ], 'Applicable contracted allowance for each proposed CPT',
         'Link the exact product and provider scope, then match the active CPT rate version; do not use the cash schedule.')
 

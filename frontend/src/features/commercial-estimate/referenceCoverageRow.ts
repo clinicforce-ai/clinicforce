@@ -88,7 +88,7 @@ export function networkRow(
   return {
     label: 'Network',
     value:
-      dsnpOffice && model.networkLabel === 'Not determined'
+      dsnpOffice && model.networkLabel === 'Provider network tier missing'
         ? 'Office benefit in/out of network · provider participation unknown'
         : model.networkLabel,
     detail:

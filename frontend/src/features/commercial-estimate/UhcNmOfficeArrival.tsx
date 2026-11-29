@@ -9,10 +9,10 @@ export default function UhcNmOfficeArrival({
   return (
     <>
       <span>Amount to collect at visit</span>
-      <strong role="status">Not determined</strong>
+      <strong role="status">Check provider network</strong>
       <p>
-        Network tier not determined. This 2026 UnitedHealthcare PPO plan lists{' '}
-        {money(reference.inNetworkCopay)} in-network and {money(reference.outOfNetworkCopay)}{' '}
+        The payer has not returned this provider’s network tier. This 2026 UnitedHealthcare PPO plan
+        lists {money(reference.inNetworkCopay)} in-network and {money(reference.outOfNetworkCopay)}{' '}
         out-of-network specialist copays. Confirm active coverage, provider network, QMB protection,
         other coverage and payments before collecting.{' '}
         <a href={reference.source} target="_blank" rel="noreferrer">

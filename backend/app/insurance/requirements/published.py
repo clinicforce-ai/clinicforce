@@ -414,7 +414,7 @@ def _published_rule(kind: str, result: dict, context: dict, plans: list[str], co
         if kind == 'authorization' and day >= '2026-10-01':
             if product in {'regionalmedicareadvantageppo', 'localmedicareadvantageppo',
                            'groupmedicareadvantageppo'} and 'J0585' in codes and in_network:
-                return rule('Required', 'The October 2026 Medicare Advantage list requires prior authorization for J0585 Botox. The injection procedure is a separate code; verify the member and any delegated group protocol. Approval is not established.', UHC_MA_2026_AUTH_SOURCE, check=True)
+                return rule('Required', 'The October 2026 Medicare Advantage list requires prior authorization for J0585 Botox. The injection procedure is a separate code; verify the member and any delegated group protocol. Obtain the approval number before treatment.', UHC_MA_2026_AUTH_SOURCE, check=True)
             if '99205' in codes and office and context.get('indication') == 'transplant_evaluation' and not any(product_kind(plan) for plan in plans):
                 return rule('Required', 'CPT 99205 requires authorization here only when it is a transplant evaluation. Verify the member and obtain the approval.', UHC_COMMERCIAL_2026_PA, check=True)
             if '99205' in codes and office:

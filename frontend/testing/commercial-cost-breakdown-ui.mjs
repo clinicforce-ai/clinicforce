@@ -242,7 +242,7 @@ try {
     collection_guidance: { amount_cents: null, basis: 'missing_collection_inputs' },
   }
   const cignaCardTable = renderToStaticMarkup(React.createElement(CommercialCostBreakdown, {
-    model: { ...model, planName: 'Open Access Plus In-Network', networkLabel: 'Not determined',
+    model: { ...model, planName: 'Open Access Plus In-Network', networkLabel: 'Provider network tier missing',
       policyStatus: 'eCW policy · payer check needed' }, result: cignaCardReference,
   }))
   for (const value of ['$80.00 non-Tier-1', '$65.00 Tier 1', '70%/30%',
@@ -499,7 +499,7 @@ try {
           service_date_matches: false, network_status: 'unknown' } }] },
   }
   const priorDateTable = renderToStaticMarkup(React.createElement(CommercialCostBreakdown, {
-    model: { ...model, networkLabel: 'Not determined', policyStatus: 'Coverage dates differ from visit' },
+    model: { ...model, networkLabel: 'Provider network tier missing', policyStatus: 'Coverage dates differ from visit' },
     result: priorDateSignature,
   }))
   assert(priorDateTable.includes('$119.60 Aetna fee reference'))
@@ -541,7 +541,7 @@ try {
         patientPrice: '$250.00',
         policyStatus: 'Coverage dates differ from visit',
         planName: 'ESA PPO',
-        networkLabel: 'Not determined',
+        networkLabel: 'Provider network tier missing',
       },
       result: {
         payer: 'Aetna',
@@ -629,7 +629,7 @@ try {
   assert(
     /Amount to collect at visit<\/th><td><span>\$40\.00 office-only reference<\/span>/.test(aetna),
   )
-  assert(aetna.includes('Network</th><td><span>Not determined'))
+  assert(aetna.includes('Network</th><td><span>Provider network tier missing'))
   assert(!aetna.includes('Estimated patient share</th><td><span>$250.00'))
 
   const uhcOfficeLine = {
@@ -718,7 +718,7 @@ try {
         cashPrice: '$250.00',
         patientPrice: '$250.00',
         policyStatus: 'Coverage not verified',
-        networkLabel: 'Not determined',
+        networkLabel: 'Provider network tier missing',
       },
       result: {
         payer: 'Aetna',
@@ -1096,7 +1096,7 @@ try {
     { model, result: humanaPending }))
   for (const value of ['$30.00 in-network specialist office visit',
     'Pending · $30.00 office copay if confirmed', 'upload awaiting staff confirmation',
-    'Total payer allowed</th><td><span>Not established']) {
+    'Total payer allowed</th><td><span>Payer allowance not returned']) {
     assert(humanaPendingTable.includes(value), `Missing pending card reference ${value}`)
   }
   assert(!humanaPendingTable.includes('BCBS Texas reference'))

@@ -53,7 +53,7 @@ try {
   const model = {
     cash: false,
     planName: 'Aetna Choice POS II',
-    networkLabel: 'Not determined',
+    networkLabel: 'Provider network tier missing',
     policyStatus: 'Active',
     supportedAmount: false,
     amountText: 'Insured amount unavailable',

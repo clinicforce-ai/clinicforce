@@ -2,7 +2,7 @@ import type { PrevisitEstimate } from '../../services/api/commercial-estimator'
 import type { CommercialEstimateModel } from './useCommercialEstimateModel'
 
 export const clinicFallbackReason =
-  'The visit collection amount is pending review of the payer and service details.'
+  'Check the payer benefit, planned CPT and clinic price before collecting.'
 
 export function isClinicZeroArrival(result: PrevisitEstimate, model: CommercialEstimateModel) {
   if (result.eligibility_request_state === 'pending') return false

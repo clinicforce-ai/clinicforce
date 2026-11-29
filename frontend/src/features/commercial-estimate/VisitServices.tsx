@@ -133,7 +133,7 @@ export default function VisitServices({
                               ? 'Not needed for this office copay advance'
                               : row.rate_resolution?.status === 'RATE_CONFLICT'
                                 ? 'Conflicting matched rates'
-                                : 'Not established for this CPT and visit scope'}
+                                : 'No clinic rate for this CPT and visit setting'}
                           </small>
                         )}
                       </>

@@ -21,7 +21,7 @@ export const authorizationLabel = (status: string | undefined) =>
       ? 'Required'
       : status === 'conditional'
         ? 'Conditional · review source terms'
-        : 'Not established by the uploaded documents'
+        : 'No rule found in the uploaded documents'
 export const timestamp = (value: string) =>
   Number.isNaN(Date.parse(value))
     ? value

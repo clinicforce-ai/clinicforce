@@ -120,7 +120,7 @@ try {
   await page.setViewportSize({ width: 1440, height: 1050 })
   await page.getByRole('button', { name: 'Confirm 3 selected codes' }).click()
   assert.equal(await page.getByLabel('Authorization response · optional', { exact: true }).count(), 0)
-  assert.equal(await page.getByText('Referral: Not established by the uploaded documents', { exact: true }).count(), 3)
+  assert.equal(await page.getByText('Referral: No rule found in the uploaded documents', { exact: true }).count(), 3)
   await page.getByRole('button', { name: 'Review and show pay estimate' }).click()
   await page.getByRole('heading', { name: 'Your selected codes, item by item' }).waitFor()
   assert.equal(await page.locator('.v1-estimate-items article').count(), 3)

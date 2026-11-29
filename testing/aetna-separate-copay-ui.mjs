@@ -380,7 +380,7 @@ assert.equal(coveragePolicyStatus({ result: { ...reportedCob, coordination: unde
   benefits: { ...reportedCob.benefits, active: true, service_date_matches: true } },
   tooEarly: false, readOnly: false, busy: null, patientBenefitsBound: true }),
   'Aetna coverage active · payer order unverified')
-const savedModel = { ...model, networkLabel: 'Not determined', anticipatedService: 'Office visit',
+const savedModel = { ...model, networkLabel: 'Provider network tier missing', anticipatedService: 'Office visit',
   amountText: 'Confirm payer order', planName: 'Aetna Choice POS II',
   policyStatus: 'Coverage dates differ from visit' }
 const savedResult = { ...sharedOfficeMedicare, reason: 'Dizziness', visit_type: 'new',

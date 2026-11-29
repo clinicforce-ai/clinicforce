@@ -87,14 +87,14 @@ for (const scenario of [
     recovering: false })
   const conditionalHeadline = renderToStaticMarkup(React.createElement(ArrivalAmountSummary,
     { result: conditional, model: conditionalModel, partialCopay: null, visibleAmount: true }))
-  assert.match(conditionalHeadline, /Potential office amount.*Amount to collect now:.*Pending review/s)
+  assert.match(conditionalHeadline, /Potential office amount.*Amount to collect now:.*Check copay conditions below/s)
   assert.match(conditionalHeadline, scenario.expected)
   assert.match(conditionalHeadline, /Review before collecting:/)
   assert.doesNotMatch(conditionalHeadline.split('<details')[0], /max\(\$0\.00, min\(/)
   conditionalCases.push({ result: conditional, model: conditionalModel, amount: scenario.amount })
   const conditionalTable = renderToStaticMarkup(React.createElement(CommercialCostBreakdown,
     { result: conditional, model: conditionalModel }))
-  assert.match(conditionalTable, /Amount to collect at visit.*Pending review/s)
+  assert.match(conditionalTable, /Amount to collect at visit.*Check copay conditions/s)
 }
 
 const returnedDate = { ...result,

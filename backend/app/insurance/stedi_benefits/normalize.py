@@ -25,7 +25,7 @@ from app.insurance.stedi_benefits.fields import (
 
 
 def ambiguous_combined_zero_oop(options: list[dict]) -> bool:
-    """Recognize saved medical source rows whose combined $0 limit needs confirmation."""
+    """Recognize saved medical source rows whose combined $0 limit lacks a medical link."""
     rows = [row for row in options if row.get('kind') == 'out_of_pocket'
             and row.get('service_type_code') == '30' and row.get('plan_association') == 'medical']
     for annual in rows:
@@ -206,7 +206,7 @@ def normalize_stedi_271(payload: dict[str, Any], service_type_code: str, provide
                     for note in notes(row.get(field))]
     authorization_basis = 'Payer indicator' if authorization_values - {''} else 'Not confirmed'
     if any(scoped_auth(row) == 'UNKNOWN' and row.get('messages') for row in relevant):
-        authorization_basis = 'Payer requirement is attached to a named benefit; applicability to this service is not established'
+        authorization_basis = 'Payer requirement applies to a named benefit but does not identify this service'
     auth_notes = [note for note in descriptions if re.search(r'authoriz|precert|pre-cert', note)]
     if auth_notes:
         # Free text is evidence to review, not a standardized approval signal.

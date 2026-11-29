@@ -64,7 +64,7 @@ try {
   assert.match(arrival, /\$123\.45/)
   assert.match(table, /\$123\.45 provisional · family deductible assumed/)
   assert.match(table, /Amount to collect at visit/)
-  assert.match(table, /Not established · \$123\.45 clinic fee reference/)
+  assert.match(table, /Payer allowance not returned · \$123\.45 clinic fee reference/)
   const derived = deriveCommercialEstimateView({ result, appointments: [],
     selectedVisit: null, busy: null, error: null, readOnly: false, recovering: false })
   assert.equal(derived.supportedAmount, true)

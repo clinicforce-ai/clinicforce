@@ -166,14 +166,14 @@ export function deriveCommercialEstimateView({
                 : benefits?.network_status === 'in_network'
                   ? networkConfirmed
                     ? 'In network'
-                    : 'Network not determined'
+                    : 'Provider network tier missing'
                   : benefits?.network_status === 'out_of_network'
                     ? outOfNetworkConfirmed
                       ? 'Out of network'
-                      : 'Network not determined'
+                      : 'Provider network tier missing'
                     : contractCandidate
                       ? 'Contract match unavailable'
-                      : 'Not determined'
+                      : 'Provider network tier missing'
   let networkTone =
     !result || tooEarly || result.recovery?.state === 'pending'
       ? ''
@@ -190,7 +190,7 @@ export function deriveCommercialEstimateView({
                 : 'is-missing'
               : 'is-review'
             : 'is-review'
-  if (referenceBenefits?.active === true && networkLabel === 'Not determined')
+  if (referenceBenefits?.active === true && networkLabel === 'Provider network tier missing')
     networkTone = 'is-unknown'
   const unavailableReason = error
     ? 'Current benefits could not be loaded.'
@@ -387,7 +387,7 @@ export function deriveCommercialEstimateView({
   const officeDeductible = guidance?.services.find(
     (service) => service.code === officeCopayLine?.code,
   )?.deductible_applicability
-  const cashExplanation = `${result?.cash_fallback?.reason ? `${result.cash_fallback.reason} ` : ''}${result?.eligibility_error === 'payer_routing_unresolved' && failure?.detail ? `${failure.detail} ` : ''}${result?.cash_quote?.message || 'The cash price is not established.'}`
+  const cashExplanation = `${result?.cash_fallback?.reason ? `${result.cash_fallback.reason} ` : ''}${result?.eligibility_error === 'payer_routing_unresolved' && failure?.detail ? `${failure.detail} ` : ''}${result?.cash_quote?.message || 'No clinic cash quote is available for this visit.'}`
   const staleInsuredAmount = !cash && guidance?.amount_cents != null && !supportedAmount
   const integrityError = result?.encounter_summary?.integrity_error
   const integrityAction =
