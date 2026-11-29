@@ -133,7 +133,7 @@ def build(result: dict, review: dict | None = None) -> dict:
         and not any((line.get('benefits') or {}).get('source_errors') for line in lines)
         and requirement_blocker(result) is None)
     clinic_zero_instruction = (collect == 0 and guidance.get('basis') in {
-        'claim_after_service', 'cash_price_pending', 'ecw_billing_note', 'healthselect_ma_zero_televisit',
+        'claim_after_service', 'qmb_protection', 'cash_price_pending', 'ecw_billing_note', 'healthselect_ma_zero_televisit',
         'healthselect_ma_zero_office_biopsy'})
     if (checkable and integrity_error is None and collect is not None
             and guidance.get('basis') in {'patient_obligations', 'anticipated_services'}
@@ -204,6 +204,14 @@ def build(result: dict, review: dict | None = None) -> dict:
             components['copay_cents'] = min([next(iter(amounts)),
                                             *(cap for cap in caps if type(cap) is int and cap >= 0),
                                             *(allowed if all(type(value) is int and value >= 0 for value in allowed) else [])])
+    if (guidance.get('basis') == 'qmb_protection' and collect == 0
+            and benefits.get('original_medicare') is True
+            and benefits.get('qmb_status') == 'protected'
+            and patient_benefits_bound(identity)):
+        if complete:
+            minimum = maximum = 0
+        components = dict.fromkeys(components)
+        coinsurance_base = coinsurance_percent = None
     later = max(0, minimum - paid - collect) if complete and not price.get('conditional') and minimum == maximum and paid is not None and collect is not None else None
     return {'collect_today_cents': collect, 'estimated_total_patient_min_cents': minimum,
             'estimated_total_patient_max_cents': maximum, 'estimated_later_balance_cents': later,

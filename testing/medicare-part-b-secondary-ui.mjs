@@ -98,6 +98,21 @@ assert.match(primaryTable, /20%/)
 assert.match(primaryTable, /Provider billing status/)
 assert.match(primaryTable, /Original Medicare has no plan network tier/)
 
+const qmbPrimary = structuredClone(primary)
+qmbPrimary.benefits.qmb_status = 'protected'
+qmbPrimary.collection_guidance = { amount_cents: 0, status: 'zero_advance',
+  basis: 'qmb_protection', services: [],
+  reason: 'Confirmed QMB protection prohibits collecting Medicare cost sharing.' }
+qmbPrimary.encounter_summary.collect_today_cents = 0
+const qmbModel = deriveCommercialEstimateView({ result: qmbPrimary,
+  appointments: [], selectedVisit: null, busy: false, error: null,
+  readOnly: false, recovering: false })
+const qmbTable = renderToStaticMarkup(React.createElement(CommercialCostBreakdown,
+  { model: qmbModel, result: qmbPrimary }))
+assert.match(qmbTable, /Confirmed QMB protection makes Medicare cost sharing \$0/)
+assert.match(qmbTable, /Amount to collect at visit/)
+assert.match(qmbTable, /\$0\.00/)
+
 const medicareWithSecondary = structuredClone(primary)
 medicareWithSecondary.benefits.has_secondary = true
 medicareWithSecondary.price_range.complete = false

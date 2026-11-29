@@ -442,31 +442,33 @@ export default function CommercialCostBreakdown({
                     ? `${money(combinedPlan.office_copay_cents)} office copay + ${combinedPlan.coinsurance_percent}% × ${money(combinedPlan.diagnostic_allowed_cents)} diagnostic allowance. No additional deductible or out-of-pocket reduction was applied where remaining balances were not returned.`
                     : healthselectZero
                       ? healthselectHelpers.healthselectShareDetail(result, lineAllowedTotal)
-                      : gehaZero
-                        ? 'Published 2026 G.E.H.A High PSHB Medicare Advantage benefit for one covered in-network office visit. Stedi omitted member deductible and out-of-pocket rows; the UHC allowed amount remains unknown.'
-                        : cignaTelevisit != null
-                          ? 'One specialist copay with $0 office deductible and 0% office coinsurance. Final patient liability is capped by the processed allowed charge and may change after the claim.'
-                          : result.collection_guidance?.basis === 'out_of_pocket_limit'
-                            ? 'Covered in-network share is capped by the applicable out-of-pocket limit'
-                            : aetnaPlanning
-                              ? `min(${money(aetnaPlanning.copay_cents)} diagnostic copays + ${money(aetnaPlanning.deductible_cents)} deductible + ${money(aetnaPlanning.coinsurance_cents)} coinsurance, ${money(aetnaPlanning.estimated_allowed_cents)} fee reference, ${money(aetnaPlanning.oop_remaining_cents)} remaining out-of-pocket) = ${money(aetnaPlanning.patient_share_cents)} before prior payments. ${aetnaPlanning.message}`
-                              : botoxPreview
-                                ? `One procedure unit at ${money(botoxPreview.allowed_cents)} from ${botoxPreview.rate_source}; ${botoxPreview.coinsurance_percent}% office-injection coinsurance from Stedi. Confirm coding and individual benefit limits before charging.`
-                                : feeProxy != null
-                                  ? feeProxy.message
-                                  : aetnaCopayPlanning != null
-                                    ? `${money(aetnaCopayPlanning)} copay + ${money(0)} deductible + 0% × Aetna allowed amount = ${money(aetnaCopayPlanning)} before the unknown allowance cap. Confirm the visit conditions and final claim amount.`
-                                    : priorDateAetnaCopay != null
-                                      ? 'Fixed in-network specialist office copay before any secondary payment. The saved response is for another date; confirm visit-date coverage, provider network, Medicare billing protection and any other services before charging. Full patient responsibility remains unresolved.'
-                                      : pendingBluecardCopay != null
-                                        ? 'One payer-reported specialist office copay. The selected visit has no applicable deductible or additional coinsurance; the final share remains subject to the allowed charge and processed claim.'
-                                        : calculated
-                                          ? 'Copay + deductible applied + coinsurance − allowed and out-of-pocket reductions'
-                                          : cardPlanningCopay != null
-                                            ? 'Printed specialist copay for one office visit; planned imaging and final payer share are unresolved.'
-                                            : cignaCard
-                                              ? 'Card-printed office copay only. Diagnostic CPT share remains unknown; Cigna allowed amounts and visit-date benefits are needed.'
-                                              : 'Full share awaits applicable deductible and out-of-pocket terms',
+                      : result.collection_guidance?.basis === 'qmb_protection'
+                        ? 'Confirmed QMB protection makes Medicare cost sharing $0 for this member. Submit the claim to determine payer reimbursement.'
+                        : gehaZero
+                          ? 'Published 2026 G.E.H.A High PSHB Medicare Advantage benefit for one covered in-network office visit. Stedi omitted member deductible and out-of-pocket rows; the UHC allowed amount remains unknown.'
+                          : cignaTelevisit != null
+                            ? 'One specialist copay with $0 office deductible and 0% office coinsurance. Final patient liability is capped by the processed allowed charge and may change after the claim.'
+                            : result.collection_guidance?.basis === 'out_of_pocket_limit'
+                              ? 'Covered in-network share is capped by the applicable out-of-pocket limit'
+                              : aetnaPlanning
+                                ? `min(${money(aetnaPlanning.copay_cents)} diagnostic copays + ${money(aetnaPlanning.deductible_cents)} deductible + ${money(aetnaPlanning.coinsurance_cents)} coinsurance, ${money(aetnaPlanning.estimated_allowed_cents)} fee reference, ${money(aetnaPlanning.oop_remaining_cents)} remaining out-of-pocket) = ${money(aetnaPlanning.patient_share_cents)} before prior payments. ${aetnaPlanning.message}`
+                                : botoxPreview
+                                  ? `One procedure unit at ${money(botoxPreview.allowed_cents)} from ${botoxPreview.rate_source}; ${botoxPreview.coinsurance_percent}% office-injection coinsurance from Stedi. Confirm coding and individual benefit limits before charging.`
+                                  : feeProxy != null
+                                    ? feeProxy.message
+                                    : aetnaCopayPlanning != null
+                                      ? `${money(aetnaCopayPlanning)} copay + ${money(0)} deductible + 0% × Aetna allowed amount = ${money(aetnaCopayPlanning)} before the unknown allowance cap. Confirm the visit conditions and final claim amount.`
+                                      : priorDateAetnaCopay != null
+                                        ? 'Fixed in-network specialist office copay before any secondary payment. The saved response is for another date; confirm visit-date coverage, provider network, Medicare billing protection and any other services before charging. Full patient responsibility remains unresolved.'
+                                        : pendingBluecardCopay != null
+                                          ? 'One payer-reported specialist office copay. The selected visit has no applicable deductible or additional coinsurance; the final share remains subject to the allowed charge and processed claim.'
+                                          : calculated
+                                            ? 'Copay + deductible applied + coinsurance − allowed and out-of-pocket reductions'
+                                            : cardPlanningCopay != null
+                                              ? 'Printed specialist copay for one office visit; planned imaging and final payer share are unresolved.'
+                                              : cignaCard
+                                                ? 'Card-printed office copay only. Diagnostic CPT share remains unknown; Cigna allowed amounts and visit-date benefits are needed.'
+                                                : 'Full share awaits applicable deductible and out-of-pocket terms',
           },
           ...(summary?.payments_verified_cents != null && summary.payments_verified_cents > 0
             ? [{ label: 'Already paid', value: `−${money(summary.payments_verified_cents)}` }]
