@@ -387,7 +387,7 @@ def build(result: dict, guidance: dict, review: dict | None = None) -> dict:
             sentence, code = (f'The 2026 {identified_product or "published plan"} Preferred specialist copay is supported, but no approved clinic policy authorizes its collection at check-in',
                               'collection_policy_approval_required')
         elif identified_product in {'FEP Blue Basic PSHB', 'FEP Blue Standard FEHB'} and network == 'unknown' and benefits.get('active') is True:
-            sentence, code = (f'{identified_product} coverage is active, but the rendering provider’s FEP Preferred status is not established for this visit, so no insured amount is ready',
+            sentence, code = (f'{identified_product} coverage is active, but no FEP Preferred participation record matches the rendering provider for this visit; check the provider tier before collecting',
                               'fep_preferred_unresolved')
         elif guidance.get('positive_advance_policy_missing'):
             sentence, code = ('The patient share is estimated, but this payer route has no approved policy for that check-in advance',

@@ -320,7 +320,7 @@ try {
   assert(futurePpoOverview.includes('CPT 99203: 0%; CPT 95908: 5%'))
   assert(futurePpoOverview.includes('$3,500.00 annual; $795.70 used; $2,704.30 remaining'))
   assert(futurePpoOverview.includes('medical-plan association not confirmed'))
-  assert(futurePpoOverview.includes('CPT 95908: not determined'))
+  assert(/CPT 95908: ask payer about (referral|authorization)/.test(futurePpoOverview))
   const unmatchedPpo = structuredClone(futurePpo)
   unmatchedPpo.identity = { status: 'review', match_version: 2 }
   const unmatchedPpoModel = deriveCommercialEstimateView({
@@ -876,8 +876,8 @@ try {
   assert(supportedOverview.includes('Individual out-of-pocket maximum'))
   assert(supportedOverview.includes('$1,000.00'))
   assert(supportedOverview.includes('Planned CPTs · referral and prior authorization'))
-  assert(visibleText(supportedOverview).includes('CPT 99203: referral not determined'))
-  assert(visibleText(supportedOverview).includes('CPT 93000: referral not determined'))
+  assert(visibleText(supportedOverview).includes('CPT 99203: check payer referral rule'))
+  assert(visibleText(supportedOverview).includes('CPT 93000: check payer referral rule'))
   assert(!supportedOverview.includes('Service not established'))
   assert(supportedOverview.includes('CPT 99203 ×'))
   assert(!supportedOverview.includes('Why and sources'))

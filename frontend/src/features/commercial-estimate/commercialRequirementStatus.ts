@@ -4,13 +4,17 @@ import { requirementForLine } from './requirementForLine'
 import { aetnaReferenceRequirement } from './aetnaReferenceRequirements'
 import { patientBenefitsBound } from './identityBinding'
 
+const missingRule = (kind: 'referral' | 'authorization') =>
+  kind === 'referral' ? 'ask payer about referral' : 'ask payer about prior authorization'
+
 export function requirementStatus(result: PrevisitEstimate, kind: 'referral' | 'authorization') {
   const lines = result.price_range?.mode === 'services' ? result.price_range.lines || [] : []
   if (!lines.length) {
     const code = result.botox_preview?.code
     const candidate = result.candidate_requirements?.find((row) => row.code === code)
+    const status = candidate?.[kind]?.status
     return candidate && code
-      ? `CPT ${code} candidate: ${candidate[kind]?.status?.toLowerCase() || 'not determined'}`
+      ? `CPT ${code} candidate: ${status === 'Required' ? 'required' : status === 'Not required' ? 'not required' : missingRule(kind)}`
       : 'Select planned CPTs to check'
   }
   return lines
@@ -43,7 +47,7 @@ export function requirementStatus(result: PrevisitEstimate, kind: 'referral' | '
                 : clearanceOnFile
                   ? 'referral on file'
                   : 'required; referral status unresolved'
-              : 'not determined')
+              : missingRule(kind))
       return `CPT ${line.code}: ${status}`
     })
     .join('; ')
@@ -101,14 +105,19 @@ export function commercialRequirementRows(
       ),
     ].join(' ') || undefined
   const referralResearch =
-    (aetnaOfficeResearch || aetnaChoiceOffice) && referral === 'CPT 99203: not determined'
+    (aetnaOfficeResearch || aetnaChoiceOffice) &&
+    referral === `CPT 99203: ${missingRule('referral')}`
   const authorizationResearch =
-    (aetnaOfficeResearch || aetnaChoiceOffice) && authorization === 'CPT 99203: not determined'
+    (aetnaOfficeResearch || aetnaChoiceOffice) &&
+    authorization === `CPT 99203: ${missingRule('authorization')}`
   const emgReferralResearch =
-    aetnaChoiceEmg && lines.every((line) => referral.includes(`CPT ${line.code}: not determined`))
+    aetnaChoiceEmg &&
+    lines.every((line) => referral.includes(`CPT ${line.code}: ${missingRule('referral')}`))
   const emgAuthorizationResearch =
     aetnaChoiceEmg &&
-    lines.every((line) => authorization.includes(`CPT ${line.code}: not determined`))
+    lines.every((line) =>
+      authorization.includes(`CPT ${line.code}: ${missingRule('authorization')}`),
+    )
   return [
     {
       label: 'Referral',

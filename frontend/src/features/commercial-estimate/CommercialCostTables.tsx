@@ -186,7 +186,7 @@ export default function CommercialCostTables({
         if (row.label === 'Estimated patient share')
           return {
             ...row,
-            value: 'Not established',
+            value: 'Provider tier needed for patient share',
             detail:
               'The applicable copay depends on the verified provider network tier and covered service. Final responsibility follows the claim.',
           }
@@ -194,7 +194,7 @@ export default function CommercialCostTables({
           return {
             ...row,
             label: 'Amount to collect at visit',
-            value: 'Not determined · verify provider network',
+            value: 'Check provider network before collecting',
             detail:
               'Confirm active coverage, provider network, QMB protection, other coverage and prior payments before charging. The $150 cash price is separate.',
           }

@@ -51,7 +51,7 @@ export default function ClinicalPatientDateGroup({
             <button className="clinical-patient-open" onClick={() => onOpen(patient)}>
               <span>
                 <strong>{name(patient)}</strong>
-                <small>Date of birth: {patient.birth_date || 'Needs confirmation'}</small>
+                <small>Date of birth: {patient.birth_date || 'Missing from eCW'}</small>
                 <small>
                   {accountLabel(patient.account_status)}
                   {patient.ecw_account_number && ` · ACCT ${patient.ecw_account_number}`}

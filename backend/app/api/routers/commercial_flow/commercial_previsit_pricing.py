@@ -173,7 +173,7 @@ def _previsit_range(practice_id: str, inputs: dict, source: dict, payer_id: str,
     if _api.visit_estimate.is_telehealth(inputs) and not medicare_plan and not is_aetna and not schedule_payer:
         rates = []
         rules['place_of_service'] = inputs.get('place_of_service')
-        issues.append('A contract rate for telehealth POS 10 or 02 is not established; the clinic office rate is not used.')
+        issues.append('No telehealth POS 10 or 02 contract rate matched this visit; the clinic office rate is excluded.')
     rules['aetna_payer_verified'] = str(payer_route_id or payer_id).upper() == 'HPQRS'
     priced = _api.visit_estimate.price_lines(selected, rates, benefits, rules, payload=payload,
         service_date=inputs.get('service_date', ''), reviews=review.get('lines'), alternatives=alternatives)

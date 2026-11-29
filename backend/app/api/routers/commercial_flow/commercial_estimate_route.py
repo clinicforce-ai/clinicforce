@@ -116,6 +116,7 @@ async def previsit_estimate(value: _api.PrevisitInput, request: _api.Request, ba
     unresolved insured amount stays in insurance mode and gives a short reason.
     The evidence engine retains a null advance when inputs cannot
     support a charge; a missing amount does not become a $0 clinic default.
+    Staff-facing explanations identify the missing payer, provider, CPT or clinic-rate evidence and the next check; a network value without a matched product and provider says No provider-plan network match.
     Pending or indeterminate eligibility returns eligibility_request_state and a null amount. A self-member first-name difference with matching member ID, birth date, surname and group triggers one visit-date inquiry using the payer-returned name; only a matching active medical response can reconcile identity. An unresolved difference returns amount_cents=null and basis=identity_recheck_required; a confirmed payer-name recheck with another open collection requirement returns basis=collection_review_required. Saved GET reprojects this state without a payer request. Supported advances and approved payer policies still take precedence. For NMCT, potential_office_collection gives a capped, payment-adjusted Stedi STC 98 office copay separately from amount_cents, with exact eCW/payer identity differences, QMB status and unpriced proposed services. It is conditional and makes no payer request.
     A scoped Blue Cross Clinical Library CPT price can appear in
     temporary_rate_reference as a disclosed planning reference only; it does

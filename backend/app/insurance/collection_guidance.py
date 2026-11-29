@@ -41,7 +41,7 @@ def build(result: dict, review: dict | None = None) -> dict:
                 'network': 'In network · clinic agreement' if benefits.get('network_source') == 'clinic_group_agreement' else
                            'In network' if verified_in_network(benefits) else
                            'Out of network' if verified_out_of_network(benefits) else
-                           ('Network not established' if candidate_network or
+                           ('No provider-plan network match' if candidate_network or
                             (result.get('network_evidence') or {}).get('network_name') else 'Not reported'),
                 'network_source': ('Signed Texas BlueCard agreement and scoped clinic provider-network record'
                                    if (result.get('network_evidence') or {}).get('product_network_source') == 'signed_bluecard_agreement' else
@@ -66,7 +66,7 @@ def build(result: dict, review: dict | None = None) -> dict:
                                    'Current scoped clinic nonparticipation rule' if verified_out_of_network(benefits) else
                                    'The plan returned out-of-network benefit terms without establishing this provider tier' if benefits.get('network_status') == 'out_of_network' else
                                    f'No exact product and rendering-provider link to the {candidate_network} agreement' if candidate_network else
-                                   f'Participation for this product and rendering provider is not established by the {(result.get("network_evidence") or {}).get("network_name")} agreement' if (result.get('network_evidence') or {}).get('network_name') else
+                                   f'No exact product and rendering-provider link in the {(result.get("network_evidence") or {}).get("network_name")} agreement' if (result.get('network_evidence') or {}).get('network_name') else
                                    (result.get('network_evidence') or {}).get('reason') or 'No provider participation result available'),
                 'requirements': {}, 'requirement_sources': {}}
     if result.get('eligibility_timing', {}).get('status') == 'too_early':

@@ -216,7 +216,7 @@ const ppoAllowedRow = commercialAllowedTotalRow(ppoQuote, {
   automaticCashFallback: false, lineAllowedTotal: null,
   bluecardDeductible: null, botoxPreview: null,
 })
-assert.match(ppoAllowedRow.value, /Not established.*\$76\.15 clinic fee reference/)
+assert.match(ppoAllowedRow.value, /Payer allowance not returned.*\$76\.15 clinic fee reference/)
 const unconfirmedCopay = { ...deposit,
   price_range: { mode: 'services', lines: [{ id: 'office', code: '99205', units: 1,
     benefits: { active: true, copay_cents: 10000 } }] },

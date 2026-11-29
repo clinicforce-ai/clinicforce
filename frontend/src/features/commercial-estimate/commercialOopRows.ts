@@ -211,7 +211,7 @@ export function commercialOopRows(
                             : unconfirmedZeroOop
                               ? 'Payer reports $0 remaining; confirm this is the applicable medical limit before collection'
                               : individualReportedOop.unassigned
-                                ? 'Payer-reported plan amount; medical applicability needs confirmation before use as a cap'
+                                ? 'Payer did not link this plan amount to the medical benefit; check before using it as a cap'
                                 : 'Payer-reported limit; applicability to these CPTs depends on the completed estimate',
     },
     ...(separateCopayRemaining != null

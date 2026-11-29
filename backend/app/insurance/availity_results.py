@@ -79,7 +79,7 @@ def coverage(payload: dict) -> dict:
     return {"payer": obj(data.get("payer")).get("name"), "status": data.get("status"), "active": active,
             "as_of_date": data.get("asOfDate"), "plans": plans,
             "pce_available": obj(data.get("supplementalInformation")).get("professionalPatientCostEstimator"),
-            "provider_network": "Not established by eligibility benefit categories",
+            "provider_network": "Eligibility benefit categories did not return provider participation",
             "notes": notes(data)}
 
 

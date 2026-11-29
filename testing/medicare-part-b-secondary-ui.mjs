@@ -37,7 +37,7 @@ const result = {
 }
 const model = { cash: false, previousEstimate: false, calculating: false,
   supportedAmount: false, amountText: 'Insured amount unavailable',
-  networkLabel: 'Network not determined', cashPrice: '$250.00' }
+  networkLabel: 'Provider network tier missing', cashPrice: '$250.00' }
 const row = collectionAtVisitRow(result, model, {
   combinedPlan: null, feeProxy: null, aetnaPlanning: null, aetnaCopayPlanning: null,
   officeReferenceCopay: null, humanaReferenceCopay: null, partialOfficeCopay: null,

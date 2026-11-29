@@ -2398,8 +2398,8 @@ def test_source_statuses_are_not_replaced_with_calculation_assumptions():
     result['network_evidence'] = {'network_name': 'Blue Choice PPO', 'product_assumed': True}
     result['price_range']['lines'][0]['benefits']['authorization_basis'] = 'Payer indicator'
     value = collection_guidance.build(result)
-    assert value['network'] == 'Network not established'
-    assert value['network_source'] == 'Participation for this product and rendering provider is not established by the Blue Choice PPO agreement'
+    assert value['network'] == 'No provider-plan network match'
+    assert value['network_source'] == 'No exact product and rendering-provider link in the Blue Choice PPO agreement'
     assert value['requirements']['authorization'] == 'Unknown in payer response'
     assert value['requirements']['referral'] == 'No requirement reported'
     assert 'assumed' not in ' '.join([value['network'], *value['requirements'].values()])
@@ -2412,7 +2412,7 @@ def test_unmatched_patient_product_displays_scoped_contract_candidate_without_ne
     result['benefits']['network_status'] = 'unknown'
     result['mapping_candidate'] = {'network': 'Blue Choice PPO', 'products': ['Preferred Provider Option Plus Medical']}
     value = collection_guidance.build(result)
-    assert value['network'] == 'Network not established'
+    assert value['network'] == 'No provider-plan network match'
     assert value['network_source'] == 'No exact product and rendering-provider link to the Blue Choice PPO agreement'
 
 

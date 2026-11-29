@@ -126,7 +126,7 @@ export default function CommercialOverview({
     networkReason ||
     (result.reference_only &&
     result.reference_benefits?.active === true &&
-    networkLabel === 'Not determined'
+    networkLabel === 'Provider network tier missing'
       ? 'Stedi did not confirm this provider’s network tier'
       : null)
   const chooseServices =
@@ -384,7 +384,7 @@ export default function CommercialOverview({
               result.reason ||
               (showSelectedRequirements
                 ? 'Planned services'
-                : plannedCodeLabel || 'Service not established')}
+                : plannedCodeLabel || 'Select planned service')}
           </h3>
           {result.reason && result.reason !== anticipatedService && (
             <p>eCW visit reason: {result.reason}</p>
@@ -448,7 +448,7 @@ export default function CommercialOverview({
             ) : (
               networkExplanation && <small>{networkExplanation}</small>
             )}
-            {uhcNmCardPlan(result) && networkLabel === 'Not determined' && (
+            {uhcNmCardPlan(result) && networkLabel === 'Provider network tier missing' && (
               <small>The plan's in-network copay does not confirm this clinic participates.</small>
             )}
             {!paidClaim && !availity && result?.network_evidence?.product_source && (

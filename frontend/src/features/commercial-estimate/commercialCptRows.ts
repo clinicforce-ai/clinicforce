@@ -81,7 +81,7 @@ export function commercialAllowedTotalRow(
   ) {
     return {
       label: 'Total payer allowed',
-      value: `Not established · ${money(result.collection_guidance!.clinic_fee_reference_cents!)} clinic fee reference`,
+      value: `Payer allowance not returned · ${money(result.collection_guidance!.clinic_fee_reference_cents!)} clinic fee reference`,
     }
   }
   const trsDeposit =
@@ -92,25 +92,25 @@ export function commercialAllowedTotalRow(
       ? 'Clinic-approved payer fee schedule estimate; the processed claim determines the final allowance.'
       : undefined,
     value: trsDeposit
-      ? `Not established · ${money(result.collection_guidance!.reference_total_cents!)} clinic fee reference`
+      ? `Payer allowance not returned · ${money(result.collection_guidance!.reference_total_cents!)} clinic fee reference`
       : healthselectZero
         ? 'Not returned · not needed for the conditional $0 cost share'
         : cardPlanningCopay != null
           ? 'Payer allowance pending'
           : dsnpOffice
-            ? 'Not established · UHC allowance not returned'
+            ? 'UHC allowance not returned'
             : automaticCashFallback
-              ? 'Not established'
+              ? 'Payer allowance not returned'
               : price?.allowed_min_cents != null && price.allowed_max_cents != null
                 ? range(price.allowed_min_cents, price.allowed_max_cents)
                 : lineAllowedTotal != null
                   ? money(lineAllowedTotal)
                   : bluecardDeductible
-                    ? `Not established · ${money(bluecardDeductible.reference)} clinic fee reference`
+                    ? `Payer allowance not returned · ${money(bluecardDeductible.reference)} clinic fee reference`
                     : botoxPreview
                       ? `${money(botoxPreview.allowed_cents)} · clinic fee row`
                       : /\bhumana\b/i.test(result.payer || '')
-                        ? 'Not established'
+                        ? 'Payer allowance not returned'
                         : 'Not fully priced',
   }
 }

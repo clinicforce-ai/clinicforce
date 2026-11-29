@@ -20,7 +20,7 @@ export default function PotentialOfficeArrival({ result }: { result: PrevisitEst
       <p>
         Amount to collect now:{' '}
         {result.collection_guidance?.amount_cents == null
-          ? 'Pending review'
+          ? 'Check copay conditions below'
           : money(result.collection_guidance.amount_cents)}
         .
       </p>

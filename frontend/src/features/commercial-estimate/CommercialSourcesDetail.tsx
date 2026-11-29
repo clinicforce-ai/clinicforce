@@ -123,7 +123,7 @@ export default function CommercialSourcesDetail({
                 <dd>
                   {result.network_evidence?.network_name ||
                     result.network_evidence?.reason ||
-                    'Contract match not determined'}
+                    'No contract match in Clinical Library'}
                 </dd>
               </div>
               {result.agreement_exclusion && (

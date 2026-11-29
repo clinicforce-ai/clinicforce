@@ -278,7 +278,7 @@ export default function CommercialCostBreakdown({
                       : calculated && components?.deductible_cents != null
                         ? `${money(components.deductible_cents)} applied to this visit`
                         : individualDeductible.unassigned
-                          ? 'Payer-reported plan amount; medical applicability needs confirmation'
+                          ? 'Payer did not link this plan amount to the medical benefit; check before using it'
                           : surgicalIndividualDeductible.value !== unknown
                             ? 'Payer did not report an office-specific deductible rule; surgical balance does not establish one'
                             : lines.length &&
@@ -349,7 +349,7 @@ export default function CommercialCostBreakdown({
                       ? 'No coinsurance applied after deductible'
                       : undefined)
                   : !lines.length && reportedCoinsurance != null
-                    ? 'Payer-reported office visit term; diagnostic testing share is not established'
+                    ? 'Payer reported an office visit term but no diagnostic testing cost share'
                     : cignaCard?.in_network_coinsurance_split
                       ? 'Printed card split only; confirm which percentage and Cigna allowance apply to each selected diagnostic CPT.'
                       : undefined,

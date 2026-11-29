@@ -36,7 +36,7 @@ try {
     'provisional', 'Synthetic clinic fee row', 'candidate: not required', 'No CPTs selected',
     'Planned CPTs']) assert(markup.includes(phrase), phrase)
   assert(!markup.includes('CPT 64613'))
-  assert(!markup.includes('Not established'))
+  assert(!markup.includes('Payer allowance not returned'))
   const summary = renderToStaticMarkup(React.createElement(ArrivalAmountSummary, {
     model, result, partialCopay: null, visibleAmount: true,
   }))

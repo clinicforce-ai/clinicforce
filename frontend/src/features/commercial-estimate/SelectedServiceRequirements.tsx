@@ -60,7 +60,7 @@ export default function SelectedServiceRequirements({ result }: { result: Previs
                 : 'referral required'
               : decision?.referral?.status === 'Not required'
                 ? 'no referral'
-                : 'referral not determined'
+                : 'check payer referral rule'
           const authorization = authorizationConflict
             ? 'review prior authorization rule'
             : authorizationRequired
@@ -72,7 +72,7 @@ export default function SelectedServiceRequirements({ result }: { result: Previs
               : decision?.authorization?.status === 'Not required' ||
                   authorizationLine?.required === 'not_required'
                 ? 'no prior authorization'
-                : 'prior authorization not determined'
+                : 'check payer authorization rule'
           return (
             <li key={line.id}>
               <strong>CPT {line.code}</strong>

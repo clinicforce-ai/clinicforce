@@ -50,7 +50,7 @@ export default function ClinicalPatientDetail({
             {name(selected)}
           </h1>
           <p className="staff-muted">
-            Date of birth: {selected.birth_date || 'Needs confirmation'} ·{' '}
+            Date of birth: {selected.birth_date || 'Missing from eCW'} ·{' '}
             {accountLabel(selected.account_status)}
             {selected.ecw_account_number && ` · eCW ACCT ${selected.ecw_account_number}`}
           </p>
