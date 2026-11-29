@@ -99,6 +99,32 @@ assert.match(primaryTable, /20%/)
 assert.match(primaryTable, /Provider billing status/)
 assert.match(primaryTable, /Original Medicare has no plan network tier/)
 
+const ncs = structuredClone(primary)
+ncs.benefits.deductible_remaining_cents = null
+ncs.benefits.qmb_status = 'unknown'
+ncs.price_range = { mode: 'services', complete: false, lines: [{
+  id: 'ncs', code: '95907', units: 1, allowed_cents: null,
+  benefits: { active: true, deductible_annual_cents: 28300,
+    deductible_remaining_cents: null, coinsurance_percent: '20.0' },
+}] }
+ncs.collection_guidance = { amount_cents: 0, status: 'zero_advance',
+  basis: 'claim_after_service', services: [],
+  reason: 'Collect $0 at arrival for CPT 95907: the clinic has no approved Medicare fee and Medicare did not report the remaining Part B deductible. Final balance follows the claim.',
+  collection_rule: { mode: 'original_medicare_ncs_deferral', reference: 'Clinic Original Medicare collection policy' },
+}
+ncs.encounter_summary = { collect_today_cents: 0, complete: false }
+const ncsModel = deriveCommercialEstimateView({ result: ncs, appointments: [],
+  selectedVisit: null, busy: false, error: null, readOnly: false, recovering: false })
+assert.equal(ncsModel.supportedAmount, true)
+assert.equal(ncsModel.amountText, '$0.00')
+const ncsTable = renderToStaticMarkup(React.createElement(CommercialCostBreakdown,
+  { model: ncsModel, result: ncs }))
+assert.match(ncsTable, /Amount to collect at visit/)
+assert.match(ncsTable, /\$0\.00/)
+assert.match(ncsTable, /no approved Medicare fee/)
+assert.doesNotMatch(ncsTable, /link the exact plan/)
+assert.doesNotMatch(ncsTable, /clinic Medicare fee supports this estimate/)
+
 const qmbPrimary = structuredClone(primary)
 qmbPrimary.benefits.qmb_status = 'protected'
 qmbPrimary.collection_guidance = { amount_cents: 0, status: 'zero_advance',
