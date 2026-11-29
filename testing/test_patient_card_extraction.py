@@ -37,6 +37,16 @@ class PatientCardExtractionTests(unittest.TestCase):
             self.assertEqual(patient_card_extraction.read_identity([b'card'], {'member_id'})['member_id'],
                              'R12345678')
 
+    def test_fep_card_split_pharmacy_heading_still_finds_printed_member(self):
+        page = (1, "Federal Employee Program FEP Blue Basic\n"
+                   "Member ID\nRxlIN\nR12345678 610239\n"
+                   "Enrollment Code RxGrp\n33A 65006500")
+        fields, evidence = v1_sources.card_fields([page])
+        self.assertEqual(fields['member_id'], 'R12345678')
+        self.assertIn('R12345678', evidence['member_id']['quote'])
+        self.assertTrue(v1_sources.pharmacy_heading('RxlIN'))
+        self.assertNotIn('member_id', v1_sources.card_fields([(1, 'Member ID\nRxIIN')])[0])
+
     def test_two_scanned_pages_keep_selectable_dob(self):
         with patch.object(patient_card_extraction.golden, "_image_text",
                           side_effect=["Member Name: ALEX EXAMPLE\nMember ID: SAMPLE123", "Back of card"]) as ocr:

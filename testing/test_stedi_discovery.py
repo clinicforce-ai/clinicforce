@@ -851,6 +851,18 @@ class RecoveryTest(IsolatedAsyncioTestCase):
         assert card['fields']['member_id'] == 'ABC12345601'
         assert card['reference_only'] is False
 
+    async def test_pharmacy_heading_is_not_a_submitted_member_id_fallback(self):
+        from app.insurance import v1_sources
+        _, session, _, _ = setup()
+        confirmed = [{'documents': [{'object_key': 'synthetic-card', 'size_bytes': 4}],
+                      'fields': {'member_id': 'RxIIN'}}]
+        with patch.object(api.staff_store, 'patient_card_intakes', return_value=confirmed), \
+             patch.object(api.object_store, 'get_object_bytes', return_value=b'card'), \
+             patch('app.api.routers.staff.inspect_file'), \
+             patch.object(v1_sources, 'read_card_fields', return_value=({'payer': 'BCBS TX'}, {}, [1])):
+            card = await api._read_card_hints(session, 'synthetic-patient')
+        assert 'member_id' not in card['fields']
+
     async def test_followup_timeout_remains_indeterminate_without_another_post(self):
         case, session, provider, item = setup()
         recovery = case['previsit_discovery']
