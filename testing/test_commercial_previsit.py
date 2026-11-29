@@ -264,6 +264,9 @@ class PrevisitFlowTest(unittest.IsolatedAsyncioTestCase):
     async def test_bcbstx_combined_visit_rejects_different_member_on_second_inquiry(self):
         await self._flow(date.today().isoformat(), combined_emg=True, secondary_mismatch=True)
 
+    async def test_optional_general_limits_rejection_preserves_office_check(self):
+        await self._flow(date.today().isoformat(), plus_followup=True)
+
     async def test_confirmed_telehealth_checks_patient_location_not_clinic_location(self):
         await self._flow(date.today().isoformat(), pos='11', telehealth=True, ecw_saved=True)
 
@@ -788,7 +791,7 @@ PCP $0 Specialist $50''')])
     async def test_newer_conflicting_ecw_check_refreshes_cached_stedi_evidence(self):
         await self._flow(date.today().isoformat(), newer_ecw=True)
 
-    async def _flow(self, service_date, reject=False, retry_basic=False, payer_missing=False, refresh=False, newer_ecw=False, too_early=False, self_pay=False, coverage_start=None, saved_hold=False, enrollment_missing=False, ecw_saved=False, ecw_incomplete=False, medicare_secondary=False, billing_note=None, member_id_missing=False, card_fields=None, card_conflict=False, card_status=None, pos=None, scheduled_code=None, emg_review=False, expect_preliminary=False, visit_type='new', combined_emg=False, secondary_mismatch=False, cash_office=False, telehealth=False, confirmed_card=False, aetna_payer_id=None, cash_package=False, two_coverages=False, empty_coverage=False, empty_office=False, stale_cash_selection=False, four_area_reason_only=False, duplicate_full_study=False):
+    async def _flow(self, service_date, reject=False, retry_basic=False, payer_missing=False, refresh=False, newer_ecw=False, too_early=False, self_pay=False, coverage_start=None, saved_hold=False, enrollment_missing=False, ecw_saved=False, ecw_incomplete=False, medicare_secondary=False, billing_note=None, member_id_missing=False, card_fields=None, card_conflict=False, card_status=None, pos=None, scheduled_code=None, emg_review=False, expect_preliminary=False, visit_type='new', combined_emg=False, secondary_mismatch=False, cash_office=False, telehealth=False, confirmed_card=False, aetna_payer_id=None, cash_package=False, two_coverages=False, empty_coverage=False, empty_office=False, stale_cash_selection=False, four_area_reason_only=False, duplicate_full_study=False, plus_followup=False):
         if empty_office:
             self.cash_current.return_value = {'id': 'synthetic-office-cash', 'filename': 'synthetic.csv',
                 'effective_from': '2026-01-01', 'rows': [{'code': '99203', 'cash_cents': 25000,
@@ -922,6 +925,10 @@ PCP $0 Specialist $50''')])
             "id": "eligibility-1", "plans": [{"benefits": {"statuses": [{"status": "Active"}]}}],
             "benefitsInformation": [{"code": "1"}]})
         client.post = AsyncMock(return_value=success_response)
+        if plus_followup:
+            client.post.side_effect = [success_response,
+                httpx.Response(200, json={'errors': [{'code': '62',
+                    'description': 'Date of Service Not Within Allowable Inquiry Period'}]})]
         if combined_emg:
             response = {'subscriber': {'memberId': 'M123',
                 'name': {'person': {'firstName': 'Pat', 'lastName': 'Example'}}},
@@ -974,6 +981,10 @@ PCP $0 Specialist $50''')])
              patch.dict("app.api.routers.commercial_estimator.os.environ", {
                  "STEDI_API_KEY": "production-key", "STEDI_EXECUTION_MODE": "commercial_pilot",
                  "STEDI_LIVE_ELIGIBILITY_ENABLED": "true"}):
+            if plus_followup:
+                scoped_patches.enter_context(patch(
+                    'app.api.routers.commercial_flow.commercial_previsit_submit.needs_plus_medical_limits',
+                    return_value=True))
             scoped_patches.enter_context(patch("app.api.routers.commercial_estimator.commercial_store.list_connections",
                                                return_value=[connection] if scoped_ecw_contract or combined_emg else []))
             scoped_patches.enter_context(patch("app.api.routers.commercial_estimator._previsit_practice_path",
@@ -1083,6 +1094,14 @@ PCP $0 Specialist $50''')])
                     self.assertEqual(len(edited['selected_ids']), 3)
                     case['previsit_context']['result'].pop('established_for_planning', None)
                     self.assertTrue(_previsit_result(case, 'clinic')['established_for_planning'])
+                return
+            if plus_followup:
+                self.assertEqual([[row['value'] for row in call.kwargs['json']['encounter']['services']]
+                                  for call in client.post.await_args_list], [['98'], ['30']])
+                self.assertEqual(case['previsit']['request_state'], 'complete')
+                self.assertEqual(result['requested_service_types'], ['98', '30'])
+                self.assertTrue(any('payer code 62' in note and 'copay remains provisional' in note
+                    for note in result['benefits']['normalization_notes']))
                 return
             if visit_type == 'established':
                 preliminary_suggestions.assert_called_once()

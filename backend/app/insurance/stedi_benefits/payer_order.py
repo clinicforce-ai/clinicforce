@@ -40,7 +40,8 @@ def primary_secondary_order(payload: dict, coverage: dict, source: dict, day: st
         return None
     reported = []
     for row in _stedi_entries(payload):
-        if row.get('code') != 'R' or row.get('serviceTypeCodes') and not {'30', '98'} & set(row['serviceTypeCodes']):
+        if (row.get('code') != 'R' or row.get('insuranceType') == 'MEDICARE_PART_A'
+                or row.get('serviceTypeCodes') and not {'30', '98'} & set(row['serviceTypeCodes'])):
             continue
         dates = (row.get('dates') or {}).get('eligibility') or {}
         if dates.get('start') and str(dates['start'])[:10] > day or dates.get('end') and str(dates['end'])[:10] < day:
@@ -67,7 +68,8 @@ def reported_secondary_payer(payload: dict, day: str) -> dict | None:
         return None
     reported = []
     for row in _stedi_entries(payload):
-        if (row.get('code') != 'R' or coverage_kind(row, payload) != 'medical'
+        if (row.get('code') != 'R' or row.get('insuranceType') == 'MEDICARE_PART_A'
+                or coverage_kind(row, payload) != 'medical'
                 or not {'30', '98'} & set(row.get('serviceTypeCodes') or [])):
             continue
         dates = (row.get('dates') or {}).get('eligibility') or {}
@@ -93,7 +95,8 @@ def reported_medicare_part_b_secondary(payload: dict, day: str) -> dict | None:
         return None
     paths = []
     for row in _stedi_entries(payload):
-        if (row.get('code') != 'R' or coverage_kind(row, payload) != 'medical'
+        if (row.get('code') != 'R' or row.get('insuranceType') == 'MEDICARE_PART_A'
+                or coverage_kind(row, payload) != 'medical'
                 or not {'30', '98'} & set(row.get('serviceTypeCodes') or [])):
             continue
         dates = (row.get('dates') or {}).get('eligibility') or {}

@@ -4,6 +4,7 @@ from app.insurance import identity
 from app.insurance import payer_fees
 from app.insurance.identity import patient_plan_applies
 from app.insurance.stedi_benefits.payer_order import reported_medicare_part_b_secondary, reported_secondary_payer
+from app.insurance.stedi_benefits.fields import _stedi_entries, eligibility_errors
 
 
 def bind(payload: dict, coverage: dict, service_date: str, benefits: dict) -> dict:
@@ -94,3 +95,39 @@ def restore_saved_humana_hmo_product(result: dict, case: dict) -> None:
                         benefits['plan_details']['medicare_hmo_evidence'] = current['medicare_hmo_evidence']
         except Exception:
             pass  # Retain the saved estimate when protected payer evidence is unavailable.
+
+def restore_saved_part_a_office_coverage(result: dict, case: dict) -> None:
+    """Remove a legacy office COB flag only when the saved 271 proves it came from Part A."""
+    from app.api.routers import commercial_estimator as _api
+    context = case.get('previsit_context') or {}
+    benefits = result.get('benefits') or {}
+    lines = (result.get('price_range') or {}).get('lines') or []
+    cob = case.get('previsit_cob') or {}
+    # A COB attempt stopped before submission supplies no second-payer evidence.
+    cob_has_response = (cob and (cob.get('state') != 'not_ready'
+        or cob.get('request_object_key') or cob.get('response_object_key') or cob.get('summary')))
+    if (benefits.get('active') is not True or benefits.get('has_secondary') is not True
+            or (context.get('source') or {}).get('active_coverages') != 1
+            or case.get('previsit_discovery') or cob_has_response
+            or (case.get('previsit') or {}).get('request_state') != 'complete'
+            or not lines or any(line.get('code') not in {str(n) for n in (*range(99202, 99206), *range(99212, 99216))}
+                                for line in lines)
+            or not case.get('previsit_raw_object_key') or not case.get('previsit_raw_sha256')):
+        return
+    try:
+        raw = _api.object_store.get_object_bytes(case['previsit_raw_object_key'])
+        if _api.hashlib.sha256(raw).hexdigest() != case['previsit_raw_sha256']:
+            return
+        payload = _api.json.loads(raw)
+        rows = [row for row in _stedi_entries(payload) if row.get('code') == 'R']
+        if (eligibility_errors(payload) or len(payload.get('plans') or []) != 1
+                or not rows or any(row.get('insuranceType') != 'MEDICARE_PART_A' for row in rows)):
+            return
+    except Exception:
+        return
+    reason = 'Confirm which plan pays first and how additional coverage applies.'
+    for terms in [benefits, *(line.get('benefits') or {} for line in lines)]:
+        terms['has_secondary'] = False
+        if 'review_reasons' in terms:
+            terms['review_reasons'] = [item for item in terms.get('review_reasons') or [] if item != reason]
+            terms['requires_review'] = bool(terms['review_reasons'])

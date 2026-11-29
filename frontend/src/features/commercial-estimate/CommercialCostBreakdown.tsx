@@ -468,7 +468,7 @@ export default function CommercialCostBreakdown({
                                               ? 'Printed specialist copay for one office visit; planned imaging and final payer share are unresolved.'
                                               : cignaCard
                                                 ? 'Card-printed office copay only. Diagnostic CPT share remains unknown; Cigna allowed amounts and visit-date benefits are needed.'
-                                                : 'Full share awaits applicable deductible and out-of-pocket terms',
+                                                : costState.unresolvedShareDetail(result),
           },
           ...(summary?.payments_verified_cents != null && summary.payments_verified_cents > 0
             ? [{ label: 'Already paid', value: `−${money(summary.payments_verified_cents)}` }]
