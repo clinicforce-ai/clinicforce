@@ -36,7 +36,7 @@ class DoctorSummaryRequest(RequestModel):
 class GeneratePatientLinkRequest(PatientCredentials):
     """Create either the default protected share or a bare SHL test share."""
 
-    share_mode: Literal["standard", "ecw_compat"] = Field(default="standard", description="standard: PIN-protected ClinicForce viewer link. ecw_compat: bare SMART Health Link without a PIN for a mobile-EHR compatibility test; not confirmation of EHR import.")
+    share_mode: Literal["standard", "ecw_compat"] = Field(default="standard", description="standard: PIN-protected ClinicForce viewer link. ecw_compat: bare U-flag SMART Health Link with direct encrypted-file GET for an eClinicalTouch test; not confirmation of EHR import.")
     passcode: str | None = Field(default=None, min_length=4, max_length=4, pattern=r"^\d{4}$")
 
     @field_validator("passcode")

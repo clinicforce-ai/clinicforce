@@ -101,11 +101,7 @@ def create_shl_uri(
         "label": label,
         "v": 1,
     }
-    # ``P`` is deliberately omitted for unprotected SHLinks.  Its presence
-    # means a receiver MUST ask for a user-supplied passcode before resolving
-    # the manifest; an empty flag value is not equivalent to no flag.
-    if require_passcode:
-        payload["flag"] = "P"
+    payload["flag"] = "P" if require_passcode else "U"
     if expires_at is not None:
         payload["exp"] = expires_at
     encoded_payload = _base64url_encode(

@@ -56,8 +56,7 @@ export function PortalShare({
         <p>
           {epicRecord
             ? `This one QR combines ${recordsAvailable} workspace item${recordsAvailable === 1 ? '' : 's'} with ${epicResources.length} current MyChart resource${epicResources.length === 1 ? '' : 's'}.`
-            : `It includes the ${recordsAvailable} item${recordsAvailable === 1 ? '' : 's'} in this workspace. You do not need to connect MyChart to share with eClinicalWorks.`}{' '}
-          Give the clinician your passcode separately.
+            : `It includes the ${recordsAvailable} item${recordsAvailable === 1 ? '' : 's'} in this workspace. You do not need to connect MyChart to share with eClinicalWorks.`}
         </p>
         {!demographicProfileComplete && (
           <p className="share-requirement">
@@ -96,13 +95,6 @@ export function PortalShare({
           <ShieldCheck aria-hidden="true" /> The clinician needs both this QR code and your
           passcode.
         </p>
-        <div className="ecw-test-warning" role="note">
-          <ShieldAlert aria-hidden="true" />
-          <p>
-            <strong>eClinicalMobile compatibility test</strong> creates a bare SHL with no passcode.
-            Anyone who photographs it can retrieve this snapshot until it expires in 3 hours.
-          </p>
-        </div>
         <button
           className="button button-secondary ecw-test-button w-full"
           type="button"
@@ -114,7 +106,7 @@ export function PortalShare({
           ) : (
             <QrCode aria-hidden="true" className="size-4" />
           )}{' '}
-          Generate eClinicalMobile test QR
+          Generate eClinicalTouch test QR
         </button>
       </aside>
 
@@ -133,12 +125,12 @@ export function PortalShare({
             <p className="eyebrow">Secure link created</p>
             <Dialog.Title>
               {link?.share_mode === 'ecw_compat'
-                ? 'eClinicalMobile compatibility QR'
+                ? 'eClinicalTouch test QR'
                 : 'Show this QR code to your clinician'}
             </Dialog.Title>
             <Dialog.Description id="qr-description">
               {link?.share_mode === 'ecw_compat'
-                ? 'This is a bare SMART Health Link with no passcode, created only to test eClinicalMobile compatibility. It expires in 3 hours.'
+                ? 'This SMART Health Link can be scanned in an eClinicalTouch test. It has no passcode and expires in 3 hours.'
                 : 'This is your one combined record. Your clinician can scan it with ClinicForce, then enter the four-digit passcode you selected.'}
             </Dialog.Description>
             {link && (
@@ -151,7 +143,9 @@ export function PortalShare({
             {link?.share_mode === 'ecw_compat' ? (
               <div className="dialog-note dialog-note-warning">
                 <ShieldAlert aria-hidden="true" />
-                <span>No passcode: use only for the live eClinicalMobile compatibility test.</span>
+                <span>
+                  No passcode: share this QR only with the clinician testing eClinicalTouch.
+                </span>
               </div>
             ) : (
               <div className="dialog-note">
@@ -175,16 +169,15 @@ export function PortalShare({
           >
             <Dialog.Close
               className="dialog-close"
-              aria-label="Close eClinicalMobile compatibility confirmation"
+              aria-label="Close eClinicalTouch QR confirmation"
             >
               <X aria-hidden="true" />
             </Dialog.Close>
             <p className="eyebrow">Compatibility test</p>
             <Dialog.Title>Generate a no-passcode health QR?</Dialog.Title>
             <Dialog.Description id="ecw-compatibility-description">
-              This QR uses the bare SMART Health Link format required for this eClinicalMobile scan
-              test. It expires in 3 hours, but anyone with a copy can retrieve the encrypted record
-              during that time.
+              This eClinicalTouch test QR expires in 3 hours. Anyone with a copy can retrieve and
+              decrypt the shared record during that time.
             </Dialog.Description>
             <div className="dialog-note dialog-note-warning">
               <ShieldAlert aria-hidden="true" />

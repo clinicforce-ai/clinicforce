@@ -283,7 +283,7 @@ export function createPortalAccountActions(state: PortalState) {
       setLink(nextLink)
       setNotice(
         shareMode === 'ecw_compat'
-          ? 'A 3-hour, no-passcode eClinicalMobile compatibility QR is ready for a live scan test.'
+          ? 'A 3-hour, no-passcode eClinicalTouch test QR is ready.'
           : nextLink.epic_included
             ? 'One QR code is ready with your workspace and the current MyChart record.'
             : 'One QR code is ready with the health information in your workspace.',
