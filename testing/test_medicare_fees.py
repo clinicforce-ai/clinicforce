@@ -7,7 +7,7 @@ from unittest.mock import MagicMock
 
 from app.core import patient_store
 from app.core.patient_schema_insurance import initialize_insurance
-from app.insurance import arrival_zero_default, collection_guidance, commercial, encounter_summary, medicare_fees
+from app.insurance import amount_explanation, arrival_zero_default, collection_guidance, commercial, encounter_summary, medicare_fees
 from app.api.routers.commercial_flow.commercial_previsit_network_guard import apply_nmct_contract_absence
 from app.api.routers import commercial_estimator as api
 from app.api.routers.commercial_flow import commercial_previsit_pricing as previsit_pricing
@@ -228,6 +228,35 @@ def test_original_medicare_mixed_injection_visit_defers_unpriced_share():
     assert guidance['collection_rule']['mode'] == 'original_medicare_injection_deferral'
     assert 'injection' in guidance['reason'].lower()
     assert encounter_summary.build({**result, 'collection_guidance': guidance})['collect_today_cents'] == 0
+    for changed in ({'active': False}, {'service_date_matches': False},
+                    {'source_errors': [{'kind': 'rejected'}]}):
+        unsafe = {**result, 'benefits': {**benefits, **changed}}
+        assert collection_guidance.build(unsafe)['amount_cents'] is None
+
+
+def test_original_medicare_unpriced_ncs_has_explicit_claim_first_zero():
+    identity = {'status': 'matched', 'binding': 'synthetic', 'match_version': 2}
+    benefits = {'active': True, 'original_medicare': True, 'has_secondary': False,
+                'service_date_matches': True, 'network_status': 'unknown',
+                'deductible_annual_cents': 28300, 'deductible_remaining_cents': None,
+                'coinsurance_percent': '20.0', 'qmb_status': 'unknown', 'identity': identity}
+    line = {'id': 'ncs', 'code': '95907', 'units': 1, 'modifiers': [],
+            'allowed_cents': None, 'calculation': None, 'benefits': benefits}
+    result = {'payer': 'Medicare of Texas', 'service_date': '2026-11-30',
+              'stedi_payer': {'id': 'JDNSN'}, 'identity': identity, 'benefits': benefits,
+              'selected_ids': ['ncs'], 'service_selection_status': 'approved',
+              'codes': [{'id': 'ncs', 'code': '95907', 'units': 1, 'modifiers': []}],
+              'price_range': {'mode': 'services', 'complete': False, 'lines': [line]}}
+    guidance = collection_guidance.build(result)
+    assert guidance['amount_cents'] == 0
+    assert guidance['collection_rule']['mode'] == 'original_medicare_ncs_deferral'
+    assert '95907' in guidance['reason']
+    assert 'deductible' in guidance['reason'].lower()
+    assert encounter_summary.build({**result, 'collection_guidance': guidance})['collect_today_cents'] == 0
+    explanation = amount_explanation.build(result, guidance)
+    assert explanation['reason_code'] == 'collection_deferred'
+    assert 'network link' not in explanation['sentence']
+    assert '95907' in explanation['sentence']
     for changed in ({'active': False}, {'service_date_matches': False},
                     {'source_errors': [{'kind': 'rejected'}]}):
         unsafe = {**result, 'benefits': {**benefits, **changed}}

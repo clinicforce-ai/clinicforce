@@ -121,7 +121,7 @@ def _cash_cause(result: dict, failure: dict, recovery: dict, card: dict, network
         if result.get('botox_review') is not None:
             return (str(result['price_range']['service_issues'][0]), 'botox_clinical_review_required')
         return 'the selected CPTs do not form a billable service combination', 'service_selection_invalid'
-    if benefits.get('active') is True and network == 'unknown':
+    if benefits.get('active') is True and network == 'unknown' and benefits.get('original_medicare') is not True:
         return 'the exact plan and provider have no current clinic network link for this visit', 'provider_network_unresolved'
     plan = ((result.get('plan_details') or {}).get('stedi') or {})
     medical_names = plan.get('names') or []
@@ -230,7 +230,7 @@ def build(result: dict, guidance: dict, review: dict | None = None) -> dict:
             code, sentence = medicare_primary_sentence(amount, lines[0] if len(lines) == 1 else {}, guidance)
         elif basis == 'claim_after_service':
             cause, code = _cash_cause(result, failure, recovery, card, network, benefits, unpriced, missing, guidance.get('source_errors'))
-            if (guidance.get('collection_rule') or {}).get('mode') in {'clinic_zero_arrival_default', 'aetna_choice_family_oop_deferral', 'aetna_televisit_oop_deferral', 'uhc_choice_plus_family_oop_deferral', 'uhc_choice_plus_unassigned_oop_deferral', 'individual_oop_zero_deferral', 'bcbstx_plus_office_deferral', 'bcbstx_botox_family_oop_deferral', 'bcbstx_ppo_televisit_deferral'}:
+            if (guidance.get('collection_rule') or {}).get('mode') in {'clinic_zero_arrival_default', 'aetna_choice_family_oop_deferral', 'aetna_televisit_oop_deferral', 'uhc_choice_plus_family_oop_deferral', 'uhc_choice_plus_unassigned_oop_deferral', 'individual_oop_zero_deferral', 'bcbstx_plus_office_deferral', 'bcbstx_botox_family_oop_deferral', 'bcbstx_ppo_televisit_deferral', 'original_medicare_office_deferral', 'original_medicare_injection_deferral', 'original_medicare_ncs_deferral'}:
                 sentence, code = (guidance['reason'], 'collection_deferred')
             elif (guidance.get('collection_rule') or {}).get('mode') == 'cms_msp_part_b_deferral':
                 sentence, code = ('Collect $0.00 at arrival: the payer reports Original Medicare Part B as secondary. Submit the claims and determine any patient balance from the remittances; the office copay is not due at check-in', 'collection_deferred')

@@ -79,7 +79,12 @@ export function networkRow(
       label: 'Provider billing status',
       value: 'Original Medicare · no plan network tier',
       detail:
-        'Original Medicare has no plan network tier. The clinic Medicare fee supports this estimate; eligibility does not establish claim assignment.',
+        result.price_range?.lines?.length &&
+        result.price_range.lines.every(
+          (line) => line.allowed_basis === 'medicare_fee_schedule' && line.allowed_cents != null,
+        )
+          ? 'Original Medicare has no plan network tier. The clinic Medicare fee supports this estimate; eligibility does not establish claim assignment.'
+          : 'Original Medicare has no plan network tier. Eligibility does not establish claim assignment or an allowed fee for every selected CPT.',
     }
   }
   const texasEpo =
