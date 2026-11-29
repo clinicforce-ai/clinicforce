@@ -442,6 +442,8 @@ export default function CommercialCostBreakdown({
                     ? `${money(combinedPlan.office_copay_cents)} office copay + ${combinedPlan.coinsurance_percent}% × ${money(combinedPlan.diagnostic_allowed_cents)} diagnostic allowance. No additional deductible or out-of-pocket reduction was applied where remaining balances were not returned.`
                     : healthselectZero
                       ? healthselectHelpers.healthselectShareDetail(result, lineAllowedTotal)
+                      : result.collection_guidance?.basis === 'qmb_protection'
+                        ? 'Confirmed QMB protection makes Medicare cost sharing $0 for this member. Submit the claim to determine payer reimbursement.'
                       : gehaZero
                         ? 'Published 2026 G.E.H.A High PSHB Medicare Advantage benefit for one covered in-network office visit. Stedi omitted member deductible and out-of-pocket rows; the UHC allowed amount remains unknown.'
                         : cignaTelevisit != null

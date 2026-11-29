@@ -109,6 +109,25 @@ def test_original_medicare_office_without_network_or_oop_returns_twenty_percent(
     summary = encounter_summary.build({**result, 'collection_guidance': guidance})
     assert guidance['amount_cents'] == 2392
     assert summary['collect_today_cents'] == 2392
+    protected = {**result, 'benefits': {**benefits, 'qmb_status': 'protected'}}
+    protected_guidance = collection_guidance.build(protected)
+    assert protected_guidance['amount_cents'] == 0
+    assert protected_guidance['basis'] == 'qmb_protection'
+    protected_summary = encounter_summary.build({**protected, 'collection_guidance': protected_guidance})
+    assert protected_summary['collect_today_cents'] == 0
+    assert protected_summary['estimated_total_patient_max_cents'] == 0
+    unpriced = {**protected, 'price_range': {**price, 'complete': False,
+        'lines': [{**price['lines'][0], 'calculation': None}]}}
+    unpriced_guidance = collection_guidance.build(unpriced)
+    assert unpriced_guidance['amount_cents'] == 0
+    assert encounter_summary.build({**unpriced, 'collection_guidance': unpriced_guidance})['collect_today_cents'] == 0
+    protected_with_qmb_payer = {**unpriced, 'benefits': {
+        **unpriced['benefits'], 'has_secondary': True}}
+    qmb_payer_guidance = collection_guidance.build(protected_with_qmb_payer)
+    assert qmb_payer_guidance['amount_cents'] == 0
+    assert qmb_payer_guidance['basis'] == 'qmb_protection'
+    assert encounter_summary.build({**protected_with_qmb_payer,
+        'collection_guidance': qmb_payer_guidance})['collect_today_cents'] == 0
 
 
 def test_original_medicare_secondary_uses_provisional_primary_share(monkeypatch):
@@ -239,6 +258,24 @@ def test_structured_qmb_period_blocks_medicare_cost_sharing():
     later = commercial.normalize_stedi_271(response, '98', False,
                                              service_date='2027-01-01')
     assert later['qmb_status'] == 'unknown'
+
+
+def test_new_stedi_qmb_plan_period_applies_only_on_visit_date():
+    response = {'payerId': 'CMS', 'plans': [{'benefits': {
+        'statuses': [{'service': {'system': 'STC', 'value': '30'},
+                      'status': 'ACTIVE_COVERAGE', 'insuranceType': 'MEDICARE_PART_B',
+                      'dates': {'plan': {'start': '2026-10-01'}}}],
+        'coInsurance': [{'service': {'system': 'STC', 'value': '30'},
+                         'insuranceType': 'QUALIFIED_MEDICARE_BENEFICIARY',
+                         'percentage': '0',
+                         'dates': {'plan': {'start': '2026-11-01', 'end': '2026-12-31'}}}],
+    }}]}
+    for service_date, expected in [('2026-10-30', 'unknown'),
+                                   ('2026-11-30', 'protected'),
+                                   ('2027-01-01', 'unknown')]:
+        result = commercial.normalize_stedi_271(response, '98', False,
+                                                service_date=service_date)
+        assert result['qmb_status'] == expected
 
 
 def test_saved_medicare_reprices_from_verified_271_and_current_fee(monkeypatch):

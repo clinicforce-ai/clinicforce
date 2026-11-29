@@ -250,17 +250,20 @@ def normalize_stedi_271(payload: dict[str, Any], service_type_code: str, provide
         for row in relevant)
     def qmb_period_applies(row: dict) -> bool:
         dates = row.get('dates')
-        eligibility = dates.get('eligibility') if isinstance(dates, dict) else None
-        eligibility = eligibility if isinstance(eligibility, dict) else {}
-        return ((not eligibility.get('start') or str(eligibility['start'])[:10] <= str(service_date or ''))
-                and (not eligibility.get('end') or str(service_date or '') <= str(eligibility['end'])[:10]))
+        periods = [dates[key] for key in ('eligibility', 'plan', 'benefit')
+                   if isinstance(dates, dict) and isinstance(dates.get(key), dict)]
+        day = str(service_date or '')[:10]
+        return all((not period.get('start') or str(period['start'])[:10] <= day)
+                   and (not period.get('end') or day <= str(period['end'])[:10])
+                   for period in periods)
 
     qmb_ids = [row['evidence_path'] for row in entries if (
-        str(row.get('insuranceTypeCode') or row.get('insuranceType') or '').upper() == 'QM'
-        and qmb_period_applies(row)
-        or any(re.search(r'\b(?:qualified medicare beneficiary|QMB)\b', note, re.I)
+        (str(row.get('insuranceTypeCode') or row.get('insuranceType') or '').upper()
+            in {'QM', 'QUALIFIED_MEDICARE_BENEFICIARY'}
+         or any(re.search(r'\b(?:qualified medicare beneficiary|QMB)\b', note, re.I)
                and not re.search(r'\b(?:not|no|non[- ]?)\s+(?:a\s+)?(?:qualified medicare beneficiary|QMB)\b', note, re.I)
                for note in notes([row.get('messages'), row.get('additionalInformation')])))
+        and qmb_period_applies(row))
         ]
     multiple_plans = len({row["plan_index"] for row in entries if "plan_index" in row and row.get("code") in {"status", "A", "B", "C", "G"}}) > 1
     # Some plans track office copays separately from the general OOP balance.

@@ -184,7 +184,9 @@ def build(result: dict, review: dict | None = None) -> dict:
                 line.get('allowed_basis') in {'payer_out_of_network', 'medicare_fee_schedule'} for line in lines):
             amount = None
     amount, note = apply_billing_note(result, collection_benefits, price, lines, guidance, assumptions, amount, identity, source_errors, adverse)
-    if (ma_plan and qmb_protected and active_payer_benefits and not benefits.get('has_secondary')
+    if ((ma_plan or benefits.get('original_medicare') is True)
+            and qmb_protected and active_payer_benefits
+            and (not benefits.get('has_secondary') or benefits.get('original_medicare') is True)
             and not benefits.get('network_conflict') and not source_errors):
         amount = 0
         guidance.update(status='zero_advance', basis='qmb_protection',
