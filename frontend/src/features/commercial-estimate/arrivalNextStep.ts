@@ -68,8 +68,7 @@ export function nextStep(model: CommercialEstimateModel, result: PrevisitEstimat
   const dbsCodeIssue = result.price_range?.service_issues?.find((issue) =>
     issue.includes('CPT 95971 is for simple spinal cord'),
   )
-  if (dbsCodeIssue)
-    return { title: 'Confirm DBS programming code', hint: dbsCodeIssue }
+  if (dbsCodeIssue) return { title: 'Confirm DBS programming code', hint: dbsCodeIssue }
   if (
     result.benefits.service_date_matches === false &&
     result.collection_guidance?.collection_rule?.mode !== 'nmct_stedi_provisional_office_copay'
