@@ -127,6 +127,23 @@ def dbs_plan_issue(codes: list[str], inputs: dict) -> str | None:
     return None
 
 
+def mark_saved_dbs_issue(result: dict, inputs: dict) -> None:
+    """Flag old saved DBS estimates that selected the peripheral code."""
+    codes = [row.get('code') for row in result.get('codes') or []]
+    if '95971' not in codes or not (issue := dbs_plan_issue(codes, inputs)):
+        return
+    price = result.get('price_range') or {}
+    price['service_issues'] = list(dict.fromkeys([*(price.get('service_issues') or []), issue]))
+    price['complete'] = False
+    result['price_range'] = price
+
+
+def visit_selection_issues(codes: list[str], inputs: dict) -> list[str]:
+    """Validate selected codes against both combinations and booked service."""
+    issue = dbs_plan_issue(codes, inputs) if '95971' in codes else None
+    return [*service_selection_issues(codes), *([issue] if issue else [])]
+
+
 def dbs_planning_note(reason: str, codes: list[str]) -> str | None:
     if re.search(r'\b(?:DBS|deep brain stimulation)\b', reason, re.I) and not set(codes) & {'95970', '95983', '95984'}:
         return ('DBS means deep brain stimulation. Consider 95970 for documented device analysis without programming, '
