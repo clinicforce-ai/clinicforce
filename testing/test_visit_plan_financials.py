@@ -6,6 +6,7 @@ from copy import deepcopy
 from unittest.mock import MagicMock, patch
 
 import httpx
+import pytest
 
 from app.insurance import cpt_suggester, stedi_financial, visit_estimate
 
@@ -367,6 +368,28 @@ def test_dbs_followup_keeps_device_services_conditional():
             {'reason': 'DBS programming and separate evaluation planned', 'visit_type': 'established'},
             {}, available)
     assert plan['recommended_ids'] == ['99213', '95983']
+
+
+def test_dbs_initial_programming_rejects_peripheral_device_code():
+    with pytest.raises(cpt_suggester._InvalidVisitPlan, match='95971'):
+        cpt_suggester._valid_visit_plan(
+            {'services': [{'code': '95971', 'units': 1}]},
+            {'95971': {'code': '95971'}},
+            {'reason': '1st programming', 'appointment_type': 'DBS initial programming'},
+        )
+    assert cpt_suggester._valid_visit_plan(
+        {'services': [{'code': '95971', 'units': 1}]},
+        {'95971': {'code': '95971'}},
+        {'reason': 'peripheral nerve stimulator programming'},
+    )[0]['code'] == '95971'
+    available = [{'id': code, 'code': code, 'source': 'CPT planning catalog', 'units': 1}
+                 for code in ('95971', '95983')]
+    model = MagicMock()
+    model.converse.return_value = model_reply([{'code': '95971', 'units': 1}])
+    with patch.object(cpt_suggester.boto3, 'client', return_value=model):
+        plan = cpt_suggester.recommend_visit_plan(
+            {'reason': '1st programming', 'appointment_type': 'DBS initial programming'}, {}, available)
+    assert '95971' not in plan['recommended_ids']
 
 
 def test_generic_televisit_uses_prior_same_clinic_office_visit_for_provisional_plan():

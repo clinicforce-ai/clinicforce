@@ -451,6 +451,13 @@ def _previsit_result(case: dict, practice_id: str | None = None) -> dict:
     unresolved_telehealth = guard_unresolved_telehealth(result, case)
     published_plan_benefits.apply_saved_group_ma_plan_terms(result)
     restore_saved_part_a_office_coverage(result, case)
+    selected_codes = [row.get('code') for row in result.get('codes') or []]
+    if '95971' in selected_codes:
+        if dbs_issue := _api.cpt_rules.dbs_plan_issue(selected_codes, case['previsit_context'].get('inputs') or {}):
+            price = result.get('price_range') or {}
+            price['service_issues'] = list(dict.fromkeys([*(price.get('service_issues') or []), dbs_issue]))
+            price['complete'] = False
+            result['price_range'] = price
     insurance_guidance = _api.collection_guidance.build(result, case.get('visit_review'))
     result['insurance_diagnosis'] = _api._insurance_diagnosis(case, result, insurance_guidance)
     pricing_unavailable = (result.get('payment_mode') != 'cash' and insurance_guidance.get('amount_cents') is None

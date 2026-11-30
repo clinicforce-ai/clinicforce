@@ -34,6 +34,9 @@ def _cash_cause(result: dict, failure: dict, recovery: dict, card: dict, network
             return (f'the insurance search returned {count_label} and {"UHC" if result.get("payer") in {"United Healthcare", "UnitedHealthcare"} else "Stedi"} COB reported conflicting medical payer roles'), 'multiple_active_policies'
         return (f'the insurance search returned {count_label} '
                 'and did not identify which pays first'), 'multiple_active_policies'
+    if dbs_issue := next((issue for issue in (result.get('price_range') or {}).get('service_issues') or []
+                          if 'CPT 95971 is for simple spinal cord' in str(issue)), None):
+        return str(dbs_issue), 'service_selection_invalid'
     if identity_or_date_reason(reason, benefits, identity):
         return identity_or_date_cause(benefits, identity)
     if reason == 'discovered_payer_not_routable' and not active_benefits:

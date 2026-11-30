@@ -115,6 +115,8 @@ def service_selection_issues(codes: list[str]) -> list[str]:
 
 def dbs_plan_issue(codes: list[str], inputs: dict) -> str | None:
     context = ' '.join(str(inputs.get(key) or '') for key in ('reason', 'appointment_type'))
+    if '95971' in codes and re.search(r'\b(?:DBS|deep brain stimulation)\b', context, re.I):
+        return 'CPT 95971 is for simple spinal cord or peripheral nerve programming, not DBS; confirm 95983 and documented programming time.'
     analysis = re.search(r'\b(?:interrogat\w*|analy\w*|device check|battery check)\b', context, re.I)
     programming = re.search(r'\b(?:reprogram\w*|program\w*)\b', context, re.I)
     additional = re.search(r'\b(?:additional\s+15|(?:[3-9]\d|\d{3,})\s*(?:minutes?|min))\b', context, re.I)
