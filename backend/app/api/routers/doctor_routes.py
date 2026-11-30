@@ -56,8 +56,9 @@ async def test_integration(request: _api.IntegrationTestRequest) -> dict[str, _a
         raise _api.HTTPException(status_code=_api.status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
 
 
+@_api.app.get("/manifest/{manifest_id}", include_in_schema=False)
 @_api.app.get(
-    "/manifest/{manifest_id}",
+    "/manifest/direct/{manifest_id}",
     response_class=_api.Response,
     responses={200: {"description": "Compact encrypted JWE", "content": {"application/jose": {"schema": {"type": "string"}}}}},
 )
@@ -84,8 +85,8 @@ async def retrieve_direct_shl_file(
 async def retrieve_manifest(manifest_id: str, request: _api.ManifestRequest) -> dict[str, _api.Any]:
     """Resolve a SMART Health Link to encrypted FHIR R4 data.
 
-    POST a recipient and, for protected shares, the passcode. ecw_compat needs no
-    passcode. Return embedded JWE or a short-lived payload URL when the JWE exceeds
+    POST a recipient and the passcode for a PIN-protected share. Direct eClinicalTouch
+    shares use GET instead. Return embedded JWE or a short-lived payload URL when the JWE exceeds
     embeddedLengthMax. 401 means an invalid PIN; 404 means unavailable, expired or
     revoked; 422 means an invalid request; 503 means payload storage is unavailable.
     A 200 response confirms retrieval only, not mobile decryption or chart import.
@@ -100,6 +101,8 @@ async def retrieve_manifest(manifest_id: str, request: _api.ManifestRequest) -> 
         return _api.JSONResponse(status_code=_api.status.HTTP_401_UNAUTHORIZED, content={"remainingAttempts": exc.remaining_attempts})
     if manifest is None:
         _api.log_warning("Secure Sharing", "SHL manifest fetch rejected: unavailable")
+        raise _api.HTTPException(status_code=_api.status.HTTP_404_NOT_FOUND, detail="Shared record is no longer available")
+    if manifest["hashed_pin"] is None:
         raise _api.HTTPException(status_code=_api.status.HTTP_404_NOT_FOUND, detail="Shared record is no longer available")
 
     file: dict[str, str] = {"contentType": "application/fhir+json;fhirVersion=4.0.1"}

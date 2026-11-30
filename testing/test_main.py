@@ -1331,6 +1331,29 @@ Final study type is determined by the physician.""")
         self.assertEqual(response.status_code, 401)
         self.assertEqual(response.json(), {"remainingAttempts": 4})
 
+    async def test_manifest_post_rejects_direct_no_pin_share(self) -> None:
+        with patch("app.main.verify_manifest_pin", return_value={
+            "encrypted_jwe": "synthetic-jwe", "patient_id": "patient-1", "hashed_pin": None,
+        }):
+            response = await self.client.post(
+                f"/manifest/{'A' * 43}", json={"recipient": "NMCT"},
+            )
+        self.assertEqual(response.status_code, 404)
+
+        direct_post = await self.client.post(
+            f"/manifest/direct/{'A' * 43}", json={"recipient": "NMCT"},
+        )
+        self.assertEqual(direct_post.status_code, 405)
+
+    async def test_already_issued_direct_qr_keeps_legacy_get_url(self) -> None:
+        with patch("app.main.get_direct_shl_payload", return_value="synthetic-jwe") as fetch:
+            response = await self.client.get(
+                f"/manifest/{'A' * 43}", params={"recipient": "NMCT"},
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["content-type"], "application/jose")
+        fetch.assert_called_once_with("A" * 43, "NMCT")
+
     async def test_manifest_requires_a_recipient(self) -> None:
         response = await self.client.post(
             f"/manifest/{'A' * 43}",
