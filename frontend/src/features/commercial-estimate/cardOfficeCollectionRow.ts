@@ -1,8 +1,11 @@
 import type { PrevisitEstimate } from '../../services/api/commercial-estimator'
 import type { CostBreakdownRow } from '../insurance-estimate/CostBreakdownTable'
 import { money } from './format'
+import { phcsCashCollectionRow } from './phcsCashCollectionRow'
 
 export function cardOfficeCollectionRow(result: PrevisitEstimate): CostBreakdownRow | null {
+  const phcsCash = phcsCashCollectionRow(result)
+  if (phcsCash) return phcsCash
   const guidance = result.collection_guidance
   const price = result.price_range
   if (

@@ -4,6 +4,11 @@ import { patientBenefitsBound } from './identityBinding'
 
 export function nextStep(model: CommercialEstimateModel, result: PrevisitEstimate) {
   const lines = result.price_range?.mode === 'services' ? result.price_range.lines || [] : []
+  if (result.payment_mode === 'cash' && result.cash_fallback?.kind === 'phcs_routing_unresolved')
+    return {
+      title: 'Collect clinic Cash price',
+      hint: `${model.cashPrice || 'The clinic Cash price'} is the amount for the planned office visit. Coverage remains unverified; confirm other coverage and the performed CPT before charging.`,
+    }
   if (
     result.collection_guidance?.check_in_decision === 'inactive_policy_self_pay_recommended' &&
     result.collection_guidance.self_pay_recommendation

@@ -42,7 +42,7 @@ export type PrevisitEstimate = {
   payer_allowances?: PayerAllowanceSummary
   card_check?: CommercialCardCheck
   cpt_authorization?: CptAuthorizationContext
-  cash_fallback?: { reason: string }
+  cash_fallback?: { kind?: string; reason: string }
   temporary_rate_reference?: TemporaryRateReference
   cigna_office_fee_scenarios?: CignaOfficeFeeScenarios
   aetna_diagnostic_reference?: AetnaDiagnosticReference
