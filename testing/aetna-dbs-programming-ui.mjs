@@ -3,6 +3,7 @@ import { createRequire } from 'node:module'
 
 const require = createRequire(new URL('../frontend/package.json', import.meta.url))
 const { rolldown } = require('rolldown')
+const { createServer } = require('vite')
 const React = require('react')
 const { renderToStaticMarkup } = require('react-dom/server')
 async function load(path) {
@@ -24,20 +25,29 @@ const result = {
   collection_guidance: { amount_cents: null, basis: 'missing_collection_inputs' },
 }
 const action = nextStep({ supportedAmount: false }, result)
-assert.equal(action.title, 'Confirm DBS programming code')
-assert.match(action.hint, /95983/)
+assert.equal(action.title, 'Confirm programming details')
+assert.doesNotMatch(action.hint, /95971|95983/)
 assert.equal(nextStep({ supportedAmount: false }, { ...result,
   price_range: { ...result.price_range, service_issues: [] } }).title, 'Recheck on the visit date')
 const noAdvance = { ...result,
   price_range: { mode: 'services', lines: [{ code: '95983' }], service_issues: [] },
-  collection_guidance: { amount_cents: 0, basis: 'claim_after_service',
+  collection_guidance: { amount_cents: 0, status: 'zero_advance', basis: 'claim_after_service',
+    services: [], patient_actions: [], assumptions: [],
     reason: 'Collect $0 at arrival; the claim sets any later liability.',
-    collection_rule: { mode: 'clinic_zero_arrival_default' } } }
+    collection_rule: { mode: 'clinic_zero_arrival_default',
+      reference: 'NMCT Aetna Signature PPO DBS no-advance rule' } } }
 assert.equal(nextStep({ supportedAmount: true }, noAdvance).title, 'Collect $0 at check-in')
+assert.equal(nextStep({ supportedAmount: false }, {
+  ...result, collection_guidance: noAdvance.collection_guidance,
+}).title, 'Collect $0 at check-in')
 const { default: PayerReportedPlanFigures } = await load('../frontend/src/features/commercial-estimate/PayerReportedPlanFigures.tsx')
 const { coveragePolicyStatus } = await load('../frontend/src/features/commercial-estimate/coveragePolicyStatus.ts')
 const { commercialCptRows } = await load('../frontend/src/features/commercial-estimate/commercialCptRows.ts')
 const { default: CommercialCostBreakdown } = await load('../frontend/src/features/commercial-estimate/CommercialCostBreakdown.tsx')
+const { default: ArrivalAmountSummary } = await load('../frontend/src/features/commercial-estimate/ArrivalAmountSummary.tsx')
+const { commercialRequirementRows } = await load('../frontend/src/features/commercial-estimate/commercialRequirementStatus.ts')
+const { deriveCommercialEstimateView } = await load('../frontend/src/features/commercial-estimate/deriveCommercialEstimateView.ts')
+const { isDbsZeroArrivalDecision } = await load('../frontend/src/features/commercial-estimate/isClinicZeroArrival.ts')
 const { priorDateBenefitsRecheckAvailable } = await load('../frontend/src/features/staff-workspace/savedVisitRecheck.ts')
 const saved = { ...result, service_date: '2026-11-30', reason: '1st programming',
   benefits: { ...result.benefits, deductible_annual_cents: 75000,
@@ -49,11 +59,13 @@ const saved = { ...result, service_date: '2026-11-30', reason: '1st programming'
 const html = renderToStaticMarkup(React.createElement(PayerReportedPlanFigures, { result: saved }))
 assert.match(html, /plan reference only/)
 assert.match(html, /DBS applicability unresolved/)
+assert.doesNotMatch(html, /95971 does not describe DBS/)
 assert.doesNotMatch(html, /Individual deductible · CPT 95971|Coinsurance · CPT 95971|0% · telemedicine source/)
 assert.equal(coveragePolicyStatus({ result: saved, tooEarly: false, readOnly: true,
   busy: null, patientBenefitsBound: true }), 'Payer benefits dated earlier than visit')
 const cpt = commercialCptRows(saved, [], null)
-assert.equal(cpt.cpt.label, 'Rejected CPT proposal')
+assert.equal(cpt.cpt.label, 'Planned programming service')
+assert.doesNotMatch(cpt.cpt.value + cpt.cpt.detail, /95971|rejected|not a DBS programming code/i)
 assert.equal(cpt.unpriced.value, 'DBS programming code and price pending')
 assert.equal(priorDateBenefitsRecheckAvailable(saved, new Date('2026-11-30T14:00:00Z')), true)
 assert.equal(priorDateBenefitsRecheckAvailable(saved, new Date('2026-11-29T14:00:00Z')), false)
@@ -61,7 +73,40 @@ const table = renderToStaticMarkup(React.createElement(CommercialCostBreakdown, 
   result: saved, model: { cash: false, calculating: false, previousEstimate: false,
     supportedAmount: false, anticipatedService: 'DBS Initial Programming' },
 }))
-assert.match(table, /Rejected CPT proposal/)
+assert.match(table, /Planned programming service/)
 assert.match(table, /DBS programming code and price pending/)
+assert.doesNotMatch(table, /CPT 95971 is for simple spinal cord|Rejected CPT proposal/)
 assert.doesNotMatch(table, /Coinsurance · CPT 95971|Individual deductible · CPT 95971/)
+const requirementRows = commercialRequirementRows(saved, false, false)
+assert.ok(requirementRows.some((row) => row.label === 'Referral'))
+assert.doesNotMatch(requirementRows.map((row) => `${row.value} ${row.detail}`).join(' '), /95971/)
+const zeroSaved = { ...saved, collection_guidance: noAdvance.collection_guidance,
+  encounter_summary: { collect_today_cents: 0 },
+  payment_explanation: { sentence: 'CPT 95971 is for simple spinal cord programming.' } }
+assert.equal(isDbsZeroArrivalDecision(zeroSaved), true)
+assert.equal(isDbsZeroArrivalDecision({ ...zeroSaved,
+  identity: { status: 'review' } }), false)
+const arrival = renderToStaticMarkup(React.createElement(ArrivalAmountSummary, {
+  result: zeroSaved, model: { supportedAmount: false, previousEstimate: false,
+    calculating: false, amountText: 'Insured amount unavailable' },
+  partialCopay: null, visibleAmount: false,
+}))
+assert.match(arrival, /Amount to collect at visit.*\$0\.00/)
+assert.doesNotMatch(arrival, /Confirm DBS programming code|95971/)
+const model = deriveCommercialEstimateView({ result: zeroSaved, appointments: [],
+  selectedVisit: null, busy: null, error: null, readOnly: true, recovering: false })
+assert.doesNotMatch(model.summaryExplanation || '', /95971/)
+const server = await createServer({ root: new URL('../frontend/', import.meta.url).pathname,
+  server: { middlewareMode: true }, appType: 'custom' })
+try {
+  const { RequirementCards } = await server.ssrLoadModule(
+    '/src/features/commercial-estimate/EstimatePanels.tsx')
+  const cards = renderToStaticMarkup(React.createElement(RequirementCards, {
+    result: saved, readOnly: true, payerName: 'Aetna',
+  }))
+  assert.match(cards, /Document the planned CPT in eCW/)
+  assert.doesNotMatch(cards, /95971/)
+} finally {
+  await server.close()
+}
 console.log('DBS saved view excludes invalid CPT terms and identifies earlier-date benefit reference')

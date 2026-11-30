@@ -72,8 +72,8 @@ export default function PayerReportedPlanFigures({ result }: { result: PrevisitE
       </h3>
       {dbsIssue && (
         <p>
-          The proposed CPT 95971 does not describe DBS programming. Its line terms are excluded from
-          this visit; the plan figures below do not establish a DBS procedure charge.
+          Procedure-specific benefits and pricing are still pending. The plan figures below are
+          references and do not establish a charge for this visit.
         </p>
       )}
       {conditionalOffice && (

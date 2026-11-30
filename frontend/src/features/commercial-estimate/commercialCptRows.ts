@@ -298,14 +298,14 @@ export function commercialCptRows(
   return {
     cpt: {
       label: dbsIssue
-        ? 'Rejected CPT proposal'
+        ? 'Planned programming service'
         : result.service_selection_status === 'preview' &&
             result.service_plan?.method === 'llm' &&
             !aetnaOfficeCpt
           ? 'LLM-proposed CPTs'
           : 'CPTs',
       value: dbsIssue
-        ? 'CPT 95971 is not a DBS programming code'
+        ? 'Procedure code pending clinician confirmation'
         : lines.length
           ? lines
               .map(
@@ -316,13 +316,13 @@ export function commercialCptRows(
           : dsnpScenario
             ? `No CPT selected · provisional CPT ${dsnpScenario.scenario_cpt} × 1 pricing scenario`
             : 'No CPTs selected',
-      detail:
-        dbsIssue ||
-        (result.service_selection_status !== 'approved' && !aetnaOfficeCpt
+      detail: dbsIssue
+        ? 'Confirm the performed code and programming time before billing.'
+        : result.service_selection_status !== 'approved' && !aetnaOfficeCpt
           ? result.service_plan?.method === 'llm'
             ? 'Model proposal used for this estimate; billed codes follow the services actually performed'
             : 'Provisional service scenario used for this estimate'
-          : undefined),
+          : undefined,
     },
     candidates: [
       ...(zeroOopAlternatives

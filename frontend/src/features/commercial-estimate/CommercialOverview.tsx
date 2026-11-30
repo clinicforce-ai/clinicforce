@@ -21,6 +21,7 @@ import CommercialCashQuoteForm from './CommercialCashQuoteForm'
 import { AvailityArrivalAmount, AvailityVisitTable } from './AvailityVisitPlanning'
 import { availityVisitPlanning } from './availityVisitPlanning'
 import { isClinicZeroArrival } from './isClinicZeroArrival'
+import { dbsCodingIssue } from './dbsCodingDisplay'
 import { aetnaAssumedArrivalAmount } from './aetnaAssumedArrivalAmount'
 import { cignaBtxOfficeScenario } from './cignaBtxOfficeScenario'
 import { uhcLppoOfficeScenario } from './uhcLppoOfficeScenario'
@@ -70,7 +71,7 @@ export default function CommercialOverview({
     ? 'Optum Care (UnitedHealthcare delegated administrator)'
     : (!readOnly && result.stedi_payer?.name) || result.payer
   const plannedCodes =
-    result.price_range?.mode === 'services'
+    result.price_range?.mode === 'services' && !dbsCodingIssue(result)
       ? [...new Set(result.price_range.lines?.map((line) => line.code).filter(Boolean) || [])]
       : []
   const plannedCodeLabel = plannedCodes.map((code) => `CPT ${code}`).join(', ')
