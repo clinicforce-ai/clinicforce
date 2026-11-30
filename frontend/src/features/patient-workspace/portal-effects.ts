@@ -77,7 +77,7 @@ export function usePortalEffects(state: PortalState) {
                     ? 'Your PRISMANet records are ready for review.'
                     : idmeResult === 'records-empty'
                       ? 'Identity verification completed, but no matching PRISMANet records were returned.'
-                  : (workspace.drive_sync_message ?? 'Your Google Drive workspace is ready.'),
+                      : (workspace.drive_sync_message ?? 'Your Google Drive workspace is ready.'),
           )
           if (new URLSearchParams(window.location.search).get('epic') === 'connected') {
             void getEpicRecord()
