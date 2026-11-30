@@ -46,13 +46,14 @@ async def generate_patient_link(request: _api.GeneratePatientLinkRequest, http_r
             if epic_bundle.get("entry"):
                 epic_snapshot = _api._epic_share_snapshot(epic_bundle, _api.epic.source_metadata(session))
 
+        tefca_imports = (
+            await _api.asyncio.to_thread(patient_ias_imports.list_for_patient, patient_id)
+            if patient_ias.available() and await _api.asyncio.to_thread(patient_ias.has_active_consent, patient_id) else []
+        )
         fhir_bundle = _api.build_exchange_bundle(
             patient_id, documents, records, epic_snapshot, profile,
             ecw_compat=(request.share_mode == "ecw_compat"),
-            tefca_imports=(
-                await _api.asyncio.to_thread(patient_ias_imports.list_for_patient, patient_id)
-                if patient_ias.available() and await _api.asyncio.to_thread(patient_ias.has_active_consent, patient_id) else []
-            ),
+            tefca_imports=tefca_imports,
         )
         # The exchange bundle always contains Patient.  Do not issue a QR that
         # has no clinical/document content beyond that identity shell.
@@ -76,6 +77,12 @@ async def generate_patient_link(request: _api.GeneratePatientLinkRequest, http_r
             "local" if protected_share else "ecw_compat",
             protected_share,
         )
+        if tefca_imports and not await _api.asyncio.to_thread(patient_ias.has_active_consent, patient_id):
+            await _api.asyncio.to_thread(_api.revoke_patient_manifests, patient_id)
+            raise _api.HTTPException(
+                status_code=_api.status.HTTP_409_CONFLICT,
+                detail="PRISMANet consent changed while creating the share; create a new QR",
+            )
         # Drive patients receive one stable, replaced-on-new-QR PDF in their own
         # ClinicForce folder. S3 patients retain the existing non-persisted report flow.
         if await _api.asyncio.to_thread(_api.get_storage_preference, patient_id) == "google_drive":
