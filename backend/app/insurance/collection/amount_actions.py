@@ -42,6 +42,7 @@ def _mismatch_details(result: dict) -> str:
 
 
 def _collection_action(code: str, result: dict, source_errors: list[dict] | None = None) -> str:
+    if code == 'payer_date_outside_window': return 'recheck eligibility when the visit month opens and update the office collection amount before arrival'
     botox = (result.get('service_plan') or {}).get('kind') == 'botox' or result.get('botox_review') is not None
     line_blocker = selected_service_blocker((result.get('benefits') or {}).get('network_status') or 'unknown',
         result.get('identity') or (result.get('benefits') or {}).get('identity') or {},

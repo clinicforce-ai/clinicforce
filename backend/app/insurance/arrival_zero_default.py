@@ -1,10 +1,17 @@
 """Clinic check-in decision when an insured visit has no supported advance."""
 from __future__ import annotations
+from calendar import month_name
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
 import re
 
 from app.insurance.collection import stedi_office_copay
 from app.insurance import aetna_fees
 from app.insurance.identity import patient_benefits_bound
+
+
+def _clinic_today():
+    return datetime.now(ZoneInfo('America/New_York')).date()
 
 
 def apply(result: dict, guidance: dict, review: dict | None = None) -> dict:
@@ -59,6 +66,46 @@ def apply(result: dict, guidance: dict, review: dict | None = None) -> dict:
             pending['check_in_decision'] = 'inactive_policy_self_pay_recommended'
             pending['reason'] += f' The clinic cash quote is ${cash_amount / 100:.2f} for the planned services; select Cash if no replacement coverage applies.'
         return pending
+    failure = result.get('eligibility_failure') or {}
+    lines = (result.get('price_range') or {}).get('lines') or []
+    visit_date = str(result.get('service_date') or '')
+    try:
+        visit_day = date.fromisoformat(visit_date)
+    except ValueError:
+        visit_day = None
+    if (result.get('payment_mode') == 'insurance' and amount is None
+            and result.get('nmct_fixed_office_copay_advance_enabled') is True
+            and (result.get('collection_policy') or {}).get('mode') == 'collect_supported_advance'
+            and re.fullmatch(r'(?:blue cross (?:and )?blue shield (?:of )?(?:tx|texas)|bcbstx)',
+                             str(result.get('payer') or '').strip(), re.I)
+            and result.get('ecw_coverage_active') is True
+            and result.get('eligibility_request_state') == 'rejected'
+            and failure.get('kind') == 'eligibility_rejected' and failure.get('codes') == ['62']
+            and failure.get('attempted_at') and visit_day is not None
+            and visit_day.strftime('%Y-%m') > _clinic_today().strftime('%Y-%m')
+            and (result.get('appointment_context') or {}).get('place_of_service') == '11'
+            and benefits.get('active') is not False and not benefits.get('has_secondary')
+            and (benefits.get('coverage_evidence') or {}).get('status') not in
+                {'INACTIVE', 'EXPIRED', 'CONFLICT'}
+            and not benefits.get('coverage_status_conflict') and not benefits.get('source_errors')
+            and (result.get('card_check') or {}).get('status') not in {'conflict', 'multiple_cards'}
+            and not (result.get('recovery') or {}).get('active_policy_count')
+            and len(lines) == 1 and lines[0].get('code') in
+                {str(n) for n in (*range(99202, 99206), *range(99212, 99216))}
+            and lines[0].get('units') == 1 and not lines[0].get('modifiers')):
+        visit_month = month_name[visit_day.month]
+        first_day = f'{visit_month} 1'
+        return {**guidance, 'amount_cents': 0, 'status': 'zero_advance',
+                'basis': 'claim_after_service',
+                'collection_rule': {'mode': 'clinic_zero_arrival_default',
+                    'reference': 'BCBSTX 270/271 current-month date window; NMCT no-upfront check-in hold'},
+                'reason': (f'Collect $0 at check-in for this proposed office visit while the payer date window is closed. '
+                           f'BCBSTX rejected the {visit_month} eligibility inquiry with code 62; this does not confirm '
+                           f'coverage, network participation or a $0 patient share. Recheck {visit_month} eligibility '
+                           f'and the specialist office benefit on or after {first_day}, then update the collection '
+                           'amount before the visit. Final responsibility follows the processed claim.'),
+                'patient_message': (f'No payment is requested yet. The payer could not check {visit_month} coverage '
+                                    'before that month; the clinic will recheck before the visit.')}
     if result.get('nmct_fixed_office_copay_advance_enabled') is not True:
         return guidance
     if type(amount) is int and 0 <= amount <= 100_000_000:
