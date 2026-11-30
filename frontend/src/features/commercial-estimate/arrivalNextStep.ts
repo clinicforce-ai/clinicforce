@@ -88,8 +88,8 @@ export function nextStep(model: CommercialEstimateModel, result: PrevisitEstimat
     result.collection_guidance?.collection_rule?.mode !== 'nmct_stedi_provisional_office_copay'
   )
     return {
-      title: 'Choose check-in policy',
-      hint: 'The payer returned benefits for an earlier date. Confirm visit-date benefits before setting a collection amount.',
+      title: 'Recheck on the visit date',
+      hint: 'The payer returned an earlier-date benefit reference. Run a visit-date check when available and confirm the planned service terms before collecting.',
     }
   const cignaTerms = [result.benefits, ...lines.map((line) => line.benefits)]
   if (

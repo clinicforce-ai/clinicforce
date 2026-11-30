@@ -5,6 +5,7 @@ import { patientBenefitsBound } from './identityBinding'
 import { firstSelectedCptIssue } from './selectedCptIssue'
 import { networkEvidenceStatus } from './networkEvidenceStatus'
 import { money } from './format'
+import { dbsCodingIssue } from './dbsCodingDisplay'
 export { aetnaPriorDateReferenceCopay } from './aetnaPriorDateReferenceCopay'
 
 export function singleOfficeCopayLine(lines: VisitPricedLine[]): VisitPricedLine | null {
@@ -74,6 +75,7 @@ export function reportedCoinsurance(
   result: PrevisitEstimate,
   lines: VisitPricedLine[],
 ): string | number | null | undefined {
+  if (dbsCodingIssue(result)) return null
   if (result.reference_benefits) {
     return specialistOfficeCoinsurance({ ...result, benefits: result.reference_benefits })
   }
