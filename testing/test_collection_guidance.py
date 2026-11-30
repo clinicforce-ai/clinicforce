@@ -160,6 +160,44 @@ def test_expired_inactive_policy_has_zero_check_in_hold_without_zero_patient_sha
     assert 'self_pay_recommendation' not in hold
 
 
+def test_saved_inactive_policy_auto_selects_complete_cash_quote_without_staff_choice():
+    result = scenario()
+    result.update(payment_mode='insurance', service_date='2026-11-30',
+                  checked_at='2026-11-29T15:00:00Z',
+                  codes=[{'id': 'office', 'code': '99203', 'units': 1}],
+                  cash_quote={'complete': True, 'source': 'Synthetic clinic cash schedule'},
+                  nmct_fixed_office_copay_advance_enabled=True)
+    result['identity'].update(status='matched')
+    result['benefits'].update(active=False, identity=result['identity'],
+        coverage_evidence={'status': 'INACTIVE', 'reported_status': 'INACTIVE',
+                           'start': '2026-01-01', 'end': '2026-10-31'})
+    result['price_range'].update(cash_complete=True, cash_min_cents=15000,
+                                 cash_max_cents=15000)
+    case = {'previsit': {'request_state': 'complete'},
+            'previsit_context': {'result': result, 'inputs': {'service_date': '2026-11-30'},
+                                 'source': {}, 'context_token': 'synthetic'}}
+    projected = api._previsit_result(case)
+    assert projected['payment_mode'] == 'cash'
+    assert projected['collection_guidance']['amount_cents'] == 15000
+    assert projected['encounter_summary']['collect_today_cents'] == 15000
+
+    case['visit_review'] = {'payment_mode': 'insurance'}
+    explicit = api._previsit_result(case)
+    assert explicit['payment_mode'] == 'insurance'
+    assert explicit['collection_guidance']['amount_cents'] is None
+
+    case.pop('visit_review')
+    result['price_range']['cash_complete'] = False
+    unpriced = api._previsit_result(case)
+    assert unpriced['payment_mode'] == 'insurance'
+    assert unpriced['collection_guidance']['amount_cents'] is None
+
+    result['price_range']['cash_complete'] = True
+    result['benefits']['active'] = True
+    active = api._previsit_result(case)
+    assert active['payment_mode'] == 'insurance'
+
+
 def test_saved_expired_policy_reprojects_verified_raw_before_recommending_cash():
     result = scenario()
     result.update(payment_mode='insurance', service_date='2026-11-30', checked_at='2026-11-29T15:00:00Z')

@@ -475,6 +475,10 @@ def _previsit_result(case: dict, practice_id: str | None = None) -> dict:
     result['collection_guidance'] = _api.collection_guidance.build(result, case.get('visit_review'))
     guard_telehealth_guidance(result, unresolved_telehealth)
     result['collection_guidance'] = _api.arrival_zero_default.apply(result, result['collection_guidance'], case.get('visit_review'))
+    if (explicit_payment_mode is None and result['collection_guidance'].get('check_in_decision') == 'inactive_policy_self_pay_recommended'):
+        result['payment_mode'] = 'cash'
+        result['cash_fallback'] = {'reason': 'The payer reported this policy inactive before the visit; the complete clinic cash quote applies.'}
+        result['collection_guidance'] = _api.collection_guidance.build(result, case.get('visit_review'))
     result['established_for_planning'] = _api.cpt_suggester.established_visit_for_planning(
         {**(case['previsit_context'].get('inputs') or {}), 'separate_em_planned': result.get('separate_em_planned')}, source)
     result['combined_emg_plan'] = _api.visit_estimate.combined_emg_plan(result, case.get('visit_review'))
