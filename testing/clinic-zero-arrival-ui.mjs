@@ -41,6 +41,20 @@ const model = deriveCommercialEstimateView({ result, appointments: [], selectedV
   busy: null, error: null, readOnly: true, recovering: false })
 assert.equal(model.supportedAmount, true)
 assert.equal(model.amount, '$0.00')
+const dbsResult = { ...result,
+  reason: '1st programming', codes: [{ code: '95971', units: 1 }],
+  price_range: { complete: false, mode: 'services', lines: [{ id: 'dbs', code: '95971', units: 1,
+    allowed_cents: null, benefits: { active: true, service_date_matches: false } }],
+    service_issues: ['CPT 95971 is for simple spinal cord or peripheral nerve programming, not DBS; confirm 95983 and documented programming time.'] },
+  aetna_office_planning: undefined,
+  collection_guidance: { ...result.collection_guidance,
+    reason: 'Collect $0 at arrival; confirm the performed DBS code and bill any later share after the claim.' } }
+const dbsModel = deriveCommercialEstimateView({ result: dbsResult, appointments: [], selectedVisit: '',
+  busy: null, error: null, readOnly: true, recovering: false })
+assert.equal(dbsModel.supportedAmount, true)
+const dbsTable = renderToStaticMarkup(React.createElement(CommercialCostBreakdown,
+  { result: dbsResult, model: dbsModel }))
+assert.match(dbsTable, /Amount to collect at visit.*\$0\.00/s)
 const headline = renderToStaticMarkup(React.createElement(ArrivalAmountSummary,
   { result, model, partialCopay: null, visibleAmount: true }))
 assert.match(headline, /Amount to collect at visit.*\$0\.00/s)

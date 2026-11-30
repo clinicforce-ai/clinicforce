@@ -1,7 +1,9 @@
 """Clinic check-in decision when an insured visit has no supported advance."""
 from __future__ import annotations
+import re
 
 from app.insurance.collection import stedi_office_copay
+from app.insurance import aetna_fees
 from app.insurance.identity import patient_benefits_bound
 
 
@@ -65,6 +67,28 @@ def apply(result: dict, guidance: dict, review: dict | None = None) -> dict:
             if potential:
                 return {**guidance, 'potential_office_collection': potential}
         return guidance
+    selected = result.get('codes') or []
+    names = ((result.get('plan_details') or {}).get('stedi') or {}).get('names') or []
+    context = ' '.join(str(value or '') for value in (
+        result.get('reason'), (result.get('appointment_context') or {}).get('appointment_type')))
+    if (amount is None and not result.get('collection_policy')
+            and not result.get('eligibility_failure')
+            and aetna_fees.is_aetna_payer(str(result.get('payer') or ''))
+            and names == ['Aetna Medicare Signature (PPO)']
+            and re.search(r'\b(?:DBS|deep brain stimulation)\b', context, re.I)
+            and len(selected) == 1 and selected[0].get('code') in {'95971', '95983'}
+            and benefits.get('active') is True and benefits.get('network_status') == 'in_network'
+            and not benefits.get('has_secondary') and not benefits.get('network_conflict')
+            and not benefits.get('coverage_status_conflict') and not benefits.get('coverage_dates_invalid')
+            and not benefits.get('source_errors') and not benefits.get('historical_only')
+            and patient_benefits_bound(identity)
+            and (result.get('card_check') or {}).get('status') not in {'conflict', 'multiple_cards'}):
+        return {**guidance, 'amount_cents': 0, 'status': 'zero_advance', 'basis': 'claim_after_service',
+            'reason': ('Collect $0 at arrival under NMCT’s no-advance rule for unpriced DBS programming. '
+                       'Confirm the performed code and time; final patient liability follows the processed claim and Medicare billing protections.'),
+            'patient_message': 'No payment is requested at arrival. Final responsibility follows the processed claim and Medicare billing protections.',
+            'collection_rule': {'mode': 'clinic_zero_arrival_default',
+                                'reference': 'NMCT Aetna Signature PPO DBS no-advance rule'}}
     pending = {**guidance}
     if amount is not None:
         pending.update(amount_cents=None, status='action_required', basis='invalid_collection_amount',

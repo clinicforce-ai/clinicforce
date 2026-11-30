@@ -4,7 +4,7 @@ from copy import deepcopy
 from unittest.mock import AsyncMock, MagicMock
 import pytest
 
-from app.insurance import commercial, collection_guidance, visit_estimate, amount_explanation
+from app.insurance import commercial, collection_guidance, visit_estimate, amount_explanation, arrival_zero_default
 from app.insurance.benefit_review import selected_service_blocker
 from app.insurance.collection.amount_actions import _collection_action
 from app.api.routers import commercial_estimator as api
@@ -68,6 +68,44 @@ def test_dbs_programming_code_issue_precedes_aetna_prior_date_warning():
     explanation = amount_explanation.build(result, {'amount_cents': None})
     assert explanation['reason_code'] == 'service_selection_invalid'
     assert '95983' in explanation['sentence']
+
+
+def test_nmct_aetna_signature_dbs_unpriced_visit_collects_zero_without_pricing_patient_share():
+    result = {
+        'payer': 'Aetna', 'payment_mode': 'insurance', 'service_date': '2026-11-30',
+        'reason': '1st programming',
+        'appointment_context': {'appointment_type': 'DBS Initial Programming', 'place_of_service': '11'},
+        'nmct_fixed_office_copay_advance_enabled': True,
+        'plan_details': {'stedi': {'names': ['Aetna Medicare Signature (PPO)']}},
+        'codes': [{'code': '95971', 'units': 1}],
+        'identity': {'status': 'matched', 'binding': 'synthetic-dbs-binding', 'match_version': 2},
+        'benefits': {'active': True, 'service_date_matches': False, 'network_status': 'in_network',
+                     'oop_remaining_cents': None, 'oop_annual_cents': 675000,
+                     'reported_options': [{'kind': 'out_of_pocket', 'network': 'OUT_OF_NETWORK',
+                                           'time_period': 'REMAINING', 'amount_cents': 71829}],
+                     'qmb_status': 'unknown', 'source_errors': []},
+        'price_range': {'mode': 'services', 'complete': False,
+                        'service_issues': ['CPT 95971 is for simple spinal cord or peripheral nerve programming, not DBS; confirm 95983 and documented programming time.'],
+                        'lines': [{'code': '95971', 'units': 1, 'allowed_cents': None,
+                                   'benefits': {'service_date_matches': False, 'oop_remaining_cents': None}}]},
+    }
+    guidance = arrival_zero_default.apply(result, collection_guidance.build(result))
+    assert guidance['amount_cents'] == 0
+    assert guidance['basis'] == 'claim_after_service'
+    assert guidance['collection_rule']['mode'] == 'clinic_zero_arrival_default'
+    assert guidance['services'][0]['patient_cents'] is None
+    assert 'OUT_OF_NETWORK' not in guidance['reason']
+    assert amount_explanation.build(result, guidance)['reason_code'] == 'collection_deferred'
+    assert visit_estimate.arrival_collection(result['price_range'], result['benefits'], {})['amount_cents'] is None
+    other = deepcopy(result)
+    other['nmct_fixed_office_copay_advance_enabled'] = False
+    assert arrival_zero_default.apply(other, collection_guidance.build(other))['amount_cents'] is None
+    for field, value in [('codes', [{'code': '99213', 'units': 1}]),
+                         ('collection_policy', {'mode': 'collect_supported_advance'}),
+                         ('plan_details', {'stedi': {'names': ['Different Aetna PPO']}})]:
+        other = deepcopy(result)
+        other[field] = value
+        assert arrival_zero_default.apply(other, collection_guidance.build(other))['amount_cents'] is None
 
 
 def test_aetna_future_date_echo_names_cost_share_verification_instead_of_recheck():
