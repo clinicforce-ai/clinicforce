@@ -10,7 +10,7 @@ import {
   provisionalEstimateAmounts,
   provisionalSummaryExplanation,
 } from './provisionalEstimateAmounts'
-import { networkDisplayTone, networkEvidenceStatus } from './networkEvidenceStatus'
+import { networkDisplayTone, networkEvidenceStatus, tierLabel } from './networkEvidenceStatus'
 import { arrivalNetworkSource, stediOfficeAdvance } from './arrivalEvidence'
 import { emgOptionPresentation } from './emgOptionPresentation'
 import { healthselectZero } from './healthselectRows'
@@ -176,7 +176,7 @@ export function deriveCommercialEstimateView({
                       : contractCandidate
                         ? 'Contract match unavailable'
                         : 'Provider network tier missing'
-  if (!benefits?.active && failure?.codes?.join() === '62') networkLabel = 'Network not checked'
+  networkLabel = tierLabel(result, networkLabel)
   const networkTone = networkDisplayTone({
     result,
     tooEarly,

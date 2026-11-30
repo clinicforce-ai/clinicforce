@@ -24,6 +24,57 @@ def scenario(amount=3800):
                     'requirements': {kind: {'required': 'unknown', 'cleared': False} for kind in ('referral', 'authorization')}}}]}}
 
 
+def test_aetna_emg_without_service_terms_collects_zero_at_check_in():
+    result = scenario()
+    result.update(payment_mode='insurance', payer='Aetna', service_date='2026-12-01',
+                  appointment_context={'place_of_service': '11'},
+                  nmct_fixed_office_copay_advance_enabled=True,
+                  ecw_coverage_active=True, eligibility_error='multiple_cards',
+                  card_check={'status': 'multiple_cards'},
+                  codes=[{'id': 'ncs', 'code': '95908', 'units': 1},
+                         {'id': 'needle', 'code': '95885', 'units': 1}])
+    result['benefits'] = {'active': None}
+    result['price_range'] = {'mode': 'services', 'complete': False,
+                             'lines': [{'id': 'ncs', 'code': '95908', 'units': 1,
+                                        'calculation': None, 'benefits': {}},
+                                       {'id': 'needle', 'code': '95885', 'units': 1,
+                                        'calculation': None, 'benefits': {}}]}
+    guidance = arrival_zero_default.apply(result, collection_guidance.build(result))
+    assert guidance['amount_cents'] == 0
+    assert guidance['basis'] == 'claim_after_service'
+    assert guidance['collection_rule']['mode'] == 'clinic_zero_arrival_default'
+    assert encounter_summary.build({**result, 'collection_guidance': guidance})['collect_today_cents'] == 0
+    assert 'administrator' not in amount_explanation.build(result, guidance)['sentence'].lower()
+    assert 'final patient share' in guidance['reason'].lower()
+
+    returned = deepcopy(result)
+    returned['eligibility_error'] = None
+    returned['card_check']['status'] = 'matched'
+    returned['identity']['status'] = 'matched'
+    returned['benefits'].update(active=True, service_date_matches=False,
+                                returned_service_dates={'start': '2026-11-30'},
+                                identity=returned['identity'])
+    for line in returned['price_range']['lines']:
+        line['benefits'] = {'active': True, 'service_date_matches': False}
+    returned_guidance = arrival_zero_default.apply(returned, collection_guidance.build(returned))
+    assert returned_guidance['amount_cents'] == 0
+    assert encounter_summary.build({**returned, 'collection_guidance': returned_guidance})['collect_today_cents'] == 0
+
+    for change in (
+        lambda row: row.update(payment_mode='cash'),
+        lambda row: row.update(ecw_coverage_active=False),
+        lambda row: row.update(nmct_fixed_office_copay_advance_enabled=False),
+        lambda row: row['benefits'].update(active=False),
+        lambda row: row['benefits'].update(coverage_evidence={'status': 'EXPIRED'}),
+        lambda row: row['benefits'].update(has_secondary=True),
+        lambda row: row['card_check'].update(status='conflict'),
+        lambda row: row['codes'][1].update(code='99213'),
+    ):
+        blocked = deepcopy(result)
+        change(blocked)
+        assert arrival_zero_default.apply(blocked, collection_guidance.build(blocked)).get('collection_rule', {}).get('mode') != 'clinic_zero_arrival_default'
+
+
 def test_aetna_home_video_clinic_assumption_collects_capped_coinsurance():
     person = {'status': 'matched', 'binding': 'synthetic-person', 'match_version': 2}
     rows = [
