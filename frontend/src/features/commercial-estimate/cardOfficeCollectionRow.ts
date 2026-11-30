@@ -4,6 +4,33 @@ import { money } from './format'
 
 export function cardOfficeCollectionRow(result: PrevisitEstimate): CostBreakdownRow | null {
   const guidance = result.collection_guidance
+  const price = result.price_range
+  if (
+    result.payment_mode === 'insurance' &&
+    result.eligibility_failure?.kind === 'payer_routing_unresolved' &&
+    /^(?:phcs|multiplan)(?:\s|$)/i.test(result.payer || '') &&
+    result.recovery?.state === 'complete' &&
+    result.recovery.active_policy_count === 0 &&
+    !result.benefits?.has_secondary &&
+    (result.coverage_records?.filter((row) => row.status === 'active').length || 0) <= 1 &&
+    result.benefits?.active !== true &&
+    price?.cash_complete &&
+    !price.service_issues?.length &&
+    typeof price.cash_min_cents === 'number' &&
+    price.cash_min_cents === price.cash_max_cents
+  )
+    return {
+      label: 'Clinic self-pay option at visit · select Cash',
+      value: money(
+        Math.max(
+          0,
+          price.cash_min_cents - (result.encounter_summary?.payments_verified_cents || 0),
+        ),
+      ),
+      detail:
+        'The PHCS plan administrator is unidentified, so no insured amount is ready. Confirm other coverage and the planned service before selecting Cash and collecting the clinic price.',
+      emphasis: true,
+    }
   if (
     guidance?.check_in_decision === 'inactive_policy_self_pay_recommended' &&
     guidance.self_pay_recommendation
