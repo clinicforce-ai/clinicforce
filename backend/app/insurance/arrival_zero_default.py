@@ -58,7 +58,9 @@ def apply(result: dict, guidance: dict, review: dict | None = None) -> dict:
             pending['reason'] += f' The clinic cash quote is ${cash_amount / 100:.2f} for the planned services; select Cash if no replacement coverage applies.'
             if ((review or {}).get('payment_mode') is None
                     and recovery.get('state') == 'complete' and recovery.get('exhausted') is True
-                    and recovery.get('outcome') != 'recovered'
+                    and recovery.get('outcome') in {'no_match', 'review_needed'}
+                    and recovery.get('active_policy_count') == 0
+                    and type(recovery.get('raw_candidate_count')) is int
                     and not benefits.get('source_errors')
                     and sum(row.get('status') == 'active' for row in result.get('coverage_records') or []) <= 1
                     and (result.get('card_check') or {}).get('status') not in {'conflict', 'multiple_cards'}):

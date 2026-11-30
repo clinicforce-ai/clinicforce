@@ -136,7 +136,7 @@ def test_expired_inactive_policy_has_zero_check_in_hold_without_zero_patient_sha
     result['price_range'].update(cash_complete=True, cash_min_cents=15000,
                                  cash_max_cents=15000)
     result['recovery'] = {'state': 'complete', 'outcome': 'review_needed', 'exhausted': True,
-                          'active_policy_count': 0}
+                          'active_policy_count': 0, 'raw_candidate_count': 1}
     guidance = arrival_zero_default.apply(result, collection_guidance.build(result), {'payment_mode': 'insurance'})
     assert guidance['amount_cents'] is None
     assert guidance['check_in_collection_cents'] == 0
@@ -173,6 +173,11 @@ def test_expired_inactive_policy_has_zero_check_in_hold_without_zero_patient_sha
     arrival_zero_default.apply(pending_recovery, collection_guidance.build(pending_recovery))
     assert pending_recovery['payment_mode'] == 'insurance'
 
+    no_discovery = deepcopy(result)
+    no_discovery['recovery'].pop('raw_candidate_count')
+    arrival_zero_default.apply(no_discovery, collection_guidance.build(no_discovery))
+    assert no_discovery['payment_mode'] == 'insurance'
+
     overlapping = deepcopy(result)
     overlapping['coverage_records'] = [{'status': 'active'}, {'status': 'active'}]
     arrival_zero_default.apply(overlapping, collection_guidance.build(overlapping))
@@ -202,7 +207,7 @@ def test_saved_expired_policy_reprojects_verified_raw_before_recommending_cash()
         coverage_evidence={'status': 'INACTIVE', 'reported_status': 'INACTIVE', 'end': '2026-10-31'},
         identity={**result['identity'], 'status': 'matched'})
     result['recovery'] = {'state': 'complete', 'outcome': 'review_needed', 'exhausted': True,
-                          'active_policy_count': 0}
+                          'active_policy_count': 0, 'raw_candidate_count': 1}
     raw = b'{"synthetic":true}'
     case = {'previsit': {'request_state': 'complete'},
             'previsit_raw_object_key': 'synthetic/saved-271',
