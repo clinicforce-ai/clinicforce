@@ -147,7 +147,7 @@ export function deriveCommercialEstimateView({
     result?.collection_guidance?.status !== 'deferred' ? result?.collection_guidance : undefined
   const contractCandidate =
     benefits?.network_status === 'unknown' ? result?.mapping_candidate?.network : null
-  const networkLabel =
+  let networkLabel =
     benefits?.original_medicare === true && benefits.active === true
       ? 'Original Medicare · no plan network tier'
       : result?.network_evidence?.decision === 'out_of_network_by_clinic_contract_inventory'
@@ -176,6 +176,7 @@ export function deriveCommercialEstimateView({
                       : contractCandidate
                         ? 'Contract match unavailable'
                         : 'Provider network tier missing'
+  if (!benefits?.active && failure?.codes?.join() === '62') networkLabel = 'Network not checked'
   const networkTone = networkDisplayTone({
     result,
     tooEarly,

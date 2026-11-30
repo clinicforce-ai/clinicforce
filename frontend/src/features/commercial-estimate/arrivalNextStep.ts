@@ -17,6 +17,15 @@ export function nextStep(model: CommercialEstimateModel, result: PrevisitEstimat
       title: 'Coverage inactive for visit',
       hint: result.collection_guidance.reason,
     }
+  if (
+    result.benefits?.active !== true &&
+    result.eligibility_failure?.codes?.length === 1 &&
+    result.eligibility_failure.codes[0] === '62'
+  )
+    return {
+      title: 'Recheck when payer date window opens',
+      hint: result.collection_guidance?.reason || result.eligibility_failure.action,
+    }
   if (result.benefits?.active !== true && result.card_check?.office_visit_copay_pair)
     return {
       title: `Card office visit ${result.card_check.office_visit_copay_pair}`,

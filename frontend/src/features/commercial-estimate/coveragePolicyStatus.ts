@@ -35,6 +35,13 @@ export function coveragePolicyStatus({
     return 'Payer policy inactive for visit'
   if (!tooEarly && aetnaAssumedArrivalAmount(result) != null)
     return 'Aetna coverage active · clinic date assumption'
+  if (
+    !tooEarly &&
+    result?.benefits?.active !== true &&
+    result?.eligibility_failure?.codes?.length === 1 &&
+    result.eligibility_failure.codes[0] === '62'
+  )
+    return 'Payer date window · recheck in visit month'
   const benefits = result?.benefits
   const policyStatus = tooEarly
     ? 'Check closer to visit'
