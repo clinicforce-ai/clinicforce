@@ -57,7 +57,7 @@ def apply(result: dict, guidance: dict, review: dict | None = None) -> dict:
         price = result.get('price_range') or {}
         cash_amount = price.get('cash_min_cents')
         if (price.get('cash_complete') and not price.get('service_issues')
-                and type(cash_amount) is int and cash_amount > 0
+                and type(cash_amount) is int and cash_amount >= 0
                 and cash_amount == price.get('cash_max_cents')):
             payments = (review or {}).get('payments') or {}
             paid = payments.get('amount_cents', 0) if payments.get('reference') else 0
@@ -65,6 +65,18 @@ def apply(result: dict, guidance: dict, review: dict | None = None) -> dict:
                 'source': 'practice_cash_schedule'}
             pending['check_in_decision'] = 'inactive_policy_self_pay_recommended'
             pending['reason'] += f' The clinic cash quote is ${cash_amount / 100:.2f} for the planned services; select Cash if no replacement coverage applies.'
+            if ((review or {}).get('payment_mode') is None
+                    and recovery.get('state') == 'complete' and recovery.get('exhausted') is True
+                    and recovery.get('outcome') in {'no_match', 'review_needed'}
+                    and recovery.get('active_policy_count') == 0
+                    and type(recovery.get('raw_candidate_count')) is int
+                    and not benefits.get('source_errors')
+                    and sum(row.get('status') == 'active' for row in result.get('coverage_records') or []) <= 1
+                    and (result.get('card_check') or {}).get('status') not in {'conflict', 'multiple_cards'}):
+                from app.insurance import collection_guidance
+                result['payment_mode'] = 'cash'
+                result['cash_fallback'] = {'reason': 'the matched policy is inactive for this visit and no active replacement was found; confirm other coverage before charging'}
+                return collection_guidance.build(result, review)
         return pending
     failure = result.get('eligibility_failure') or {}
     lines = (result.get('price_range') or {}).get('lines') or []

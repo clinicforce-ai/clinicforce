@@ -4,6 +4,11 @@ import { patientBenefitsBound } from './identityBinding'
 
 export function nextStep(model: CommercialEstimateModel, result: PrevisitEstimate) {
   const lines = result.price_range?.mode === 'services' ? result.price_range.lines || [] : []
+  if (result.payment_mode === 'cash' && result.cash_fallback?.kind === 'phcs_routing_unresolved')
+    return {
+      title: 'Collect clinic Cash price',
+      hint: `${model.cashPrice || 'The clinic Cash price'} is the amount for the planned office visit. Coverage remains unverified; confirm other coverage and the performed CPT before charging.`,
+    }
   if (
     result.collection_guidance?.check_in_decision === 'inactive_policy_self_pay_recommended' &&
     result.collection_guidance.self_pay_recommendation
@@ -35,6 +40,19 @@ export function nextStep(model: CommercialEstimateModel, result: PrevisitEstimat
     return {
       title: 'Coverage inactive for visit',
       hint: 'The payer returned inactive medical coverage for this date. Resolve the plan before collecting an insured copay.',
+    }
+  if (
+    result.eligibility_failure?.kind === 'payer_routing_unresolved' &&
+    /^(?:phcs|multiplan)(?:\s|$)/i.test(result.payer || '') &&
+    result.recovery?.state === 'complete' &&
+    result.recovery.active_policy_count === 0 &&
+    !result.benefits?.has_secondary &&
+    (result.coverage_records?.filter((row) => row.status === 'active').length || 0) <= 1 &&
+    model.cashPrice
+  )
+    return {
+      title: 'Identify plan administrator',
+      hint: `PHCS identifies the network, not the benefit payer. Obtain the insurance card and check the plan administrator. The clinic cash option is ${model.cashPrice} for the planned care; select Cash after confirming no other active coverage.`,
     }
   if (result.benefits?.active !== true)
     return {

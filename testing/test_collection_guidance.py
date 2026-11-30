@@ -8,6 +8,7 @@ from app.insurance import amount_explanation, arrival_zero_default, collection_g
 from app.api.routers import commercial_estimator as api
 from app.api.routers.commercial_flow.commercial_previsit_reuse import saved_benefits_for_review
 from app.api.routers.commercial_flow.commercial_previsit_benefits import refresh_saved_expired_inactive_coverage
+from app.api.routers.commercial_flow.commercial_saved_cash import apply_unroutable_phcs_cash
 from test_visit_estimate import DAY, payload as synthetic_271
 from testing.synthetic_policy import ADVANCE_POLICY, COPAY_POLICY
 
@@ -135,8 +136,9 @@ def test_expired_inactive_policy_has_zero_check_in_hold_without_zero_patient_sha
                            'start': '2026-11-30', 'end': '2026-10-31'})
     result['price_range'].update(cash_complete=True, cash_min_cents=15000,
                                  cash_max_cents=15000)
-    result['recovery'] = {'reason_code': 'same_policy_evidence_conflict'}
-    guidance = arrival_zero_default.apply(result, collection_guidance.build(result))
+    result['recovery'] = {'state': 'complete', 'outcome': 'review_needed', 'exhausted': True,
+                          'active_policy_count': 0, 'raw_candidate_count': 1}
+    guidance = arrival_zero_default.apply(result, collection_guidance.build(result), {'payment_mode': 'insurance'})
     assert guidance['amount_cents'] is None
     assert guidance['check_in_collection_cents'] == 0
     assert guidance['check_in_decision'] == 'inactive_policy_self_pay_recommended'
@@ -146,6 +148,41 @@ def test_expired_inactive_policy_has_zero_check_in_hold_without_zero_patient_sha
     summary = encounter_summary.build({**result, 'collection_guidance': guidance})
     assert summary['collect_today_cents'] is None
     assert summary['estimated_total_patient_min_cents'] is None
+
+    automatic = deepcopy(result)
+    cash = arrival_zero_default.apply(automatic, collection_guidance.build(automatic))
+    assert automatic['payment_mode'] == 'cash'
+    assert cash['basis'] == 'practice_cash_price'
+    assert cash['amount_cents'] == 15000
+    assert encounter_summary.build({**automatic, 'collection_guidance': cash})['collect_today_cents'] == 15000
+
+    no_charge = deepcopy(result)
+    no_charge['price_range'].update(cash_min_cents=0, cash_max_cents=0)
+    zero_cash = arrival_zero_default.apply(no_charge, collection_guidance.build(no_charge))
+    assert no_charge['payment_mode'] == 'cash'
+    assert zero_cash['amount_cents'] == 0
+
+    unrouted = deepcopy(result)
+    unrouted['benefits']['active'] = None
+    unrouted['recovery'] = {'state': 'complete', 'outcome': 'review_needed', 'active_policy_count': 0}
+    unresolved = arrival_zero_default.apply(unrouted, collection_guidance.build(unrouted))
+    assert unrouted['payment_mode'] == 'insurance'
+    assert unresolved['amount_cents'] is None
+
+    pending_recovery = deepcopy(result)
+    pending_recovery['recovery']['state'] = 'pending'
+    arrival_zero_default.apply(pending_recovery, collection_guidance.build(pending_recovery))
+    assert pending_recovery['payment_mode'] == 'insurance'
+
+    no_discovery = deepcopy(result)
+    no_discovery['recovery'].pop('raw_candidate_count')
+    arrival_zero_default.apply(no_discovery, collection_guidance.build(no_discovery))
+    assert no_discovery['payment_mode'] == 'insurance'
+
+    overlapping = deepcopy(result)
+    overlapping['coverage_records'] = [{'status': 'active'}, {'status': 'active'}]
+    arrival_zero_default.apply(overlapping, collection_guidance.build(overlapping))
+    assert overlapping['payment_mode'] == 'insurance'
 
     alternate = deepcopy(result)
     alternate['recovery'] = {'active_policy_count': 1}
@@ -160,6 +197,48 @@ def test_expired_inactive_policy_has_zero_check_in_hold_without_zero_patient_sha
     assert 'self_pay_recommendation' not in hold
 
 
+def test_unroutable_phcs_office_uses_clinic_cash_amount_after_exhausted_discovery():
+    result = scenario()
+    result.update(payment_mode='insurance', payer='phcs', checked_at=None,
+                  appointment_context={'place_of_service': '11'},
+                  eligibility_request_state='rejected',
+                  eligibility_failure={'kind': 'payer_routing_unresolved'},
+                  recovery={'state': 'complete', 'outcome': 'review_needed', 'exhausted': True,
+                            'active_policy_count': 0, 'raw_candidate_count': 1,
+                            'candidates': [{'active_medical': False}]},
+                  coverage_records=[{'status': 'active'}])
+    result['benefits'] = {'active': None}
+    result['price_range'].update(complete=False, cash_complete=True,
+                                 cash_min_cents=25000, cash_max_cents=25000,
+                                 patient_min_cents=None, patient_max_cents=None)
+    assert apply_unroutable_phcs_cash(result, None)
+    assert result['payment_mode'] == 'cash'
+    assert result['cash_fallback']['kind'] == 'phcs_routing_unresolved'
+    guidance = collection_guidance.build(result)
+    assert guidance['basis'] == 'practice_cash_price'
+    assert guidance['amount_cents'] == 25000
+    assert encounter_summary.build({**result, 'collection_guidance': guidance})['collect_today_cents'] == 25000
+    paid = {'payments': {'reference': 'synthetic-receipt', 'amount_cents': 30000}}
+    assert collection_guidance.build(result, paid)['amount_cents'] == 0
+
+    for change, review in (
+        (lambda row: row['recovery'].update(exhausted=False), None),
+        (lambda row: row['recovery'].update(active_policy_count=1), None),
+        (lambda row: row['benefits'].update(active=True), None),
+        (lambda row: row['coverage_records'].append({'status': 'active'}), None),
+        (lambda row: row['price_range'].update(cash_complete=False), None),
+        (lambda row: row['price_range']['lines'].append({'code': '95886', 'units': 1}), None),
+        (lambda row: row.update(payer='Aetna'), None),
+        (lambda row: None, {'payment_mode': 'insurance'}),
+    ):
+        blocked = deepcopy(result)
+        blocked['payment_mode'] = 'insurance'
+        blocked.pop('cash_fallback', None)
+        change(blocked)
+        assert not apply_unroutable_phcs_cash(blocked, review)
+        assert blocked['payment_mode'] == 'insurance'
+
+
 def test_saved_expired_policy_reprojects_verified_raw_before_recommending_cash():
     result = scenario()
     result.update(payment_mode='insurance', service_date='2026-11-30', checked_at='2026-11-29T15:00:00Z')
@@ -170,6 +249,8 @@ def test_saved_expired_policy_reprojects_verified_raw_before_recommending_cash()
     fresh.update(active=False, coverage_status_conflict=False,
         coverage_evidence={'status': 'INACTIVE', 'reported_status': 'INACTIVE', 'end': '2026-10-31'},
         identity={**result['identity'], 'status': 'matched'})
+    result['recovery'] = {'state': 'complete', 'outcome': 'review_needed', 'exhausted': True,
+                          'active_policy_count': 0, 'raw_candidate_count': 1}
     raw = b'{"synthetic":true}'
     case = {'previsit': {'request_state': 'complete'},
             'previsit_raw_object_key': 'synthetic/saved-271',
@@ -178,7 +259,7 @@ def test_saved_expired_policy_reprojects_verified_raw_before_recommending_cash()
     with patch('app.api.routers.commercial_estimator.object_store.get_object_bytes', return_value=raw), \
          patch('app.api.routers.commercial_flow.commercial_previsit_benefits.case_benefits', return_value=fresh):
         refresh_saved_expired_inactive_coverage(result, case)
-    guidance = arrival_zero_default.apply(result, collection_guidance.build(result))
+    guidance = arrival_zero_default.apply(result, collection_guidance.build(result), {'payment_mode': 'insurance'})
     assert result['benefits']['active'] is False
     assert guidance['self_pay_recommendation']['amount_cents'] == 15000
     assert guidance['amount_cents'] is None

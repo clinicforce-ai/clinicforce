@@ -33,6 +33,13 @@ export function coveragePolicyStatus({
     return 'Payer policy inactive for visit · self-pay recommended'
   if (!tooEarly && result?.collection_guidance?.check_in_decision === 'inactive_policy_hold')
     return 'Payer policy inactive for visit'
+  if (
+    !tooEarly &&
+    result?.eligibility_failure?.kind === 'payer_routing_unresolved' &&
+    result.benefits?.active == null &&
+    result.recovery?.outcome === 'review_needed'
+  )
+    return 'Payer not identified · coverage unverified'
   if (!tooEarly && aetnaAssumedArrivalAmount(result) != null)
     return 'Aetna coverage active · clinic date assumption'
   if (
