@@ -329,15 +329,25 @@ class IdmeProtocolTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(
                 idme._verify_id_token(
                     signed(aud="urn:oid:1.2.3"), {"keys": [public_key]},
-                    tefca_config, "expected-nonce",
+                    tefca_config, "expected-nonce", "tefca_ias",
                 ).subject,
                 "stable-idme-subject",
             )
             with self.assertRaises(idme.IdmeError):
                 idme._verify_id_token(
                     signed(aud="clinicforce-client"), {"keys": [public_key]},
-                    tefca_config, "expected-nonce",
+                    tefca_config, "expected-nonce", "tefca_ias",
                 )
+            for intent in ("login", "link"):
+                for audience in ("clinicforce-client", "urn:oid:1.2.3"):
+                    with self.subTest(intent=intent, audience=audience):
+                        self.assertEqual(
+                            idme._verify_id_token(
+                                signed(aud=audience), {"keys": [public_key]},
+                                tefca_config, "expected-nonce", intent,
+                            ).subject,
+                            "stable-idme-subject",
+                        )
             for overrides in (
                 {"iss": "https://api.id.me/oidc"},
                 {"aud": "another-client"},
@@ -513,7 +523,7 @@ class IdmeRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 403)
         self.assertEqual(response.json(), {"detail": "Sign in again before linking ID.me"})
 
-    async def test_tefca_start_is_distinct_authenticated_and_sandbox_restricted(self) -> None:
+    async def test_tefca_start_requires_available_prismanet_and_consent(self) -> None:
         started = idme.StartedAuthorization(
             "https://api.idmelabs.com/oauth/authorize?state=tefca-state",
             "tefca-state",
@@ -521,10 +531,7 @@ class IdmeRouteTests(unittest.IsolatedAsyncioTestCase):
             "provider-nonce",
             "pkce-verifier",
         )
-        environment = {
-            "IDME_ENVIRONMENT": "sandbox",
-            "IDME_ALLOWED_PATIENT_IDS": "patient-1",
-        }
+        environment = {"IDME_ENVIRONMENT": "production"}
         with patch.dict(os.environ, environment, clear=False), (
             patch.object(idme_routes.idme_client, "enabled", return_value=True)
         ), patch.object(idme_routes, "get_patient_session", return_value="patient-1"), patch.object(
@@ -535,7 +542,9 @@ class IdmeRouteTests(unittest.IsolatedAsyncioTestCase):
             idme_routes.idme_client,
             "begin_authorization",
             new=AsyncMock(return_value=started),
-        ), patch.object(idme_routes, "save_idme_oidc_transaction") as save:
+        ), patch.object(idme_routes, "save_idme_oidc_transaction") as save, patch.object(
+            idme_routes.patient_ias, "available", return_value=True
+        ), patch.object(idme_routes.patient_ias, "has_active_consent", return_value=True):
             self.client.cookies.set("clinicforce_patient_session", "session")
             response = await self.client.post(
                 "/api/patient/idme/start", json={"intent": "tefca_ias"}
@@ -550,6 +559,12 @@ class IdmeRouteTests(unittest.IsolatedAsyncioTestCase):
             "pkce-verifier",
         )
 
+        with patch.object(idme_routes.idme_client, "enabled", return_value=True), patch.object(
+            idme_routes, "get_patient_session", return_value="patient-1"
+        ), patch.object(idme_routes.patient_ias, "available", return_value=False):
+            denied = await self.client.post("/api/patient/idme/start", json={"intent": "tefca_ias"})
+        self.assertEqual(denied.status_code, 403)
+
     async def test_tefca_callback_records_only_safe_metadata(self) -> None:
         transaction = StoredIdmeTransaction(
             "tefca_ias", "patient-1", "provider-nonce", "pkce-verifier"
@@ -560,6 +575,8 @@ class IdmeRouteTests(unittest.IsolatedAsyncioTestCase):
             assurance_level="IAL2",
             policy_scope="tefca",
             jti_present=True,
+            claims_token="synthetic.signed.token",
+            verified_claims={"given_name": "Test"},
         )
         with patch.object(
             idme_routes, "consume_idme_oidc_transaction", return_value=transaction
@@ -569,19 +586,27 @@ class IdmeRouteTests(unittest.IsolatedAsyncioTestCase):
             new=AsyncMock(return_value=identity),
         ) as complete, patch.object(
             idme_routes, "get_patient_session", return_value="patient-1"
-        ), patch.object(idme_routes, "record_idme_tefca_verification") as audit:
+        ), patch.object(idme_routes, "record_idme_tefca_verification") as audit, patch.object(
+            idme_routes.patient_ias, "available", return_value=True
+        ), patch.object(idme_routes.patient_ias, "has_active_consent", return_value=True), patch.object(
+            idme_routes, "get_patient_profile", return_value=None
+        ), patch.object(
+            idme_routes.prismanet_ias, "query", new=AsyncMock(return_value=1)
+        ) as query:
             self.client.cookies.set("clinicforce_idme_oauth", "browser-binding")
             self.client.cookies.set("clinicforce_patient_session", "patient-session")
             response = await self.client.get(
                 "/api/patient/idme/callback?state=provider-state&code=authorization-code"
             )
         self.assertEqual(response.status_code, 303)
-        self.assertIn("idme=verified", response.headers["location"])
+        self.assertIn("idme=records-connected", response.headers["location"])
         complete.assert_awaited_once_with(
             "authorization-code", "pkce-verifier", "provider-nonce", "tefca_ias"
         )
         audit.assert_called_once_with("patient-1", "IAL2", "tefca", True)
+        query.assert_awaited_once_with("patient-1", "synthetic.signed.token", {"given_name": "Test"}, {})
         self.assertNotIn("private-subject", response.text)
+        self.assertNotIn("synthetic.signed.token", response.headers["location"])
 
     async def test_login_callback_creates_session_for_an_explicitly_linked_identity(self) -> None:
         transaction = StoredIdmeTransaction("login", None, "provider-nonce", "pkce-verifier")

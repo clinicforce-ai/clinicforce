@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from app.api import application as _api
+from app.core import patient_ias, patient_ias_imports
+from app.domain.fhir.shares import attach_summary_pdf
 
 @_api.app.post("/api/patient/generate-link")
 async def generate_patient_link(request: _api.GeneratePatientLinkRequest, http_request: _api.Request) -> dict[str, _api.Any]:
@@ -46,7 +48,11 @@ async def generate_patient_link(request: _api.GeneratePatientLinkRequest, http_r
 
         fhir_bundle = _api.build_exchange_bundle(
             patient_id, documents, records, epic_snapshot, profile,
-            ecw_compat=(request.share_mode == "ecw_compat")
+            ecw_compat=(request.share_mode == "ecw_compat"),
+            tefca_imports=(
+                await _api.asyncio.to_thread(patient_ias_imports.list_for_patient, patient_id)
+                if patient_ias.available() and await _api.asyncio.to_thread(patient_ias.has_active_consent, patient_id) else []
+            ),
         )
         # The exchange bundle always contains Patient.  Do not issue a QR that
         # has no clinical/document content beyond that identity shell.
@@ -58,6 +64,10 @@ async def generate_patient_link(request: _api.GeneratePatientLinkRequest, http_r
                 status_code=_api.status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail="Complete the patient's legal name and date of birth in the demographic profile before creating an external-EHR share.",
             )
+        if request.share_mode == "ecw_compat":
+            summary = await _api.summarize_fhir_bundle(fhir_bundle)
+            pdf_bytes = await _api.run_in_threadpool(_api.render_doctor_pdf_bytes, summary)
+            attach_summary_pdf(fhir_bundle, patient_id, pdf_bytes)
         shl_uri, qr_code_base64, manifest_id = await _api.asyncio.to_thread(
             _api._create_upload_shl,
             patient_id,

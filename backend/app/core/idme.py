@@ -321,7 +321,7 @@ async def complete_authorization(
         raise IdmeError("ID.me did not return an ID token")
     keys = await _jwks(metadata["jwks_uri"])
     try:
-        identity = _verify_id_token(raw_token, keys, config, nonce)
+        identity = _verify_id_token(raw_token, keys, config, nonce, intent)
     except _SigningKeyError:
         # A single forced refresh supports normal ID.me signing-key rotation.
         identity = _verify_id_token(
@@ -329,6 +329,7 @@ async def complete_authorization(
             await _jwks(metadata["jwks_uri"], force_refresh=True),
             config,
             nonce,
+            intent,
         )
     if intent == "tefca_ias" and (
         not config.tefca_audience

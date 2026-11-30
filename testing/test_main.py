@@ -1076,7 +1076,7 @@ Final study type is determined by the physician.""")
         post_to_fhir.assert_not_awaited()
 
     async def test_ecw_compat_share_uses_a_separate_no_pin_transport_mode(self) -> None:
-        exchange_bundle = {"resourceType": "Bundle", "type": "collection", "entry": [
+        exchange_bundle = {"resourceType": "Bundle", "type": "collection", "timestamp": "2026-11-30T12:00:00Z", "entry": [
             {"resource": {"resourceType": "Patient", "id": "patient-1", "name": [{"given": ["Pat"], "family": "Example"}], "birthDate": "1980-01-01"}},
             {"resource": {"resourceType": "Condition", "id": "condition-1", "code": {"text": "Asthma"}}},
         ]}
@@ -1088,6 +1088,8 @@ Final study type is determined by the physician.""")
             patch("app.main._ensure_documents_extracted", new=AsyncMock()),
             patch("app.main.get_patient_profile", return_value=MATCHABLE_PROFILE),
             patch("app.main.build_exchange_bundle", return_value=exchange_bundle),
+            patch("app.main.summarize_fhir_bundle", new=AsyncMock(return_value={"synthetic": True})),
+            patch("app.main.render_doctor_pdf_bytes", return_value=b"%PDF-synthetic"),
             patch("app.main._create_upload_shl", return_value=("shlink:/bare", "qr", "manifest-1")) as create_share,
             patch("app.main.get_storage_preference", return_value="s3"),
         ):
@@ -1095,6 +1097,7 @@ Final study type is determined by the physician.""")
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["share_mode"], "ecw_compat")
         self.assertEqual(create_share.call_args.args[2:], (None, "ecw_compat", False))
+        self.assertEqual(create_share.call_args.args[1]["entry"][-1]["resource"]["resourceType"], "DocumentReference")
 
     async def test_share_rejects_an_unmatchable_patient_before_creating_a_qr(self) -> None:
         document = SimpleNamespace(
@@ -1179,7 +1182,7 @@ Final study type is determined by the physician.""")
         self.assertEqual(snapshot["entry"][0]["resource"]["meta"]["tag"][-1]["code"], "epic-mychart")
         self.assertIn("url", bundle["entry"][0]["resource"]["content"][0]["attachment"])
 
-    def test_exchange_bundle_is_explicitly_source_tagged_and_pdf_metadata_only(self) -> None:
+    def test_exchange_bundle_is_source_tagged_and_omits_metadata_only_pdfs(self) -> None:
         document = SimpleNamespace(
             id=7,
             filename="discharge.pdf",
@@ -1235,11 +1238,8 @@ Final study type is determined by the physician.""")
         self.assertEqual(observation["subject"], {"reference": "Patient/patient-1"})
 
         document_references = [resource for resource in resources if resource["resourceType"] == "DocumentReference"]
-        uploaded_reference = next(resource for resource in document_references if resource["id"] == "uploaded-document-7")
-        self.assertEqual(uploaded_reference["content"][0]["attachment"], {"contentType": "application/pdf", "title": "discharge.pdf"})
-        epic_reference = next(resource for resource in document_references if resource.get("id") != "uploaded-document-7")
-        self.assertNotIn("url", epic_reference["content"][0]["attachment"])
-        self.assertNotIn("data", epic_reference["content"][0]["attachment"])
+        self.assertEqual(document_references, [])
+        self.assertTrue(bundle["timestamp"].endswith("Z"))
 
         saved_profile = PatientProfile(
             patient_id="patient-1", given_name="Saved", family_name="Profile",
@@ -1253,13 +1253,9 @@ Final study type is determined by the physician.""")
 
         compat_bundle = build_exchange_bundle("patient-1", [document], [record], epic, saved_profile, ecw_compat=True)
         for entry in compat_bundle["entry"]:
-            res = entry["resource"]
-            sec = res.get("meta", {}).get("security", [])
-            self.assertTrue(any(s.get("system") == "https://smarthealth.cards/ial" and s.get("code") == "IAL2" for s in sec))
-            self.assertTrue(any(s.get("system") == "http://hl7.org/fhir/identity-assuranceLevel" and s.get("code") == "level3" for s in sec))
-
-        patient_res = compat_bundle["entry"][0]["resource"]
-        self.assertIn("http://hl7.org/fhir/us/identity-matching/StructureDefinition/IDI-Patient-L2", patient_res.get("meta", {}).get("profile", []))
+            meta = entry["resource"].get("meta", {})
+            self.assertNotIn("security", meta)
+            self.assertNotIn("http://hl7.org/fhir/us/identity-matching/StructureDefinition/IDI-Patient-L2", meta.get("profile", []))
 
     def test_patient_store_schema_initializes_only_once_per_process(self) -> None:
         """Concurrent request connections must not each issue schema-altering DDL."""
