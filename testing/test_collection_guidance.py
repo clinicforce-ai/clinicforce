@@ -63,6 +63,7 @@ def test_aetna_home_video_clinic_assumption_collects_capped_coinsurance():
     assert guidance['amount_cents'] == 761
     assert guidance['basis'] == 'aetna_clinic_assumed_televisit'
     assert 'assum' in guidance['reason'].lower()
+    assert '..' not in amount_explanation.build(result, guidance)['sentence']
     assert encounter_summary.build({**result, 'collection_guidance': guidance})['collect_today_cents'] == 761
     paid_review = {'payments': {'reference': 'synthetic-receipt', 'amount_cents': 200}}
     paid_guidance = collection_guidance.build(result, paid_review)

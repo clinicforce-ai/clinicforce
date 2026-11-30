@@ -123,38 +123,47 @@ export function commercialRequirementRows(
     lines.every((line) =>
       authorization.includes(`CPT ${line.code}: ${missingRule('authorization')}`),
     )
+  const clinicAssumed = result.collection_guidance?.basis === 'aetna_clinic_assumed_televisit'
   return [
     {
       label: 'Referral',
-      value: emgReferralResearch
-        ? 'CPT 95908: No; CPT 95886: No'
-        : referralResearch
-          ? aetnaChoiceOffice
-            ? 'CPT 99203: Aetna Choice POS II generally needs no referral; verify member terms'
-            : 'CPT 99203: published PPO says no PCP referral; verify member plan'
-          : referral,
-      detail: cignaCardReferral
-        ? 'The card says no specialist referral is required; confirm any separate selected-CPT requirement.'
+      value: clinicAssumed
+        ? 'CPT 99213: no referral hold · clinic assumption'
         : emgReferralResearch
-          ? 'NMCT payer plan matrix places Choice POS II in the no-referral Aetna group; Aetna Choice POS II permits direct specialist access.'
+          ? 'CPT 95908: No; CPT 95886: No'
           : referralResearch
             ? aetnaChoiceOffice
-              ? 'Aetna Choice POS II published specialist-access guidance; self-funded member terms may differ.'
-              : 'Aetna Medicare Signature (PPO) H2293-016 2026 Summary of Benefits; the member’s exact plan ID has not been confirmed.'
-            : reason('referral'),
+              ? 'CPT 99203: Aetna Choice POS II generally needs no referral; verify member terms'
+              : 'CPT 99203: published PPO says no PCP referral; verify member plan'
+            : referral,
+      detail: clinicAssumed
+        ? 'Clinic collection assumption for this planned video visit; the payer has not confirmed this member’s referral rule.'
+        : cignaCardReferral
+          ? 'The card says no specialist referral is required; confirm any separate selected-CPT requirement.'
+          : emgReferralResearch
+            ? 'NMCT payer plan matrix places Choice POS II in the no-referral Aetna group; Aetna Choice POS II permits direct specialist access.'
+            : referralResearch
+              ? aetnaChoiceOffice
+                ? 'Aetna Choice POS II published specialist-access guidance; self-funded member terms may differ.'
+                : 'Aetna Medicare Signature (PPO) H2293-016 2026 Summary of Benefits; the member’s exact plan ID has not been confirmed.'
+              : reason('referral'),
     },
     {
       label: 'Prior authorization',
-      value: emgAuthorizationResearch
-        ? 'CPT 95908: No; CPT 95886: No'
-        : authorizationResearch
-          ? 'CPT 99203: absent from Aetna precert list; verify member terms'
-          : authorization,
-      detail: emgAuthorizationResearch
-        ? 'Neither CPT appears on Aetna’s participating-provider precertification list updated 1 Nov 2026. Standard office-based service; final coverage follows the member plan.'
-        : authorizationResearch
-          ? 'Aetna participating-provider precertification list updated 1 Nov 2026; this research is not member-specific approval.'
-          : reason('authorization'),
+      value: clinicAssumed
+        ? 'CPT 99213: no authorization hold · clinic assumption'
+        : emgAuthorizationResearch
+          ? 'CPT 95908: No; CPT 95886: No'
+          : authorizationResearch
+            ? 'CPT 99203: absent from Aetna precert list; verify member terms'
+            : authorization,
+      detail: clinicAssumed
+        ? 'Clinic collection assumption for this planned video visit; the payer has not confirmed this member’s authorization rule.'
+        : emgAuthorizationResearch
+          ? 'Neither CPT appears on Aetna’s participating-provider precertification list updated 1 Nov 2026. Standard office-based service; final coverage follows the member plan.'
+          : authorizationResearch
+            ? 'Aetna participating-provider precertification list updated 1 Nov 2026; this research is not member-specific approval.'
+            : reason('authorization'),
     },
   ]
 }

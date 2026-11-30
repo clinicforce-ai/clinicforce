@@ -100,6 +100,14 @@ export default function CommercialCostTables({
           detail:
             'Coinsurance capped at the returned medical out-of-pocket remainder; before recorded payments.',
         }
+      if (assumed && row.label === 'Total payer allowed')
+        return {
+          ...row,
+          label: 'Clinic Aetna fee reference',
+          value: money(result.price_range?.lines?.[0]?.allowed_cents || 0),
+          detail:
+            'Clinic fee used for the arrival advance; final Aetna allowance follows the claim.',
+        }
       if (!planning || (model.supportedAmount && !cappedOffice)) return row
       if (row.label === 'Total payer allowed')
         return {

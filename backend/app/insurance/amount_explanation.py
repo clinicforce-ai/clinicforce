@@ -372,7 +372,7 @@ def build(result: dict, guidance: dict, review: dict | None = None) -> dict:
                     sentence += ', after the recorded payment'
             code = 'insured_services'
         if result.get('service_selection_status') == 'preview' and (result.get('service_plan') or {}).get('recommended_ids'):
-            sentence += '. This estimate uses suggested CPTs; update the service plan if the intended care changes'
+            sentence = sentence.rstrip('.') + '. This estimate uses suggested CPTs; update the service plan if the intended care changes'
     else:
         cause, cause_code = _cash_cause(result, failure, recovery, card, network, benefits, unpriced, missing, guidance.get('source_errors'))
         proxy = result.get('fee_proxy_estimate') or {}
@@ -477,7 +477,7 @@ def build(result: dict, guidance: dict, review: dict | None = None) -> dict:
         plan_label = medical_names[0] if medical_names else result['payer']
         sentence = f'{plan_label} is treated as {tier} for this visit: {sentence[:1].lower()}{sentence[1:]}'
     summary = result.get('encounter_summary') or {}
-    return {'sentence': sentence + '.', 'reason_code': code, 'network_tier': network,
+    return {'sentence': sentence.rstrip('.') + '.', 'reason_code': code, 'network_tier': network,
             'pricing_basis': basis, 'unpriced_codes': unpriced, 'plan_name': identified_product or (medical_names[0] if len(medical_names) == 1 else None),
             'network_decision': inventory.get('decision'),
             'network_source': benefits.get('network_source'),

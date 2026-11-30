@@ -3,6 +3,7 @@ import type { PrevisitBenefits } from '../../services/api/commercial-benefits'
 import type { CostBreakdownRow } from '../insurance-estimate/CostBreakdownTable'
 import type { CommercialEstimateModel } from './useCommercialEstimateModel'
 import { visitDate } from './format'
+import { aetnaAssumedArrivalAmount } from './aetnaAssumedArrivalAmount'
 
 export function referenceCoverageRow(
   result: PrevisitEstimate,
@@ -28,13 +29,15 @@ export function referenceCoverageRow(
   const value = emptyCash ? 'Self Pay · no eCW insurance on file' : payerValue
   const detail = result.reference_benefits
     ? `Stedi subscriber and benefit values used for this reference; eCW identity differs · Stedi requested ${requestedDate}; payer returned service date ${benefits?.returned_service_dates?.start ? visitDate(benefits.returned_service_dates.start) : 'unavailable'}`
-    : result.collection_guidance?.collection_rule?.mode === 'aetna_office_individual_oop_deferral'
-      ? `Aetna office benefits used for the $0 check-in calculation · Visit ${requestedDate}; payer response ${benefits?.returned_service_dates?.start ? visitDate(benefits.returned_service_dates.start) : 'date unavailable'} · final responsibility follows the claim`
-      : benefits?.service_date_matches === false
-        ? `${model.policyStatus} · Visit ${requestedDate}; payer response ${benefits.returned_service_dates?.start ? visitDate(benefits.returned_service_dates.start) : 'date differs'} · reference estimate only`
-        : result.service_date
-          ? `${model.policyStatus} · Visit ${requestedDate}`
-          : model.policyStatus
+    : aetnaAssumedArrivalAmount(result) != null
+      ? `Aetna coverage active for check-in under the clinic rule · Visit ${requestedDate}; payer response ${benefits?.returned_service_dates?.start ? visitDate(benefits.returned_service_dates.start) : 'date unavailable'} · final responsibility follows the claim`
+      : result.collection_guidance?.collection_rule?.mode === 'aetna_office_individual_oop_deferral'
+        ? `Aetna office benefits used for the $0 check-in calculation · Visit ${requestedDate}; payer response ${benefits?.returned_service_dates?.start ? visitDate(benefits.returned_service_dates.start) : 'date unavailable'} · final responsibility follows the claim`
+        : benefits?.service_date_matches === false
+          ? `${model.policyStatus} · Visit ${requestedDate}; payer response ${benefits.returned_service_dates?.start ? visitDate(benefits.returned_service_dates.start) : 'date differs'} · reference estimate only`
+          : result.service_date
+            ? `${model.policyStatus} · Visit ${requestedDate}`
+            : model.policyStatus
   const order = benefits?.primary_secondary_order
   const bluecardHome =
     result.network_evidence?.product_network_source === 'signed_bluecard_agreement'
@@ -93,17 +96,21 @@ export function networkRow(
   return {
     label: 'Network',
     value:
-      dsnpOffice && model.networkLabel === 'Provider network tier missing'
-        ? 'Office benefit in/out of network · provider participation unknown'
-        : model.networkLabel,
+      aetnaAssumedArrivalAmount(result) != null
+        ? 'In network · clinic assumption for check-in'
+        : dsnpOffice && model.networkLabel === 'Provider network tier missing'
+          ? 'Office benefit in/out of network · provider participation unknown'
+          : model.networkLabel,
     detail:
-      texasEpo &&
-      result.network_evidence?.product_network_source === 'signed_bluecard_agreement' &&
-      model.networkLabel.startsWith('In network')
-        ? 'Signed Texas BlueCard agreement and the scoped clinic provider record support this in-network EPO visit.'
-        : texasEpo && model.networkLabel === 'Patient plan not matched'
-          ? 'BCBSTX EPO uses the Blue Choice PPO network. Reconcile the subscriber identity, then confirm the clinic agreement and this provider’s participation for the member plan and visit.'
-          : undefined,
+      aetnaAssumedArrivalAmount(result) != null
+        ? 'The clinic treats this Aetna visit as in network for the advance; the payer did not return a provider tier.'
+        : texasEpo &&
+            result.network_evidence?.product_network_source === 'signed_bluecard_agreement' &&
+            model.networkLabel.startsWith('In network')
+          ? 'Signed Texas BlueCard agreement and the scoped clinic provider record support this in-network EPO visit.'
+          : texasEpo && model.networkLabel === 'Patient plan not matched'
+            ? 'BCBSTX EPO uses the Blue Choice PPO network. Reconcile the subscriber identity, then confirm the clinic agreement and this provider’s participation for the member plan and visit.'
+            : undefined,
   }
 }
 

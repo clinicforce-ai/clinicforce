@@ -18,7 +18,7 @@ const { commercialOopRows } = await load('../frontend/src/features/commercial-es
 const { default: PayerReportedPlanFigures } = await load('../frontend/src/features/commercial-estimate/PayerReportedPlanFigures.tsx')
 const { suggestedDiagnosisRows } = await load('../frontend/src/features/commercial-estimate/suggestedDiagnosisRows.ts')
 const { commercialRequirementRows } = await load('../frontend/src/features/commercial-estimate/commercialRequirementStatus.ts')
-const { payerOrderRow } = await load('../frontend/src/features/commercial-estimate/referenceCoverageRow.ts')
+const { payerOrderRow, referenceCoverageRow, networkRow } = await load('../frontend/src/features/commercial-estimate/referenceCoverageRow.ts')
 const { coveragePolicyStatus } = await load('../frontend/src/features/commercial-estimate/coveragePolicyStatus.ts')
 const { default: CommercialCostBreakdown } = await load('../frontend/src/features/commercial-estimate/CommercialCostBreakdown.tsx')
 const { default: ArrivalAmountSummary } = await load('../frontend/src/features/commercial-estimate/ArrivalAmountSummary.tsx')
@@ -289,6 +289,9 @@ assert.match(teleTable, /Amount to collect at visit.*\$0\.00/)
 assert.doesNotMatch(teleTable, /verification pending|do not collect yet|Match this plan and rendering provider/i)
 const assumedVideo = {
   ...teleCapped, aetna_office_planning: null,
+  price_range: { ...teleCapped.price_range, mode: 'services', lines: [{ ...teleCapped.price_range.lines[0],
+    allowed_cents: 7553, unit_allowed_cents: 7553, allowed_basis: 'aetna_fee_schedule',
+    rate_resolution: { status: 'RESOLVED' } }] },
   appointment_context: { place_of_service: '10' },
   telehealth: { place_of_service: '10', modality: 'audio_video' },
   benefits: { ...teleCapped.benefits, service_date_matches: false,
@@ -308,12 +311,29 @@ const assumedTable = renderToStaticMarkup(React.createElement(CommercialCostBrea
   { model: assumedView, result: assumedVideo }))
 assert.match(assumedTable, /Amount to collect at visit.*\$7\.61/)
 assert.match(assumedTable, /20% × clinic fee = \$15\.11/)
+assert.match(assumedTable, /Clinic Aetna fee reference.*\$75\.53/)
+assert.match(assumedTable, /Clinic-assumed patient share.*\$7\.61/)
+assert.doesNotMatch(assumedTable, /reference estimate only|ask payer about referral|ask payer about prior authorization/i)
 const assumedRequirements = commercialRequirementRows(assumedVideo, false, false)
-assert.match(assumedRequirements.find((row) => row.label === 'Referral').value, /assumed cleared for check-in/)
-assert.match(assumedRequirements.find((row) => row.label === 'Prior authorization').value, /assumed cleared for check-in/)
+assert.match(assumedRequirements.find((row) => row.label === 'Referral').value, /no referral hold · clinic assumption/)
+assert.match(assumedRequirements.find((row) => row.label === 'Prior authorization').value, /no authorization hold · clinic assumption/)
 const assumedArrival = renderToStaticMarkup(React.createElement(ArrivalAmountSummary,
   { model: assumedView, result: assumedVideo, partialCopay: null, visibleAmount: true }))
 assert.match(assumedArrival, /\$7\.61/)
+assert.match(assumedArrival, /clinic assumption/i)
+assert.doesNotMatch(assumedArrival, /Choose check-in policy/)
+assert.equal(assumedView.policyStatus, 'Aetna coverage active · clinic date assumption')
+assert.equal(assumedView.coverageTone, 'is-confirmed')
+const assumedCoverage = referenceCoverageRow(assumedVideo, assumedView, assumedVideo.benefits)
+assert.match(assumedCoverage.detail, /Aetna coverage active for check-in under the clinic rule/)
+assert.doesNotMatch(assumedCoverage.detail, /reference estimate only/)
+assert.match(networkRow(assumedView, false, assumedVideo).value, /In network · clinic assumption/)
+const assumedFigures = renderToStaticMarkup(React.createElement(PayerReportedPlanFigures,
+  { result: assumedVideo }))
+assert.match(assumedFigures, /treats Aetna as in network/)
+assert.match(assumedFigures, /Specialist telemedicine copay · clinic assumption.*\$0\.00/)
+assert.match(assumedFigures, /Specialist telemedicine coinsurance · clinic assumption.*20%/)
+assert.doesNotMatch(assumedFigures, /Match this plan and rendering provider/)
 assert.equal(aetnaPriorDateReferenceCopay({ ...unknownNetworkPriorDay, benefits: {
   ...unknownNetworkPriorDay.benefits, reported_options: [{
     ...priorDay.benefits.reported_options[0], amount_cents: 6500 }] } }, model), null)

@@ -21,6 +21,7 @@ import CommercialCashQuoteForm from './CommercialCashQuoteForm'
 import { AvailityArrivalAmount, AvailityVisitTable } from './AvailityVisitPlanning'
 import { availityVisitPlanning } from './availityVisitPlanning'
 import { isClinicZeroArrival } from './isClinicZeroArrival'
+import { aetnaAssumedArrivalAmount } from './aetnaAssumedArrivalAmount'
 import { cignaBtxOfficeScenario } from './cignaBtxOfficeScenario'
 import { uhcLppoOfficeScenario } from './uhcLppoOfficeScenario'
 import { uhcNmCardPlan, uhcNmOfficeReference } from './uhcNmOfficeReference'
@@ -123,7 +124,9 @@ export default function CommercialOverview({
     ?.replace(/billing TIN is missing from the visit\.?/i, '')
     .trim()
   const networkExplanation =
-    networkReason ||
+    (aetnaAssumedArrivalAmount(result) != null
+      ? 'Clinic treats Aetna as in network for this advance; payer tier was not returned.'
+      : networkReason) ||
     (result.reference_only &&
     result.reference_benefits?.active === true &&
     networkLabel === 'Provider network tier missing'
@@ -435,7 +438,9 @@ export default function CommercialOverview({
                 ? 'In network per Aetna'
                 : availity
                   ? 'In network per Availity'
-                  : networkLabel}
+                  : aetnaAssumedArrivalAmount(result) != null
+                    ? 'In network · clinic assumption'
+                    : networkLabel}
             </strong>
             {paidClaim ? (
               <small>Aetna confirmed the rendering provider for this patient and visit date.</small>

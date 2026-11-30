@@ -1,4 +1,5 @@
 import type { PrevisitEstimate } from '../../services/api/commercial-estimator'
+import { aetnaAssumedArrivalAmount } from './aetnaAssumedArrivalAmount'
 
 export function coveragePolicyStatus({
   result,
@@ -32,6 +33,8 @@ export function coveragePolicyStatus({
     return 'Payer policy inactive for visit · self-pay recommended'
   if (!tooEarly && result?.collection_guidance?.check_in_decision === 'inactive_policy_hold')
     return 'Payer policy inactive for visit'
+  if (!tooEarly && aetnaAssumedArrivalAmount(result) != null)
+    return 'Aetna coverage active · clinic date assumption'
   const benefits = result?.benefits
   const policyStatus = tooEarly
     ? 'Check closer to visit'
@@ -144,6 +147,7 @@ export function coveragePolicyTone({
 }) {
   if (
     referenceActive ||
+    policyStatus === 'Aetna coverage active · clinic date assumption' ||
     policyStatus === 'Coverage active' ||
     policyStatus === 'Aetna office benefits · $0 check-in'
   )
