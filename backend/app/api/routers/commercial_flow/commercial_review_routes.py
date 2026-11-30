@@ -42,6 +42,7 @@ async def update_visit_review(case_id: str, value: _api.VisitReviewInput, reques
     share used as the in-network Cigna check-in estimate.
     A saved past visit may reuse its dated payer response after 24 hours;
     current and future visits still need a fresh benefit response.
+    For DBS, CPT 95971 is rejected; confirm the brain-device service and time.
     A changed eCW visit returns only the changed context category names, never
     patient or coverage values.
     Changed clinical details may be refreshed explicitly when all patient,
@@ -159,7 +160,7 @@ async def update_visit_review(case_id: str, value: _api.VisitReviewInput, reques
         visit_levels = [available[key] for key in value.selected_ids if available[key]['code'].isdigit() and 99202 <= int(available[key]['code']) <= 99215]
         if len(visit_levels) > 1:
             raise _api.HTTPException(422, 'Select one office visit level; alternatives cannot be added together.')
-        selection_issues = _api.cpt_rules.service_selection_issues([available[key]['code'] for key in value.selected_ids])
+        selection_issues = _api.cpt_rules.visit_selection_issues([available[key]['code'] for key in value.selected_ids], inputs)
         if selection_issues:
             raise _api.HTTPException(422, selection_issues[0])
         # Pricing follows the clinical procedure sequence, never a user-entered

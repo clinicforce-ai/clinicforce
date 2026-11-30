@@ -21,8 +21,7 @@ async def ecw_appointments(request: _api.Request) -> dict:
     """List confirmed scheduled visits without an eligibility check.
     Identity no-match/ambiguity returns 409 (ecw_patient_selection_required).
     The UI opens staff lookup; it never switches a patient by similarity score.
-    The 24-second reader returns 502 with a phase and request ID on failure.
-    A failed read does not establish that no appointment exists.
+    The 24-second reader returns 502 with a phase and request ID on failure; a failed read does not establish no appointment exists.
     """
     session = await _api._session(request)
     if not _api.ecw_backend.configured():
@@ -451,6 +450,7 @@ def _previsit_result(case: dict, practice_id: str | None = None) -> dict:
     unresolved_telehealth = guard_unresolved_telehealth(result, case)
     published_plan_benefits.apply_saved_group_ma_plan_terms(result)
     restore_saved_part_a_office_coverage(result, case)
+    _api.cpt_rules.mark_saved_dbs_issue(result, case['previsit_context'].get('inputs') or {})
     insurance_guidance = _api.collection_guidance.build(result, case.get('visit_review'))
     result['insurance_diagnosis'] = _api._insurance_diagnosis(case, result, insurance_guidance)
     pricing_unavailable = (result.get('payment_mode') != 'cash' and insurance_guidance.get('amount_cents') is None

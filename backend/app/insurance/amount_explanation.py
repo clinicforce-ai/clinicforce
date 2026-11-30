@@ -32,8 +32,9 @@ def _cash_cause(result: dict, failure: dict, recovery: dict, card: dict, network
                     'are not yet tied to this patient and all active policies'), 'multiple_active_policies'
         if coordination.get('status') == 'primacy_conflict':
             return (f'the insurance search returned {count_label} and {"UHC" if result.get("payer") in {"United Healthcare", "UnitedHealthcare"} else "Stedi"} COB reported conflicting medical payer roles'), 'multiple_active_policies'
-        return (f'the insurance search returned {count_label} '
-                'and did not identify which pays first'), 'multiple_active_policies'
+        return f'the insurance search returned {count_label} and did not identify which pays first', 'multiple_active_policies'
+    if dbs_issue := next((issue for issue in (result.get('price_range') or {}).get('service_issues') or [] if 'CPT 95971 is for simple spinal cord' in str(issue)), None):
+        return str(dbs_issue), 'service_selection_invalid'
     if identity_or_date_reason(reason, benefits, identity):
         return identity_or_date_cause(benefits, identity)
     if reason == 'discovered_payer_not_routable' and not active_benefits:
@@ -51,8 +52,7 @@ def _cash_cause(result: dict, failure: dict, recovery: dict, card: dict, network
         return 'the payer returned a coverage date that cannot be interpreted for this visit', 'coverage_date_invalid'
     fep_product = ((result.get('plan_details') or {}).get('stedi') or {}).get('identified_product')
     if fep_product in {'FEP Blue Basic PSHB', 'FEP Blue Standard FEHB'} and active_benefits and network == 'unknown':
-        return (f'{fep_product} is identified, but this rendering provider has no supported FEP Preferred participation for the visit',
-                'fep_preferred_unresolved')
+        return f'{fep_product} is identified, but this rendering provider has no supported FEP Preferred participation for the visit', 'fep_preferred_unresolved'
     if reason in {'no_coverage_found', 'upstream_no_policies'} and not active_benefits:
         return 'the completed insurance search returned no policy for this patient', 'no_policy_returned'
     line_blocker = selected_service_blocker(network, identity, lines)

@@ -57,6 +57,19 @@ def test_prior_date_with_resolved_office_fee_does_not_claim_price_is_unknown():
     assert 'price' not in explanation['sentence'].lower()
 
 
+def test_dbs_programming_code_issue_precedes_aetna_prior_date_warning():
+    result = {'payer': 'Aetna', 'service_date': '2026-11-30',
+              'identity': {'status': 'matched', 'binding': 'synthetic', 'match_version': 2},
+              'benefits': {'active': True, 'service_date_matches': False,
+                           'returned_service_dates': {'start': '2026-11-29'}},
+              'price_range': {'mode': 'services', 'lines': [{'code': '95971'}],
+                              'service_issues': [
+                                  'CPT 95971 is for simple spinal cord or peripheral nerve programming, not DBS; confirm 95983 and documented programming time.']}}
+    explanation = amount_explanation.build(result, {'amount_cents': None})
+    assert explanation['reason_code'] == 'service_selection_invalid'
+    assert '95983' in explanation['sentence']
+
+
 def test_aetna_future_date_echo_names_cost_share_verification_instead_of_recheck():
     action = _collection_action('payer_service_date_mismatch', {
         'payer': 'Aetna', 'telehealth': {'place_of_service': '10'}})
