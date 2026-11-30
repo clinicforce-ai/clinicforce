@@ -18,7 +18,6 @@ import { createPortalDocumentActions } from './portal-document-actions'
 import { PortalSignIn } from './views/PortalSignIn'
 import { PortalProfile } from './views/PortalProfile'
 import { PortalIdme } from './views/PortalIdme'
-import { PortalTefca } from './views/PortalTefca'
 import { PortalEpic } from './views/PortalEpic'
 import { PortalEcw } from './views/PortalEcw'
 import { PortalDocuments } from './views/PortalDocuments'
@@ -153,7 +152,6 @@ export default function PatientPortal({ onBack }: PatientPortalProps) {
           <PortalProfile state={state} account={account} />
 
           <PortalIdme state={state} account={account} />
-          <PortalTefca workspaceTab={workspaceTab} patientId={session.patient_id} />
 
           <PortalEpic state={state} provider={provider} />
 

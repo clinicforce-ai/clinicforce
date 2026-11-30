@@ -21,9 +21,9 @@ def test_manifest_delivery_and_rejections_have_safe_correlated_events():
 
     async def run():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
-            with patch('app.main.verify_manifest_pin', return_value={'encrypted_jwe': 'private-jwe'}):
+            with patch('app.main.verify_manifest_pin', return_value={'encrypted_jwe': 'private-jwe', 'hashed_pin': 'synthetic-hash'}):
                 delivered = await client.post('/manifest/' + secret, headers={'x-amz-cf-id': edge},
-                                              json={'recipient': 'private-recipient'})
+                                              json={'recipient': 'private-recipient', 'passcode': '1234'})
             invalid = await client.post('/manifest/' + secret, json={'passcode': '1234'})
             with patch('app.main.verify_manifest_pin', return_value=None):
                 unavailable = await client.post('/manifest/' + secret, json={'recipient': 'private-recipient'})
@@ -80,10 +80,10 @@ def test_eclinicaltouch_direct_get_returns_jwe_and_rejects_unavailable_shares():
     async def run():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
             with patch('app.main.get_direct_shl_payload', return_value='synthetic-jwe') as fetch:
-                delivered = await client.get('/manifest/' + secret, params={'recipient': ' NMCT '})
-            missing_recipient = await client.get('/manifest/' + secret)
+                delivered = await client.get('/manifest/direct/' + secret, params={'recipient': ' NMCT '})
+            missing_recipient = await client.get('/manifest/direct/' + secret)
             with patch('app.main.get_direct_shl_payload', return_value=None):
-                unavailable = await client.get('/manifest/' + secret, params={'recipient': 'NMCT'})
+                unavailable = await client.get('/manifest/direct/' + secret, params={'recipient': 'NMCT'})
             return delivered, missing_recipient, unavailable, fetch
 
     try:

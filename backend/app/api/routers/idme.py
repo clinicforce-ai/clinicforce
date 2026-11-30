@@ -17,15 +17,13 @@ from app.api.settings import (
     PATIENT_SESSION_MAX_AGE,
     PUBLIC_BASE_URL,
 )
-from app.core import clinic_store, google_drive, idme as idme_client, patient_ias
-from app.ingestion import prismanet_ias
+from app.core import clinic_store, google_drive, idme as idme_client
 from app.core.patient_models import IDME_OIDC_TRANSACTION_MAX_AGE_SECONDS
 from app.core.request_address import request_address
 from app.core.patient_store import (
     consume_idme_oidc_transaction,
     create_idme_patient_session,
     get_password_hash,
-    get_patient_profile,
     get_patient_session,
     get_recent_patient_session,
     link_idme_identity,
@@ -137,11 +135,6 @@ async def start_idme(request_body: IdmeStartRequest, request: Request) -> JSONRe
         else None
     )
     if patient_id is not None:
-        if request_body.intent == "tefca_ias" and (
-            not patient_ias.available()
-            or not await asyncio.to_thread(patient_ias.has_active_consent, patient_id)
-        ):
-            raise HTTPException(403, "Consent and PRISMANet access are required before a records query")
         recent_patient_id = await asyncio.to_thread(
             get_recent_patient_session, request.cookies.get(PATIENT_SESSION_COOKIE, "")
         )
@@ -232,11 +225,6 @@ async def idme_callback(
             if not transaction.patient_id or current_patient != transaction.patient_id:
                 await _record_callback_failure(transaction.patient_id, transaction.intent, "session_changed")
                 return _callback_redirect("error")
-            if not patient_ias.available() or not await asyncio.to_thread(
-                patient_ias.has_active_consent, transaction.patient_id
-            ) or not identity.claims_token or not identity.verified_claims:
-                await _record_callback_failure(transaction.patient_id, transaction.intent, "verification_failed")
-                return _callback_redirect("error")
             await asyncio.to_thread(
                 record_idme_tefca_verification,
                 transaction.patient_id,
@@ -244,17 +232,8 @@ async def idme_callback(
                 identity.policy_scope,
                 identity.jti_present,
             )
-            profile = await asyncio.to_thread(get_patient_profile, transaction.patient_id)
-            self_asserted = {
-                "given_name": profile.given_name or "",
-                "family_name": profile.family_name or "",
-                "birthdate": profile.birth_date or "",
-            } if profile else {}
-            imported = await prismanet_ias.query(
-                transaction.patient_id, identity.claims_token,
-                identity.verified_claims, self_asserted,
-            )
-            return _callback_redirect("records-connected" if imported else "records-empty")
+            # ID.me verifies identity. No QHIN query or health-record import occurs here.
+            return _callback_redirect("verified")
         authenticated = await asyncio.to_thread(
             create_idme_patient_session,
             identity.issuer,

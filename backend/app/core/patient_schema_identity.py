@@ -60,30 +60,6 @@ def initialize_identities_and_sessions(cursor) -> None:
         "CREATE INDEX IF NOT EXISTS identity_verification_events_patient_idx "
         "ON identity_verification_events (patient_id, id DESC)"
     )
-    cursor.execute("""CREATE TABLE IF NOT EXISTS patient_ias_consents (
-        id BIGSERIAL PRIMARY KEY,
-        patient_id TEXT NOT NULL REFERENCES patients(patient_id),
-        notice_version TEXT NOT NULL,
-        granted_at TEXT NOT NULL,
-        revoked_at TEXT
-    )""")
-    cursor.execute("CREATE UNIQUE INDEX IF NOT EXISTS patient_ias_active_consent_idx ON patient_ias_consents (patient_id) WHERE revoked_at IS NULL")
-    cursor.execute("""CREATE TABLE IF NOT EXISTS patient_ias_events (
-        id BIGSERIAL PRIMARY KEY,
-        patient_id TEXT NOT NULL REFERENCES patients(patient_id),
-        event TEXT NOT NULL CHECK (event IN ('granted', 'revoked', 'query_started', 'query_completed', 'query_failed', 'mismatch')),
-        created_at TEXT NOT NULL
-    )""")
-    cursor.execute("CREATE INDEX IF NOT EXISTS patient_ias_events_patient_idx ON patient_ias_events (patient_id, id DESC)")
-    cursor.execute("""CREATE TABLE IF NOT EXISTS patient_ias_imports (
-        id BIGSERIAL PRIMARY KEY,
-        patient_id TEXT NOT NULL REFERENCES patients(patient_id),
-        source_hcid TEXT NOT NULL,
-        retrieved_at TEXT NOT NULL,
-        fhir_bundle_json TEXT NOT NULL,
-        UNIQUE (patient_id, source_hcid)
-    )""")
-    cursor.execute("CREATE INDEX IF NOT EXISTS patient_ias_imports_patient_idx ON patient_ias_imports (patient_id, id DESC)")
     cursor.execute("""CREATE TABLE IF NOT EXISTS patient_sessions (
         session_hash TEXT PRIMARY KEY, patient_id TEXT NOT NULL REFERENCES patients(patient_id),
         expires_at TEXT NOT NULL, created_at TEXT NOT NULL

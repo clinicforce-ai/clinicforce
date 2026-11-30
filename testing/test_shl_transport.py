@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
 from app.core import patient_store  # noqa: E402
 from app.core.shl import create_shl_uri, encrypt_bundle, generate_symmetric_key, hash_pin  # noqa: E402
+from app.api.services.sharing import create_upload_shl  # noqa: E402
 from app.core import object_store  # noqa: E402
 from app.core import patient_records  # noqa: E402
 
@@ -62,6 +63,28 @@ class _ManifestConnection:
 
 
 class ShlTransportTests(unittest.TestCase):
+    def test_new_direct_qr_has_get_only_url_and_pin_qr_keeps_manifest_url(self) -> None:
+        def make_uri(require_passcode: bool) -> dict[str, object]:
+            uri, _, _ = create_upload_shl(
+                patient_id="synthetic-patient", fhir_bundle={"resourceType": "Bundle", "entry": []},
+                passcode="1234" if require_passcode else None,
+                source="local" if require_passcode else "ecw_compat",
+                require_passcode=require_passcode, public_base_url="https://app.example",
+                ttl_seconds=3600, generate_key=generate_symmetric_key,
+                encrypt_bundle=encrypt_bundle, hash_pin=hash_pin,
+                create_manifest=lambda *_args: "A" * 43,
+                create_uri=create_shl_uri, generate_qr=lambda _uri: "synthetic-qr",
+            )
+            encoded = uri.split("shlink:/", 1)[1]
+            return json.loads(base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)))
+
+        direct = make_uri(False)
+        protected = make_uri(True)
+        self.assertEqual(direct["url"], "https://app.example/manifest/direct/" + "A" * 43)
+        self.assertEqual(direct["flag"], "U")
+        self.assertEqual(protected["url"], "https://app.example/manifest/" + "A" * 43)
+        self.assertEqual(protected["flag"], "P")
+
     def test_download_url_uses_kms_compatible_sigv4_and_at_most_one_hour(self):
         import boto3
         create_client = boto3.client

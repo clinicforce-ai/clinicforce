@@ -35,8 +35,9 @@ def create_upload_shl(
         hash_pin(passcode) if require_passcode and passcode is not None else None,
         source, expires_at.isoformat(),
     )
+    retrieval_path = f"/manifest/{manifest_id}" if require_passcode else f"/manifest/direct/{manifest_id}"
     uri = create_uri(
-        f"{public_base_url}/manifest/{manifest_id}", key, "ClinicForce records",
+        f"{public_base_url}{retrieval_path}", key, "ClinicForce records",
         int(expires_at.timestamp()), viewer_url=f"{public_base_url}/" if require_passcode else None,
         require_passcode=require_passcode,
     )

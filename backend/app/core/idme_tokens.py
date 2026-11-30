@@ -6,7 +6,7 @@ import binascii
 import json
 import secrets
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from jwcrypto import jwk, jwt
@@ -34,8 +34,6 @@ class VerifiedIdentity:
     assurance_level: str | None = None
     policy_scope: str | None = None
     jti_present: bool = False
-    claims_token: str | None = field(default=None, repr=False, compare=False)
-    verified_claims: dict[str, Any] | None = field(default=None, repr=False, compare=False)
 
 
 
@@ -153,6 +151,4 @@ def _verify_id_token(
     policy = next((item for item in config.scope.split() if item != "openid"), None)
     return VerifiedIdentity(
         config.issuer, subject, assurance, policy, isinstance(jti, str),
-        raw_token if intent == "tefca_ias" else None,
-        claims if intent == "tefca_ias" else None,
     )

@@ -20,7 +20,6 @@ TAG_NAMES = {
     "staff-registration": "Clinic setup and invitations",
     "patient insurance upload": "Insurance card upload",
     "patient-idme": "Patient identity",
-    "patient-tefca": "Patient IAS consent",
     "doctor-insurance": "Insurance V1: documents",
     "doctor-insurance-v2": "Insurance V2: payer transactions",
     "doctor-commercial-estimator": "Commercial visit estimate",
@@ -35,7 +34,6 @@ TAG_GUIDES = [
     ("Clinic workspace", "Staff sign-in, patient search, intake confirmation, document library, saved checks, appointment history, and guarded file reads. Clinic access is scoped by practice and intake."),
     ("Insurance card upload", "Create an expiring link, let a patient submit a card without an account, return a receipt, and hand the intake to staff for identity review."),
     ("Patient identity", "ID.me authorization, callback, status, and unlink. The deployed environment may be sandbox; a callback and an identity link are separate lifecycle steps."),
-    ("Patient IAS consent", "Patient-controlled PRISMANet consent, revocation, and bounded activity history. Records access remains disabled until the QHIN participant transport is configured."),
     ("Insurance V1: documents", "Document-based evidence and staged review. Its findings do not prove a payer transaction completed."),
     ("Insurance V2: payer transactions", "Create a scoped case, confirm services and requirements, submit a payer resource, then refresh a pending result or retry a confirmed access rejection. The coverage result comes before later resource checks."),
     ("Commercial visit estimate", "Read the eCW visit, resolve coverage, check eligibility, match clinic rates, calculate a previsit estimate, and read frozen history or later financial data. Eligibility and price have different sources."),
@@ -44,8 +42,6 @@ TAG_GUIDES = [
 
 
 def _tag_for(path: str) -> str:
-    if path.startswith("/api/patient/tefca"):
-        return "Patient IAS consent"
     if path.startswith("/api/patient/idme"):
         return "Patient identity"
     if path.startswith("/api/patient/epic") or path.startswith("/api/patient/ecw") or path.startswith("/api/patient/google-"):

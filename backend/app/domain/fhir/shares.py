@@ -37,7 +37,6 @@ def build_exchange_bundle(
     epic_bundle: dict[str, Any] | None = None,
     profile: PatientProfile | None = None,
     ecw_compat: bool = False,
-    tefca_imports: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Build a collection containing only transport-safe clinical resources."""
     entries = [{"resource": exchange_patient(patient_id, profile, epic_bundle)}]
@@ -45,8 +44,6 @@ def build_exchange_bundle(
     _append_persisted_entries(entries, records, patient_id, "patient-entered")
     if epic_bundle:
         _append_epic_entries(entries, epic_bundle, patient_id)
-    for imported in tefca_imports or []:
-        _append_tefca_entries(entries, imported, patient_id)
     # The compatibility argument remains for existing callers; it must not
     # manufacture an ID.me assurance assertion.
     _reconcile_entries(entries)
@@ -125,23 +122,6 @@ def _reconcile_entries(entries: list[dict[str, Any]]) -> None:
 def _clinical_status(resource: dict[str, Any]) -> str:
     value = resource.get("clinicalStatus") if resource.get("resourceType") in {"Condition", "AllergyIntolerance"} else resource.get("status")
     return json.dumps(value, sort_keys=True)
-
-
-def _append_tefca_entries(entries: list[dict], imported: dict[str, Any], patient_id: str) -> None:
-    bundle = imported.get("fhir_bundle", {})
-    for entry in bundle.get("entry", []):
-        resource = entry.get("resource") if isinstance(entry, dict) else None
-        if not isinstance(resource, dict) or resource.get("resourceType") == "Patient":
-            continue
-        prepared = prepare_exchange_resource(
-            resource, patient_id, "tefca-prismanet", imported.get("source_hcid")
-        )
-        if prepared is not None:
-            prepared.setdefault("extension", []).append({
-                "url": "https://clinicforce.example/fhir/StructureDefinition/source-hcid",
-                "valueUri": imported["source_hcid"],
-            })
-            entries.append({"resource": prepared})
 
 
 def _append_persisted_entries(entries: list[dict], items: list[Any], patient_id: str, source: str) -> None:
