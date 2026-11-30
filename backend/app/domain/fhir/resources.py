@@ -48,7 +48,7 @@ def _remove_document_attachment_data(resource: dict[str, Any]) -> None:
 
 
 def _remove_untrusted_provenance(resource: dict[str, Any], source: str) -> None:
-    if source not in {"external-shl", "ecw-healow", "tefca-prismanet"}:
+    if source not in {"external-shl", "ecw-healow"}:
         return
     meta = resource.get("meta")
     if not isinstance(meta, dict) or not isinstance(meta.get("tag"), list):
@@ -58,7 +58,7 @@ def _remove_untrusted_provenance(resource: dict[str, Any], source: str) -> None:
         if not (
             isinstance(tag, dict)
             and (
-                tag.get("system") == FHIR_SOURCE_TAG_SYSTEM and tag.get("code") in {"external-shl", "ecw-healow", "tefca-prismanet"}
+                tag.get("system") == FHIR_SOURCE_TAG_SYSTEM and tag.get("code") in {"external-shl", "ecw-healow"}
                 or tag.get("system") == FHIR_VERIFICATION_TAG_SYSTEM and tag.get("code") == "unverified"
             )
         )

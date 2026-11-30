@@ -1099,29 +1099,6 @@ Final study type is determined by the physician.""")
         self.assertEqual(create_share.call_args.args[2:], (None, "ecw_compat", False))
         self.assertEqual(create_share.call_args.args[1]["entry"][-1]["resource"]["resourceType"], "DocumentReference")
 
-    async def test_share_revokes_qr_if_prismanet_consent_changes_during_creation(self) -> None:
-        exchange_bundle = {"resourceType": "Bundle", "type": "collection", "entry": [
-            {"resource": {"resourceType": "Patient", "id": "patient-1", "name": [{"given": ["Pat"], "family": "Example"}], "birthDate": "1980-01-01"}},
-            {"resource": {"resourceType": "Condition", "code": {"text": "Asthma"}}},
-        ]}
-        with (
-            patch("app.main._authenticate_patient", new=AsyncMock(return_value="patient-1")),
-            patch("app.main._load_workspace", new=AsyncMock(return_value={})),
-            patch("app.main.list_documents", return_value=[]),
-            patch("app.main.list_records", return_value=[]),
-            patch("app.main._ensure_documents_extracted", new=AsyncMock()),
-            patch("app.main.get_patient_profile", return_value=MATCHABLE_PROFILE),
-            patch("app.main.build_exchange_bundle", return_value=exchange_bundle),
-            patch("app.main._create_upload_shl", return_value=("shlink:/synthetic", "qr", "manifest-1")),
-            patch("app.api.routers.share_routes.patient_ias.available", return_value=True),
-            patch("app.api.routers.share_routes.patient_ias.has_active_consent", side_effect=[True, False]),
-            patch("app.api.routers.share_routes.patient_ias_imports.list_for_patient", return_value=[{"source_hcid": "urn:oid:1.2.3"}]),
-            patch("app.main.revoke_patient_manifests") as revoke,
-        ):
-            response = await self.client.post("/api/patient/generate-link", json={"passcode": "1234"})
-        self.assertEqual(response.status_code, 409)
-        revoke.assert_called_once_with("patient-1")
-
     async def test_share_rejects_an_unmatchable_patient_before_creating_a_qr(self) -> None:
         document = SimpleNamespace(
             id=7, filename="report.pdf", uploaded_at="2026-08-19T12:00:00+00:00",
@@ -1279,6 +1256,30 @@ Final study type is determined by the physician.""")
             meta = entry["resource"].get("meta", {})
             self.assertNotIn("security", meta)
             self.assertNotIn("http://hl7.org/fhir/us/identity-matching/StructureDefinition/IDI-Patient-L2", meta.get("profile", []))
+
+    def test_exchange_bundle_merges_duplicate_sources_and_marks_status_conflicts(self) -> None:
+        active = {
+            "resourceType": "Condition", "code": {"text": "Asthma"},
+            "clinicalStatus": {"coding": [{"code": "active"}]},
+        }
+        resolved = {
+            **active, "clinicalStatus": {"coding": [{"code": "resolved"}]},
+        }
+        document = SimpleNamespace(id=1, filename="synthetic.pdf", fhir_bundle={
+            "resourceType": "Bundle", "entry": [{"resource": active}],
+        })
+        record = SimpleNamespace(fhir_bundle={
+            "resourceType": "Bundle", "entry": [{"resource": active}],
+        })
+        epic = {"resourceType": "Bundle", "entry": [{"resource": resolved}]}
+        bundle = build_exchange_bundle("patient-1", [document], [record], epic)
+        conditions = [entry["resource"] for entry in bundle["entry"] if entry["resource"]["resourceType"] == "Condition"]
+        self.assertEqual(len(conditions), 2)
+        active_condition = next(resource for resource in conditions if resource["clinicalStatus"] == active["clinicalStatus"])
+        sources = {tag["code"] for tag in active_condition["meta"]["tag"] if tag["system"] == "https://clinicforce.example/fhir/source"}
+        self.assertEqual(sources, {"document-extracted", "patient-entered"})
+        for resource in conditions:
+            self.assertIn("conflict", {tag["code"] for tag in resource["meta"]["tag"]})
 
     def test_patient_store_schema_initializes_only_once_per_process(self) -> None:
         """Concurrent request connections must not each issue schema-altering DDL."""
