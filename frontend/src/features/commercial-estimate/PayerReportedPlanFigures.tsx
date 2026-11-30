@@ -2,6 +2,7 @@ import type { PrevisitEstimate } from '../../services/api/commercial-estimator'
 import { money } from './format'
 import { ambiguousCombinedZeroOop } from './commercialOopRows'
 import { aetnaAssumedArrivalAmount } from './aetnaAssumedArrivalAmount'
+import { dbsCodingIssue, validVisitLines } from './dbsCodingDisplay'
 
 export default function PayerReportedPlanFigures({ result }: { result: PrevisitEstimate }) {
   const benefits = result.benefits!
@@ -11,7 +12,11 @@ export default function PayerReportedPlanFigures({ result }: { result: PrevisitE
     !!id &&
     reported.some((row) => row.id === id && /telemedicine|telehealth/i.test(row.payer_note || ''))
   const combinedZeroNeedsReview = ambiguousCombinedZeroOop(result)
-  const lines = result.price_range?.mode === 'services' ? result.price_range.lines || [] : []
+  const dbsIssue = dbsCodingIssue(result)
+  const lines = validVisitLines(
+    result,
+    result.price_range?.mode === 'services' ? result.price_range.lines || [] : [],
+  )
   const officeLines = lines.filter((line) => /^992(?:0[2-5]|1[2-5])$/.test(line.code))
   const officeCopays = officeLines.map((line) =>
     line.benefits?.active === true ? line.benefits.copay_cents : null,
@@ -57,11 +62,20 @@ export default function PayerReportedPlanFigures({ result }: { result: PrevisitE
         'clinic_nonparticipation_rule',
         'clinic_contract_inventory',
       ].includes(benefits.network_source || ''))
-  const conditionalOffice = result.collection_guidance?.potential_office_collection
-  const aetnaAssumed = aetnaAssumedArrivalAmount(result) != null
+  const conditionalOffice = !dbsIssue && result.collection_guidance?.potential_office_collection
+  const aetnaAssumed = !dbsIssue && aetnaAssumedArrivalAmount(result) != null
   return (
     <section className="payer-reported-terms" aria-label="Payer-reported benefit terms">
-      <h3>Payer-reported benefit terms{conditionalOffice ? ' · conditional' : ''}</h3>
+      <h3>
+        Payer-reported benefit terms
+        {dbsIssue ? ' · plan reference only' : conditionalOffice ? ' · conditional' : ''}
+      </h3>
+      {dbsIssue && (
+        <p>
+          The proposed CPT 95971 does not describe DBS programming. Its line terms are excluded from
+          this visit; the plan figures below do not establish a DBS procedure charge.
+        </p>
+      )}
       {conditionalOffice && (
         <p>
           These are the payer’s returned figures, not an approved charge. Resolve the checks above
@@ -90,7 +104,8 @@ export default function PayerReportedPlanFigures({ result }: { result: PrevisitE
             <dd>{money(result.collection_guidance!.assumed_copay_cents!)}</dd>
           </div>
         )}
-        {!aetnaAssumed &&
+        {!dbsIssue &&
+          !aetnaAssumed &&
           (officeLines.length ? officeCopay != null : benefits.copay_cents != null) && (
             <div>
               <dt>
@@ -113,13 +128,14 @@ export default function PayerReportedPlanFigures({ result }: { result: PrevisitE
           (benefits.deductible_annual_cents != null ||
             benefits.deductible_remaining_cents != null) && (
             <div>
-              <dt>Individual deductible</dt>
+              <dt>Individual deductible{dbsIssue ? ' · plan reference' : ''}</dt>
               <dd>
                 {benefits.deductible_remaining_cents != null
                   ? `${money(benefits.deductible_remaining_cents)} remaining`
                   : 'Remaining balance not returned'}
                 {benefits.deductible_annual_cents != null &&
                   ` · ${money(benefits.deductible_annual_cents)} annual`}
+                {dbsIssue && ' · DBS applicability unresolved'}
               </dd>
             </div>
           )}
@@ -135,7 +151,8 @@ export default function PayerReportedPlanFigures({ result }: { result: PrevisitE
               <dd>{percent}</dd>
             </div>
           ))
-        ) : benefits.coinsurance_percent != null &&
+        ) : !dbsIssue &&
+          benefits.coinsurance_percent != null &&
           Number.isFinite(Number(benefits.coinsurance_percent)) ? (
           <div>
             <dt>Coinsurance</dt>
@@ -150,7 +167,7 @@ export default function PayerReportedPlanFigures({ result }: { result: PrevisitE
         )}
         {!combinedZeroNeedsReview && benefits.oop_remaining_cents != null && (
           <div>
-            <dt>Individual out-of-pocket remaining</dt>
+            <dt>Individual out-of-pocket remaining{dbsIssue ? ' · plan reference' : ''}</dt>
             <dd>{money(benefits.oop_remaining_cents)}</dd>
           </div>
         )}
@@ -162,7 +179,7 @@ export default function PayerReportedPlanFigures({ result }: { result: PrevisitE
         )}
         {!combinedZeroNeedsReview && benefits.oop_annual_cents != null && (
           <div>
-            <dt>Individual out-of-pocket maximum</dt>
+            <dt>Individual out-of-pocket maximum{dbsIssue ? ' · plan reference' : ''}</dt>
             <dd>{money(benefits.oop_annual_cents)}</dd>
           </div>
         )}
