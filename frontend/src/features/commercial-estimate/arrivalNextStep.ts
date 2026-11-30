@@ -17,6 +17,15 @@ export function nextStep(model: CommercialEstimateModel, result: PrevisitEstimat
       title: 'Coverage inactive for visit',
       hint: result.collection_guidance.reason,
     }
+  if (
+    result.benefits?.active !== true &&
+    result.eligibility_failure?.codes?.length === 1 &&
+    result.eligibility_failure.codes[0] === '62'
+  )
+    return {
+      title: 'Recheck when payer date window opens',
+      hint: result.collection_guidance?.reason || result.eligibility_failure.action,
+    }
   if (result.benefits?.active !== true && result.card_check?.office_visit_copay_pair)
     return {
       title: `Card office visit ${result.card_check.office_visit_copay_pair}`,
@@ -78,17 +87,26 @@ export function nextStep(model: CommercialEstimateModel, result: PrevisitEstimat
         result.collection_guidance.reason ||
         'Apply the advance to the Aetna claim and refund any excess.',
     }
+  if (
+    result.collection_guidance?.collection_rule?.mode === 'clinic_zero_arrival_default' &&
+    result.collection_guidance.amount_cents === 0
+  )
+    return { title: 'Collect $0 at check-in', hint: result.collection_guidance.reason }
   const dbsCodeIssue = result.price_range?.service_issues?.find((issue) =>
     issue.includes('CPT 95971 is for simple spinal cord'),
   )
-  if (dbsCodeIssue) return { title: 'Confirm DBS programming code', hint: dbsCodeIssue }
+  if (dbsCodeIssue)
+    return {
+      title: 'Confirm programming details',
+      hint: 'Confirm the performed procedure code and programming time before billing. The payer did not return a procedure-specific amount.',
+    }
   if (
     result.benefits.service_date_matches === false &&
     result.collection_guidance?.collection_rule?.mode !== 'nmct_stedi_provisional_office_copay'
   )
     return {
-      title: 'Choose check-in policy',
-      hint: 'The payer returned benefits for an earlier date. Confirm visit-date benefits before setting a collection amount.',
+      title: 'Recheck on the visit date',
+      hint: 'The payer returned an earlier-date benefit reference. Run a visit-date check when available and confirm the planned service terms before collecting.',
     }
   const cignaTerms = [result.benefits, ...lines.map((line) => line.benefits)]
   if (

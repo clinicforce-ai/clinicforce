@@ -42,6 +42,13 @@ export function coveragePolicyStatus({
     return 'Payer not identified · coverage unverified'
   if (!tooEarly && aetnaAssumedArrivalAmount(result) != null)
     return 'Aetna coverage active · clinic date assumption'
+  if (
+    !tooEarly &&
+    result?.benefits?.active !== true &&
+    result?.eligibility_failure?.codes?.length === 1 &&
+    result.eligibility_failure.codes[0] === '62'
+  )
+    return 'Payer date window · recheck in visit month'
   const benefits = result?.benefits
   const policyStatus = tooEarly
     ? 'Check closer to visit'
@@ -101,7 +108,7 @@ export function coveragePolicyStatus({
                             'aetna_office_individual_oop_deferral'
                           ? 'Aetna office benefits · $0 check-in'
                           : benefits?.service_date_matches === false
-                            ? 'Coverage dates differ from visit'
+                            ? 'Payer benefits dated earlier than visit'
                             : benefits?.active === true
                               ? 'Coverage active'
                               : benefits?.coverage_evidence?.status === 'EXPIRED'
@@ -159,7 +166,7 @@ export function coveragePolicyTone({
     policyStatus === 'Aetna office benefits · $0 check-in'
   )
     return 'is-confirmed'
-  if (policyStatus === 'Coverage dates differ from visit') return 'is-review'
+  if (policyStatus === 'Payer benefits dated earlier than visit') return 'is-review'
   if (
     !result ||
     tooEarly ||

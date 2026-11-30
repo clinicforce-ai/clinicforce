@@ -6,6 +6,7 @@ import { money, visitDate } from './format'
 import { patientBenefitsBound } from './identityBinding'
 import ConflictingOopRows from './ConflictingOopRows'
 import AssumedAetnaRequirements from './AssumedAetnaRequirements'
+import { dbsCodingIssue } from './dbsCodingDisplay'
 export function ApplicableBenefits({
   result,
   readOnly = false,
@@ -224,7 +225,6 @@ export function ApplicableBenefits({
     </section>
   )
 }
-
 export function AppointmentNotes({ result }: { result: PrevisitEstimate }) {
   const fields = result.appointment_context?.imported_fields || []
   const isStatus = (label: string) =>
@@ -257,7 +257,6 @@ export function AppointmentNotes({ result }: { result: PrevisitEstimate }) {
     </section>
   )
 }
-
 export function CostPicture({ result }: { result: PrevisitEstimate }) {
   const price = result.price_range
   const patient = price?.patient_min_cents,
@@ -456,9 +455,10 @@ export function RequirementCards({
     return <AssumedAetnaRequirements />
   const needsCodeSelection = result.price_range?.mode === 'alternatives'
   const bothAwaitCode =
-    result.requirement_evidence?.referral?.status === 'Verification required' &&
-    result.requirement_evidence?.authorization?.status === 'Verification required' &&
-    (needsCodeSelection || !plannedCodes?.length)
+    !!dbsCodingIssue(result) ||
+    (result.requirement_evidence?.referral?.status === 'Verification required' &&
+      result.requirement_evidence?.authorization?.status === 'Verification required' &&
+      (needsCodeSelection || !plannedCodes?.length))
   if (bothAwaitCode)
     return (
       <div className="is-review">

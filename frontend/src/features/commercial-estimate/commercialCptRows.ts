@@ -8,6 +8,7 @@ import { money, range } from './format'
 import { ticTreatmentRows } from './ticTreatmentRows'
 import { uhcNmCardPlan } from './uhcNmOfficeReference'
 import type { CommercialEstimateModel } from './useCommercialEstimateModel'
+import { dbsCodingIssue } from './dbsCodingDisplay'
 
 export function commercialAllowedTotalRow(
   result: PrevisitEstimate,
@@ -264,6 +265,7 @@ export function commercialCptRows(
   preview: PrevisitEstimate['botox_preview'],
   supportedAmount = false,
 ): { cpt: CostBreakdownRow; candidates: CostBreakdownRow[]; unpriced: CostBreakdownRow } {
+  const dbsIssue = dbsCodingIssue(result)
   const suggestedCodes = [
     ...new Set(
       (result.suggestions?.groups || [])
@@ -295,24 +297,28 @@ export function commercialCptRows(
     result.collection_guidance.amount_cents === 0
   return {
     cpt: {
-      label:
-        result.service_selection_status === 'preview' &&
-        result.service_plan?.method === 'llm' &&
-        !aetnaOfficeCpt
+      label: dbsIssue
+        ? 'Planned programming service'
+        : result.service_selection_status === 'preview' &&
+            result.service_plan?.method === 'llm' &&
+            !aetnaOfficeCpt
           ? 'LLM-proposed CPTs'
           : 'CPTs',
-      value: lines.length
-        ? lines
-            .map(
-              (line) =>
-                `CPT ${line.code} × ${line.units || 1}${line.modifiers?.length ? ` · modifier ${line.modifiers.join(', ')}` : ''}`,
-            )
-            .join('; ')
-        : dsnpScenario
-          ? `No CPT selected · provisional CPT ${dsnpScenario.scenario_cpt} × 1 pricing scenario`
-          : 'No CPTs selected',
-      detail:
-        result.service_selection_status !== 'approved' && !aetnaOfficeCpt
+      value: dbsIssue
+        ? 'Procedure code pending clinician confirmation'
+        : lines.length
+          ? lines
+              .map(
+                (line) =>
+                  `CPT ${line.code} × ${line.units || 1}${line.modifiers?.length ? ` · modifier ${line.modifiers.join(', ')}` : ''}`,
+              )
+              .join('; ')
+          : dsnpScenario
+            ? `No CPT selected · provisional CPT ${dsnpScenario.scenario_cpt} × 1 pricing scenario`
+            : 'No CPTs selected',
+      detail: dbsIssue
+        ? 'Confirm the performed code and programming time before billing.'
+        : result.service_selection_status !== 'approved' && !aetnaOfficeCpt
           ? result.service_plan?.method === 'llm'
             ? 'Model proposal used for this estimate; billed codes follow the services actually performed'
             : 'Provisional service scenario used for this estimate'
@@ -350,13 +356,15 @@ export function commercialCptRows(
     ],
     unpriced: {
       label: 'Planned CPTs',
-      value: preview
-        ? `CPT ${preview.code} × 1 · provisional`
-        : dsnpScenario
-          ? `CPT ${dsnpScenario.scenario_cpt} × 1 · BCBS Texas planning reference`
-          : zeroOopAlternatives
-            ? 'No CPT selected · priced alternatives shown above'
-            : 'No priced CPTs selected',
+      value: dbsIssue
+        ? 'DBS programming code and price pending'
+        : preview
+          ? `CPT ${preview.code} × 1 · provisional`
+          : dsnpScenario
+            ? `CPT ${dsnpScenario.scenario_cpt} × 1 · BCBS Texas planning reference`
+            : zeroOopAlternatives
+              ? 'No CPT selected · priced alternatives shown above'
+              : 'No priced CPTs selected',
       detail: preview
         ? 'Procedure-only scenario; Botox drug and separate E/M are excluded'
         : undefined,

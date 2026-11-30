@@ -374,7 +374,7 @@ def build(result: dict, guidance: dict, review: dict | None = None) -> dict:
         if result.get('service_selection_status') == 'preview' and (result.get('service_plan') or {}).get('recommended_ids'):
             sentence = sentence.rstrip('.') + '. This estimate uses suggested CPTs; update the service plan if the intended care changes'
     else:
-        cause, cause_code = _cash_cause(result, failure, recovery, card, network, benefits, unpriced, missing, guidance.get('source_errors'))
+        cause, cause_code = (('the payer rejected the visit date outside its eligibility window and returned no member benefits', 'payer_date_outside_window') if failure.get('codes') == ['62'] and benefits.get('active') is not True else _cash_cause(result, failure, recovery, card, network, benefits, unpriced, missing, guidance.get('source_errors')))
         proxy = result.get('fee_proxy_estimate') or {}
         if proxy.get('basis') in {'bcbstx_fee_proxy', 'bcbstx_uhc_in_network_fee_proxy', 'bcbstx_uhc_choice_plus_fee_proxy'} and type(proxy.get('patient_share_cents')) is int:
             condition = ('confirm deductible applicability, clinic collection policy and the UHC allowance before charging' if proxy.get('basis') == 'bcbstx_uhc_choice_plus_fee_proxy' else 'do not collect until the clinic policy and Medicare billing-protection checks clear this member')
@@ -408,7 +408,7 @@ def build(result: dict, guidance: dict, review: dict | None = None) -> dict:
                         f"to {clinic} verified provider network. The insurance amount cannot be finalized until "
                         'the plan/network match and applicable service benefits are established')
             code = cause_code
-        elif cause_code in {'provider_enrollment', 'multiple_active_policies', 'policy_identity_mismatch',
+        elif cause_code in {'payer_date_outside_window', 'provider_enrollment', 'multiple_active_policies', 'policy_identity_mismatch',
                             'payer_identity_match_missing',
                             'coverage_status_conflict', 'coverage_date_invalid',
                             'service_inactive', 'service_date_mismatch', 'payer_service_date_mismatch', 'service_benefits_historical',

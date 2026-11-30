@@ -41,6 +41,20 @@ const model = deriveCommercialEstimateView({ result, appointments: [], selectedV
   busy: null, error: null, readOnly: true, recovering: false })
 assert.equal(model.supportedAmount, true)
 assert.equal(model.amount, '$0.00')
+const dbsResult = { ...result,
+  reason: '1st programming', codes: [{ code: '95971', units: 1 }],
+  price_range: { complete: false, mode: 'services', lines: [{ id: 'dbs', code: '95971', units: 1,
+    allowed_cents: null, benefits: { active: true, service_date_matches: false } }],
+    service_issues: ['CPT 95971 is for simple spinal cord or peripheral nerve programming, not DBS; confirm 95983 and documented programming time.'] },
+  aetna_office_planning: undefined,
+  collection_guidance: { ...result.collection_guidance,
+    reason: 'Collect $0 at arrival; confirm the performed DBS code and bill any later share after the claim.' } }
+const dbsModel = deriveCommercialEstimateView({ result: dbsResult, appointments: [], selectedVisit: '',
+  busy: null, error: null, readOnly: true, recovering: false })
+assert.equal(dbsModel.supportedAmount, true)
+const dbsTable = renderToStaticMarkup(React.createElement(CommercialCostBreakdown,
+  { result: dbsResult, model: dbsModel }))
+assert.match(dbsTable, /Amount to collect at visit.*\$0\.00/s)
 const headline = renderToStaticMarkup(React.createElement(ArrivalAmountSummary,
   { result, model, partialCopay: null, visibleAmount: true }))
 assert.match(headline, /Amount to collect at visit.*\$0\.00/s)
@@ -48,6 +62,34 @@ assert.doesNotMatch(headline, /Verify network|\$120\.00/)
 const table = renderToStaticMarkup(React.createElement(CommercialCostBreakdown,
   { result, model }))
 assert.match(table, /Amount to collect at visit.*\$0\.00/s)
+
+const dateWindow = {
+  ...result,
+  payer: 'Blue Cross Blue Shield Tx',
+  service_date: '2026-12-01',
+  ecw_coverage_active: true,
+  eligibility_request_state: 'rejected',
+  eligibility_failure: { kind: 'eligibility_rejected', codes: ['62'],
+    title: 'Payer date window', action: 'Recheck in December.' },
+  benefits: { active: null, network_status: 'unknown', source_errors: [] },
+  price_range: { complete: false, mode: 'services', lines: [{
+    id: 'office', code: '99214', units: 1, allowed_cents: null,
+    rate_resolution: { status: 'RATE_UNAVAILABLE' }, benefits: { active: null } }] },
+  collection_guidance: { ...result.collection_guidance,
+    reason: 'Collect $0 at check-in while the December payer date window is closed; recheck after December 1.' },
+}
+const dateWindowModel = deriveCommercialEstimateView({ result: dateWindow, appointments: [],
+  selectedVisit: '', busy: null, error: null, readOnly: true, recovering: false })
+assert.equal(dateWindowModel.policyStatus, 'Payer date window · recheck in visit month')
+assert.equal(dateWindowModel.networkLabel, 'Network not checked')
+assert.equal(dateWindowModel.amount, '$0.00')
+const dateWindowHeadline = renderToStaticMarkup(React.createElement(ArrivalAmountSummary,
+  { result: dateWindow, model: dateWindowModel, partialCopay: null, visibleAmount: true }))
+assert.match(dateWindowHeadline, /Amount to collect at visit.*\$0\.00.*December payer date window/s)
+const dateWindowTable = renderToStaticMarkup(React.createElement(CommercialCostBreakdown,
+  { result: dateWindow, model: dateWindowModel }))
+assert.match(dateWindowTable, /Amount to collect at visit.*\$0\.00/s)
+assert.doesNotMatch(dateWindowTable, /eCW policy · payer check needed|Contract match unavailable/)
 
 const conditionalCases = []
 for (const scenario of [

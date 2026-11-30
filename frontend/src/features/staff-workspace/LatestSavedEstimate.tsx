@@ -12,6 +12,7 @@ import {
 import CommercialEstimator from '../commercial-estimate/CommercialEstimator'
 import InsuranceCards from '../insurance-card/InsuranceCards'
 import { visitDate, visitTime } from '../commercial-estimate/format'
+import { priorDateBenefitsRecheckAvailable } from './savedVisitRecheck'
 
 type FeaturedEstimate = {
   snapshot: InsuranceCheckSnapshot
@@ -115,7 +116,7 @@ export default function LatestSavedEstimate({
       <div className="staff-section-heading">
         <h2 id="latest-saved-estimate-title">Latest saved visit estimate</h2>
         <button type="button" disabled={loading || checking} onClick={refresh}>
-          Refresh
+          Reload saved estimate
         </button>
       </div>
       {loading ? (
@@ -124,7 +125,7 @@ export default function LatestSavedEstimate({
         <>
           {error ? (
             <p role="alert">
-              The latest saved estimate could not be loaded. Select Refresh to retry.
+              The latest saved estimate could not be loaded. Select Reload saved estimate to retry.
             </p>
           ) : (
             <p>No saved estimate is available for this patient.</p>
@@ -156,13 +157,16 @@ export default function LatestSavedEstimate({
             <button type="button" disabled={checking} onClick={() => void checkInsuranceVisit()}>
               {checking ? 'Checking insurance…' : 'Use insurance and check this visit'}
             </button>
-          ) : featured.snapshot.result.benefits?.active !== true &&
-            featured.snapshot.result.appointment_id ? (
+          ) : featured.snapshot.result.appointment_id &&
+            (featured.snapshot.result.benefits?.active !== true ||
+              priorDateBenefitsRecheckAvailable(featured.snapshot.result)) ? (
             <button
               type="button"
               onClick={() => onRecheck(featured.intakeId, featured.snapshot.result.appointment_id)}
             >
-              Check current coverage for this visit
+              {featured.snapshot.result.benefits?.active === true
+                ? 'Recheck payer for today’s visit'
+                : 'Check current coverage for this visit'}
             </button>
           ) : null}
           {checkError && <p role="alert">{checkError}</p>}

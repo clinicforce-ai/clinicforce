@@ -75,8 +75,8 @@ async def saved_previsit(case_id: str, request: _api.Request) -> dict:
     coverage and a service-specific restriction stay in insurance review,
     including older automatic cash saves, unless staff explicitly chose cash.
     A differing eCW and payer member ID starts recovery on a fresh or
-    recalculated check; this saved read never submits a payer transaction. Missing
-    collection inputs return collection_guidance with a null
+    recalculated check; this saved read never submits a payer transaction. A BCBSTX AAA 62 next-month office rejection may show a $0 check-in hold until the visit month; it confirms no benefits or provider tier. Other missing
+    collection inputs return guidance with a null
     amount, status action_required and basis missing_collection_inputs; the reason
     names the next staff action. For NMCT, amount_cents=0 for an unsupported charge; potential_office_collection can show a conditional sourced Stedi office copay with caps and exact identity, QMB or unpriced-service blockers. A supported diagnostic per-day copay without an
     approved positive-advance policy returns diagnostic_copay_reference_cents

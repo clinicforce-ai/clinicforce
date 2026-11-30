@@ -225,7 +225,7 @@ try {
     benefits: { ...rosterVisit.benefits, network_status: 'unknown', network_source: null,
       service_date_matches: false } }
   assert.equal(nextStep({ ...rosterModel, networkLabel: 'Provider network tier missing' }, priorDateVisit).title,
-    'Choose check-in policy')
+    'Recheck on the visit date')
   const identityReviewVisit = { ...priorDateVisit, identity: { status: 'review' } }
   assert.equal(nextStep({ ...rosterModel, networkLabel: 'Provider network tier missing' }, identityReviewVisit).title,
     'Reconcile patient and policy')

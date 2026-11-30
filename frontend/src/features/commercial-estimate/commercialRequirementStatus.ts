@@ -3,13 +3,18 @@ import type { CostBreakdownRow } from '../insurance-estimate/CostBreakdownTable'
 import { requirementForLine } from './requirementForLine'
 import { aetnaReferenceRequirement } from './aetnaReferenceRequirements'
 import { patientBenefitsBound } from './identityBinding'
+import { dbsCodingIssue, validVisitLines } from './dbsCodingDisplay'
 
 const missingRule = (kind: 'referral' | 'authorization') =>
   kind === 'referral' ? 'ask payer about referral' : 'ask payer about prior authorization'
 
 export function requirementStatus(result: PrevisitEstimate, kind: 'referral' | 'authorization') {
-  const lines = result.price_range?.mode === 'services' ? result.price_range.lines || [] : []
+  const lines = validVisitLines(
+    result,
+    result.price_range?.mode === 'services' ? result.price_range.lines || [] : [],
+  )
   if (!lines.length) {
+    if (dbsCodingIssue(result)) return 'Confirm planned procedure code before checking'
     const code = result.botox_preview?.code
     const candidate = result.candidate_requirements?.find((row) => row.code === code)
     const status = candidate?.[kind]?.status
@@ -63,7 +68,10 @@ export function commercialRequirementRows(
   aetnaRateReference: boolean,
   cignaCardReferral: boolean,
 ): CostBreakdownRow[] {
-  const lines = result.price_range?.mode === 'services' ? result.price_range.lines || [] : []
+  const lines = validVisitLines(
+    result,
+    result.price_range?.mode === 'services' ? result.price_range.lines || [] : [],
+  )
   const aetnaOfficeResearch =
     aetnaRateReference &&
     result.service_date >= '2026-11-01' &&

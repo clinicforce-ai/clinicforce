@@ -29,6 +29,7 @@ import { hasGeneralOnlyOfficeDeductible, selectedDeductibleValue } from './deduc
 import { bluecardOfficeDeductibleScenario } from './bluecardOfficeDeductibleScenario'
 import * as costState from './commercialCostState'
 import { leadingPatientShare } from './leadingPatientShare'
+import { validVisitLines } from './dbsCodingDisplay'
 export default function CommercialCostBreakdown({
   model,
   result,
@@ -51,7 +52,7 @@ export default function CommercialCostBreakdown({
   const dsnpOffice = feeProxy?.basis === 'bcbstx_uhc_dsnp_office_proxy'
   const cignaFamilyOffice = feeProxy?.scenario_kind === 'oap_office_family_deductible'
   const cignaOfficeScenario = cignaFeeProxy && Boolean(feeProxy.scenario_kind) && !cignaFamilyOffice
-  const lines = price?.mode === 'services' ? price.lines || [] : []
+  const lines = validVisitLines(result, price?.mode === 'services' ? price.lines || [] : [])
   const medicarePrimaryShare =
     result.collection_guidance?.basis === 'medicare_primary_coinsurance_advance'
       ? result.collection_guidance.primary_medicare_share_cents
