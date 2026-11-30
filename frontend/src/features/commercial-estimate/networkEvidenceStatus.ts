@@ -1,6 +1,17 @@
 import type { PrevisitEstimate } from '../../services/api/commercial-estimator'
 import { aetnaAssumedArrivalAmount } from './aetnaAssumedArrivalAmount'
 
+export function tierLabel(result: PrevisitEstimate | null, label: string) {
+  if (!result?.benefits?.active && result?.eligibility_failure?.codes?.join() === '62')
+    return 'Network not checked'
+  if (
+    result?.collection_guidance?.collection_rule?.reference === 'NMCT Aetna EMG no-advance rule' &&
+    label === 'Provider network tier missing'
+  )
+    return 'NMCT participates with Aetna · member tier unconfirmed'
+  return label
+}
+
 export function networkEvidenceStatus(result: PrevisitEstimate | null) {
   const benefits = result?.benefits
   const price = result?.price_range

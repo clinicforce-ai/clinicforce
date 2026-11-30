@@ -42,6 +42,11 @@ export function nextStep(model: CommercialEstimateModel, result: PrevisitEstimat
       hint: 'The payer returned inactive medical coverage for this date. Resolve the plan before collecting an insured copay.',
     }
   if (
+    result.collection_guidance?.collection_rule?.mode === 'clinic_zero_arrival_default' &&
+    result.collection_guidance.amount_cents === 0
+  )
+    return { title: 'Collect $0 at check-in', hint: result.collection_guidance.reason }
+  if (
     result.eligibility_failure?.kind === 'payer_routing_unresolved' &&
     /^(?:phcs|multiplan)(?:\s|$)/i.test(result.payer || '') &&
     result.recovery?.state === 'complete' &&
@@ -92,11 +97,6 @@ export function nextStep(model: CommercialEstimateModel, result: PrevisitEstimat
         result.collection_guidance.reason ||
         'Apply the advance to the Aetna claim and refund any excess.',
     }
-  if (
-    result.collection_guidance?.collection_rule?.mode === 'clinic_zero_arrival_default' &&
-    result.collection_guidance.amount_cents === 0
-  )
-    return { title: 'Collect $0 at check-in', hint: result.collection_guidance.reason }
   const dbsCodeIssue = result.price_range?.service_issues?.find((issue) =>
     issue.includes('CPT 95971 is for simple spinal cord'),
   )

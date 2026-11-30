@@ -49,6 +49,13 @@ export function coveragePolicyStatus({
     result.eligibility_failure.codes[0] === '62'
   )
     return 'Payer date window · recheck in visit month'
+  if (
+    !tooEarly &&
+    result?.ecw_coverage_active &&
+    result.collection_guidance?.collection_rule?.reference === 'NMCT Aetna EMG no-advance rule' &&
+    result.benefits?.active !== true
+  )
+    return 'eCW Aetna policy active · visit benefits unconfirmed'
   const benefits = result?.benefits
   const policyStatus = tooEarly
     ? 'Check closer to visit'
@@ -167,6 +174,7 @@ export function coveragePolicyTone({
   )
     return 'is-confirmed'
   if (policyStatus === 'Payer benefits dated earlier than visit') return 'is-review'
+  if (policyStatus === 'eCW Aetna policy active · visit benefits unconfirmed') return 'is-review'
   if (
     !result ||
     tooEarly ||

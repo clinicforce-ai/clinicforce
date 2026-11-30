@@ -819,13 +819,41 @@ class RecoveryTest(IsolatedAsyncioTestCase):
         intakes = [{'documents': [{'object_key': key}]} for key in ('card-one', 'card-two')]
         with patch.object(api.staff_store, 'patient_card_intakes', return_value=intakes), \
              patch.object(api.ecw_backend, 'insurance_cards', AsyncMock(return_value=[])), \
-             patch.object(api.object_store, 'get_object_bytes') as download, \
+             patch.object(api.object_store, 'get_object_bytes', side_effect=[b'one', b'two']) as download, \
              patch.object(v1_sources, 'read_card_fields') as ocr, \
              patch.object(api, '_save', side_effect=lambda value, *_: value):
             assert not await api._recover_card(case, session, provider)
-        download.assert_not_called()
+        assert download.call_count == 2
         ocr.assert_not_called()
         assert case['previsit_discovery']['card_status'] == 'multiple_cards'
+
+    async def test_identical_uploaded_card_intakes_use_one_card_for_precheck(self):
+        from app.insurance import v1_sources
+        from app.api.routers import staff
+        _, session, _, _ = setup()
+        intakes = [{'documents': [{'object_key': key, 'size_bytes': 4}],
+                    'fields': {'member_id': 'SYNTHETIC-123'}}
+                   for key in ('upload-one', 'upload-two')]
+        with patch.object(api.staff_store, 'patient_card_intakes', return_value=intakes), \
+             patch.object(api.object_store, 'get_object_bytes', return_value=b'card') as download, \
+             patch.object(staff, 'inspect_file', return_value=('application/pdf', 1)), \
+             patch.object(v1_sources, 'read_card_fields', return_value=({'payer': 'Aetna'}, [], [1])) as ocr:
+            card = await api._read_card_hints(session, 'synthetic-patient')
+        assert card['status'] == 'read'
+        assert card['count'] == 1
+        assert card['fields']['member_id'] == 'SYNTHETIC-123'
+        assert download.call_count == 2
+        ocr.assert_called_once_with([b'card'])
+
+    async def test_identical_card_bytes_with_different_members_still_block(self):
+        _, session, _, _ = setup()
+        intakes = [{'documents': [{'object_key': key, 'size_bytes': 4}],
+                    'fields': {'member_id': member}}
+                   for key, member in (('upload-one', 'SYNTHETIC-123'), ('upload-two', 'SYNTHETIC-456'))]
+        with patch.object(api.staff_store, 'patient_card_intakes', return_value=intakes), \
+             patch.object(api.object_store, 'get_object_bytes', return_value=b'card'):
+            card = await api._read_card_hints(session, 'synthetic-patient')
+        assert card['status'] == 'multiple_cards'
 
     async def test_empty_ecw_card_search_names_the_missing_document(self):
         _, session, _, _ = setup()

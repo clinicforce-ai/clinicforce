@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 import re
 
 from app.insurance.collection import stedi_office_copay
-from app.insurance import aetna_fees
+from app.insurance import aetna_fees, cpt_rules
 from app.insurance.identity import patient_benefits_bound
 
 
@@ -128,6 +128,29 @@ def apply(result: dict, guidance: dict, review: dict | None = None) -> dict:
         return guidance
     selected = result.get('codes') or []
     names = ((result.get('plan_details') or {}).get('stedi') or {}).get('names') or []
+    if (amount is None and result.get('payment_mode') == 'insurance'
+            and aetna_fees.is_aetna_payer(str(result.get('payer') or ''))
+            and result.get('ecw_coverage_active') is True
+            and (result.get('appointment_context') or {}).get('place_of_service') == '11'
+            and benefits.get('active') is not False and not benefits.get('has_secondary')
+            and (benefits.get('coverage_evidence') or {}).get('status') not in {'INACTIVE', 'EXPIRED', 'CONFLICT'}
+            and not benefits.get('coverage_status_conflict') and not benefits.get('network_conflict')
+            and not benefits.get('source_errors') and benefits.get('network_status') != 'out_of_network'
+            and (result.get('card_check') or {}).get('status') != 'conflict'
+            and not (result.get('price_range') or {}).get('service_issues')
+            and len(selected) == 2 and all(row.get('units') == 1 and not row.get('modifiers') for row in selected)
+            and sum(row.get('code') in cpt_rules.NCS_CODES for row in selected) == 1
+            and sum(row.get('code') in cpt_rules.EMG_ADD_ONS for row in selected) == 1):
+        return {**guidance, 'amount_cents': 0, 'status': 'zero_advance',
+                'basis': 'claim_after_service',
+                'reason': ('Collect $0.00 at check-in under NMCT’s Aetna EMG no-advance rule. '
+                           'The clinic will submit the claim and reconcile any allowed patient share after processing. '
+                           'This is a check-in decision; the final patient share is not yet calculated.'),
+                'patient_message': 'No payment is requested at arrival. Final responsibility follows the processed Aetna claim.',
+                'unresolved_collection_reason': guidance.get('reason'),
+                'collection_rule': {'mode': 'clinic_zero_arrival_default',
+                                    'reference': 'NMCT Aetna EMG no-advance rule'},
+                'policy_setup_required': False}
     context = ' '.join(str(value or '') for value in (
         result.get('reason'), (result.get('appointment_context') or {}).get('appointment_type')))
     if (amount is None and not result.get('collection_policy')
