@@ -25,7 +25,7 @@ FHIR_SOURCE_TAG_SYSTEM = "https://clinicforce.example/fhir/source"
 FHIR_VERIFICATION_TAG_SYSTEM = "https://clinicforce.example/fhir/verification"
 EXCHANGE_RESOURCE_TYPES = {"AllergyIntolerance", "MedicationStatement", "MedicationRequest", "Condition", "Observation", "Immunization", "Procedure", "Coverage", "DiagnosticReport", "DocumentReference"}
 ECW_IMPORT_RESOURCE_TYPES = EXCHANGE_RESOURCE_TYPES | {"CarePlan", "CareTeam", "Device", "Encounter", "Goal", "MedicationDispense", "ServiceRequest"}
-SOURCE_TAGS = {"patient-entered": "Patient-entered", "document-extracted": "Extracted from patient-uploaded document", "epic-mychart": "Epic / MyChart", "ecw-healow": "eClinicalWorks / healow", "external-shl": "Imported from an external SMART Health Link"}
+SOURCE_TAGS = {"patient-entered": "Patient-entered", "document-extracted": "Extracted from patient-uploaded document", "epic-mychart": "Epic / MyChart", "ecw-healow": "eClinicalWorks / healow", "external-shl": "Imported from an external SMART Health Link", "tefca-prismanet": "TEFCA via PRISMANet"}
 
 
 def insurance_beta_enabled() -> bool:

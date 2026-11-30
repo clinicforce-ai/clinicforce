@@ -232,11 +232,13 @@ from app.api.routers.staff_registration import router as staff_registration_rout
 from app.api.routers.patient_uploads import router as patient_uploads_router
 from app.api.routers.patient_clinic_account import router as patient_clinic_account_router
 from app.api.routers.idme import router as idme_router
+from app.api.routers.tefca import router as tefca_router
 from app.api.routers.public_entry import install_access_log_filter, router as public_entry_router
 app.include_router(staff_registration_router)
 app.include_router(patient_uploads_router)
 app.include_router(patient_clinic_account_router)
 app.include_router(idme_router)
+app.include_router(tefca_router)
 app.add_api_route("/api/doctor/insurance/staff-intake", staff_intake_from_share, methods=["POST"])
 app.include_router(system_router)
 

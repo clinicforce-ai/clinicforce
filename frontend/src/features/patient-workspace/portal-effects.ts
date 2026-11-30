@@ -73,7 +73,11 @@ export function usePortalEffects(state: PortalState) {
                 ? 'ID.me is now linked to your ClinicForce account.'
                 : idmeResult === 'verified'
                   ? 'Your fresh ID.me identity verification was validated. No health-data query was performed.'
-                  : (workspace.drive_sync_message ?? 'Your Google Drive workspace is ready.'),
+                  : idmeResult === 'records-connected'
+                    ? 'Your PRISMANet records are ready for review.'
+                    : idmeResult === 'records-empty'
+                      ? 'Identity verification completed, but no matching PRISMANet records were returned.'
+                      : (workspace.drive_sync_message ?? 'Your Google Drive workspace is ready.'),
           )
           if (new URLSearchParams(window.location.search).get('epic') === 'connected') {
             void getEpicRecord()
