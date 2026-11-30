@@ -70,6 +70,11 @@ export function nextStep(model: CommercialEstimateModel, result: PrevisitEstimat
   )
   if (dbsCodeIssue) return { title: 'Confirm DBS programming code', hint: dbsCodeIssue }
   if (
+    result.collection_guidance?.collection_rule?.mode === 'clinic_zero_arrival_default' &&
+    result.collection_guidance.amount_cents === 0
+  )
+    return { title: 'Collect $0 at check-in', hint: result.collection_guidance.reason }
+  if (
     result.benefits.service_date_matches === false &&
     result.collection_guidance?.collection_rule?.mode !== 'nmct_stedi_provisional_office_copay'
   )

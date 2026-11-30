@@ -45,7 +45,7 @@ def selected_service_detail(blocker: tuple[str, str]) -> tuple[str, str]:
         'service_inactive': (f'the payer marked {service} inactive or noncovered for this visit',
                              f'ask the payer whether {service} is covered on the visit date and rerun the insured estimate'),
         'service_date_mismatch': (f'the payer benefit for {service} applies to a different service date',
-                                  f'get the payer benefit for {service} on this visit date and rerun the insured estimate'),
+                                  f'confirm whether the benefit for {service} applies on the visit date before calculating an insured patient share'),
         'coverage_status_conflict': (f'the payer returned conflicting coverage status for {service}',
                                      f'ask the payer which coverage status applies to {service} on this visit date and rerun the insured estimate'),
         'coverage_date_invalid': (f'the payer returned an unreadable coverage date for {service}',
