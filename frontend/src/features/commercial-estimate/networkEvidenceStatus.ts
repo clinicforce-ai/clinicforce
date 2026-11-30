@@ -1,4 +1,5 @@
 import type { PrevisitEstimate } from '../../services/api/commercial-estimator'
+import { aetnaAssumedArrivalAmount } from './aetnaAssumedArrivalAmount'
 
 export function networkEvidenceStatus(result: PrevisitEstimate | null) {
   const benefits = result?.benefits
@@ -65,6 +66,7 @@ export function networkDisplayTone({
 }) {
   if (referenceActive && networkLabel === 'Provider network tier missing') return 'is-unknown'
   if (!result || tooEarly || result.recovery?.state === 'pending') return ''
+  if (aetnaAssumedArrivalAmount(result) != null) return 'is-reported'
   const benefits = result.benefits
   if (benefits?.original_medicare === true && benefits.active === true && patientBenefitsBound)
     return 'is-reported'

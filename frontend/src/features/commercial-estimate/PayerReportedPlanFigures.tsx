@@ -1,6 +1,7 @@
 import type { PrevisitEstimate } from '../../services/api/commercial-estimator'
 import { money } from './format'
 import { ambiguousCombinedZeroOop } from './commercialOopRows'
+import { aetnaAssumedArrivalAmount } from './aetnaAssumedArrivalAmount'
 
 export default function PayerReportedPlanFigures({ result }: { result: PrevisitEstimate }) {
   const benefits = result.benefits!
@@ -57,6 +58,7 @@ export default function PayerReportedPlanFigures({ result }: { result: PrevisitE
         'clinic_contract_inventory',
       ].includes(benefits.network_source || ''))
   const conditionalOffice = result.collection_guidance?.potential_office_collection
+  const aetnaAssumed = aetnaAssumedArrivalAmount(result) != null
   return (
     <section className="payer-reported-terms" aria-label="Payer-reported benefit terms">
       <h3>Payer-reported benefit terms{conditionalOffice ? ' · conditional' : ''}</h3>
@@ -67,25 +69,40 @@ export default function PayerReportedPlanFigures({ result }: { result: PrevisitE
           {money(result.collection_guidance?.amount_cents || 0)}.
         </p>
       )}
-      {!providerTierEstablished && benefits.original_medicare !== true && (
+      {aetnaAssumed ? (
         <p>
-          Match this plan and rendering provider’s network tier before using these figures for
-          collection.
+          The clinic uses the returned specialist telemedicine terms and treats Aetna as in network
+          for this check-in advance. The payer has not reported the provider tier.
         </p>
+      ) : (
+        !providerTierEstablished &&
+        benefits.original_medicare !== true && (
+          <p>
+            Match this plan and rendering provider’s network tier before using these figures for
+            collection.
+          </p>
+        )
       )}
       <dl className="arrival-money-picture" aria-label="Payer-reported benefit terms">
-        {(officeLines.length ? officeCopay != null : benefits.copay_cents != null) && (
+        {aetnaAssumed && (
           <div>
-            <dt>
-              {officeCopayTelemedicine
-                ? 'Telemedicine specialist copay'
-                : officeLines.length
-                  ? 'Office visit copay'
-                  : 'Copay'}
-            </dt>
-            <dd>{money(officeLines.length ? officeCopay! : benefits.copay_cents!)}</dd>
+            <dt>Specialist telemedicine copay · clinic assumption</dt>
+            <dd>{money(result.collection_guidance!.assumed_copay_cents!)}</dd>
           </div>
         )}
+        {!aetnaAssumed &&
+          (officeLines.length ? officeCopay != null : benefits.copay_cents != null) && (
+            <div>
+              <dt>
+                {officeCopayTelemedicine
+                  ? 'Telemedicine specialist copay'
+                  : officeLines.length
+                    ? 'Office visit copay'
+                    : 'Copay'}
+              </dt>
+              <dd>{money(officeLines.length ? officeCopay! : benefits.copay_cents!)}</dd>
+            </div>
+          )}
         {[...deductibleGroups].map(([label, codes]) => (
           <div key={label}>
             <dt>Individual deductible · {codes.map((code) => `CPT ${code}`).join(', ')}</dt>
@@ -106,7 +123,12 @@ export default function PayerReportedPlanFigures({ result }: { result: PrevisitE
               </dd>
             </div>
           )}
-        {coinsuranceGroups.size > 0 ? (
+        {aetnaAssumed ? (
+          <div>
+            <dt>Specialist telemedicine coinsurance · clinic assumption</dt>
+            <dd>{result.collection_guidance!.assumed_coinsurance_percent}%</dd>
+          </div>
+        ) : coinsuranceGroups.size > 0 ? (
           [...coinsuranceGroups].map(([percent, codes]) => (
             <div key={percent}>
               <dt>Coinsurance · {codes.map((code) => `CPT ${code}`).join(', ')}</dt>

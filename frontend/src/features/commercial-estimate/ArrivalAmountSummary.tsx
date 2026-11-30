@@ -23,6 +23,8 @@ import StediOfficeArrival from './StediOfficeArrival'
 import { isStediOfficeArrival } from './arrivalEvidence'
 import InactivePolicyArrival from './InactivePolicyArrival'
 import OfficeOnlyArrival from './OfficeOnlyArrival'
+import AetnaAssumedArrival from './AetnaAssumedArrival'
+import { aetnaAssumedArrivalAmount } from './aetnaAssumedArrivalAmount'
 
 export default function ArrivalAmountSummary({
   model,
@@ -39,6 +41,8 @@ export default function ArrivalAmountSummary({
   referenceOnly?: boolean
   visibleAmount: boolean
 }) {
+  if (!model.previousEstimate && !model.calculating && aetnaAssumedArrivalAmount(result) != null)
+    return <AetnaAssumedArrival result={result} />
   if (result.collection_guidance?.check_in_decision)
     return <InactivePolicyArrival guidance={result.collection_guidance} />
   if (isClinicZeroArrival(result, model)) return <ClinicZeroArrival result={result} />
