@@ -134,6 +134,7 @@ def test_expired_inactive_policy_has_zero_check_in_hold_without_zero_patient_sha
                            'start': '2026-11-30', 'end': '2026-10-31'})
     result['price_range'].update(cash_complete=True, cash_min_cents=15000,
                                  cash_max_cents=15000)
+    result['recovery'] = {'reason_code': 'same_policy_evidence_conflict'}
     guidance = arrival_zero_default.apply(result, collection_guidance.build(result))
     assert guidance['amount_cents'] is None
     assert guidance['check_in_collection_cents'] == 0

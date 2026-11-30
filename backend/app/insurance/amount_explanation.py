@@ -225,6 +225,8 @@ def build(result: dict, guidance: dict, review: dict | None = None) -> dict:
                     f"This is NMCT’s cash price{', after the recorded payment' if paid else ''} because {cause}"
                     if amount is not None else
                     f"NMCT has no cash rate for {', '.join(unpriced) if unpriced else 'the selected services'}, and insurance pricing is unavailable because {cause}")
+    elif guidance.get('check_in_decision') in {'inactive_policy_hold', 'inactive_policy_self_pay_recommended'}:
+        sentence, code = guidance['reason'], guidance['check_in_decision']
     elif amount is not None:
         if basis == 'medicare_primary_coinsurance_advance': code, sentence = medicare_primary_sentence(amount, lines[0] if len(lines) == 1 else {}, guidance)
         elif basis == 'aetna_clinic_assumed_televisit': code, sentence = aetna_assumed_sentence(amount)
@@ -443,8 +445,6 @@ def build(result: dict, guidance: dict, review: dict | None = None) -> dict:
                 code = 'out_of_network_allowance_missing'
         elif card.get('status') == 'conflict':
             sentence, code = 'No amount is ready because the card and eCW policy details differ', 'card_conflict'
-        elif benefits.get('active') is False:
-            sentence, code = (guidance['reason'], guidance['check_in_decision']) if guidance.get('check_in_decision') else ('No insured amount is ready because the plan reported no active coverage for this visit', 'inactive_coverage')
         elif unpriced:
             sentence, code = f'No insured amount is ready because the price for {missing} is unknown', 'service_price_missing'
         else:
