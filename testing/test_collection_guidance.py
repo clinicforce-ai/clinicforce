@@ -47,6 +47,19 @@ def test_aetna_emg_without_service_terms_collects_zero_at_check_in():
     assert 'administrator' not in amount_explanation.build(result, guidance)['sentence'].lower()
     assert 'final patient share' in guidance['reason'].lower()
 
+    returned = deepcopy(result)
+    returned['eligibility_error'] = None
+    returned['card_check']['status'] = 'matched'
+    returned['identity']['status'] = 'matched'
+    returned['benefits'].update(active=True, service_date_matches=False,
+                                returned_service_dates={'start': '2026-11-30'},
+                                identity=returned['identity'])
+    for line in returned['price_range']['lines']:
+        line['benefits'] = {'active': True, 'service_date_matches': False}
+    returned_guidance = arrival_zero_default.apply(returned, collection_guidance.build(returned))
+    assert returned_guidance['amount_cents'] == 0
+    assert encounter_summary.build({**returned, 'collection_guidance': returned_guidance})['collect_today_cents'] == 0
+
     for change in (
         lambda row: row.update(payment_mode='cash'),
         lambda row: row.update(ecw_coverage_active=False),
