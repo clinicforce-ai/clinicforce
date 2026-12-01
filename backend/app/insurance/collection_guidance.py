@@ -128,9 +128,7 @@ def build(result: dict, review: dict | None = None) -> dict:
                 source_errors.append({'path': label + '.' + key, 'kind': 'invalid_calculation',
                                       'message': 'Invalid financial evidence: calculation returned an invalid amount.'})
     safe_without_order = safe_without_order and not source_errors
-    safe = (safe_without_order and line_blocker is None
-            and not (benefits.get('original_medicare') is True and benefits.get('has_secondary') is True)
-            and (not benefits.get('has_secondary') and not unresolved_order or primary_secondary_copay))
+    safe = safe_without_order and line_blocker is None and not (benefits.get('original_medicare') is True and benefits.get('has_secondary') is True) and (not benefits.get('has_secondary') and not unresolved_order or primary_secondary_copay)
     medicare_office_share = secondary_order.original_medicare_office_share(result, safe=bool(safe_without_order), qmb_protected=bool(qmb_protected))
     amount = None
     cigna_oap_televisit = False
