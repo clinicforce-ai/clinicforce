@@ -30,6 +30,7 @@ import { bluecardOfficeDeductibleScenario } from './bluecardOfficeDeductibleScen
 import * as costState from './commercialCostState'
 import { leadingPatientShare } from './leadingPatientShare'
 import { validVisitLines } from './dbsCodingDisplay'
+import { medicareDbsCptRows, medicarePrimaryShare } from './medicareDbsRows'
 export default function CommercialCostBreakdown({
   model,
   result,
@@ -53,10 +54,7 @@ export default function CommercialCostBreakdown({
   const cignaFamilyOffice = feeProxy?.scenario_kind === 'oap_office_family_deductible'
   const cignaOfficeScenario = cignaFeeProxy && Boolean(feeProxy.scenario_kind) && !cignaFamilyOffice
   const lines = validVisitLines(result, price?.mode === 'services' ? price.lines || [] : [])
-  const medicarePrimaryShare =
-    result.collection_guidance?.basis === 'medicare_primary_coinsurance_advance'
-      ? result.collection_guidance.primary_medicare_share_cents
-      : null
+  const medicareShare = medicarePrimaryShare(result)
   const cptRows = commercialCptRows(result, lines, botoxPreview, model.supportedAmount)
   const healthselectRows = healthselectHelpers.healthselectEvidenceRows(result, healthselectZero)
   const familyOopApplied = familyOopLimitApplied(result)
@@ -135,10 +133,11 @@ export default function CommercialCostBreakdown({
       aetnaRateReference,
       result,
     ),
+    ...medicareDbsCptRows(result),
     {
       label: 'Copay',
       value:
-        medicarePrimaryShare != null
+        medicareShare != null
           ? 'No fixed office copay · 20% Part B coinsurance applies'
           : aetnaPlanning
             ? `${money(aetnaPlanning.copay_cents / lines.length)} per diagnostic test × ${lines.length} = ${money(aetnaPlanning.copay_cents)}`
@@ -301,8 +300,8 @@ export default function CommercialCostBreakdown({
     {
       label: 'Coinsurance',
       value:
-        medicarePrimaryShare != null
-          ? `20% · ${money(medicarePrimaryShare)} before secondary payment`
+        medicareShare != null
+          ? `20% · ${money(medicareShare)} before secondary payment`
           : aetnaPlanning
             ? `0% applied · ${money(0)}`
             : bluecardDeductible
@@ -374,7 +373,7 @@ export default function CommercialCostBreakdown({
   ]
   const patientShare =
     leadingPatientShare(result, {
-      medicarePrimaryShare,
+      medicarePrimaryShare: medicareShare,
       automaticCashFallback,
       officeReferenceCopay,
       humanaReferenceCopay,

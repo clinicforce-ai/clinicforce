@@ -11,7 +11,7 @@ import {
   provisionalSummaryExplanation,
 } from './provisionalEstimateAmounts'
 import { networkDisplayTone, networkEvidenceStatus, tierLabel } from './networkEvidenceStatus'
-import { arrivalNetworkSource, stediOfficeAdvance } from './arrivalEvidence'
+import { arrivalNetworkSource, stediOfficeAdvance, unconfirmedTierAdvance } from './arrivalEvidence'
 import { emgOptionPresentation } from './emgOptionPresentation'
 import { healthselectZero } from './healthselectRows'
 import { officeOnlyAmount } from './officeOnlyAmount'
@@ -201,12 +201,7 @@ export function deriveCommercialEstimateView({
     outOfNetworkConfirmed &&
     (outOfNetworkAllowance ||
       ['office_copay', 'qmb_protection', 'bcbstx_proxy_advance'].includes(guidance?.basis || ''))
-  const unconfirmedTierAdvance =
-    (['bcbstx_refundable_advance', 'cigna_refundable_office_copay'].includes(
-      guidance?.basis || '',
-    ) &&
-      result?.encounter_summary?.collect_today_cents === guidance?.amount_cents) ||
-    guidance?.collection_rule?.mode === 'original_medicare_office_coinsurance'
+  const supportsUnconfirmedTier = unconfirmedTierAdvance(result)
   const stediOffice = stediOfficeAdvance(result)
   const currentPayerAmount =
     benefits?.active === true &&
@@ -217,11 +212,13 @@ export function deriveCommercialEstimateView({
     patientBenefitsBound &&
     ((!benefits.has_secondary && result?.recovery?.reason_code !== 'multiple_active_policies') ||
       guidance?.primary_secondary_copay === true ||
-      guidance?.basis === 'medicare_primary_coinsurance_advance') &&
+      ['medicare_primary_coinsurance_advance', 'medicare_dbs_refundable_advance'].includes(
+        guidance?.basis || '',
+      )) &&
     (networkConfirmed ||
       outOfNetworkCollection ||
       independentOfficeCopay ||
-      unconfirmedTierAdvance ||
+      supportsUnconfirmedTier ||
       stediOffice)
   const healthselectZeroArrival =
     result != null &&

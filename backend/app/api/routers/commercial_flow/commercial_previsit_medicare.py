@@ -4,7 +4,46 @@ from app.insurance import identity
 from app.insurance import payer_fees
 from app.insurance.identity import patient_plan_applies
 from app.insurance.stedi_benefits.payer_order import reported_medicare_part_b_secondary, reported_secondary_payer
-from app.insurance.stedi_benefits.fields import _stedi_entries, eligibility_errors
+from app.insurance.stedi_benefits.fields import _stedi_cents, _stedi_entries, eligibility_errors
+
+
+def apply_part_b_met_deductible(payload: dict, service_date: str, benefits: dict) -> None:
+    """Carry a verified zero general Part B remainder into a DBS service scope."""
+    if (benefits.get('original_medicare') is not True or benefits.get('active') is not True
+            or benefits.get('service_date_matches') is False
+            or benefits.get('deductible_remaining_cents') is not None
+            or not identity.patient_benefits_bound(benefits.get('identity'))
+            or eligibility_errors(payload) or benefits.get('source_errors')):
+        return
+
+    def current(row: dict) -> bool:
+        dates = row.get('dates') or {}
+        if not isinstance(dates, dict):
+            return False
+        return all(not isinstance(dates.get(key), dict) or
+                   (not dates[key].get('start') or str(dates[key]['start'])[:10] <= service_date)
+                   and (not dates[key].get('end') or service_date <= str(dates[key]['end'])[:10])
+                   for key in ('eligibility', 'plan', 'benefit'))
+
+    rows = [row for row in _stedi_entries(payload)
+            if row.get('code') == 'C'
+            and str(row.get('insuranceType') or row.get('insuranceTypeCode') or '').upper() in
+                {'MEDICARE_PART_B', 'MB'}
+            and '30' in [str(code) for code in row.get('serviceTypeCodes') or []]
+            and str(row.get('coverageLevel') or row.get('coverageLevelCode') or '').upper()
+                in {'INDIVIDUAL', 'IND'}
+            and str(row.get('timeQualifier') or row.get('timeQualifierCode') or '').upper()
+                in {'REMAINING', '29'} and current(row)]
+    amounts = {_stedi_cents(row.get('benefitAmount')) for row in rows}
+    if not rows or amounts != {0}:
+        return
+    benefits['deductible_remaining_cents'] = 0
+    benefits['deductible_id'] = rows[0]['evidence_path']
+    benefits['deductible_applicability'] = 'ALREADY_MET'
+    missing = 'Confirm the remaining individual deductible that applies to this visit.'
+    benefits['review_reasons'] = [reason for reason in benefits.get('review_reasons') or []
+                                  if reason != missing]
+    benefits['requires_review'] = bool(benefits['review_reasons'])
 
 
 def bind(payload: dict, coverage: dict, service_date: str, benefits: dict) -> dict:

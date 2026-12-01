@@ -12,6 +12,26 @@ from app.api.routers.commercial_flow.commercial_previsit_network_guard import ap
 from app.api.routers import commercial_estimator as api
 from app.api.routers.commercial_flow import commercial_previsit_pricing as previsit_pricing
 from app.api.routers.commercial_flow import commercial_previsit_saved_pricing as saved_pricing
+from app.api.routers.commercial_flow.commercial_previsit_medicare import apply_part_b_met_deductible
+
+
+def test_original_medicare_general_met_deductible_applies_to_dbs_scope():
+    identity = {'status': 'matched', 'binding': 'synthetic', 'match_version': 2}
+    benefits = {'original_medicare': True, 'active': True, 'identity': identity,
+                'deductible_remaining_cents': None,
+                'review_reasons': ['Confirm the remaining individual deductible that applies to this visit.']}
+    row = {'code': 'C', 'serviceTypeCodes': ['30'], 'insuranceType': 'MEDICARE_PART_B',
+           'timeQualifier': 'REMAINING', 'coverageLevel': 'INDIVIDUAL',
+           'benefitAmount': '0'}
+    apply_part_b_met_deductible({'benefitsInformation': [row]}, '2026-10-07', benefits)
+    assert benefits['deductible_remaining_cents'] == 0
+    assert benefits['deductible_id'] == 'benefitsInformation[0]'
+    assert benefits['deductible_applicability'] == 'ALREADY_MET'
+    assert not benefits['review_reasons']
+    conflicted = {**benefits, 'deductible_remaining_cents': None}
+    apply_part_b_met_deductible({'benefitsInformation': [row, {**row, 'benefitAmount': '100'}]},
+                                '2026-10-07', conflicted)
+    assert conflicted['deductible_remaining_cents'] is None
 
 
 def test_schema_defines_fee_table_without_seeding_amounts():
@@ -267,7 +287,7 @@ def test_original_medicare_unpriced_ncs_has_explicit_claim_first_zero():
         assert collection_guidance.build(unsafe)['amount_cents'] is None
 
 
-def test_original_medicare_dbs_with_secondary_collects_zero_before_claims(monkeypatch):
+def test_original_medicare_dbs_with_secondary_collects_refundable_primary_share(monkeypatch):
     monkeypatch.setattr(medicare_fees, 'estimate_rate', lambda *args, **kwargs: None)
     identity = {'status': 'matched', 'binding': 'synthetic', 'match_version': 2}
     benefits = {'active': True, 'original_medicare': True, 'has_secondary': True,
@@ -277,6 +297,7 @@ def test_original_medicare_dbs_with_secondary_collects_zero_before_claims(monkey
     result = {'payer': 'Medicare of Texas', 'service_date': '2026-10-07',
               'stedi_payer': {'id': 'JDNSN'}, 'identity': identity, 'benefits': benefits,
               'payment_mode': 'insurance', 'service_selection_status': 'approved',
+              'appointment_context': {'place_of_service': '11'},
               'insurance_details': {'coverage_id': 'primary'},
               'coverage_records': [
                   {'id': 'primary', 'status': 'active', 'order': 1, 'payer': ['Medicare of Texas']},
@@ -296,10 +317,38 @@ def test_original_medicare_dbs_with_secondary_collects_zero_before_claims(monkey
     assert issues
     result['price_range'] = price
     guidance = collection_guidance.build(result)
-    assert guidance['amount_cents'] == 0
-    assert guidance['basis'] == 'claim_after_service'
-    assert guidance['collection_rule']['mode'] == 'original_medicare_dbs_deferral'
-    assert encounter_summary.build({**result, 'collection_guidance': guidance})['collect_today_cents'] == 0
+    assert guidance['amount_cents'] == 3151
+    assert guidance['basis'] == 'medicare_dbs_refundable_advance'
+    assert guidance['reference_total_cents'] == 15754
+    assert guidance['reference_lines'] == [
+        {'code': '99214', 'allowed_cents': 13741, 'primary_coinsurance_cents': 2748,
+         'assumed_units': 1, 'source': 'public_cms_q4_houston'},
+        {'code': '95970', 'allowed_cents': 2013, 'primary_coinsurance_cents': 403,
+         'assumed_units': 1, 'source': 'public_cms_q4_houston'}]
+    assert guidance['collection_rule']['mode'] == 'original_medicare_dbs_refundable_advance'
+    assert encounter_summary.build({**result, 'collection_guidance': guidance})['collect_today_cents'] == 3151
+    reversed_records = {**result, 'coverage_records': list(reversed(result['coverage_records']))}
+    assert collection_guidance.build(reversed_records)['amount_cents'] == 3151
+    paid = {'payments': {'reference': 'synthetic-receipt', 'amount_cents': 500}}
+    paid_guidance = collection_guidance.build(result, paid)
+    assert paid_guidance['amount_cents'] == 2651
+    assert encounter_summary.build({**result, 'collection_guidance': paid_guidance}, paid)['collect_today_cents'] == 2651
+    protected = {**result, 'benefits': {**benefits, 'qmb_status': 'protected'}}
+    assert collection_guidance.build(protected)['amount_cents'] == 0
+    wrong_code = {**result, 'codes': [{**result['codes'][0], 'code': '99213'}, result['codes'][1]]}
+    assert collection_guidance.build(wrong_code)['amount_cents'] != 3151
+    programmed = {**result, 'service_date': '2026-11-30',
+                  'codes': [result['codes'][0], {**result['codes'][1], 'code': '95983'}],
+                  'price_range': {**price, 'lines': [price['lines'][0], {
+                      **price['lines'][1], 'code': '95983', 'unit_allowed_cents': 5289,
+                      'allowed_basis': 'medicare_fee_schedule',
+                      'rate_resolution': {'status': 'RESOLVED'},
+                      'rate_effective_from': '2026-11-13'}]}}
+    assert collection_guidance.build(programmed)['amount_cents'] == 3806
+    no_programming_fee = {**programmed, 'price_range': {**programmed['price_range'],
+        'lines': [price['lines'][0], {**programmed['price_range']['lines'][1],
+            'unit_allowed_cents': None, 'rate_resolution': {'status': 'RATE_UNAVAILABLE'}}]}}
+    assert collection_guidance.build(no_programming_fee)['amount_cents'] != 3806
     for changed in ({'active': False}, {'service_date_matches': False},
                     {'source_errors': [{'kind': 'rejected'}]}):
         assert collection_guidance.build({**result, 'benefits': {**benefits, **changed}})['amount_cents'] is None

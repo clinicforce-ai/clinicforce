@@ -174,6 +174,14 @@ export type CollectionGuidance = {
   clinic_fee_reference_cents?: number
   primary_secondary_copay?: boolean
   primary_medicare_share_cents?: number
+  reference_lines?: Array<{
+    code: string
+    allowed_cents: number
+    primary_coinsurance_cents: number
+    assumed_units: number
+    source?: 'public_cms_q4_houston' | 'clinic_approved_medicare'
+  }>
+  source?: string
   range_min_cents?: number | null
   range_max_cents?: number | null
   status: string

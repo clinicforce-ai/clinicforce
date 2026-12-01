@@ -28,3 +28,16 @@ export function stediOfficeAdvance(result: PrevisitEstimate | null | undefined) 
     result?.encounter_summary?.collect_today_cents === guidance.amount_cents
   )
 }
+
+export function unconfirmedTierAdvance(result: PrevisitEstimate | null | undefined) {
+  const guidance = result?.collection_guidance
+  return (
+    (['bcbstx_refundable_advance', 'cigna_refundable_office_copay'].includes(
+      guidance?.basis || '',
+    ) &&
+      result?.encounter_summary?.collect_today_cents === guidance?.amount_cents) ||
+    ['original_medicare_office_coinsurance', 'original_medicare_dbs_refundable_advance'].includes(
+      guidance?.collection_rule?.mode || '',
+    )
+  )
+}
