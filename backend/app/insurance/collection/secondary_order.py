@@ -30,33 +30,8 @@ def action(medicare_secondary: bool) -> str:
     return 'More than one plan may pay for this visit. The collection amount depends on how those plans coordinate benefits.'
 
 
-def original_medicare_first_in_ecw(result: dict) -> bool:
-    """Use the recorded policy sequence for a provisional advance, not final COB."""
-    selected = (result.get('insurance_details') or {}).get('coverage_id')
-    day = str(result.get('service_date') or '')[:10]
-    rows = [row for row in result.get('coverage_records') or [] if isinstance(row, dict)
-            and row.get('status') == 'active'
-            and (not (row.get('period') or {}).get('start') or str(row['period']['start'])[:10] <= day)
-            and (not (row.get('period') or {}).get('end') or day <= str(row['period']['end'])[:10])]
-    if (not selected or not day or len(rows) != 2 or {row.get('order') for row in rows} != {1, 2}
-            or not any(row.get('id') == selected and row.get('order') == 1 for row in rows)):
-        return False
-    coordination = result.get('coordination') or {}
-    roles = coordination.get('payer_roles') or []
-    if coordination.get('status') == 'primacy_conflict' or (
-            coordination.get('status') == 'primacy_reported'
-            and not any(row.get('role') == 'Primary Payer' and
-                        any(name in str(row.get('payer_name') or '').casefold()
-                            for name in ('medicare', 'cms')) for row in roles)) or any(
-            any(name in str(row.get('payer_name') or '').casefold()
-                for name in ('medicare', 'cms')) and row.get('role') != 'Primary Payer'
-            for row in roles):
-        return False
-    return True
-
-
 def original_medicare_office_share(result: dict, *, safe: bool, qmb_protected: bool) -> int | None:
-    """Return a sourced Part B office share before any secondary payment."""
+    """Return a sourced Part B office share only when no other policy may pay."""
     benefits = result.get('benefits') or {}
     price = result.get('price_range') or {}
     lines = price.get('lines') or []
@@ -71,12 +46,10 @@ def original_medicare_office_share(result: dict, *, safe: bool, qmb_protected: b
     terms = line.get('benefits') or {}
     allowed = line.get('allowed_cents')
     patient = (line.get('calculation') or {}).get('patient_cents')
-    secondary = benefits.get('has_secondary') is True
-    if not (safe and not qmb_protected and original
+    if not (safe and not qmb_protected and original and benefits.get('has_secondary') is not True
             and not classify(names or [], payer_id=payer_id).startswith('medicare_advantage_')
             and not (benefits.get('medicare_part_b_secondary') or {}).get('status') == 'reported'
-            and (not secondary and (result.get('recovery') or {}).get('reason_code') != 'multiple_active_policies'
-                 or secondary and original_medicare_first_in_ecw(result))
+            and (result.get('recovery') or {}).get('reason_code') != 'multiple_active_policies'
             and policy.get('mode') != 'defer_to_claim'
             and price.get('mode') == 'services' and len(lines) == 1
             and not price.get('conditional') and not price.get('service_issues')
@@ -99,27 +72,9 @@ def original_medicare_office_share(result: dict, *, safe: bool, qmb_protected: b
     expected = int((Decimal(allowed) / 5).quantize(Decimal('1'), rounding=ROUND_HALF_UP))
     if not percent.is_finite() or percent != 20:
         return None
-    if secondary:
-        if ((line.get('rate_resolution') or {}).get('status') != 'RESOLVED'
-                or any(issue != 'Confirm which plan pays first and how additional coverage applies.'
-                       for issue in line.get('issues') or [])):
-            return None
-        return expected
     return patient if (price.get('complete') is True and type(patient) is int
                        and price.get('patient_min_cents') == price.get('patient_max_cents') == patient
                        and patient == expected) else None
-
-
-def apply_primary_medicare_advance(guidance: dict, share: int | None) -> int | None:
-    if share is None:
-        return None
-    guidance.update(status='estimated', basis='medicare_primary_coinsurance_advance',
-        primary_medicare_share_cents=share,
-        reason=('Provisional Original Medicare Part B advance: 20% of the clinic Medicare fee for the selected office CPT after a $0 remaining deductible. '
-                'eCW lists Medicare first; a second policy may reduce the final patient balance after both claims.'),
-        collection_rule={'mode': 'original_medicare_office_coinsurance',
-                         'reference': 'Clinic-approved Medicare fee schedule and dated Part B benefit'})
-    return share
 
 
 def apply_original_medicare_deferral(result: dict, guidance: dict, source_errors: list,
@@ -138,6 +93,15 @@ def apply_original_medicare_deferral(result: dict, guidance: dict, source_errors
                       and sum(line.get('code') == '96372' for line in lines) == 1
                       and all(line.get('code') in office_codes | {'96372'}
                               and line.get('units') == 1 for line in lines))
+    scheduled = {row.get('id'): row for row in result.get('codes') or []
+                 if row.get('source') == 'eCW scheduled service'}
+    dbs_plan = (price.get('mode') == 'services' and len(lines) in {1, 2}
+                and (price.get('complete') is not True or benefits.get('has_secondary') is True)
+                and sum(line.get('code') in {'95970', '95983'} for line in lines) == 1
+                and all(line.get('code') in office_codes | {'95970', '95983'}
+                        and (line.get('units') == 1 or line.get('units') is None
+                             and scheduled.get(line.get('id'), {}).get('code') == line.get('code'))
+                        for line in lines))
     ncs_plan = (price.get('mode') == 'services' and price.get('complete') is not True
                 and len(lines) == 1 and lines[0].get('code') in {str(code) for code in range(95907, 95914)}
                 and lines[0].get('units') == 1 and not lines[0].get('modifiers')
@@ -154,6 +118,7 @@ def apply_original_medicare_deferral(result: dict, guidance: dict, source_errors
     if ((benefits.get('original_medicare') is True or
          original_medicare_route({'stediId': payer_id})
          and classify(names, payer_id=payer_id) == 'original_medicare')
+            and not classify(names or [], payer_id=payer_id).startswith('medicare_advantage_')
             and benefits.get('active') is True and benefits.get('service_date_matches') is not False
             and member_bound and not source_errors and not adverse
             and not benefits.get('coverage_status_conflict') and not benefits.get('coverage_dates_invalid')
@@ -162,12 +127,14 @@ def apply_original_medicare_deferral(result: dict, guidance: dict, source_errors
             and not result.get('eligibility_failure')
             and price.get('mode') in {'services', 'alternatives'} and lines
             and guidance.get('amount_cents') is None
-            and (price.get('mode') == 'alternatives' or injection_plan or ncs_plan or benefits.get('has_secondary')
+            and (price.get('mode') == 'alternatives' or injection_plan or ncs_plan or dbs_plan or benefits.get('has_secondary')
                  or (result.get('recovery') or {}).get('reason_code') == 'multiple_active_policies')
-            and (injection_plan or ncs_plan or all(line.get('code') in office_codes
+            and (injection_plan or ncs_plan or dbs_plan or all(line.get('code') in office_codes
                                        and line.get('units') == 1 for line in lines))):
         guidance.update(amount_cents=0, status='zero_advance', basis='claim_after_service',
-            reason=('Clinic policy collects no advance for this unpriced Original Medicare injection visit. Confirm the route, medication, any separately billable E/M service and complete claim price; submit the claim and use the remittance to determine any later patient balance.'
+            reason=('Clinic policy collects no advance for this Original Medicare DBS visit. Use the documented device work, programming time and separately billable E/M service to code the claim; reconcile Medicare and any secondary remittance before determining a patient balance.'
+                    if dbs_plan else
+                    'Clinic policy collects no advance for this unpriced Original Medicare injection visit. Confirm the route, medication, any separately billable E/M service and complete claim price; submit the claim and use the remittance to determine any later patient balance.'
                     if injection_plan else
                     f'Clinic policy collects $0 at arrival for the selected Original Medicare CPT {lines[0]["code"]} because {" and ".join(ncs_missing)}. Confirm the study count, submit the claim, and use the remittance to determine any later patient balance.'
                     if ncs_plan else
@@ -175,7 +142,8 @@ def apply_original_medicare_deferral(result: dict, guidance: dict, source_errors
             patient_message='No payment is requested at arrival. Final responsibility follows the processed Medicare claim and member protections.')
         guidance.pop('policy_setup_required', None)
         guidance.pop('positive_advance_policy_missing', None)
-        guidance['collection_rule'] = {'mode': 'original_medicare_injection_deferral' if injection_plan
+        guidance['collection_rule'] = {'mode': 'original_medicare_dbs_deferral' if dbs_plan
+                                         else 'original_medicare_injection_deferral' if injection_plan
                                          else 'original_medicare_ncs_deferral' if ncs_plan
                                          else 'original_medicare_office_deferral',
             'reference': 'Clinic Original Medicare collection policy'}

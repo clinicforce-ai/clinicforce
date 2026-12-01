@@ -130,7 +130,7 @@ def test_original_medicare_office_without_network_or_oop_returns_twenty_percent(
         'collection_guidance': qmb_payer_guidance})['collect_today_cents'] == 0
 
 
-def test_original_medicare_secondary_uses_provisional_primary_share(monkeypatch):
+def test_original_medicare_secondary_defers_primary_share(monkeypatch):
     def lookup(code, modifiers, units, *, service_date, place_of_service, provider_npi, patient_binding):
         return {'id': f'synthetic-medicare-{code}', 'code': code, 'modifier': '',
                 'allowed_cents': 11960 if code == '99203' else 9633,
@@ -139,7 +139,7 @@ def test_original_medicare_secondary_uses_provisional_primary_share(monkeypatch)
                 'place_of_service': place_of_service, 'provider_npi': provider_npi,
                 'patient_binding': patient_binding}
     monkeypatch.setattr(medicare_fees, 'estimate_rate', lookup)
-    for code, expected in [('99203', 2392), ('99213', 1927)]:
+    for code in ('99203', '99213'):
         identity = {'status': 'matched', 'binding': 'synthetic', 'match_version': 2}
         benefits = {'active': True, 'original_medicare': True, 'has_secondary': True,
             'service_date_matches': True, 'coverage_level': 'individual', 'identity': identity,
@@ -164,36 +164,40 @@ def test_original_medicare_secondary_uses_provisional_primary_share(monkeypatch)
                 {'id': 'secondary', 'status': 'active', 'order': 2, 'payer': ['Supplement']},
             ], 'recovery': {'reason_code': 'multiple_active_policies', 'active_policy_count': 2}}
         guidance = collection_guidance.build(result)
-        assert guidance['amount_cents'] == expected
-        assert guidance['collection_rule']['mode'] == 'original_medicare_office_coinsurance'
-        assert guidance['primary_medicare_share_cents'] == expected
+        assert guidance['amount_cents'] == 0
+        assert guidance['basis'] == 'claim_after_service'
+        assert guidance['collection_rule']['mode'] == 'original_medicare_office_deferral'
+        payer_order = {**result, 'benefits': {**benefits, 'primary_secondary_order': {
+            'status': 'verified', 'primary_payer_id': 'JDNSN',
+            'secondary_payer': 'Supplement', 'evidence_paths': ['synthetic-row']}}}
+        assert collection_guidance.build(payer_order)['amount_cents'] == 0
         approved_policy = {**result, 'collection_policy': {
             'mode': 'collect_supported_advance', 'approved_by': 'synthetic-user',
             'approved_at': '2026-11-01', 'reference': 'synthetic-approval'}}
-        assert collection_guidance.build(approved_policy)['collection_rule']['mode'] == 'original_medicare_office_coinsurance'
-        assert encounter_summary.build({**result, 'collection_guidance': guidance})['collect_today_cents'] == expected
+        assert collection_guidance.build(approved_policy)['collection_rule']['mode'] == 'original_medicare_office_deferral'
+        assert encounter_summary.build({**result, 'collection_guidance': guidance})['collect_today_cents'] == 0
         preview = {**result, 'service_selection_status': 'preview',
                    'service_plan': {'recommended_ids': ['office']}}
-        assert collection_guidance.build(preview)['amount_cents'] == expected
+        assert collection_guidance.build(preview)['amount_cents'] == 0
         paid = collection_guidance.build(result, {'payments': {'reference': 'synthetic-receipt',
                                                                'amount_cents': 500}})
-        assert paid['amount_cents'] == max(0, expected - 500)
+        assert paid['amount_cents'] == 0
         assert encounter_summary.build({**result, 'collection_guidance': paid},
-            {'payments': {'reference': 'synthetic-receipt', 'amount_cents': 500}})['collect_today_cents'] == max(0, expected - 500)
+            {'payments': {'reference': 'synthetic-receipt', 'amount_cents': 500}})['collect_today_cents'] == 0
         protected = {**result, 'benefits': {**benefits, 'qmb_status': 'protected'}}
-        assert collection_guidance.build(protected)['amount_cents'] != expected
+        assert collection_guidance.build(protected)['basis'] == 'qmb_protection'
         msp = {**result, 'benefits': {**benefits, 'medicare_part_b_secondary': {'status': 'reported'}}}
-        assert collection_guidance.build(msp)['amount_cents'] != expected
+        assert collection_guidance.build(msp)['amount_cents'] == 0
         reversed_order = {**result, 'coverage_records': [
             {**result['coverage_records'][0], 'order': 2},
             {**result['coverage_records'][1], 'order': 1}]}
-        assert collection_guidance.build(reversed_order)['amount_cents'] != expected
+        assert collection_guidance.build(reversed_order)['amount_cents'] == 0
         conflicting_cob = {**result, 'coordination': {'status': 'primacy_reported',
             'payer_roles': [{'role': 'Primary Payer', 'payer_name': 'Other Plan'}]}}
-        assert collection_guidance.build(conflicting_cob)['amount_cents'] != expected
+        assert collection_guidance.build(conflicting_cob)['amount_cents'] == 0
         advantage = {**result, 'benefits': {**benefits,
             'plan_details': {'names': ['Example Medicare Advantage PPO']}}}
-        assert collection_guidance.build(advantage)['amount_cents'] != expected
+        assert collection_guidance.build(advantage)['amount_cents'] is None
 
 
 def test_original_medicare_not_marked_out_of_network_by_missing_commercial_contract():
@@ -261,6 +265,48 @@ def test_original_medicare_unpriced_ncs_has_explicit_claim_first_zero():
                     {'source_errors': [{'kind': 'rejected'}]}):
         unsafe = {**result, 'benefits': {**benefits, **changed}}
         assert collection_guidance.build(unsafe)['amount_cents'] is None
+
+
+def test_original_medicare_dbs_with_secondary_collects_zero_before_claims(monkeypatch):
+    monkeypatch.setattr(medicare_fees, 'estimate_rate', lambda *args, **kwargs: None)
+    identity = {'status': 'matched', 'binding': 'synthetic', 'match_version': 2}
+    benefits = {'active': True, 'original_medicare': True, 'has_secondary': True,
+                'service_date_matches': None, 'network_status': 'unknown',
+                'deductible_remaining_cents': 0, 'coinsurance_percent': '20.0',
+                'identity': identity}
+    result = {'payer': 'Medicare of Texas', 'service_date': '2026-10-07',
+              'stedi_payer': {'id': 'JDNSN'}, 'identity': identity, 'benefits': benefits,
+              'payment_mode': 'insurance', 'service_selection_status': 'approved',
+              'insurance_details': {'coverage_id': 'primary'},
+              'coverage_records': [
+                  {'id': 'primary', 'status': 'active', 'order': 1, 'payer': ['Medicare of Texas']},
+                  {'id': 'secondary', 'status': 'active', 'order': 2, 'payer': ['Blue Cross Texas']}],
+              'recovery': {'reason_code': 'multiple_active_policies', 'active_policy_count': 2},
+              'codes': [{'id': 'office', 'code': '99214', 'units': None, 'modifiers': [],
+                         'source': 'eCW scheduled service'},
+                        {'id': 'device', 'code': '95970', 'units': None, 'modifiers': [],
+                         'source': 'eCW scheduled service'}],
+              'selected_ids': ['office', 'device']}
+    price, issues = api._previsit_range('synthetic-clinic',
+        {'service_date': '2026-10-07', 'place_of_service': '11', 'reason': 'DBS programming'},
+        {'rendering_provider': {'npi': '1234567890'}}, 'JDNSN', result['codes'], benefits,
+        review={'selected_ids': result['selected_ids']})
+    assert not price['complete'] and [line['code'] for line in price['lines']] == ['99214', '95970']
+    assert all(line['units'] is None for line in price['lines'])
+    assert issues
+    result['price_range'] = price
+    guidance = collection_guidance.build(result)
+    assert guidance['amount_cents'] == 0
+    assert guidance['basis'] == 'claim_after_service'
+    assert guidance['collection_rule']['mode'] == 'original_medicare_dbs_deferral'
+    assert encounter_summary.build({**result, 'collection_guidance': guidance})['collect_today_cents'] == 0
+    for changed in ({'active': False}, {'service_date_matches': False},
+                    {'source_errors': [{'kind': 'rejected'}]}):
+        assert collection_guidance.build({**result, 'benefits': {**benefits, **changed}})['amount_cents'] is None
+    blocked = {**result, 'benefits': {**benefits, 'active': None},
+               'eligibility_failure': {'kind': 'provider_enrollment'},
+               'eligibility_request_state': 'not_requested'}
+    assert collection_guidance.build(blocked)['amount_cents'] is None
 
 
 def test_pending_medicare_eligibility_has_no_saved_zero_amount():
@@ -383,4 +429,4 @@ def test_saved_medicare_reprices_from_verified_271_and_current_fee(monkeypatch):
     assert result['price_range']['lines'][0]['allowed_cents'] == 9633
     assert result['price_range']['lines'][0]['allowed_basis'] == 'medicare_fee_schedule'
     assert 'temporary_rate_reference' not in result
-    assert collection_guidance.build(result)['amount_cents'] == 1927
+    assert collection_guidance.build(result)['amount_cents'] == 0
