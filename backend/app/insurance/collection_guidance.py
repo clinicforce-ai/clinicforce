@@ -14,7 +14,7 @@ from app.insurance.collection.billing_note import apply_billing_note
 from app.insurance.collection.benefit_gates import apply_aetna_televisit_oop_deferral, apply_family_oop_deferrals, apply_trs_hd_office_refundable_deposit, prepare_benefit_evidence, preview_zero_individual_oop_applies
 from app.insurance.collection.healthselect_zero import applies as healthselect_zero_applies
 from app.insurance.collection.humana_office import apply as apply_humana_office_copay
-from app.insurance.collection import secondary_order, blue_advantage_hmo_deposit, uhc_qmb_office, aetna_televisit_assumption
+from app.insurance.collection import secondary_order, medicare_dbs_advance, blue_advantage_hmo_deposit, uhc_qmb_office, aetna_televisit_assumption
 from app.insurance.identity import patient_benefits_bound
 from app.insurance.benefit_review import annual_oop_conflict_with_known_remaining, selected_service_blocker, selected_service_detail
 from app.insurance.network_participation import participation_conflict, verified_in_network, verified_out_of_network
@@ -448,6 +448,7 @@ def build(result: dict, review: dict | None = None) -> dict:
             guidance.update(reason='The Cigna visit share needs its Explanation of Estimate before a check-in amount can be set.',
                 patient_message='Your visit payment is pending a Cigna estimate; this does not mean you owe $0.')
     secondary_order.apply_original_medicare_deferral(result, guidance, source_errors, member_bound, bool(adverse))
+    medicare_dbs_advance.apply(result, guidance, review, member_bound=member_bound, source_errors=source_errors, adverse=bool(adverse))
     secondary_order.apply_part_b_deferral(result, guidance, source_errors, member_bound, ma_plan)
     apply_family_oop_deferrals(result, guidance, member_bound=member_bound, source_errors=source_errors, adverse=bool(adverse), same_policy_conflict=same_policy_conflict, safe=bool(safe), unconfirmed_zero_oop=unconfirmed_zero_oop)
     apply_aetna_televisit_oop_deferral(result, guidance, member_bound=member_bound, source_errors=source_errors, adverse=bool(adverse), same_policy_conflict=same_policy_conflict)
@@ -459,11 +460,10 @@ def build(result: dict, review: dict | None = None) -> dict:
     apply_humana_office_copay(result, guidance, review, allowed=not any((qmb_protected, qmb_unresolved, adverse, source_errors, line_blocker, same_policy_conflict, unresolved_order, unconfirmed_zero_oop)))
     aetna_televisit_assumption.apply(result, guidance, review, source_errors, assumptions, bool(adverse))
     for line in lines:
-        mapped = 'needs mapping' not in line.get('benefit_basis', '')
-        terms = (line.get('benefits') or {}) if mapped else {}
+        mapped = 'needs mapping' not in line.get('benefit_basis', ''); terms = (line.get('benefits') or {}) if mapped else {}
         guidance['services'].append({'id': line.get('id'), 'code': line.get('code'),
             'benefit_source': line.get('benefit_source') or result.get('benefit_source'), 'benefit': (line.get('benefit_basis') or 'Applicable service benefits') if mapped else 'Benefit determined when claim is processed',
-            'patient_cents': (guidance.get('primary_medicare_share_cents') if guidance['basis'] == 'medicare_primary_coinsurance_advance' else (line.get('calculation') or {}).get('patient_cents') if safe and amount is not None and guidance['basis'] != 'claim_after_service' else None),
+            'patient_cents': (medicare_dbs_advance.line_share(guidance, line) if guidance['basis'] == 'medicare_dbs_refundable_advance' else guidance.get('primary_medicare_share_cents') if guidance['basis'] == 'medicare_primary_coinsurance_advance' else (line.get('calculation') or {}).get('patient_cents') if safe and amount is not None and guidance['basis'] != 'claim_after_service' else None),
             'oop_remaining_cents': terms.get('oop_remaining_cents'),
             'copay_cents': terms.get('copay_cents'), 'coinsurance_percent': terms.get('coinsurance_percent'),
             'deductible_remaining_cents': terms.get('deductible_remaining_cents'), 'deductible_annual_cents': terms.get('deductible_annual_cents'),

@@ -32,6 +32,12 @@ export function commercialAllowedTotalRow(
     botoxPreview,
   } = options
   const price = result.price_range
+  if (result.collection_guidance?.basis === 'medicare_dbs_refundable_advance')
+    return {
+      label: 'Medicare physician fee reference',
+      value: money(result.collection_guidance.reference_total_cents || 0),
+      detail: `${(result.collection_guidance.reference_lines || []).some((row) => row.source === 'public_cms_q4_houston') ? 'CMS October 2026 Houston office and applicable clinic Medicare fees' : 'Applicable clinic-approved Medicare fees'} for one planned unit per CPT. This is the primary Medicare reference before any supplemental payment; final coding and allowance follow the claim.`,
+    }
   if (result.collection_guidance?.basis === 'medicare_primary_coinsurance_advance')
     return {
       label: 'Clinic Medicare fee for selected CPT',

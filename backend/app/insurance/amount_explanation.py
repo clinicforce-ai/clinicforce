@@ -10,9 +10,8 @@ from app.insurance.collection.pricing_actions import priced_line_issue, priced_p
 from app.insurance.collection.requirements import requirement_blocker
 from app.insurance.library_network_exclusions import product_kind
 from app.insurance.insurance_product import is_medicare_advantage
-from app.insurance.amount_explanation_terms import choice_plus_reported_terms as _choice_plus_reported_terms, identity_or_date_cause, identity_or_date_reason, missing_planned_cpt, medicare_primary_sentence, aetna_assumed_sentence, _money
-def _cash_cause(result: dict, failure: dict, recovery: dict, card: dict, network: str, benefits: dict, unpriced: list[str],
-                missing: str, source_errors: list[dict] | None = None) -> tuple[str, str]:
+from app.insurance.amount_explanation_terms import choice_plus_reported_terms as _choice_plus_reported_terms, identity_or_date_cause, identity_or_date_reason, missing_planned_cpt, medicare_primary_sentence, medicare_dbs_sentence, aetna_assumed_sentence, _money
+def _cash_cause(result: dict, failure: dict, recovery: dict, card: dict, network: str, benefits: dict, unpriced: list[str], missing: str, source_errors: list[dict] | None = None) -> tuple[str, str]:
     reason = recovery.get('reason_code')
     identity = result.get('identity') or benefits.get('identity') or {}
     active_benefits = benefits.get('active') is True and benefits.get('service_date_matches') is not False
@@ -229,6 +228,7 @@ def build(result: dict, guidance: dict, review: dict | None = None) -> dict:
         sentence, code = guidance['reason'], guidance['check_in_decision']
     elif amount is not None:
         if basis == 'medicare_primary_coinsurance_advance': code, sentence = medicare_primary_sentence(amount, lines[0] if len(lines) == 1 else {}, guidance)
+        elif basis == 'medicare_dbs_refundable_advance': code, sentence = medicare_dbs_sentence(amount, guidance)
         elif basis == 'aetna_clinic_assumed_televisit': code, sentence = aetna_assumed_sentence(amount)
         elif basis == 'claim_after_service':
             cause, code = _cash_cause(result, failure, recovery, card, network, benefits, unpriced, missing, guidance.get('source_errors'))

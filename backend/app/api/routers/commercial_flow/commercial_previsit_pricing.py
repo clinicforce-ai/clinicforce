@@ -12,7 +12,7 @@ from app.api.routers.commercial_flow.commercial_previsit_tpa import merge_admini
 from app.insurance import aetna_fees, botox_review, cpt_rules, fep_preferred, insurance_product, inventory_certification, library_network_exclusions, group_contract_support, medicare_fees, payer_fees
 from app.insurance.stedi_benefits.payer_order import primary_secondary_order
 from app.insurance.stedi_benefits.linked import merge_linked_medical_oop
-from app.api.routers.commercial_flow.commercial_previsit_medicare import bind as bind_medicare_part_b, price_original_medicare
+from app.api.routers.commercial_flow.commercial_previsit_medicare import bind as bind_medicare_part_b, price_original_medicare, apply_part_b_met_deductible
 def _commercial_slot(appointment_id: str) -> str:
     return "commercial:" + _api.hashlib.sha256(appointment_id.encode()).hexdigest()
 def _previsit_service_types(inputs: dict) -> list[str]:
@@ -46,7 +46,6 @@ def _payer_previsit_service_types(payer_id: str, inputs: dict) -> list[str]:
     # These Aetna routes return remaining office accumulators for STC 98 alone,
     # but can omit them when the same inquiry also asks for general STC 30.
     return ['98'] if payer_id in {'60054', 'HPQRS'} and requested == ['98', '30'] else requested
-
 def _previsit_codes(inputs: dict) -> list[dict[str, _api.Any]]:
     """Office E/M alternatives are coding standards, not a selected service."""
     if botox_review.is_botox_visit(inputs):
@@ -235,6 +234,7 @@ def _previsit_benefits(payload: dict, coverage: dict, service_date: str | None =
             benefits['normalization_notes'].append(
                 'The payer linked this patient to the recorded member policy as a dependent. Subscriber details were matched automatically; eCW was not changed.')
     comparison = bind_medicare_part_b(payload, coverage, service_date or '', benefits)
+    apply_part_b_met_deductible(benefit_payload, service_date or '', benefits)
     if (payload and source and comparison['status'] != 'review'
             and (order := primary_secondary_order(payload, coverage, source, service_date or ''))):
         benefits['primary_secondary_order'] = order

@@ -206,7 +206,9 @@ export function deriveCommercialEstimateView({
       guidance?.basis || '',
     ) &&
       result?.encounter_summary?.collect_today_cents === guidance?.amount_cents) ||
-    guidance?.collection_rule?.mode === 'original_medicare_office_coinsurance'
+    ['original_medicare_office_coinsurance', 'original_medicare_dbs_refundable_advance'].includes(
+      guidance?.collection_rule?.mode || '',
+    )
   const stediOffice = stediOfficeAdvance(result)
   const currentPayerAmount =
     benefits?.active === true &&
@@ -217,7 +219,9 @@ export function deriveCommercialEstimateView({
     patientBenefitsBound &&
     ((!benefits.has_secondary && result?.recovery?.reason_code !== 'multiple_active_policies') ||
       guidance?.primary_secondary_copay === true ||
-      guidance?.basis === 'medicare_primary_coinsurance_advance') &&
+      ['medicare_primary_coinsurance_advance', 'medicare_dbs_refundable_advance'].includes(
+        guidance?.basis || '',
+      )) &&
     (networkConfirmed ||
       outOfNetworkCollection ||
       independentOfficeCopay ||

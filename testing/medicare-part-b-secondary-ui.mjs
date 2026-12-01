@@ -247,17 +247,33 @@ dbsWithSecondary.codes = [
   { id: 'device', code: '95970', units: null, source: 'eCW scheduled service' },
 ]
 dbsWithSecondary.selected_ids = ['office', 'device']
-dbsWithSecondary.collection_guidance.reason = 'No advance for the DBS visit; reconcile both claims.'
-dbsWithSecondary.collection_guidance.collection_rule.mode = 'original_medicare_dbs_deferral'
+dbsWithSecondary.collection_guidance = {
+  amount_cents: 3151, status: 'estimated', basis: 'medicare_dbs_refundable_advance',
+  reason: 'A refundable Medicare Part B advance; reconcile both claims.', services: [],
+  primary_medicare_share_cents: 3151, reference_total_cents: 15754,
+  reference_lines: [
+    { code: '99214', allowed_cents: 13741, primary_coinsurance_cents: 2748, assumed_units: 1 },
+    { code: '95970', allowed_cents: 2013, primary_coinsurance_cents: 403, assumed_units: 1 },
+  ],
+  collection_rule: { mode: 'original_medicare_dbs_refundable_advance', reference: 'CMS October Houston' },
+}
+dbsWithSecondary.encounter_summary.collect_today_cents = 3151
 const dbsModel = deriveCommercialEstimateView({ result: dbsWithSecondary,
   appointments: [], selectedVisit: null, busy: false, error: null,
   readOnly: false, recovering: false })
-assert.equal(dbsModel.amountText, '$0.00')
+assert.equal(dbsModel.amountText, '$31.51')
+const dbsArrival = renderToStaticMarkup(React.createElement(ArrivalAmountSummary, {
+  model: dbsModel, result: dbsWithSecondary, partialCopay: null, visibleAmount: true,
+}))
+assert.match(dbsArrival, /\$31\.51/)
+assert.doesNotMatch(dbsArrival, /Check coverage/i)
 const dbsTable = renderToStaticMarkup(React.createElement(CommercialCostBreakdown,
   { model: dbsModel, result: dbsWithSecondary }))
 assert.match(dbsTable, /CPT 99214/)
 assert.match(dbsTable, /CPT 95970/)
-assert.match(dbsTable, /Amount to collect at visit[^]*?\$0\.00/)
+assert.match(dbsTable, /Amount to collect at visit[^]*?\$31\.51/)
+assert.match(dbsTable, /\$137\.41 × 20% = \$27\.48/)
+assert.match(dbsTable, /\$20\.13 × 20% = \$4\.03/)
 assert.doesNotMatch(dbsTable, /self-pay price|Check coverage/i)
 
 const pendingMedicare = structuredClone(medicareWithSecondary)
