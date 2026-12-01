@@ -136,8 +136,10 @@ export function calculatedCoinsurance(
 
 export function visibleRateReference(result: PrevisitEstimate) {
   const temporaryRateReference =
-    /\bhumana\b/i.test(result.payer || '') &&
-    /blue cross/i.test(result.temporary_rate_reference?.source || '')
+    result.benefits?.original_medicare ||
+    /medicare/i.test(result.payer || '') ||
+    (/\bhumana\b/i.test(result.payer || '') &&
+      /blue cross/i.test(result.temporary_rate_reference?.source || ''))
       ? null
       : result.temporary_rate_reference
   return {

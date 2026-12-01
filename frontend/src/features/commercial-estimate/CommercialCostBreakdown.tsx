@@ -30,6 +30,7 @@ import { bluecardOfficeDeductibleScenario } from './bluecardOfficeDeductibleScen
 import * as costState from './commercialCostState'
 import { leadingPatientShare } from './leadingPatientShare'
 import { validVisitLines } from './dbsCodingDisplay'
+import { medicareDbsCptRows, medicarePrimaryShare } from './medicareDbsRows'
 export default function CommercialCostBreakdown({
   model,
   result,
@@ -53,16 +54,7 @@ export default function CommercialCostBreakdown({
   const cignaFamilyOffice = feeProxy?.scenario_kind === 'oap_office_family_deductible'
   const cignaOfficeScenario = cignaFeeProxy && Boolean(feeProxy.scenario_kind) && !cignaFamilyOffice
   const lines = validVisitLines(result, price?.mode === 'services' ? price.lines || [] : [])
-  const medicarePrimaryShare = [
-    'medicare_primary_coinsurance_advance',
-    'medicare_dbs_refundable_advance',
-  ].includes(result.collection_guidance?.basis || '')
-    ? result.collection_guidance?.primary_medicare_share_cents
-    : null
-  const medicareDbsLines =
-    result.collection_guidance?.basis === 'medicare_dbs_refundable_advance'
-      ? result.collection_guidance.reference_lines || []
-      : []
+  const medicareShare = medicarePrimaryShare(result)
   const cptRows = commercialCptRows(result, lines, botoxPreview, model.supportedAmount)
   const healthselectRows = healthselectHelpers.healthselectEvidenceRows(result, healthselectZero)
   const familyOopApplied = familyOopLimitApplied(result)
@@ -93,12 +85,7 @@ export default function CommercialCostBreakdown({
   const lineAllowedTotal = resolvedAllowedTotal(lines)
   const calculated = costState.calculatedShare(result, model, automaticCashFallback)
   const copayShare = costState.supportedOfficeCopayShare(result, model)
-  const visibleRate = costState.visibleRateReference(result)
-  const temporaryRateReference =
-    result.benefits?.original_medicare || /medicare/i.test(result.payer || '')
-      ? null
-      : visibleRate.temporaryRateReference
-  const { aetnaRateReference } = visibleRate
+  const { temporaryRateReference, aetnaRateReference } = costState.visibleRateReference(result)
   const bluecardDeductible =
     model.cash || model.previousEstimate ? null : bluecardOfficeDeductibleScenario(result)
   const aetnaPlanning = copay.visibleAetnaDiagnosticPlanning(result, model)
@@ -146,15 +133,11 @@ export default function CommercialCostBreakdown({
       aetnaRateReference,
       result,
     ),
-    ...medicareDbsLines.map((row): CostBreakdownRow => ({
-      label: `CPT ${row.code} · Medicare primary share`,
-      value: `${money(row.allowed_cents)} × 20% = ${money(row.primary_coinsurance_cents)}`,
-      detail: `One planned unit; ${row.source === 'clinic_approved_medicare' ? 'dated clinic-approved Medicare fee' : 'CMS October 2026 Houston office fee'}. The additional policy and final coding may change the patient balance.`,
-    })),
+    ...medicareDbsCptRows(result),
     {
       label: 'Copay',
       value:
-        medicarePrimaryShare != null
+        medicareShare != null
           ? 'No fixed office copay · 20% Part B coinsurance applies'
           : aetnaPlanning
             ? `${money(aetnaPlanning.copay_cents / lines.length)} per diagnostic test × ${lines.length} = ${money(aetnaPlanning.copay_cents)}`
@@ -317,8 +300,8 @@ export default function CommercialCostBreakdown({
     {
       label: 'Coinsurance',
       value:
-        medicarePrimaryShare != null
-          ? `20% · ${money(medicarePrimaryShare)} before secondary payment`
+        medicareShare != null
+          ? `20% · ${money(medicareShare)} before secondary payment`
           : aetnaPlanning
             ? `0% applied · ${money(0)}`
             : bluecardDeductible
@@ -390,7 +373,7 @@ export default function CommercialCostBreakdown({
   ]
   const patientShare =
     leadingPatientShare(result, {
-      medicarePrimaryShare,
+      medicarePrimaryShare: medicareShare,
       automaticCashFallback,
       officeReferenceCopay,
       humanaReferenceCopay,

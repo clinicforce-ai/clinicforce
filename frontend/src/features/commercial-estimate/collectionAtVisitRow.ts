@@ -9,6 +9,8 @@ import { cignaBtxOfficeScenario } from './cignaBtxOfficeScenario'
 import { healthselectOfficeBiopsy, healthselectZero } from './healthselectRows'
 import { officeOnlyCollectionRow } from './officeOnlyAmount'
 import { cardOfficeCollectionRow } from './cardOfficeCollectionRow'
+import { medicareDbsCollectionRow } from './medicareDbsRows'
+import { pricedOfficeCopayDetail } from './pricedOfficeCopayDetail'
 
 export { pendingBluecardOfficeCopay, pendingCignaOfficeCopay } from './pendingOfficeCopays'
 import { pendingCignaOfficeCopay } from './pendingOfficeCopays'
@@ -16,41 +18,6 @@ import {
   pendingHumanaSpecialistCopay,
   supportedHumanaSpecialistAdvance,
 } from './commercialCostState'
-function pricedOfficeCopayDetail(result: PrevisitEstimate): string | null {
-  const price = result.price_range
-  const line = price?.mode === 'services' && price.lines?.length === 1 ? price.lines[0] : null
-  const calc = line?.calculation
-  const amount = result.collection_guidance?.amount_cents
-  if (
-    !price?.complete ||
-    !line ||
-    !calc ||
-    !/^992(?:0[2-5]|1[2-5])$/.test(line.code) ||
-    line.rate_resolution?.status !== 'RESOLVED' ||
-    !['clinic_contract', 'payer_fee_schedule', 'aetna_fee_schedule'].includes(
-      line.allowed_basis || '',
-    ) ||
-    line.allowed_cents == null ||
-    calc.patient_cents == null ||
-    calc.plan_cents == null ||
-    calc.copay_cents !== calc.patient_cents ||
-    calc.deductible_cents !== 0 ||
-    calc.coinsurance_cents !== 0 ||
-    calc.allowed_cap_adjustment_cents !== 0 ||
-    calc.oop_adjustment_cents !== 0 ||
-    amount == null
-  )
-    return null
-  const paid = result.encounter_summary?.payments_verified_cents || 0
-  const source =
-    line.allowed_basis === 'aetna_fee_schedule'
-      ? 'clinic Aetna fee reference'
-      : line.allowed_basis === 'payer_fee_schedule'
-        ? 'clinic payer fee reference'
-        : 'clinic contract rate'
-  return `${money(calc.copay_cents)} copay + $0.00 deductible + 0% coinsurance = ${money(calc.patient_cents)} estimated patient share. ${money(line.allowed_cents)} ${source} = ${money(calc.patient_cents)} patient + ${money(calc.plan_cents)} estimated plan share. ${paid ? `Less ${money(paid)} already paid = ${money(amount)} to collect.` : `Collect ${money(amount)} before any verified prior payment; check the clinic ledger.`} Final responsibility follows the processed claim.`
-}
-
 export function collectionAtVisitRow(
   result: PrevisitEstimate,
   model: CommercialEstimateModel,
@@ -77,24 +44,8 @@ export function collectionAtVisitRow(
   const officePlanning = result.aetna_office_planning
   const officeOnly = officeOnlyCollectionRow(result, model.supportedAmount)
   if (officeOnly) return officeOnly
-  if (
-    model.supportedAmount &&
-    result.collection_guidance?.basis === 'medicare_dbs_refundable_advance' &&
-    result.collection_guidance.amount_cents != null
-  ) {
-    const guidance = result.collection_guidance
-    const terms = (guidance.reference_lines || []).map(
-      (line) =>
-        `${money(line.allowed_cents)} × 20% = ${money(line.primary_coinsurance_cents)} (CPT ${line.code})`,
-    )
-    const paid = result.encounter_summary?.payments_verified_cents || 0
-    return {
-      label: 'Amount to collect at visit · refundable advance',
-      value: money(guidance.amount_cents!),
-      detail: `${terms.join(' + ')} = ${money(guidance.primary_medicare_share_cents || 0)} primary Part B share${paid ? ` − ${money(paid)} already paid` : ''}. The additional policy may pay this share; reconcile both claims and refund any excess. Final DBS coding and a separately billable office evaluation remain provisional.`,
-      emphasis: true,
-    }
-  }
+  const medicareDbs = medicareDbsCollectionRow(result, model.supportedAmount)
+  if (medicareDbs) return medicareDbs
   const zero = zeroCollectionRow(result, model)
   if (zero) return zero
   const cardOffice = cardOfficeCollectionRow(result)
