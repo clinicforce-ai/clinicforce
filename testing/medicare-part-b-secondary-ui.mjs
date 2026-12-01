@@ -218,23 +218,47 @@ medicareWithSecondary.coverage_records = [
 ]
 medicareWithSecondary.insurance_details = { coverage_id: 'primary' }
 medicareWithSecondary.collection_guidance = {
-  amount_cents: 2392, primary_medicare_share_cents: 2392,
-  status: 'estimated', basis: 'medicare_primary_coinsurance_advance',
-  reason: '20% of the clinic Medicare fee before secondary payment.', services: [],
-  collection_rule: { mode: 'original_medicare_office_coinsurance', reference: 'Clinic Medicare fee' },
+  amount_cents: 0, status: 'zero_advance', basis: 'claim_after_service',
+  reason: 'No advance while Medicare and the secondary claim coordinate.', services: [],
+  collection_rule: { mode: 'original_medicare_office_deferral', reference: 'Clinic policy' },
 }
-medicareWithSecondary.encounter_summary = { collect_today_cents: 2392, complete: false }
+medicareWithSecondary.encounter_summary = { collect_today_cents: 0, complete: false }
 const secondaryModel = deriveCommercialEstimateView({ result: medicareWithSecondary,
   appointments: [], selectedVisit: null, busy: false, error: null,
   readOnly: false, recovering: false })
 assert.equal(secondaryModel.supportedAmount, true)
-assert.equal(secondaryModel.amountText, '$23.92')
+assert.equal(secondaryModel.amountText, '$0.00')
 const secondaryTable = renderToStaticMarkup(React.createElement(CommercialCostBreakdown,
   { model: secondaryModel, result: medicareWithSecondary }))
-assert.match(secondaryTable, /\$23\.92/)
-assert.match(secondaryTable, /Medicare first/)
-assert.match(secondaryTable, /provisional Medicare share before secondary payment/)
+assert.match(secondaryTable, /\$0\.00/)
+assert.match(secondaryTable, /Multiple active policies · order not verified/)
+assert.doesNotMatch(secondaryTable, /provisional Medicare share before secondary payment/)
 assert.match(secondaryTable, /No Original Medicare annual maximum/)
+
+const dbsWithSecondary = structuredClone(medicareWithSecondary)
+dbsWithSecondary.price_range.lines = [
+  { id: 'office', code: '99214', units: null, allowed_cents: null,
+    benefits: dbsWithSecondary.benefits },
+  { id: 'device', code: '95970', units: null, allowed_cents: null,
+    benefits: dbsWithSecondary.benefits },
+]
+dbsWithSecondary.codes = [
+  { id: 'office', code: '99214', units: null, source: 'eCW scheduled service' },
+  { id: 'device', code: '95970', units: null, source: 'eCW scheduled service' },
+]
+dbsWithSecondary.selected_ids = ['office', 'device']
+dbsWithSecondary.collection_guidance.reason = 'No advance for the DBS visit; reconcile both claims.'
+dbsWithSecondary.collection_guidance.collection_rule.mode = 'original_medicare_dbs_deferral'
+const dbsModel = deriveCommercialEstimateView({ result: dbsWithSecondary,
+  appointments: [], selectedVisit: null, busy: false, error: null,
+  readOnly: false, recovering: false })
+assert.equal(dbsModel.amountText, '$0.00')
+const dbsTable = renderToStaticMarkup(React.createElement(CommercialCostBreakdown,
+  { model: dbsModel, result: dbsWithSecondary }))
+assert.match(dbsTable, /CPT 99214/)
+assert.match(dbsTable, /CPT 95970/)
+assert.match(dbsTable, /Amount to collect at visit[^]*?\$0\.00/)
+assert.doesNotMatch(dbsTable, /self-pay price|Check coverage/i)
 
 const pendingMedicare = structuredClone(medicareWithSecondary)
 pendingMedicare.eligibility_request_state = 'pending'
