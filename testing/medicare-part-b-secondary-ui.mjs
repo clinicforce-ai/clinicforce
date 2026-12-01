@@ -17,8 +17,27 @@ const { default: ArrivalAmountSummary } = await load('../frontend/src/features/c
 const { default: CommercialCostBreakdown } = await load('../frontend/src/features/commercial-estimate/CommercialCostBreakdown.tsx')
 const { default: PayerReportedPlanFigures } = await load('../frontend/src/features/commercial-estimate/PayerReportedPlanFigures.tsx')
 const { payerOrderRow } = await load('../frontend/src/features/commercial-estimate/referenceCoverageRow.ts')
+const { blockedMedicareCheckCanResume } = await load('../frontend/src/features/staff-workspace/savedVisitRecheck.ts')
 const React = require('react')
 const { renderToStaticMarkup } = require('react-dom/server')
+
+const blocked = { check_id: 'synthetic-check', appointment_id: 'synthetic-visit',
+  payment_mode: 'insurance', eligibility_request_state: 'not_requested',
+  eligibility_failure: { kind: 'provider_enrollment' },
+  benefits: { original_medicare: true } }
+assert.equal(blockedMedicareCheckCanResume(blocked), true)
+assert.equal(blockedMedicareCheckCanResume({ ...blocked,
+  benefits: {}, plan: 'MB', payer: 'Medicare of Texas', stedi_payer: { id: 'CMS' } }), true)
+assert.equal(blockedMedicareCheckCanResume({ ...blocked,
+  eligibility_request_state: 'indeterminate' }), false)
+assert.equal(blockedMedicareCheckCanResume({ ...blocked,
+  recovery: { state: 'pending' } }), false)
+assert.equal(blockedMedicareCheckCanResume({ ...blocked,
+  recovery: { state: 'indeterminate' } }), false)
+assert.equal(blockedMedicareCheckCanResume({ ...blocked,
+  eligibility_failure: { kind: 'member_inactive' } }), false)
+assert.equal(blockedMedicareCheckCanResume({ ...blocked,
+  payment_mode: 'cash' }), false)
 
 const result = {
   payer: 'Blue Cross Blue Shield Tx', service_date: '2026-11-17',

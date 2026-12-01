@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { getPatientAppointments } from '../../services/api/staff-patients'
 import {
   commercialPrevisit,
@@ -12,7 +12,10 @@ import {
 import CommercialEstimator from '../commercial-estimate/CommercialEstimator'
 import InsuranceCards from '../insurance-card/InsuranceCards'
 import { visitDate, visitTime } from '../commercial-estimate/format'
-import { priorDateBenefitsRecheckAvailable } from './savedVisitRecheck'
+import {
+  blockedMedicareCheckCanResume,
+  priorDateBenefitsRecheckAvailable,
+} from './savedVisitRecheck'
 
 type FeaturedEstimate = {
   snapshot: InsuranceCheckSnapshot
@@ -38,13 +41,14 @@ export default function LatestSavedEstimate({
   const [checking, setChecking] = useState(false)
   const [checkError, setCheckError] = useState('')
   const [attempt, setAttempt] = useState(0)
-  function refresh() {
+  const resumedChecks = useRef(new Set<string>())
+  const refresh = useCallback(() => {
     setLoading(true)
     setError(false)
     setAttempt((value) => value + 1)
-  }
+  }, [])
 
-  async function checkInsuranceVisit() {
+  const checkInsuranceVisit = useCallback(async () => {
     const appointmentId = featured?.snapshot.result.appointment_id
     if (!appointmentId || checking) return
     const { intakeId } = featured
@@ -65,7 +69,16 @@ export default function LatestSavedEstimate({
     } finally {
       setChecking(false)
     }
-  }
+  }, [featured, checking, refresh])
+
+  useEffect(() => {
+    const result = featured?.snapshot.result
+    if (!featured || !result || !blockedMedicareCheckCanResume(result)) return
+    const key = `${featured.intakeId}:${result.check_id}`
+    if (resumedChecks.current.has(key)) return
+    resumedChecks.current.add(key)
+    void checkInsuranceVisit()
+  }, [featured, checkInsuranceVisit])
 
   useEffect(() => {
     let active = true
@@ -150,10 +163,17 @@ export default function LatestSavedEstimate({
             Recheck the current visit before collecting today; final responsibility follows the
             processed claim.
           </p>
-          {featured.snapshot.result.appointment_id &&
-          ((featured.snapshot.result.payment_mode === 'cash' &&
-            featured.snapshot.result.benefits?.active === true) ||
-            featured.snapshot.result.identity?.status === 'review') ? (
+          {blockedMedicareCheckCanResume(featured.snapshot.result) ? (
+            <p role="status" className="staff-small">
+              {checking
+                ? 'ClinicForce is rechecking Medicare eligibility automatically…'
+                : checkError ||
+                  'ClinicForce could not complete the automatic Medicare check. Coverage remains unverified.'}
+            </p>
+          ) : featured.snapshot.result.appointment_id &&
+            ((featured.snapshot.result.payment_mode === 'cash' &&
+              featured.snapshot.result.benefits?.active === true) ||
+              featured.snapshot.result.identity?.status === 'review') ? (
             <button type="button" disabled={checking} onClick={() => void checkInsuranceVisit()}>
               {checking ? 'Checking insurance…' : 'Use insurance and check this visit'}
             </button>

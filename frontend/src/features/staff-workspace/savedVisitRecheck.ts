@@ -15,3 +15,20 @@ export function priorDateBenefitsRecheckAvailable(
     return false
   }
 }
+
+export function blockedMedicareCheckCanResume(result: PrevisitEstimate): boolean {
+  const originalMedicare =
+    result.benefits?.original_medicare === true ||
+    ['CMS', 'CMSMED', 'JDNSN', 'TPTWE'].includes(result.stedi_payer?.id || '') ||
+    (result.plan === 'MB' &&
+      /^Medicare(?: of)? (?:Texas|TX)(?: Part B)?$/i.test(result.payer || ''))
+  return (
+    originalMedicare &&
+    result.eligibility_failure?.kind === 'provider_enrollment' &&
+    result.eligibility_request_state === 'not_requested' &&
+    result.payment_mode === 'insurance' &&
+    !['pending', 'indeterminate'].includes(result.recovery?.state || '') &&
+    !!result.appointment_id &&
+    !!result.check_id
+  )
+}
