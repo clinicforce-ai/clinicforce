@@ -425,7 +425,9 @@ def coverage_evidence(payload: dict, service_date: str | None, entries: list[dic
         start, end = max(starts, default=None), min(ends, default=None)
         state = reported
         if start and end and start > end:
-            state = 'CONFLICT'
+            # An inconsistent date window is not evidence of an active status.
+            # Preserve an explicit inactive result when no active row exists.
+            state = 'INACTIVE' if reported == 'INACTIVE' else 'CONFLICT'
         elif state != 'CONFLICT' and service_date:
             if start and service_date < start:
                 state = 'FUTURE'

@@ -47,13 +47,14 @@ def documented_ncs_code(reason: str) -> str | None:
 
 # Versioned clinical planning metadata. This classifies services; it never
 # supplies a payer benefit, covered status, allowance, or billable quantity.
-SERVICE_CATALOGUE_VERSION = 3
+SERVICE_CATALOGUE_VERSION = 4
 SERVICE_FAMILIES = {
     'office_consultation': {'codes': {str(n) for n in (*range(99202, 99206), *range(99212, 99216))},
                             'group': 'visit', 'role': 'consultation', 'service_type': '98'},
     'nerve_conduction': {'codes': NCS_CODES, 'group': 'nerve', 'role': 'diagnostic_test', 'service_type': '73'},
     'needle_emg': {'codes': EMG_ADD_ONS, 'group': 'muscle', 'role': 'diagnostic_test', 'service_type': '73'},
     'standalone_emg': {'codes': STANDALONE_EMG_CODES, 'group': 'muscle', 'role': 'diagnostic_test', 'service_type': '73'},
+    'pelvis_mri': {'codes': {'72195'}, 'group': 'imaging', 'role': 'diagnostic_test', 'service_type': '62'},
     'diagnostic_procedure': {'codes': {'11104', '11105', '62270', '62328'},
                              'group': 'other', 'role': 'procedure', 'service_type': '2'},
     'dbs_analysis': {'codes': {'95970'}, 'group': 'other', 'role': 'procedure',
@@ -115,6 +116,8 @@ def service_selection_issues(codes: list[str]) -> list[str]:
 
 def dbs_plan_issue(codes: list[str], inputs: dict) -> str | None:
     context = ' '.join(str(inputs.get(key) or '') for key in ('reason', 'appointment_type'))
+    if '95971' in codes and re.search(r'\b(?:DBS|deep brain stimulation)\b', context, re.I):
+        return 'CPT 95971 is for simple spinal cord or peripheral nerve programming, not DBS; confirm 95983 and documented programming time.'
     analysis = re.search(r'\b(?:interrogat\w*|analy\w*|device check|battery check)\b', context, re.I)
     programming = re.search(r'\b(?:reprogram\w*|program\w*)\b', context, re.I)
     additional = re.search(r'\b(?:additional\s+15|(?:[3-9]\d|\d{3,})\s*(?:minutes?|min))\b', context, re.I)
@@ -123,6 +126,23 @@ def dbs_plan_issue(codes: list[str], inputs: dict) -> str | None:
             or '95984' in codes and not additional):
         return 'DBS device service and programming time must be explicitly planned.'
     return None
+
+
+def mark_saved_dbs_issue(result: dict, inputs: dict) -> None:
+    """Flag old saved DBS estimates that selected the peripheral code."""
+    codes = [row.get('code') for row in result.get('codes') or []]
+    if '95971' not in codes or not (issue := dbs_plan_issue(codes, inputs)):
+        return
+    price = result.get('price_range') or {}
+    price['service_issues'] = list(dict.fromkeys([*(price.get('service_issues') or []), issue]))
+    price['complete'] = False
+    result['price_range'] = price
+
+
+def visit_selection_issues(codes: list[str], inputs: dict) -> list[str]:
+    """Validate selected codes against both combinations and booked service."""
+    issue = dbs_plan_issue(codes, inputs) if '95971' in codes else None
+    return [*service_selection_issues(codes), *([issue] if issue else [])]
 
 
 def dbs_planning_note(reason: str, codes: list[str]) -> str | None:

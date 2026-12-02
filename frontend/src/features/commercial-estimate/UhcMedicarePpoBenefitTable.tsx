@@ -74,7 +74,7 @@ export default function UhcMedicarePpoBenefitTable({ result }: { result: Previsi
           line.code,
         )?.[kind]
         const status = evidence?.status
-        return `CPT ${line.code}: ${status === 'Not required' ? 'not required' : status === 'Required' ? 'required' : 'not determined'}${kind === 'authorization' && status === 'Required' && evidence?.approval_status !== 'Verified' ? ' (approval not verified)' : ''}`
+        return `CPT ${line.code}: ${status === 'Not required' ? 'not required' : status === 'Required' ? 'required' : `ask payer about ${kind === 'referral' ? 'referral' : 'authorization'}`}${kind === 'authorization' && status === 'Required' && evidence?.approval_status !== 'Verified' ? ' (approval not verified)' : ''}`
       })
       .join('; ') || 'No CPT selected'
   const deductible = [
@@ -111,7 +111,7 @@ export default function UhcMedicarePpoBenefitTable({ result }: { result: Previsi
               {result.plan_details?.stedi.names?.[0]} ·{' '}
               {benefits.service_date_matches === true
                 ? 'active for visit'
-                : 'payer reports active; visit-date match not established'}
+                : 'payer reports active; visit-date benefits were not returned'}
             </td>
           </tr>
           <tr>

@@ -40,12 +40,20 @@ def same_member_and_medical_plan(primary: dict, additional: dict) -> bool:
 
 
 def merge_linked_medical_oop(primary: dict, office: dict, service_date: str | None) -> dict:
-    """Use only a matched STC 30 medical OOP limit; retain STC 98 office cost sharing."""
-    general_payload = ((primary.get('_service_payloads') or {}).get('30')
-                       if primary.get('payerId') == 'QDTRP' else None)
+    """Use matched STC 30 medical limits; retain STC 98 office cost sharing."""
+    # BlueCard can echo a home-plan payer ID instead of the requested Texas route.
+    general_payload = (primary.get('_service_payloads') or {}).get('30')
     if not isinstance(general_payload, dict) or not same_member_and_medical_plan(primary, general_payload):
         return office
     tier = 'out_of_network' if office.get('network_status') == 'out_of_network' else 'in_network'
+    if str(office.get('deductible_id') or '').startswith('stc30:'):
+        office.pop('deductible_remaining_cents', None)
+        office.pop('deductible_id', None)
+        office.pop('deductible_applicability', None)
+        reason = 'Confirm the remaining individual deductible that applies to this visit.'
+        if reason not in office.get('review_reasons', []):
+            office.setdefault('review_reasons', []).append(reason)
+        office['requires_review'] = True
     if any(str(office.get(source) or '').startswith('stc30:')
            for source in ('oop_annual_id', 'oop_id')):
         for value, source in (('oop_annual_cents', 'oop_annual_id'),
@@ -74,6 +82,20 @@ def merge_linked_medical_oop(primary: dict, office: dict, service_date: str | No
             'The office and general medical inquiries disagree on the individual out-of-pocket limit. Confirm the applicable balance with the payer.')
         office['requires_review'] = True
         return office
+    # A zero remaining medical deductible settles the office calculation even
+    # when the payer does not say whether office visits use that deductible.
+    # A positive general balance cannot establish office applicability.
+    if (office.get('deductible_remaining_cents') is None
+            and general.get('deductible_remaining_cents') == 0
+            and general.get('deductible_id')
+            and general.get('deductible_applicability') == 'ALREADY_MET'
+            and not general.get('source_errors')):
+        office['deductible_remaining_cents'] = 0
+        office['deductible_id'] = 'stc30:' + general['deductible_id']
+        office['deductible_applicability'] = 'ALREADY_MET'
+        office['review_reasons'] = [reason for reason in office.get('review_reasons', [])
+            if reason != 'Confirm the remaining individual deductible that applies to this visit.']
+        office['requires_review'] = bool(office['review_reasons'])
     for value, source in (('oop_annual_cents', 'oop_annual_id'),
                           ('oop_remaining_cents', 'oop_id')):
         if office.get(value) is None and general.get(value) is not None:

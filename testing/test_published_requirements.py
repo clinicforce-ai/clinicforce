@@ -332,6 +332,19 @@ def test_bcbstx_in_network_ppo_99213_office_requirements():
     assert evaluate(result, context, [])['authorization']['status'] == 'Not required'
 
 
+@pytest.mark.parametrize('code', ['99202', '99203', '99204', '99205', '99212', '99215'])
+def test_bcbstx_ppo_routine_office_code_alone_does_not_need_referral_or_auth(code):
+    result, context = case('BCBSTX', 'PREFERRED PROVIDER OPTION MEDICAL', code,
+                           day='2026-11-30')
+    for kind in ('referral', 'authorization'):
+        assert evaluate(result, context, [])[kind]['status'] == 'Not required'
+    if code not in {'99213', '99214'}:
+        assert evaluate(result, {**context, 'service_date': '2026-11-28'}, [])['authorization']['status'] != 'Not required'
+    result['benefits']['active'] = False
+    for kind in ('referral', 'authorization'):
+        assert evaluate(result, context, [])[kind]['status'] != 'Not required'
+
+
 def test_bcbstx_plus_99214_office_requirements_follow_patient_bound_saved_visit():
     result, context = case('Blue Cross Blue Shield Tx', 'PREFERRED PROVIDER OPTION PLUS MEDICAL',
                            '99214', day='2026-11-18')

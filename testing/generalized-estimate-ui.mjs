@@ -49,7 +49,7 @@ const makeResult = (visit, available, recommendation) => ({
   price_range: { complete: false, mode: 'services', lines: [], service_issues: [] },
   collection_guidance: { amount_cents: null, status: 'action_required',
     basis: 'missing_collection_inputs', reason: 'Select and approve planned care.',
-    network: 'Network not established', network_source: 'Provider participation missing',
+    network: 'No provider-plan network match', network_source: 'Provider participation missing',
     patient_message: 'An estimate is not ready.', requirements: {}, assumptions: [],
     patient_actions: [], services: [] },
   arrival_collection: { amount_cents: null, status: 'verify' },

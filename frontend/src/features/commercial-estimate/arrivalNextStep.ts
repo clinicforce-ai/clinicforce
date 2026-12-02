@@ -1,21 +1,111 @@
 import type { PrevisitEstimate } from '../../services/api/commercial-estimator'
 import type { CommercialEstimateModel } from './useCommercialEstimateModel'
 import { patientBenefitsBound } from './identityBinding'
+import { money } from './format'
 
 export function nextStep(model: CommercialEstimateModel, result: PrevisitEstimate) {
   const lines = result.price_range?.mode === 'services' ? result.price_range.lines || [] : []
+  const guidance = result.collection_guidance
+  if (
+    guidance &&
+    [
+      'original_medicare_assumed_office_advance',
+      'original_medicare_verified_office_advance',
+    ].includes(guidance.collection_rule?.mode || '') &&
+    guidance.amount_cents != null &&
+    result.encounter_summary?.collect_today_cents === guidance.amount_cents
+  )
+    return {
+      title: `Collect ${money(guidance.amount_cents)} refundable advance`,
+      hint: guidance.reason,
+    }
+  if (
+    result.eligibility_failure?.kind === 'cms_us_ip_restriction' &&
+    result.benefits?.active !== true
+  )
+    return {
+      title: 'Resolve Medicare eligibility access',
+      hint: result.eligibility_failure.action,
+    }
+  if (result.payment_mode === 'cash' && result.cash_fallback?.kind === 'phcs_routing_unresolved')
+    return {
+      title: 'Collect clinic Cash price',
+      hint: `${model.cashPrice || 'The clinic Cash price'} is the amount for the planned office visit. Coverage remains unverified; confirm other coverage and the performed CPT before charging.`,
+    }
+  if (
+    result.collection_guidance?.check_in_decision === 'inactive_policy_self_pay_recommended' &&
+    result.collection_guidance.self_pay_recommendation
+  )
+    return {
+      title: 'Use Cash if no new coverage',
+      hint: result.collection_guidance.reason,
+    }
+  if (result.collection_guidance?.check_in_decision === 'inactive_policy_hold')
+    return {
+      title: 'Coverage inactive for visit',
+      hint: result.collection_guidance.reason,
+    }
+  if (
+    result.benefits?.active !== true &&
+    result.eligibility_failure?.codes?.length === 1 &&
+    result.eligibility_failure.codes[0] === '62'
+  )
+    return {
+      title: 'Recheck when payer date window opens',
+      hint: result.collection_guidance?.reason || result.eligibility_failure.action,
+    }
+  if (result.benefits?.active !== true && result.card_check?.office_visit_copay_pair)
+    return {
+      title: `Card office visit ${result.card_check.office_visit_copay_pair}`,
+      hint: 'The card shows an office-visit pair, but the payer has not confirmed active coverage or this visit’s copay. Recheck eligibility before collecting.',
+    }
+  if (result.benefits?.active === false && result.checked_at)
+    return {
+      title: 'Coverage inactive for visit',
+      hint: 'The payer returned inactive medical coverage for this date. Resolve the plan before collecting an insured copay.',
+    }
+  if (
+    result.collection_guidance?.collection_rule?.mode === 'clinic_zero_arrival_default' &&
+    result.collection_guidance.amount_cents === 0
+  )
+    return { title: 'Collect $0 at check-in', hint: result.collection_guidance.reason }
+  if (
+    result.eligibility_failure?.kind === 'payer_routing_unresolved' &&
+    /^(?:phcs|multiplan)(?:\s|$)/i.test(result.payer || '') &&
+    result.recovery?.state === 'complete' &&
+    result.recovery.active_policy_count === 0 &&
+    !result.benefits?.has_secondary &&
+    (result.coverage_records?.filter((row) => row.status === 'active').length || 0) <= 1 &&
+    model.cashPrice
+  )
+    return {
+      title: 'Identify plan administrator',
+      hint: `PHCS identifies the network, not the benefit payer. Obtain the insurance card and check the plan administrator. The clinic cash option is ${model.cashPrice} for the planned care; select Cash after confirming no other active coverage.`,
+    }
   if (result.benefits?.active !== true)
     return {
       title: 'Check coverage',
       hint: 'Run eligibility for this visit before setting a collection amount.',
     }
+  if (
+    guidance?.collection_rule?.mode === 'original_medicare_uncoded_emg_deferral' &&
+    guidance.amount_cents === 0 &&
+    result.encounter_summary?.collect_today_cents === 0
+  )
+    return { title: 'Collect $0 at check-in', hint: guidance.reason }
   if (!lines.length && result.service_plan?.method === 'unavailable')
     return {
       title: 'CPT suggestion unavailable',
       hint: 'Retry the coding suggestion for this visit.',
     }
   if (!lines.length && !result.selected_ids?.length)
-    return { title: 'Select services', hint: 'Choose the planned CPTs for this visit.' }
+    return {
+      title: 'Visit amount pending',
+      hint:
+        result.service_plan?.kind === 'botox'
+          ? 'The booking does not identify the injection procedure; confirm the clinical plan before billing.'
+          : 'The visit record does not identify one planned service; confirm the clinical plan before billing.',
+    }
   if (
     (result.benefits.has_secondary ||
       result.recovery?.reason_code === 'multiple_active_policies') &&
@@ -33,12 +123,30 @@ export function nextStep(model: CommercialEstimateModel, result: PrevisitEstimat
       hint: 'The payer details are not bound to this patient and policy. Recheck the member details with the payer before setting a collection amount.',
     }
   if (
+    result.collection_guidance?.basis === 'aetna_clinic_assumed_televisit' &&
+    model.supportedAmount
+  )
+    return {
+      title: 'Collect clinic-assumed advance',
+      hint:
+        result.collection_guidance.reason ||
+        'Apply the advance to the Aetna claim and refund any excess.',
+    }
+  const dbsCodeIssue = result.price_range?.service_issues?.find((issue) =>
+    issue.includes('CPT 95971 is for simple spinal cord'),
+  )
+  if (dbsCodeIssue)
+    return {
+      title: 'Confirm programming details',
+      hint: 'Confirm the performed procedure code and programming time before billing. The payer did not return a procedure-specific amount.',
+    }
+  if (
     result.benefits.service_date_matches === false &&
     result.collection_guidance?.collection_rule?.mode !== 'nmct_stedi_provisional_office_copay'
   )
     return {
-      title: 'Choose check-in policy',
-      hint: 'The payer returned benefits for an earlier date. Confirm visit-date benefits before setting a collection amount.',
+      title: 'Recheck on the visit date',
+      hint: 'The payer returned an earlier-date benefit reference. Run a visit-date check when available and confirm the planned service terms before collecting.',
     }
   const cignaTerms = [result.benefits, ...lines.map((line) => line.benefits)]
   if (
@@ -60,7 +168,10 @@ export function nextStep(model: CommercialEstimateModel, result: PrevisitEstimat
           ? 'Request visit-date office cost sharing and provider participation from the plan administrator.'
           : 'Request visit-date cost sharing and provider participation from the plan administrator.',
     }
-  if (!/^in network|^out of network/i.test(model.networkLabel || ''))
+  if (
+    result.benefits?.original_medicare !== true &&
+    !/^in network|^out of network/i.test(model.networkLabel || '')
+  )
     return { title: 'Verify network', hint: 'Confirm this plan and provider’s network tier.' }
   if (model.requirementIssue)
     return {
@@ -85,7 +196,23 @@ export function nextStep(model: CommercialEstimateModel, result: PrevisitEstimat
       title: 'Review office copay',
       hint: 'Confirm the diagnosis and applicable specialist copay.',
     }
+  if (result.fee_proxy_estimate?.basis === 'bcbstx_bluecard_mri_proxy')
+    return {
+      title:
+        result.collection_guidance?.collection_rule?.mode === 'bluecard_mri_refundable_deposit'
+          ? 'Collect refundable deposit'
+          : 'Conditional planning share',
+      hint:
+        result.collection_guidance?.collection_rule?.mode === 'bluecard_mri_refundable_deposit'
+          ? result.collection_guidance.reason
+          : result.fee_proxy_estimate.message,
+    }
   if (lines.some((line) => line.rate_resolution?.status !== 'RESOLVED'))
-    return { title: 'Check CPT prices', hint: 'Match payer rates to the selected services.' }
+    return {
+      title: 'Confirm missing rate or benefit',
+      hint:
+        result.collection_guidance?.reason ||
+        'The current evidence does not establish an amount to collect.',
+    }
   return { title: 'Review estimate', hint: 'See the missing item in the table below.' }
 }

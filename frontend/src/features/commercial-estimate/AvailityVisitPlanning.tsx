@@ -104,7 +104,7 @@ export function AvailityVisitTable({
     },
     {
       label: 'Total payer allowed',
-      value: rate?.allowed_cents != null ? money(rate.allowed_cents) : 'Not established',
+      value: rate?.allowed_cents != null ? money(rate.allowed_cents) : 'No applicable Aetna fee',
       detail: 'The scheduled fee is not a processed claim payment.',
     },
     {
@@ -130,10 +130,15 @@ export function AvailityVisitTable({
       detail: 'Availity in-network individual balance on the visit date.',
     },
     { label: 'Family out-of-pocket maximum', value: 'Not returned for this visit' },
-    { label: 'Referral', value: code ? requirementStatus(result, 'referral') : 'Not determined' },
+    {
+      label: 'Referral',
+      value: code ? requirementStatus(result, 'referral') : 'Select CPT to check referral',
+    },
     {
       label: 'Prior authorization',
-      value: code ? requirementStatus(result, 'authorization') : 'Not determined',
+      value: code
+        ? requirementStatus(result, 'authorization')
+        : 'Select CPT to check authorization',
     },
     {
       label: 'Estimated patient share',

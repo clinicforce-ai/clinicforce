@@ -5,7 +5,9 @@ import RequirementSourceLink from './RequirementSourceLink'
 import { money, visitDate } from './format'
 import { patientBenefitsBound } from './identityBinding'
 import ConflictingOopRows from './ConflictingOopRows'
-
+import { oopConflictReason } from './oopConflictReason'
+import AssumedAetnaRequirements from './AssumedAetnaRequirements'
+import { dbsCodingIssue } from './dbsCodingDisplay'
 export function ApplicableBenefits({
   result,
   readOnly = false,
@@ -40,15 +42,6 @@ export function ApplicableBenefits({
     new Set(alternatives.map((line) => JSON.stringify(line.benefits))).size === 1
   const displayedServices = sharedAlternativeTerms ? services.slice(0, 1) : services
   const responseRow = (id?: string | null) => id && <small>Response row: {id}</small>
-  const oopConflictReason = (annual: boolean) =>
-    result.benefits?.review_reasons?.find((reason) =>
-      reason.startsWith(
-        annual
-          ? 'The payer returned a conflicting annual individual out-of-pocket maximum'
-          : 'The payer returned conflicting remaining individual out-of-pocket balances',
-      ),
-    ) ||
-    `The payer returned conflicting ${annual ? 'annual individual out-of-pocket maximum' : 'remaining individual out-of-pocket balance'} rows. Ask the payer which value applies to this plan, benefit scope, network tier, coverage level and visit date.`
   return (
     <section>
       <h3>
@@ -78,7 +71,7 @@ export function ApplicableBenefits({
         !payerOrderMissing &&
         !!result.benefits?.oop_annual_conflict_ids?.length && (
           <div className="service-evidence">
-            {oopConflictReason(true)}
+            {oopConflictReason(result.benefits?.review_reasons, true)}
             <ConflictingOopRows benefits={result.benefits} annual />
           </div>
         )}
@@ -86,7 +79,7 @@ export function ApplicableBenefits({
         !payerOrderMissing &&
         !!result.benefits?.oop_remaining_conflict_ids?.length && (
           <div className="service-evidence">
-            {oopConflictReason(false)}
+            {oopConflictReason(result.benefits?.review_reasons, false)}
             <ConflictingOopRows benefits={result.benefits} annual={false} />
           </div>
         )}
@@ -132,7 +125,7 @@ export function ApplicableBenefits({
                 )}
                 {row.deductible_remaining_cents != null && (
                   <div>
-                    <dt>Deductible remaining</dt>
+                    <dt>{row.deductible_balance_scope && 'Family '}Deductible remaining</dt>
                     <dd>
                       {money(row.deductible_remaining_cents)}
                       {responseRow(terms?.deductible_id)}
@@ -167,7 +160,7 @@ export function ApplicableBenefits({
                 </div>
                 {row.oop_remaining_cents != null && (
                   <div>
-                    <dt>Out-of-pocket remaining</dt>
+                    <dt>{row.oop_balance_scope && 'Family '}Out-of-pocket remaining</dt>
                     <dd>
                       {money(row.oop_remaining_cents)}
                       {responseRow(terms?.oop_id)}
@@ -443,7 +436,6 @@ export function RequirementCard({
     </div>
   )
 }
-
 export function RequirementCards({
   result,
   readOnly = false,
@@ -454,11 +446,14 @@ export function RequirementCards({
   payerName?: string | null
 }) {
   const plannedCodes = result.codes?.map((row) => row.code)
+  if (result.collection_guidance?.basis === 'aetna_clinic_assumed_televisit')
+    return <AssumedAetnaRequirements />
   const needsCodeSelection = result.price_range?.mode === 'alternatives'
   const bothAwaitCode =
-    result.requirement_evidence?.referral?.status === 'Verification required' &&
-    result.requirement_evidence?.authorization?.status === 'Verification required' &&
-    (needsCodeSelection || !plannedCodes?.length)
+    !!dbsCodingIssue(result) ||
+    (result.requirement_evidence?.referral?.status === 'Verification required' &&
+      result.requirement_evidence?.authorization?.status === 'Verification required' &&
+      (needsCodeSelection || !plannedCodes?.length))
   if (bothAwaitCode)
     return (
       <div className="is-review">

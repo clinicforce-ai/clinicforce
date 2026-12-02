@@ -10,6 +10,7 @@ async function load(path) {
   return import(`data:text/javascript;base64,${Buffer.from(compiled.output[0].code).toString('base64')}`)
 }
 const { collectionAtVisitRow } = await load('../frontend/src/features/commercial-estimate/collectionAtVisitRow.ts')
+const { deriveCommercialEstimateView } = await load('../frontend/src/features/commercial-estimate/deriveCommercialEstimateView.ts')
 
 const result = {
   payer: 'Cigna', reason: 'BTX', service_date: '2026-11-17',
@@ -41,6 +42,9 @@ const values = {
   cignaFeeProxy: false, proxyFormula: undefined, bluecardDeductible: null,
 }
 const row = collectionAtVisitRow(result, model, values)
+const { nextStep } = await load('../frontend/src/features/commercial-estimate/arrivalNextStep.ts')
+assert.equal(nextStep(model, result).title, 'Visit amount pending')
+assert.doesNotMatch(nextStep(model, result).hint, /select services/i)
 assert.match(row.value, /\$40\.00/)
 assert.match(row.label, /refundable office advance/i)
 assert.match(row.detail, /\$900\.00/)
@@ -74,4 +78,52 @@ const arrival = renderToStaticMarkup(React.createElement(ArrivalAmountSummary, {
 }))
 assert.match(arrival, /Amount to collect at visit · refundable office advance/)
 assert.match(arrival, /\$40\.00/)
+const injection = {
+  ...result,
+  payer: 'Blue Cross Blue Shield Tx',
+  recovery: { state: 'complete', outcome: 'recovered', active_policy_count: 1 },
+  benefits: { ...result.benefits, network_status: 'in_network', network_source: 'clinic_group_agreement' },
+  service_selection_status: 'preview',
+  price_range: { mode: 'services', lines: [], service_issues: [
+    'Confirm the Botox chart evidence reference before pricing the selected care.',
+    'Confirm the Botox planned or performed status before pricing the selected care.',
+  ] },
+  collection_guidance: {
+    amount_cents: 5000, status: 'estimate', basis: 'injection_copay_advance', scope: 'injection_only',
+    services: [], assumptions: [], patient_actions: [],
+    reason: 'Collect $50.00 as a refundable injection advance; final share follows the claim.',
+    collection_rule: { mode: 'bcbstx_botox_injection_copay_advance' },
+  },
+  encounter_summary: { collect_today_cents: 5000 },
+}
+const injectionView = deriveCommercialEstimateView({ result: injection, appointments: [],
+  selectedVisit: '', busy: null, error: '', readOnly: false, recovering: false })
+assert.equal(injectionView.supportedAmount, true)
+assert.equal(injectionView.amount, '$50.00')
+assert.equal(deriveCommercialEstimateView({ result: { ...injection, collection_guidance: {
+  ...injection.collection_guidance, scope: 'office_only' } }, appointments: [], selectedVisit: '',
+  busy: null, error: '', readOnly: false, recovering: false }).supportedAmount, false)
+assert.equal(deriveCommercialEstimateView({ result: { ...injection, encounter_summary: {
+  collect_today_cents: null } }, appointments: [], selectedVisit: '', busy: null, error: '',
+  readOnly: false, recovering: false }).supportedAmount, false)
+const injectionModel = { ...model, ...injectionView }
+const injectionArrival = renderToStaticMarkup(React.createElement(ArrivalAmountSummary, {
+  result: injection, model: injectionModel, partialCopay: null, visibleAmount: true,
+}))
+assert.match(injectionArrival, /refundable injection advance/)
+assert.match(injectionArrival, /\$50\.00/)
+assert.doesNotMatch(injectionArrival, /Select services/)
+const injectionRow = collectionAtVisitRow(injection, injectionModel, values)
+assert.match(injectionRow.label, /refundable injection advance/)
+assert.match(injectionRow.value, /\$50\.00/)
+const injectionTable = renderToStaticMarkup(React.createElement(CommercialCostBreakdown, {
+  result: { ...injection, benefits: { ...injection.benefits, reported_options: [
+    { kind: 'copay', service_type_code: 'BY', network: 'OUT_OF_NETWORK', payer_note: 'INJECTIONS - PROFESSIONAL', amount_cents: 9000 },
+    { kind: 'copay', service_type_code: 'BY', network: 'IN_NETWORK', plan_association: 'medical', coverage_level: 'INDIVIDUAL', places_of_service: ['11'], payer_note: 'INJECTIONS - PROFESSIONAL', amount_cents: 5000 },
+  ] } }, model: injectionModel,
+}))
+assert.match(injectionTable, /\$50\.00 professional injection/)
+assert.doesNotMatch(injectionTable, /\$90\.00 professional injection/)
+assert.match(injectionTable, /refundable injection advance/)
+assert.doesNotMatch(injectionTable, /Select services/)
 console.log('Cigna BTX refundable office advance shown with office-only limits')

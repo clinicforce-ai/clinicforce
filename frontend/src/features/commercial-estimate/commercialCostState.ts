@@ -37,6 +37,15 @@ export function supportedOfficeCopayShare(
     : null
 }
 
+export function unresolvedShareDetail(result: PrevisitEstimate) {
+  const lines = result.price_range?.mode === 'services' ? result.price_range.lines || [] : []
+  return lines.length === 1 &&
+    lines[0].benefits.oop_remaining_cents != null &&
+    lines[0].benefits.deductible_remaining_cents == null
+    ? 'Full share awaits the applicable office deductible balance or waiver'
+    : 'Full share awaits applicable deductible and out-of-pocket terms'
+}
+
 export function supportedHumanaSpecialistAdvance(
   result: PrevisitEstimate,
   model: CommercialEstimateModel,
@@ -127,13 +136,17 @@ export function calculatedCoinsurance(
 
 export function visibleRateReference(result: PrevisitEstimate) {
   const temporaryRateReference =
-    /\bhumana\b/i.test(result.payer || '') &&
-    /blue cross/i.test(result.temporary_rate_reference?.source || '')
+    result.benefits?.original_medicare ||
+    /medicare/i.test(result.payer || '') ||
+    (/\bhumana\b/i.test(result.payer || '') &&
+      /blue cross/i.test(result.temporary_rate_reference?.source || ''))
       ? null
       : result.temporary_rate_reference
   return {
     temporaryRateReference,
     aetnaRateReference: Boolean(
+      (/\baetna\b/i.test(result.payer || '') &&
+        /\baetna\b/i.test(temporaryRateReference?.source || '')) ||
       result.price_range?.lines?.some(
         (line) =>
           line.allowed_basis === 'aetna_fee_schedule' &&

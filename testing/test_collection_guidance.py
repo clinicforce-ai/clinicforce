@@ -1,4 +1,5 @@
 from copy import deepcopy
+import hashlib
 from unittest.mock import patch
 
 import pytest
@@ -6,6 +7,8 @@ from fastapi import HTTPException
 from app.insurance import amount_explanation, arrival_zero_default, collection_guidance, commercial, encounter_summary, evidence_resolution, identity, visit_estimate
 from app.api.routers import commercial_estimator as api
 from app.api.routers.commercial_flow.commercial_previsit_reuse import saved_benefits_for_review
+from app.api.routers.commercial_flow.commercial_previsit_benefits import refresh_saved_expired_inactive_coverage
+from app.api.routers.commercial_flow.commercial_saved_cash import apply_unroutable_phcs_cash
 from test_visit_estimate import DAY, payload as synthetic_271
 from testing.synthetic_policy import ADVANCE_POLICY, COPAY_POLICY
 
@@ -19,6 +22,208 @@ def scenario(amount=3800):
                 'lines': [{'id': 'office', 'code': '99203', 'units': 1,
                     'calculation': {'patient_cents': amount}, 'benefits': {'active': True,
                     'requirements': {kind: {'required': 'unknown', 'cleared': False} for kind in ('referral', 'authorization')}}}]}}
+
+
+def family_zero_office_result():
+    result = scenario(0)
+    result.update(payment_mode='insurance', payer='Example Commercial', service_date='2026-12-02',
+        appointment_context={'place_of_service': '11'}, service_selection_status='approved',
+        codes=[{'id': 'office', 'code': '99203', 'units': 1}])
+    result['benefits'].update(service_date_matches=True, identity=result['identity'])
+    result['price_range'].update(complete=False, patient_min_cents=None, patient_max_cents=None)
+    line = result['price_range']['lines'][0]
+    line.update(allowed_cents=10036, allowed_basis='clinic_contract',
+        rate_resolution={'status': 'RESOLVED'}, calculation=None,
+        issues=['Confirm whether authorization applies to this service and, if required, that it is approved.',
+                "Confirm the plan's referral requirement and, if required, that a referral is on file.",
+                "Review the payer's benefit limits before estimating patient cost."])
+    line['benefits'].update(network_status='in_network', identity=result['identity'],
+        deductible_balance_scope='family_fallback', deductible_remaining_cents=0,
+        deductible_id='family-deductible', oop_balance_scope='family_fallback',
+        oop_remaining_cents=180550, oop_id='family-oop',
+        copay_cents=0, copay_id='office-copay',
+        coinsurance_percent='0', coinsurance_id='office-coinsurance')
+    return result
+
+
+def test_family_zero_cost_share_sets_check_in_zero_without_claiming_final_share():
+    result = family_zero_office_result()
+    guidance = collection_guidance.build(result)
+    assert guidance['amount_cents'] == 0
+    assert guidance['basis'] == 'claim_after_service'
+    assert guidance['collection_rule']['mode'] == 'family_balance_zero_cost_share_deferral'
+    assert guidance['requirements']['authorization'] == 'No requirement reported'
+    summary = encounter_summary.build({**result, 'collection_guidance': guidance})
+    assert summary['collect_today_cents'] == 0
+    assert summary['complete'] is False
+    assert summary['estimated_total_patient_min_cents'] is None
+
+    proposed = family_zero_office_result()
+    proposed['service_selection_status'] = 'preview'
+    proposed['service_plan'] = {'recommended_ids': ['office']}
+    proposed['price_range']['lines'][0]['allowed_basis'] = 'payer_fee_schedule'
+    proposed['price_range']['lines'][0]['issues'] = [
+        "Review the payer's benefit limits before estimating patient cost."]
+    assert collection_guidance.build(proposed)['amount_cents'] == 0
+
+
+@pytest.mark.parametrize('change', ['copay', 'coinsurance', 'family_deductible', 'family_source',
+    'rate', 'other_issue', 'inactive', 'identity', 'network', 'secondary',
+    'denied_authorization', 'unmatched_preview'])
+def test_family_zero_deferral_requires_sourced_zero_terms_and_safe_coverage(change):
+    result = family_zero_office_result()
+    line = result['price_range']['lines'][0]
+    terms = line['benefits']
+    if change == 'copay': terms['copay_cents'] = 2500
+    elif change == 'coinsurance': terms['coinsurance_percent'] = '20'
+    elif change == 'family_deductible': terms['deductible_remaining_cents'] = 5000
+    elif change == 'family_source': terms['deductible_id'] = None
+    elif change == 'rate': line['rate_resolution']['status'] = 'RATE_UNAVAILABLE'
+    elif change == 'other_issue': line['issues'].append('The service is not covered.')
+    elif change == 'inactive': result['benefits']['active'] = False
+    elif change == 'identity': result['identity']['binding'] = None
+    elif change == 'network': result['benefits']['network_status'] = 'out_of_network'
+    elif change == 'secondary': result['benefits']['has_secondary'] = True
+    elif change == 'denied_authorization': terms['requirements']['authorization']['status'] = 'denied'
+    elif change == 'unmatched_preview': result['service_selection_status'] = 'preview'
+    guidance = collection_guidance.build(result)
+    assert (guidance.get('collection_rule') or {}).get('mode') != 'family_balance_zero_cost_share_deferral'
+
+
+def test_positive_family_balance_proxy_uses_approved_advance_policy():
+    result = scenario(2500)
+    result.update(payment_mode='insurance', payer='UnitedHealthcare', service_date='2026-12-02',
+        appointment_context={'place_of_service': '11'}, service_selection_status='approved',
+        codes=[{'id': 'office', 'code': '99203', 'units': 1}], selected_ids=['office'])
+    result['benefits'].update(service_date_matches=True, identity=result['identity'])
+    line = result['price_range']['lines'][0]
+    line.update(allowed_cents=10000, allowed_basis='clinic_contract',
+        rate_resolution={'status': 'RESOLVED'})
+    line['benefits'].update(network_status='in_network', identity=result['identity'],
+        deductible_balance_scope='family_fallback', oop_balance_scope='family_fallback',
+        deductible_remaining_cents=0, oop_remaining_cents=20000,
+        copay_cents=0, coinsurance_percent='25',
+        requirements={kind: {'required': 'not_required', 'cleared': True}
+                      for kind in ('referral', 'authorization')})
+    guidance = collection_guidance.build(result)
+    assert guidance['amount_cents'] == 2500
+    assert guidance['basis'] == 'anticipated_services'
+
+
+def test_aetna_emg_without_service_terms_collects_zero_at_check_in():
+    result = scenario()
+    result.update(payment_mode='insurance', payer='Aetna', service_date='2026-12-01',
+                  appointment_context={'place_of_service': '11'},
+                  nmct_fixed_office_copay_advance_enabled=True,
+                  ecw_coverage_active=True, eligibility_error='multiple_cards',
+                  card_check={'status': 'multiple_cards'},
+                  codes=[{'id': 'ncs', 'code': '95908', 'units': 1},
+                         {'id': 'needle', 'code': '95885', 'units': 1}])
+    result['benefits'] = {'active': None}
+    result['price_range'] = {'mode': 'services', 'complete': False,
+                             'lines': [{'id': 'ncs', 'code': '95908', 'units': 1,
+                                        'calculation': None, 'benefits': {}},
+                                       {'id': 'needle', 'code': '95885', 'units': 1,
+                                        'calculation': None, 'benefits': {}}]}
+    guidance = arrival_zero_default.apply(result, collection_guidance.build(result))
+    assert guidance['amount_cents'] == 0
+    assert guidance['basis'] == 'claim_after_service'
+    assert guidance['collection_rule']['mode'] == 'clinic_zero_arrival_default'
+    assert encounter_summary.build({**result, 'collection_guidance': guidance})['collect_today_cents'] == 0
+    assert 'administrator' not in amount_explanation.build(result, guidance)['sentence'].lower()
+    assert 'final patient share' in guidance['reason'].lower()
+
+    returned = deepcopy(result)
+    returned['eligibility_error'] = None
+    returned['card_check']['status'] = 'matched'
+    returned['identity']['status'] = 'matched'
+    returned['benefits'].update(active=True, service_date_matches=False,
+                                returned_service_dates={'start': '2026-11-30'},
+                                identity=returned['identity'])
+    for line in returned['price_range']['lines']:
+        line['benefits'] = {'active': True, 'service_date_matches': False}
+    returned_guidance = arrival_zero_default.apply(returned, collection_guidance.build(returned))
+    assert returned_guidance['amount_cents'] == 0
+    assert encounter_summary.build({**returned, 'collection_guidance': returned_guidance})['collect_today_cents'] == 0
+
+    for change in (
+        lambda row: row.update(payment_mode='cash'),
+        lambda row: row.update(ecw_coverage_active=False),
+        lambda row: row.update(nmct_fixed_office_copay_advance_enabled=False),
+        lambda row: row['benefits'].update(active=False),
+        lambda row: row['benefits'].update(coverage_evidence={'status': 'EXPIRED'}),
+        lambda row: row['benefits'].update(has_secondary=True),
+        lambda row: row['card_check'].update(status='conflict'),
+        lambda row: row['codes'][1].update(code='99213'),
+    ):
+        blocked = deepcopy(result)
+        change(blocked)
+        assert arrival_zero_default.apply(blocked, collection_guidance.build(blocked)).get('collection_rule', {}).get('mode') != 'clinic_zero_arrival_default'
+
+
+def test_aetna_home_video_clinic_assumption_collects_capped_coinsurance():
+    person = {'status': 'matched', 'binding': 'synthetic-person', 'match_version': 2}
+    rows = [
+        {'id': 'tele-coinsurance', 'kind': 'coinsurance', 'service_type_code': '98',
+         'percent': '20.0', 'coverage_level': 'INDIVIDUAL', 'network': 'IN_AND_OUT_OF_NETWORK',
+         'places_of_service': ['02'], 'payer_note': 'Specialist visit by telemedicine'},
+        {'id': 'tele-copay', 'kind': 'copay', 'service_type_code': '98', 'amount_cents': 0,
+         'coverage_level': 'INDIVIDUAL', 'network': 'IN_AND_OUT_OF_NETWORK',
+         'places_of_service': ['02'], 'payer_note': 'Specialist visit by telemedicine'},
+        {'id': 'deductible', 'kind': 'deductible', 'service_type_code': '30',
+         'amount_cents': 0, 'coverage_level': 'INDIVIDUAL',
+         'network': 'IN_AND_OUT_OF_NETWORK', 'time_period': 'REMAINING',
+         'plan_association': 'medical'},
+        {'id': 'oop', 'kind': 'out_of_pocket', 'service_type_code': '30',
+         'amount_cents': 761, 'coverage_level': 'INDIVIDUAL',
+         'network': 'IN_AND_OUT_OF_NETWORK', 'time_period': 'REMAINING',
+         'plan_association': 'medical'},
+    ]
+    benefits = {'active': True, 'identity': person, 'service_date_matches': False,
+                'returned_service_dates': {'start': '2026-11-29'},
+                'plan_details': {'names': ['Synthetic Low Deductible']},
+                'network_status': 'unknown', 'deductible_remaining_cents': 0,
+                'deductible_id': 'deductible', 'oop_id': 'oop',
+                'oop_remaining_cents': 761, 'reported_options': rows}
+    line = {'id': 'office', 'code': '99213', 'units': 1, 'modifiers': [],
+            'allowed_cents': 7553, 'allowed_basis': 'aetna_fee_schedule',
+            'benefits': {'active': True, 'identity': person, 'service_date_matches': False}}
+    result = {'payer': 'Aetna', 'checked_at': '2026-11-29T22:11:35Z',
+              'service_date': '2026-11-30', 'payment_mode': 'insurance',
+              'nmct_fixed_office_copay_advance_enabled': True,
+              'telehealth': {'place_of_service': '10', 'modality': 'audio_video'},
+              'appointment_context': {'place_of_service': '10'},
+              'plan_details': {'stedi': {'names': ['Synthetic Low Deductible']}},
+              'identity': person, 'benefits': benefits,
+              'codes': [{'id': 'office', 'code': '99213', 'units': 1, 'modifiers': []}],
+              'price_range': {'mode': 'services', 'complete': False, 'lines': [line]}}
+    guidance = collection_guidance.build(result)
+    assert guidance['amount_cents'] == 761
+    assert guidance['basis'] == 'aetna_clinic_assumed_televisit'
+    assert 'assum' in guidance['reason'].lower()
+    assert '..' not in amount_explanation.build(result, guidance)['sentence']
+    assert encounter_summary.build({**result, 'collection_guidance': guidance})['collect_today_cents'] == 761
+    paid_review = {'payments': {'reference': 'synthetic-receipt', 'amount_cents': 200}}
+    paid_guidance = collection_guidance.build(result, paid_review)
+    assert paid_guidance['amount_cents'] == 561
+    assert encounter_summary.build({**result, 'collection_guidance': paid_guidance}, paid_review)['collect_today_cents'] == 561
+    corrupt = {**guidance, 'amount_cents': 762}
+    corrupt_summary = encounter_summary.build({**result, 'collection_guidance': corrupt})
+    assert corrupt_summary['collect_today_cents'] is None
+    assert corrupt_summary['integrity_error'] == 'collection_amount_mismatch'
+
+    for change in (
+        lambda value: value['benefits'].update(active=False),
+        lambda value: value['benefits'].update(has_secondary=True),
+        lambda value: value['benefits'].update(oop_remaining_cents=None),
+        lambda value: value['benefits'].update(source_errors=[{'kind': 'invalid_source'}]),
+        lambda value: value['benefits'].update(network_status='out_of_network'),
+        lambda value: value['benefits'].update(coverage_status_conflict=True),
+        lambda value: value['price_range']['lines'][0].update(allowed_basis='unrelated_fee'),
+    ):
+        blocked = deepcopy(result)
+        change(blocked)
+        assert collection_guidance.build(blocked)['amount_cents'] is None
 
 
 @pytest.mark.parametrize('gap', ['prior_date', 'identity', 'unpriced', 'no_payer_benefits', 'no_ecw_policy'])
@@ -57,6 +262,151 @@ def test_unresolved_insured_visit_has_pending_collection_without_zero_patient_sh
     assert summary['complete'] is False
     assert summary['estimated_total_patient_min_cents'] is None
     assert 'Collect $0' not in amount_explanation.build(result, guidance)['sentence']
+
+
+def test_expired_inactive_policy_has_zero_check_in_hold_without_zero_patient_share():
+    result = scenario()
+    result.update(payment_mode='insurance', service_date='2026-11-30', checked_at='2026-11-29T15:00:00Z')
+    result['identity'].update(status='matched')
+    result['benefits'].update(active=False, identity=result['identity'],
+        coverage_evidence={'status': 'INACTIVE', 'reported_status': 'INACTIVE',
+                           'start': '2026-11-30', 'end': '2026-10-31'})
+    result['price_range'].update(cash_complete=True, cash_min_cents=15000,
+                                 cash_max_cents=15000)
+    result['recovery'] = {'state': 'complete', 'outcome': 'review_needed', 'exhausted': True,
+                          'active_policy_count': 0, 'raw_candidate_count': 1}
+    guidance = arrival_zero_default.apply(result, collection_guidance.build(result), {'payment_mode': 'insurance'})
+    assert guidance['amount_cents'] is None
+    assert guidance['check_in_collection_cents'] == 0
+    assert guidance['check_in_decision'] == 'inactive_policy_self_pay_recommended'
+    assert guidance['self_pay_recommendation']['amount_cents'] == 15000
+    assert '2026-10-31' in guidance['reason']
+    assert amount_explanation.build(result, guidance)['reason_code'] == 'inactive_policy_self_pay_recommended'
+    summary = encounter_summary.build({**result, 'collection_guidance': guidance})
+    assert summary['collect_today_cents'] is None
+    assert summary['estimated_total_patient_min_cents'] is None
+
+    automatic = deepcopy(result)
+    cash = arrival_zero_default.apply(automatic, collection_guidance.build(automatic))
+    assert automatic['payment_mode'] == 'cash'
+    assert cash['basis'] == 'practice_cash_price'
+    assert cash['amount_cents'] == 15000
+    assert encounter_summary.build({**automatic, 'collection_guidance': cash})['collect_today_cents'] == 15000
+
+    no_charge = deepcopy(result)
+    no_charge['price_range'].update(cash_min_cents=0, cash_max_cents=0)
+    zero_cash = arrival_zero_default.apply(no_charge, collection_guidance.build(no_charge))
+    assert no_charge['payment_mode'] == 'cash'
+    assert zero_cash['amount_cents'] == 0
+
+    unrouted = deepcopy(result)
+    unrouted['benefits']['active'] = None
+    unrouted['recovery'] = {'state': 'complete', 'outcome': 'review_needed', 'active_policy_count': 0}
+    unresolved = arrival_zero_default.apply(unrouted, collection_guidance.build(unrouted))
+    assert unrouted['payment_mode'] == 'insurance'
+    assert unresolved['amount_cents'] is None
+
+    pending_recovery = deepcopy(result)
+    pending_recovery['recovery']['state'] = 'pending'
+    arrival_zero_default.apply(pending_recovery, collection_guidance.build(pending_recovery))
+    assert pending_recovery['payment_mode'] == 'insurance'
+
+    no_discovery = deepcopy(result)
+    no_discovery['recovery'].pop('raw_candidate_count')
+    arrival_zero_default.apply(no_discovery, collection_guidance.build(no_discovery))
+    assert no_discovery['payment_mode'] == 'insurance'
+
+    overlapping = deepcopy(result)
+    overlapping['coverage_records'] = [{'status': 'active'}, {'status': 'active'}]
+    arrival_zero_default.apply(overlapping, collection_guidance.build(overlapping))
+    assert overlapping['payment_mode'] == 'insurance'
+
+    alternate = deepcopy(result)
+    alternate['recovery'] = {'active_policy_count': 1}
+    assert 'check_in_decision' not in arrival_zero_default.apply(alternate, collection_guidance.build(alternate))
+    unbound = deepcopy(result)
+    unbound['identity']['status'] = 'review'
+    assert 'check_in_decision' not in arrival_zero_default.apply(unbound, collection_guidance.build(unbound))
+    unpriced = deepcopy(result)
+    unpriced['price_range']['cash_complete'] = False
+    hold = arrival_zero_default.apply(unpriced, collection_guidance.build(unpriced))
+    assert hold['check_in_decision'] == 'inactive_policy_hold'
+    assert 'self_pay_recommendation' not in hold
+
+
+def test_unroutable_phcs_office_uses_clinic_cash_amount_after_exhausted_discovery():
+    result = scenario()
+    result.update(payment_mode='insurance', payer='phcs', checked_at=None,
+                  appointment_context={'place_of_service': '11'},
+                  eligibility_request_state='rejected',
+                  eligibility_failure={'kind': 'payer_routing_unresolved'},
+                  recovery={'state': 'complete', 'outcome': 'review_needed', 'exhausted': True,
+                            'active_policy_count': 0, 'raw_candidate_count': 1,
+                            'candidates': [{'active_medical': False}]},
+                  coverage_records=[{'status': 'active'}])
+    result['benefits'] = {'active': None}
+    result['price_range'].update(complete=False, cash_complete=True,
+                                 cash_min_cents=25000, cash_max_cents=25000,
+                                 patient_min_cents=None, patient_max_cents=None)
+    assert apply_unroutable_phcs_cash(result, None)
+    assert result['payment_mode'] == 'cash'
+    assert result['cash_fallback']['kind'] == 'phcs_routing_unresolved'
+    guidance = collection_guidance.build(result)
+    assert guidance['basis'] == 'practice_cash_price'
+    assert guidance['amount_cents'] == 25000
+    assert encounter_summary.build({**result, 'collection_guidance': guidance})['collect_today_cents'] == 25000
+    paid = {'payments': {'reference': 'synthetic-receipt', 'amount_cents': 30000}}
+    assert collection_guidance.build(result, paid)['amount_cents'] == 0
+
+    for change, review in (
+        (lambda row: row['recovery'].update(exhausted=False), None),
+        (lambda row: row['recovery'].update(active_policy_count=1), None),
+        (lambda row: row['benefits'].update(active=True), None),
+        (lambda row: row['coverage_records'].append({'status': 'active'}), None),
+        (lambda row: row['price_range'].update(cash_complete=False), None),
+        (lambda row: row['price_range']['lines'].append({'code': '95886', 'units': 1}), None),
+        (lambda row: row.update(payer='Aetna'), None),
+        (lambda row: None, {'payment_mode': 'insurance'}),
+    ):
+        blocked = deepcopy(result)
+        blocked['payment_mode'] = 'insurance'
+        blocked.pop('cash_fallback', None)
+        change(blocked)
+        assert not apply_unroutable_phcs_cash(blocked, review)
+        assert blocked['payment_mode'] == 'insurance'
+
+
+def test_saved_expired_policy_reprojects_verified_raw_before_recommending_cash():
+    result = scenario()
+    result.update(payment_mode='insurance', service_date='2026-11-30', checked_at='2026-11-29T15:00:00Z')
+    result['price_range'].update(cash_complete=True, cash_min_cents=15000, cash_max_cents=15000)
+    result['benefits'].update(active=None, coverage_status_conflict=True,
+        coverage_evidence={'status': 'CONFLICT', 'reported_status': 'INACTIVE', 'end': '2026-10-31'})
+    fresh = deepcopy(result['benefits'])
+    fresh.update(active=False, coverage_status_conflict=False,
+        coverage_evidence={'status': 'INACTIVE', 'reported_status': 'INACTIVE', 'end': '2026-10-31'},
+        identity={**result['identity'], 'status': 'matched'})
+    result['recovery'] = {'state': 'complete', 'outcome': 'review_needed', 'exhausted': True,
+                          'active_policy_count': 0, 'raw_candidate_count': 1}
+    raw = b'{"synthetic":true}'
+    case = {'previsit': {'request_state': 'complete'},
+            'previsit_raw_object_key': 'synthetic/saved-271',
+            'previsit_raw_sha256': hashlib.sha256(raw).hexdigest(),
+            'previsit_context': {'inputs': {'service_date': '2026-11-30'}, 'source': {}}}
+    with patch('app.api.routers.commercial_estimator.object_store.get_object_bytes', return_value=raw), \
+         patch('app.api.routers.commercial_flow.commercial_previsit_benefits.case_benefits', return_value=fresh):
+        refresh_saved_expired_inactive_coverage(result, case)
+    guidance = arrival_zero_default.apply(result, collection_guidance.build(result), {'payment_mode': 'insurance'})
+    assert result['benefits']['active'] is False
+    assert guidance['self_pay_recommendation']['amount_cents'] == 15000
+    assert guidance['amount_cents'] is None
+
+    tampered = deepcopy(result)
+    tampered['benefits'].update(active=None, coverage_status_conflict=True,
+        coverage_evidence={'status': 'CONFLICT', 'reported_status': 'INACTIVE', 'end': '2026-10-31'})
+    with patch('app.api.routers.commercial_estimator.object_store.get_object_bytes', return_value=b'changed'):
+        refresh_saved_expired_inactive_coverage(tampered, case)
+    assert tampered['benefits']['active'] is None
 
 
 def test_payer_name_recheck_without_supported_advance_stays_pending():
@@ -134,6 +484,69 @@ def test_nmct_can_collect_sourced_stedi_office_copay_with_a_date_or_roster_misma
         blocked = arrival_zero_default.apply(unsafe, collection_guidance.build(unsafe, review), review)
         assert blocked['amount_cents'] is None, change
         assert (blocked.get('collection_rule') or {}).get('mode') != 'nmct_stedi_provisional_office_copay', change
+
+
+def test_active_in_network_office_copay_is_collected_before_other_cost_sharing():
+    result = scenario()
+    result.pop('collection_policy')
+    result.update(payment_mode='insurance', payer='Example PPO', service_date='2026-11-30',
+                  appointment_context={'place_of_service': '11'},
+                  nmct_fixed_office_copay_advance_enabled=True,
+                  service_selection_status='approved',
+                  codes=[{'id': 'office', 'code': '99203', 'units': 1}])
+    result['benefits'].update(identity=result['identity'], service_date_matches=True,
+        returned_service_dates={'start': '2026-11-30'},
+        coverage_evidence={'status': 'ACTIVE', 'start': '2026-01-01'},
+        oop_remaining_cents=10000)
+    price = result['price_range']
+    price.update(complete=False, patient_min_cents=None, patient_max_cents=None)
+    line = price['lines'][0]
+    line.update(allowed_cents=11156, allowed_basis='clinic_contract',
+                rate_resolution={'status': 'RESOLVED'}, calculation=None)
+    row = {'id': 'office-copay', 'kind': 'copay', 'service_type_code': '98',
+           'network': 'IN_NETWORK', 'coverage_level': 'INDIVIDUAL',
+           'time_period': 'VISIT', 'amount_cents': 3500,
+           'places_of_service': ['11'], 'payer_note': 'Office specialist visit'}
+    line['benefits'].update(active=True, network_status='in_network',
+        copay_cents=3500, copay_id='office-copay', copay_period='VISIT',
+        deductible_applies=True, deductible_remaining_cents=50000,
+        coinsurance_percent='20', cost_share='cumulative',
+        oop_remaining_cents=10000, reported_options=[row])
+    result['benefits']['reported_options'] = [row]
+
+    guidance = arrival_zero_default.apply(result, collection_guidance.build(result))
+    assert guidance['amount_cents'] == 3500
+    assert guidance['basis'] == 'office_copay'
+    assert guidance['collection_rule']['mode'] == 'nmct_stedi_provisional_office_copay'
+
+    recommended = deepcopy(result)
+    recommended['service_selection_status'] = 'preview'
+    recommended['codes'][0]['source'] = 'LLM proposal'
+    recommended['service_plan'] = {'recommended_ids': ['office']}
+    proposed = arrival_zero_default.apply(recommended, collection_guidance.build(recommended))
+    assert proposed['amount_cents'] == 3500
+
+    near_limit = deepcopy(result)
+    near_limit['benefits']['oop_remaining_cents'] = 2000
+    near_limit['price_range']['lines'][0]['benefits']['oop_remaining_cents'] = 2000
+    assert arrival_zero_default.apply(near_limit, collection_guidance.build(near_limit))['amount_cents'] == 2000
+
+    met = deepcopy(result)
+    met['benefits'].update(oop_remaining_cents=0, oop_id='payer-individual-oop')
+    met['price_range']['lines'][0]['benefits']['oop_remaining_cents'] = 0
+    zero = arrival_zero_default.apply(met, collection_guidance.build(met))
+    assert zero['amount_cents'] == 0
+    assert zero['basis'] == 'claim_after_service'
+
+    inactive = deepcopy(result)
+    inactive['benefits'].update(active=False,
+        coverage_evidence={'status': 'INACTIVE', 'start': '2026-01-01', 'end': '2026-10-31'})
+    blocked = arrival_zero_default.apply(inactive, collection_guidance.build(inactive))
+    assert blocked['amount_cents'] != 3500
+
+    expired = deepcopy(result)
+    expired['benefits']['coverage_evidence']['end'] = '2026-10-31'
+    assert arrival_zero_default.apply(expired, collection_guidance.build(expired))['amount_cents'] != 3500
 
 
 def test_nmct_reports_potential_office_copay_with_exact_blockers():
@@ -2398,8 +2811,8 @@ def test_source_statuses_are_not_replaced_with_calculation_assumptions():
     result['network_evidence'] = {'network_name': 'Blue Choice PPO', 'product_assumed': True}
     result['price_range']['lines'][0]['benefits']['authorization_basis'] = 'Payer indicator'
     value = collection_guidance.build(result)
-    assert value['network'] == 'Network not established'
-    assert value['network_source'] == 'Participation for this product and rendering provider is not established by the Blue Choice PPO agreement'
+    assert value['network'] == 'No provider-plan network match'
+    assert value['network_source'] == 'No exact product and rendering-provider link in the Blue Choice PPO agreement'
     assert value['requirements']['authorization'] == 'Unknown in payer response'
     assert value['requirements']['referral'] == 'No requirement reported'
     assert 'assumed' not in ' '.join([value['network'], *value['requirements'].values()])
@@ -2412,7 +2825,7 @@ def test_unmatched_patient_product_displays_scoped_contract_candidate_without_ne
     result['benefits']['network_status'] = 'unknown'
     result['mapping_candidate'] = {'network': 'Blue Choice PPO', 'products': ['Preferred Provider Option Plus Medical']}
     value = collection_guidance.build(result)
-    assert value['network'] == 'Network not established'
+    assert value['network'] == 'No provider-plan network match'
     assert value['network_source'] == 'No exact product and rendering-provider link to the Blue Choice PPO agreement'
 
 
@@ -2556,7 +2969,7 @@ def test_reopening_saved_estimate_rechecks_current_clinic_pricing(change):
                  {'code': '99203', 'modifier': '', 'allowed_cents': rate_cents, 'version_id': rate_id}]):
         reopened = api._previsit_result({'previsit_context': context}, 'clinic')
     assert path.call_args.args[2]['payer_plan_names'] == ['Choice Plus']
-    if change in {'unchanged', 'rate_replaced'}:
+    if change in {'unchanged', 'rate_replaced', 'profile_changed'}:
         assert reopened['collection_guidance']['amount_cents'] == 4800
         assert reopened['encounter_summary']['estimated_total_patient_min_cents'] == 4800
     else:
@@ -2732,3 +3145,108 @@ def test_emg_scenario_does_not_treat_deferred_checkin_as_zero_patient_cost():
     note_option = collection_guidance.emg_option(result, rates, {'cost_share': 'payer_returned'}, raw, DAY,
                                                  {'emg_required': True})
     assert note_option['total_min_cents'] is None
+
+def test_saved_config_timestamp_alone_does_not_invalidate_matching_contract_and_rate():
+    from app.api.routers.commercial_flow.commercial_previsit_status import _recheck_saved_clinic_pricing
+
+    result = scenario(5000)
+    result.update(calculated_at='2026-12-01T10:00:00Z',
+                  network_evidence={'document_id': 'synthetic-contract'})
+    result['price_range']['lines'][0].update(code='99203', allowed_basis='clinic_contract',
+        allowed_cents=10117, unit_allowed_cents=10117, rate_resolution={'status': 'RESOLVED'})
+    case = {'previsit_context': {'result': result, 'payer_id': 'synthetic-route',
+            'inputs': {'service_date': '2026-12-02'}, 'source': {}}}
+    connection = {'id': 'synthetic-connection', 'stedi_payer_id': 'synthetic-route',
+                  'status': 'staff_guidance_enabled'}
+    current = {'updated_at': '2026-12-01T11:00:00Z'}
+    with patch('app.insurance.payer_fees.schedule_for_result', return_value=None), \
+         patch.object(api.commercial_store, 'list_connections', return_value=[connection]), \
+         patch.object(api, '_previsit_practice_path', return_value=({}, current, current)), \
+         patch.object(api, '_network_contract_evidence',
+                      return_value={'document_id': 'synthetic-contract'}), \
+         patch.object(api.commercial_store, 'matching_rates', return_value=[{
+             'code': '99203', 'modifier': '', 'allowed_cents': 10117}]):
+        _recheck_saved_clinic_pricing(result, case, 'synthetic-practice')
+    assert result['price_range']['lines'][0]['allowed_cents'] == 10117
+    assert not result.get('issues')
+
+def test_saved_unpriced_visit_does_not_claim_its_old_rate_changed():
+    from app.api.routers.commercial_flow.commercial_previsit_status import _recheck_saved_clinic_pricing
+
+    result = scenario(5000)
+    result['price_range']['lines'][0].update(allowed_basis='clinic_contract',
+        allowed_cents=None, unit_allowed_cents=None, calculation=None,
+        rate_resolution={'status': 'RATE_UNAVAILABLE'})
+    case = {'previsit_context': {'result': result, 'payer_id': 'synthetic-route',
+            'inputs': {'service_date': '2026-12-02'}, 'source': {}}}
+    with patch.object(api.commercial_store, 'list_connections', return_value=[]):
+        _recheck_saved_clinic_pricing(result, case, 'synthetic-practice')
+    assert result['benefits']['network_source'] == 'clinic_library_contract'
+    assert not result.get('issues')
+
+
+def test_bcbstx_uncoded_botox_injection_uses_only_sourced_refundable_copay():
+    result = scenario()
+    result.update(payment_mode='insurance', payer='Blue Cross Blue Shield Tx',
+        stedi_payer={'id': 'QDTRP'}, service_date='2026-12-02', checked_at='2026-12-02T05:30:00Z',
+        requested_service_types=['98', '1', '2'],
+        appointment_context={'place_of_service': '11', 'appointment_type': 'Botox Injection'},
+        plan_details={'stedi': {'names': ['PREFERRED PROVIDER OPTION MEDICAL']}},
+        service_plan={'kind': 'botox', 'recommended_ids': []}, service_selection_status='preview',
+        codes=[], selected_ids=[], botox_review={}, separate_em_planned=False)
+    result['benefits'].update(identity=result['identity'], network_source='clinic_group_agreement',
+        service_date_matches=True, has_secondary=False, reported_options=[
+            {'id': 'injection-copay', 'kind': 'copay', 'service_type_code': 'BY',
+             'coverage_level': 'INDIVIDUAL', 'network': 'IN_NETWORK', 'places_of_service': ['11'],
+             'plan_association': 'medical', 'plan_index': 0, 'time_period': 'DAY',
+             'payer_note': 'INJECTIONS - PROFESSIONAL', 'amount_cents': 5000},
+            {'id': 'injection-coinsurance', 'kind': 'coinsurance', 'service_type_code': 'BY',
+             'coverage_level': 'INDIVIDUAL', 'network': 'IN_NETWORK', 'places_of_service': ['11'],
+             'plan_association': 'medical', 'plan_index': 0,
+             'payer_note': 'INJECTIONS - PROFESSIONAL', 'percent': '0'},
+            {'id': 'surgery-coinsurance', 'kind': 'coinsurance', 'service_type_code': '2',
+             'coverage_level': 'INDIVIDUAL', 'network': 'IN_NETWORK', 'places_of_service': ['11'],
+             'plan_association': 'medical', 'plan_index': 0,
+             'payer_note': 'SURGERY - PROFESSIONAL', 'percent': '10'},
+            {'id': 'individual-oop', 'kind': 'out_of_pocket', 'service_type_code': '30',
+             'coverage_level': 'INDIVIDUAL', 'network': 'IN_NETWORK', 'time_period': 'REMAINING',
+             'plan_association': 'medical', 'plan_index': 0, 'amount_cents': 278512},
+            {'id': 'family-oop', 'kind': 'out_of_pocket', 'service_type_code': '30',
+             'coverage_level': 'FAMILY', 'network': 'IN_NETWORK', 'time_period': 'REMAINING',
+             'plan_association': 'medical', 'plan_index': 0, 'amount_cents': 423686}])
+    result['price_range'].update(complete=False, patient_min_cents=None, patient_max_cents=None,
+                                 lines=[], service_issues=['No billable CPT is selected.'])
+    guidance = collection_guidance.build(result)
+    assert guidance['amount_cents'] == 5000
+    assert guidance['basis'] == 'injection_copay_advance'
+    assert guidance['collection_rule']['mode'] == 'bcbstx_botox_injection_copay_advance'
+    assert encounter_summary.build({**result, 'collection_guidance': guidance})['collect_today_cents'] == 5000
+    assert 'refundable' in amount_explanation.build(result, guidance)['sentence'].lower()
+    assert collection_guidance.build(result, {'payments': {'amount_cents': 1000, 'reference': 'synthetic-ledger'}})['amount_cents'] == 4000
+    for index, mutation in enumerate((
+        lambda value: value['benefits']['reported_options'][0].update(amount_cents=None),
+        lambda value: value['benefits']['reported_options'][0].update(payer_note='OFFICE VISIT - PROFESSIONAL'),
+        lambda value: value['benefits']['reported_options'].append({
+            'kind': 'copay', 'service_type_code': 'BY', 'coverage_level': 'INDIVIDUAL',
+            'network': 'IN_NETWORK', 'places_of_service': ['11'], 'plan_association': 'medical',
+            'plan_index': 0, 'payer_note': 'OTHER INJECTION', 'amount_cents': 5500}),
+        lambda value: value['benefits']['reported_options'][1].update(percent='10'),
+        lambda value: value['benefits']['reported_options'][3].update(amount_cents=0),
+        lambda value: value['benefits']['reported_options'][4].update(plan_index=1),
+        lambda value: value['benefits'].update(has_secondary=True),
+        lambda value: value['benefits'].update(network_conflict=True),
+        lambda value: value['benefits'].update(service_date_matches=False),
+        lambda value: value['benefits'].update(source_errors=[{'kind': 'invalid_source'}]),
+        lambda value: value['plan_details']['stedi'].update(names=['OTHER PRODUCT']),
+        lambda value: value['appointment_context'].update(appointment_type='Botox follow-up'),
+        lambda value: value.update(codes=[{'id': 'procedure', 'code': '64612', 'units': 1}]),
+        lambda value: value.update(separate_em_planned=True),
+        lambda value: value.update(reference_benefits={'active': True}),
+        lambda value: value.update(eligibility_request_state='pending'),
+    )):
+        blocked = deepcopy(result)
+        mutation(blocked)
+        assert collection_guidance.build(blocked)['amount_cents'] is None, index
+    deferred = deepcopy(result)
+    deferred['collection_policy']['mode'] = 'defer_to_claim'
+    assert collection_guidance.build(deferred)['amount_cents'] == 0

@@ -18,7 +18,7 @@ try {
     '/src/features/commercial-estimate/payerPlanDisplay.ts',
   )
   const model = { cash: false, supportedAmount: false, amountText: 'Insured amount unavailable',
-    planName: 'Optum Care', networkLabel: 'Not determined', policyStatus: 'Unknown' }
+    planName: 'Optum Care', networkLabel: 'Provider network tier missing', policyStatus: 'Unknown' }
   const result = {
     payer: 'Optum Care', payment_mode: 'insurance', service_date: '2026-11-20',
     reason: 'Three-month follow-up',
@@ -38,13 +38,13 @@ try {
   const table = renderToStaticMarkup(React.createElement(CommercialCostBreakdown,
     { model, result }))
   assert(table.includes('$50.00 in-network / $85.00 out-of-network'))
-  assert(table.includes('Not determined · verify provider network'))
+  assert(table.includes('Check provider network before collecting'))
   assert(!table.includes('$85.00 conditional plan reference'))
   assert(!table.includes('$150.00</span><small>'))
   const arrival = renderToStaticMarkup(React.createElement(ArrivalAmountSummary, {
     model, result, partialCopay: null, visibleAmount: true,
   }))
-  assert(arrival.includes('Network tier not determined'))
+  assert(arrival.includes('The payer has not returned this provider’s network tier'))
   assert(arrival.includes('$50.00 in-network') && arrival.includes('$85.00 out-of-network'))
   const displayedPlan = payerPlanDisplay(result)
   assert(displayedPlan.planName.includes('UHC NM-0006'))
@@ -90,7 +90,7 @@ try {
     model: { ...model, cash: true }, result: cashFallbackResult,
     partialCopay: null, visibleAmount: true,
   }))
-  assert(automaticCashArrival.includes('Network tier not determined'))
+  assert(automaticCashArrival.includes('The payer has not returned this provider’s network tier'))
   assert(!automaticCashArrival.includes('$150.00'))
   const missingNetworkEvidence = { ...cashFallbackResult, network_evidence: undefined,
     appointment_context: { place_of_service: '11' } }
@@ -101,13 +101,13 @@ try {
     model: { ...model, cash: true }, result: missingNetworkEvidence,
     partialCopay: null, visibleAmount: true,
   }))
-  assert(noNetworkArrival.includes('Network tier not determined'))
+  assert(noNetworkArrival.includes('The payer has not returned this provider’s network tier'))
   const conflictingOfficeSetting = renderToStaticMarkup(React.createElement(ArrivalAmountSummary, {
     model: { ...model, cash: true }, result: { ...missingNetworkEvidence,
       network_evidence: { place_of_service: '02' } },
     partialCopay: null, visibleAmount: true,
   }))
-  assert(!conflictingOfficeSetting.includes('Network tier not determined'))
+  assert(!conflictingOfficeSetting.includes('The payer has not returned this provider’s network tier'))
   const explicitCash = renderToStaticMarkup(React.createElement(CommercialCostBreakdown,
     { model: { ...model, cash: true }, result }))
   assert(!explicitCash.includes('$50.00 in-network / $85.00 out-of-network'))
@@ -118,7 +118,7 @@ try {
     partialCopay: null, visibleAmount: true,
   }))
   assert(selectedCash.includes('$150.00'))
-  assert(!selectedCash.includes('Network tier not determined'))
+  assert(!selectedCash.includes('The payer has not returned this provider’s network tier'))
   console.log('UHC NM-0006 issuer and tier references: unknown network stays uncollectable')
 } finally {
   await server.close()

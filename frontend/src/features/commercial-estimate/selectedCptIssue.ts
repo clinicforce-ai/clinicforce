@@ -23,6 +23,11 @@ export function firstSelectedCptIssue(result?: PrevisitEstimate | null): string 
           terms.has_secondary === true &&
           !(
             result?.collection_guidance?.basis === 'medicare_primary_coinsurance_advance' ||
+            result?.collection_guidance?.basis === 'medicare_dbs_refundable_advance' ||
+            (result?.benefits?.original_medicare === true &&
+              result.benefits.qmb_status === 'protected' &&
+              result.collection_guidance?.basis === 'qmb_protection' &&
+              result.collection_guidance.amount_cents === 0) ||
             (result?.benefits?.primary_secondary_order?.status === 'verified' &&
               /^992(?:0[2-5]|1[2-5])$/.test(line.code))
           )

@@ -42,7 +42,7 @@ export type PrevisitEstimate = {
   payer_allowances?: PayerAllowanceSummary
   card_check?: CommercialCardCheck
   cpt_authorization?: CptAuthorizationContext
-  cash_fallback?: { reason: string }
+  cash_fallback?: { kind?: string; reason: string }
   temporary_rate_reference?: TemporaryRateReference
   cigna_office_fee_scenarios?: CignaOfficeFeeScenarios
   aetna_diagnostic_reference?: AetnaDiagnosticReference
@@ -170,10 +170,11 @@ export type PrevisitEstimate = {
   identity?: PrevisitIdentity
   planning_estimate?: {
     amount_cents: number | null
+    reference_fee_cents?: number
     min_cents?: number
     max_cents?: number
     collectable: false
-    basis?: 'out_of_pocket_limit' | 'conditional_services'
+    basis?: 'out_of_pocket_limit' | 'conditional_services' | 'medicare_assumed_met_deductible'
     explanation: string
     assumptions: string[]
   } | null

@@ -55,7 +55,7 @@ from app.core.drive_crypto import decrypt_pdf as decrypt_drive_pdf, encrypt_pdf 
 from app.core.patient_store import (
     add_document, add_pending_drive_deletion, add_record, clear_pending_drive_deletion, consume_drive_oauth_state, consume_google_login_state,
     backfill_patient_profile_from_epic, check_database_connection, create_google_patient, create_manifest, create_patient, create_patient_session,
-    delete_drive_file_crypto, get_document, get_document_by_id, get_drive_connection, get_drive_file_crypto, get_manifest, get_password_hash,
+    delete_drive_file_crypto, get_document, get_document_by_id, get_drive_connection, get_drive_file_crypto, get_manifest, get_direct_shl_payload, get_password_hash,
     get_patient_by_google_subject, get_patient_profile, get_patient_session, get_storage_preference, list_documents, list_records,
     list_pending_drive_deletions, remove_documents, revoke_patient_manifests, revoke_patient_session, save_drive_file_crypto,
     save_drive_oauth_state, save_google_login_state, set_drive_summary_file, set_storage_preference, update_document_extraction,

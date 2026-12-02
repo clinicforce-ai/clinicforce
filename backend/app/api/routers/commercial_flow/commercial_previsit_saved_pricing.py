@@ -4,10 +4,10 @@ from __future__ import annotations
 from app.api.routers import commercial_estimator as _api
 from app.api.routers.commercial_flow.commercial_previsit_finish import _payer_plan_pricing_source
 from app.api.routers.commercial_flow.commercial_previsit_rate_reference import refresh_saved_temporary_rates
-from app.insurance import aetna_fees, blue_cross_proxy, choice_plus_emg_proxy, cigna_clinic_quote, group_contract_support, identity as insurance_identity, payer_fees, published_plan_benefits, uhc_dsnp_office_proxy
+from app.insurance import aetna_fees, blue_cross_proxy, bluecard_mri_planning, choice_plus_emg_proxy, cigna_clinic_quote, group_contract_support, identity as insurance_identity, payer_fees, published_plan_benefits, uhc_dsnp_office_proxy
 from app.insurance.identity import patient_plan_applies
 from app.insurance.stedi_benefits.normalize import ambiguous_combined_zero_oop
-from app.api.routers.commercial_flow.commercial_previsit_medicare import refresh_saved_original_medicare, restore_saved_humana_hmo_product
+from app.api.routers.commercial_flow.commercial_previsit_medicare import refresh_saved_original_medicare, restore_saved_humana_hmo_product, restore_saved_part_a_office_coverage
 
 
 def refresh_saved_aetna_identity(result: dict, case: dict) -> None:
@@ -456,7 +456,10 @@ def refresh_saved_network_pricing(result: dict, case: dict, practice_id: str,
         and any((line.get('rate_resolution') or {}).get('status') == 'RATE_UNAVAILABLE'
                 or line.get('allowed_basis') == 'bcbstx_rate_fallback'
                 for line in (result.get('price_range') or {}).get('lines') or []))
-    if network_changed or identity_refreshed or saved_fep_standard_office_needs_reprice(result) or is_schedule_payer or rate_needs_refresh:
+    legacy_mri_scope = any(line.get('code') == '72195'
+        and (line.get('benefits') or {}).get('resolved_service_type') != '62'
+        for line in (result.get('price_range') or {}).get('lines') or [])
+    if network_changed or identity_refreshed or saved_fep_standard_office_needs_reprice(result) or is_schedule_payer or rate_needs_refresh or legacy_mri_scope:
         payer_id = str((case.get('previsit_context') or {}).get('payer_id') or '')
         route = group_contract_support.eligibility_route(result, payer_id, route_payer)
         _reprice_saved_new_network(result, case, practice_id, route or route_payer)
@@ -481,6 +484,7 @@ def refresh_saved_cross_payer_planning(result: dict, case: dict, practice_id: st
         result['cigna_office_fee_scenarios'] = office_scenarios
     if proxy := (cigna_clinic_quote.estimate(result, str(result.get('service_date') or ''))
                  or choice_plus_emg_proxy.choice_plus_emg_estimate(result, str(result.get('service_date') or ''))
+                 or bluecard_mri_planning.estimate(result, str(result.get('service_date') or ''))
                  or blue_cross_proxy.estimate(result, str(result.get('service_date') or ''))
                  or uhc_dsnp_office_proxy.estimate(result, str(result.get('service_date') or ''))
                  or blue_cross_proxy.cigna_estimate(result, str(result.get('service_date') or ''))

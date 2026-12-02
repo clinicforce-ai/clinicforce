@@ -439,7 +439,7 @@ try {
   assert.equal((alternativeServices.match(/Select one CPT/g) || []).length, 2)
   assert.equal((alternativeServices.match(/Service-category benefit returned/g) || []).length, 2)
   assert(alternativeServices.includes('The office copay shown above applies once'))
-  assert(!alternativeServices.includes('Not established for this CPT and visit scope'))
+  assert(!alternativeServices.includes('No clinic rate for this CPT and visit setting'))
   assert.equal(
     (alternativeServices.match(/Allowed rate is not needed for the office copay advance/g) || [])
       .length,
@@ -573,7 +573,7 @@ try {
     1,
   )
   assert.equal(
-    (additionalService.match(/Not established for this CPT and visit scope/g) || []).length,
+    (additionalService.match(/No clinic rate for this CPT and visit setting/g) || []).length,
     1,
   )
   assert(
@@ -833,7 +833,7 @@ try {
           assumptions: [],
         },
         policyStatus: 'Coverage active',
-        networkLabel: 'Network not established',
+        networkLabel: 'No provider-plan network match',
       },
       result: { ...base, benefit_source: undefined, checked_at: undefined },
     }),
@@ -851,7 +851,7 @@ try {
           amountText: 'Insured amount unavailable',
           amountLabel: 'Arrival collection',
           policyStatus: 'Clinic payer access missing',
-          networkLabel: 'Network not determined',
+          networkLabel: 'Provider network tier missing',
         },
         result: {
           ...base,
@@ -1321,7 +1321,7 @@ try {
   })
   assert.equal(savedReferenceModel.coverageTone, 'is-confirmed')
   assert.equal(savedReferenceModel.policyStatus, 'Aetna coverage active')
-  assert.equal(savedReferenceModel.networkLabel, 'Not determined')
+  assert.equal(savedReferenceModel.networkLabel, 'Provider network tier missing')
   assert.equal(savedReferenceModel.networkTone, 'is-unknown')
   const savedReferenceOverview = renderToStaticMarkup(
     React.createElement(CommercialOverview, {
@@ -1331,7 +1331,7 @@ try {
   )
   assert(savedReferenceOverview.includes('class="is-confirmed"'))
   assert(savedReferenceOverview.includes('Aetna coverage active'))
-  assert(savedReferenceOverview.includes('Not determined'))
+  assert(savedReferenceOverview.includes('Provider network tier missing'))
   assert(savedReferenceOverview.includes('Sources: eCW + Stedi payer reference'))
   assert(!savedReferenceOverview.includes('Sources: eCW · Payer check needed'))
   const unknownReferenceModel = deriveCommercialEstimateView({
@@ -1350,7 +1350,7 @@ try {
     readOnly: true,
     recovering: false,
   })
-  assert.equal(unknownReferenceModel.networkLabel, 'Not determined')
+  assert.equal(unknownReferenceModel.networkLabel, 'Provider network tier missing')
   assert.equal(unknownReferenceModel.networkTone, 'is-unknown')
   const { default: ArrivalAmountSummary } = await server.ssrLoadModule(
     '/src/features/commercial-estimate/ArrivalAmountSummary.tsx',
@@ -1937,7 +1937,7 @@ try {
     readOnly: true,
     recovering: false,
   })
-  assert.equal(oonTermsModel.networkLabel, 'Network not determined')
+  assert.equal(oonTermsModel.networkLabel, 'Provider network tier missing')
   assert.equal(oonTermsModel.networkTone, 'is-review')
   const oonProviderModel = deriveCommercialEstimateView({
     result: {

@@ -37,6 +37,7 @@ export type CommercialCardCheck = {
   independent_ecw_check?: boolean
   payer_comparison?: { ecw: string; card: string }
   office_copay_cents?: number
+  office_visit_copay_pair?: string
   cigna_card_reference?: CignaCardReference
   patient_name_matches?: boolean
   cms_plan_id?: string
@@ -131,7 +132,10 @@ export type RequirementEvidence = {
 export type CollectionGuidance = {
   billing_note?: BillingNote
   amount_cents: number | null
-  scope?: 'office_only'
+  check_in_collection_cents?: number
+  check_in_decision?: 'inactive_policy_hold' | 'inactive_policy_self_pay_recommended'
+  self_pay_recommendation?: { amount_cents: number; source: 'practice_cash_schedule' }
+  scope?: 'office_only' | 'injection_only'
   office_only_line_id?: string
   unresolved_service_issues?: string[]
   office_visit_copay_advance?: { amount_cents: number; source: 'selected_office_benefit' } | null
@@ -164,9 +168,21 @@ export type CollectionGuidance = {
     }>
   }
   reference_total_cents?: number
+  assumed_coinsurance_percent?: string
+  assumed_gross_coinsurance_cents?: number
+  assumed_copay_cents?: number
   clinic_fee_reference_cents?: number
   primary_secondary_copay?: boolean
   primary_medicare_share_cents?: number
+  reference_fee_cents?: number
+  reference_lines?: Array<{
+    code: string
+    allowed_cents: number
+    primary_coinsurance_cents: number
+    assumed_units: number
+    source?: 'public_cms_q4_houston' | 'clinic_approved_medicare'
+  }>
+  source?: string
   range_min_cents?: number | null
   range_max_cents?: number | null
   status: string
@@ -195,9 +211,11 @@ export type CollectionGuidance = {
     benefit_source?: string | null
     patient_cents: number | null
     oop_remaining_cents?: number | null
+    oop_balance_scope?: 'family_fallback' | null
     copay_cents?: number | null
     coinsurance_percent?: string | null
     deductible_remaining_cents?: number | null
+    deductible_balance_scope?: 'family_fallback' | null
     deductible_annual_cents?: number | null
     deductible_applicability?: 'DOES_NOT_APPLY' | 'APPLIES' | 'ALREADY_MET' | 'UNKNOWN'
     selected_benefit_ids: string[]

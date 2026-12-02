@@ -7,13 +7,16 @@ import { text as readStreamText } from 'node:stream/consumers'
 import { existsSync } from 'node:fs'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
+const basic = process.argv.includes('--basic')
 let result
 if (process.argv.includes('--stdin')) {
   result = JSON.parse(await readStreamText(process.stdin))
 } else {
   const pythonCommand = join(root, '.venv/bin/python')
   const python = spawnSync(existsSync(pythonCommand) ? pythonCommand : 'python3', ['-c',
-    'import json; from test_fep_pshb_recovery import standard_evidence, finish; print(json.dumps(finish(*standard_evidence())))',
+    basic
+      ? "import json; from test_fep_pshb_recovery import evidence, finish; payload, inputs, source = evidence(); inputs['lines'] = [{'code': '99214', 'units': 1, 'service_status': 'scheduled'}]; print(json.dumps(finish(payload, inputs, source, policy_mode='collect_supported_advance')))"
+      : 'import json; from test_fep_pshb_recovery import standard_evidence, finish; print(json.dumps(finish(*standard_evidence())))',
   ], { cwd: root, encoding: 'utf8', env: {
     ...process.env, PYTHONPATH: [join(root, 'backend'), join(root, 'testing')].join(':'),
   } })
@@ -39,13 +42,16 @@ const { default: CommercialCostBreakdown } = await bundle('CommercialCostBreakdo
 const { default: PublishedPlanBenefit } = await bundle('PublishedPlanBenefit.tsx')
 const model = deriveCommercialEstimateView({ result, appointments: [], selectedVisit: null,
   busy: null, error: null, readOnly: false, recovering: false })
-assert.equal(model.amountText, '$40.00')
+const copay = basic ? '$50.00' : '$40.00'
+assert.equal(model.amountText, copay)
 const table = renderToStaticMarkup(React.createElement(CommercialCostBreakdown, { result, model }))
 const published = renderToStaticMarkup(React.createElement(PublishedPlanBenefit, { result, show: true }))
-for (const fragment of ['Estimated patient share', '$40.00 office copay advance',
-  'Amount to collect at visit', 'FEP Blue Standard FEHB', '$264.24']) {
+for (const fragment of ['Estimated patient share', `${copay} office copay advance`,
+  'Amount to collect at visit', basic ? 'FEP Blue Basic PSHB' : 'FEP Blue Standard FEHB',
+  ...(basic ? ['99214'] : ['$264.24'])]) {
   assert.ok((table + published).includes(fragment), `Missing office result: ${fragment}`)
 }
-assert.match(published, /office copay has no deductible/)
+assert.match(published, basic ? /no annual medical deductible/ : /office copay has no deductible/)
 assert.doesNotMatch(table, /Agreement mismatch/)
-console.log('FEP Standard office UI: $40 copay and collection, no deductible on office visit')
+assert.doesNotMatch(table, /Check CPT prices|Review selected CPT/)
+console.log(`FEP ${basic ? 'Basic' : 'Standard'} office UI: ${copay} copay and collection`)

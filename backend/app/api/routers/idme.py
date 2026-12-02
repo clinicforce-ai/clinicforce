@@ -232,8 +232,7 @@ async def idme_callback(
                 identity.policy_scope,
                 identity.jti_present,
             )
-            # There is intentionally no raw token persistence. A future QHIN
-            # adapter must relay the fresh token inside this callback workflow.
+            # ID.me verifies identity. No QHIN query or health-record import occurs here.
             return _callback_redirect("verified")
         authenticated = await asyncio.to_thread(
             create_idme_patient_session,

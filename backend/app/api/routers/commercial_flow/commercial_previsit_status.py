@@ -6,12 +6,14 @@ from app.insurance.network_participation import verified_in_network, verified_ou
 from app.insurance import aetna_office_planning, evidence_resolution, group_contract_support, payer_fees, published_plan_benefits
 from app.api.routers.commercial_flow.commercial_previsit_finish import _payer_plan_pricing_source
 from app.api.routers.commercial_flow.commercial_previsit_network_guard import recheck_saved_network_evidence, recheck_saved_payer_message
-from app.api.routers.commercial_flow.commercial_previsit_saved_pricing import guard_unresolved_telehealth, guard_telehealth_guidance, restore_active_blue_cross_insurance, restore_saved_published_product, restore_saved_humana_hmo_product, retain_conflicted_insurance, refresh_saved_aetna_identity, refresh_saved_cigna_office_benefits, refresh_saved_uhc_registration_benefits, refresh_saved_network_pricing, refresh_saved_year_to_date_oop_candidate, upgrade_saved_biopsy_preview, refresh_saved_cross_payer_planning, suppress_saved_ambiguous_combined_zero_oop
-from app.api.routers.commercial_flow.commercial_saved_cash import restore_empty_coverage_cash
+from app.api.routers.commercial_flow.commercial_previsit_saved_pricing import guard_unresolved_telehealth, guard_telehealth_guidance, restore_active_blue_cross_insurance, restore_saved_part_a_office_coverage, restore_saved_published_product, restore_saved_humana_hmo_product, retain_conflicted_insurance, refresh_saved_aetna_identity, refresh_saved_cigna_office_benefits, refresh_saved_uhc_registration_benefits, refresh_saved_network_pricing, refresh_saved_year_to_date_oop_candidate, upgrade_saved_biopsy_preview, refresh_saved_cross_payer_planning, suppress_saved_ambiguous_combined_zero_oop
+from app.api.routers.commercial_flow.commercial_saved_cash import finalize_cash_fallback, restore_empty_coverage_cash
 from app.api.routers.commercial_flow.commercial_previsit_requirements import refresh_saved_requirements
 from app.api.routers.commercial_flow.commercial_previsit_enrollment import _enrollment_failure
+from app.api.routers.commercial_flow.commercial_previsit_medicare import restore_saved_cms_ip_rejection, apply_assumed_met_deductible_plan
+from app.insurance.collection import medicare_assumed_office, medicare_verified_office
 from app.api.routers.commercial_flow.commercial_previsit_service_scope import retain_incomplete_service_evidence as _retain_incomplete_service_evidence, upgrade_saved_post_botox_followup
-from app.api.routers.commercial_flow.commercial_previsit_benefits import case_benefits as _case_benefits
+from app.api.routers.commercial_flow.commercial_previsit_benefits import case_benefits as _case_benefits, refresh_saved_expired_inactive_coverage
 @_api.router.get("/configuration")
 async def configuration(request: _api.Request) -> dict:
     session = await _api._session(request)
@@ -21,8 +23,7 @@ async def ecw_appointments(request: _api.Request) -> dict:
     """List confirmed scheduled visits without an eligibility check.
     Identity no-match/ambiguity returns 409 (ecw_patient_selection_required).
     The UI opens staff lookup; it never switches a patient by similarity score.
-    The 24-second reader returns 502 with a phase and request ID on failure.
-    A failed read does not establish that no appointment exists.
+    The 24-second reader returns 502 with a phase and request ID on failure; a failed read does not establish no appointment exists.
     """
     session = await _api._session(request)
     if not _api.ecw_backend.configured():
@@ -184,9 +185,8 @@ def _insurance_diagnosis(case: dict, result: dict, guidance: dict) -> dict:
             'reasonCodes': list(dict.fromkeys(reasons)), 'states': list(dict.fromkeys(states)),
             'pricingReasons': details, 'enrollment': enrollment, 'ecwCoverage': retrieval,
             'discoveryEnrollment': raw_recovery.get('discovery_enrollment'), 'mbiEnrollment': raw_recovery.get('mbi_enrollment')}
-
 def _recheck_saved_clinic_pricing(result: dict, case: dict, practice_id: str) -> None:
-    """Do not quote a saved insured total after its clinic contract or rate changes."""
+    """Do not quote a saved insured total after its actual contract or unit rate changes."""
     context = case['previsit_context']
     if result.get('payment_mode') == 'cash':
         return
@@ -195,7 +195,7 @@ def _recheck_saved_clinic_pricing(result: dict, case: dict, practice_id: str) ->
     clinic_lines = [line for line in price.get('lines') or []
                     if line.get('allowed_basis') == 'clinic_contract' and line.get('allowed_cents') is not None]
     clinic_network = benefits.get('network_source') == 'clinic_library_contract'
-    if not clinic_network and not clinic_lines:
+    if not clinic_lines:
         return
     if (payer_fees.schedule_for_result(result) and case.get('previsit_raw_object_key')
             and case.get('previsit_raw_sha256')):
@@ -222,15 +222,6 @@ def _recheck_saved_clinic_pricing(result: dict, case: dict, practice_id: str) ->
         try:
             _, network, profile = _api._previsit_practice_path(
                 practice_id, {**inputs, 'payer_id': connections[0]['id']}, exact_source)
-            calculated_at = result.get('calculated_at')
-            if calculated_at and any(row.get('updated_at') for row in (network, profile)):
-                try:
-                    calculated = _api.datetime.fromisoformat(str(calculated_at).replace('Z', '+00:00'))
-                    if any(_api.datetime.fromisoformat(str(row['updated_at']).replace('Z', '+00:00')) > calculated
-                           for row in (network, profile) if row.get('updated_at')):
-                        reason = 'The clinic plan or provider configuration changed since this saved estimate was calculated.'
-                except (TypeError, ValueError):
-                    reason = 'The clinic configuration timestamp for this saved estimate could not be checked.'
             if clinic_network:
                 old_document = (result.get('network_evidence') or {}).get('document_id')
                 current_document = _api._network_contract_evidence(
@@ -264,7 +255,6 @@ def _recheck_saved_clinic_pricing(result: dict, case: dict, practice_id: str) ->
         line['rate_resolution'] = {'status': 'RATE_UNAVAILABLE', 'source_checked': 'saved_clinic_rate_changed'}
     result.pop('arrival_collection', None)
     result.pop('planning_estimate', None)
-
 def _recheck_saved_payer_allowance(result: dict, case: dict, practice_id: str) -> None:
     """Invalidate a saved OON total if its visit quote or clinic rule no longer applies."""
     price = result.get('price_range') or {}
@@ -326,6 +316,8 @@ def _recheck_saved_payer_allowance(result: dict, case: dict, practice_id: str) -
     result.pop('planning_estimate', None)
 def _previsit_result(case: dict, practice_id: str | None = None) -> dict:
     result = {**_api.deepcopy(case['previsit_context']['result']), 'eligibility_request_state': (case.get('previsit') or {}).get('request_state')}
+    restore_saved_cms_ip_rejection(result, case)
+    refresh_saved_expired_inactive_coverage(result, case)
     upgrade_saved_post_botox_followup(result, case)
     refresh_saved_aetna_identity(result, case)
     suppress_saved_ambiguous_combined_zero_oop(result)
@@ -450,6 +442,9 @@ def _previsit_result(case: dict, practice_id: str | None = None) -> dict:
         result.pop('cash_fallback', None)
     unresolved_telehealth = guard_unresolved_telehealth(result, case)
     published_plan_benefits.apply_saved_group_ma_plan_terms(result)
+    restore_saved_part_a_office_coverage(result, case)
+    apply_assumed_met_deductible_plan(result, case)
+    _api.cpt_rules.mark_saved_dbs_issue(result, case['previsit_context'].get('inputs') or {})
     insurance_guidance = _api.collection_guidance.build(result, case.get('visit_review'))
     result['insurance_diagnosis'] = _api._insurance_diagnosis(case, result, insurance_guidance)
     pricing_unavailable = (result.get('payment_mode') != 'cash' and insurance_guidance.get('amount_cents') is None
@@ -468,12 +463,12 @@ def _previsit_result(case: dict, practice_id: str | None = None) -> dict:
             and explicit_payment_mode is None):
         result['payment_mode'] = 'cash'
         result['cash_fallback'] = {}
-    if 'cash_fallback' in result:
-        result.pop('emg_option', None)
-        result['cash_fallback']['reason'] = 'Clinic self-pay pricing is shown because ' + _api.amount_explanation.fallback_cause(result) + '.'
+    finalize_cash_fallback(result, case.get('visit_review'), coverage_conflict)
     result['collection_guidance'] = _api.collection_guidance.build(result, case.get('visit_review'))
     guard_telehealth_guidance(result, unresolved_telehealth)
     result['collection_guidance'] = _api.arrival_zero_default.apply(result, result['collection_guidance'], case.get('visit_review'))
+    medicare_assumed_office.apply(result, result['collection_guidance'], case.get('visit_review'))
+    medicare_verified_office.apply(result, result['collection_guidance'], case.get('visit_review'))
     result['established_for_planning'] = _api.cpt_suggester.established_visit_for_planning(
         {**(case['previsit_context'].get('inputs') or {}), 'separate_em_planned': result.get('separate_em_planned')}, source)
     result['combined_emg_plan'] = _api.visit_estimate.combined_emg_plan(result, case.get('visit_review'))

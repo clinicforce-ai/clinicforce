@@ -1,4 +1,5 @@
 import type { PrevisitEstimate } from '../../services/api/commercial-estimator'
+import { isDbsZeroArrivalDecision } from './isClinicZeroArrival'
 
 export function provisionalEstimateAmounts({
   result,
@@ -92,6 +93,8 @@ export function provisionalSummaryExplanation(
   provisionalAmount: number | null,
   explanation: string,
 ): string {
+  if (result && isDbsZeroArrivalDecision(result))
+    return result.collection_guidance?.reason || explanation
   if (provisionalAmount == null) return explanation
   if (result?.aetna_office_planning?.copay_cents != null)
     return 'The payer-reported specialist copay is the estimated patient share. The approved Aetna fee less that copay is the estimated plan share. Visit-date coverage, Medicare billing protection and prior payments still control collection.'

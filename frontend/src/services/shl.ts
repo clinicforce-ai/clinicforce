@@ -125,7 +125,7 @@ export function isClinicforceIssuedLink(link: SmartHealthLink): boolean {
 
 export function manifestIdFromUrl(manifestUrl: string): string {
   const match = new URL(manifestUrl).pathname.match(
-    /\/manifest\/([A-Za-z0-9_-]{43}|[0-9a-f-]{36})$/i,
+    /\/manifest\/(?:direct\/)?([A-Za-z0-9_-]{43}|[0-9a-f-]{36})$/i,
   )
   if (!match)
     throw new Error('This Smart Health Link does not identify a valid ClinicForce shared record.')

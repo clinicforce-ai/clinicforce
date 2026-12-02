@@ -1,10 +1,9 @@
 """Derive advance collection from visit evidence and approved clinic policy."""
 from __future__ import annotations
-from app.insurance.collection import cash, office_only, zero_oop
+from app.insurance.collection import cash, office_only, zero_oop, bcbstx_botox_copay, secondary_order, medicare_dbs_advance, blue_advantage_hmo_deposit, bluecard_family_deposit, bluecard_mri_deposit, uhc_qmb_office, aetna_televisit_assumption
 from app.insurance.collection.options import emg_option as _emg_option
 from app.insurance.collection.requirements import summarize_requirements
 from app.insurance.collection.refundable_advance import apply as apply_refundable_advance, advance_patient_message
-from app.insurance.collection.bluecard_family_deposit import apply as apply_bluecard_family_deposit
 from app.insurance.collection.bluecard_epo import neurology_office_copay
 from app.insurance.collection.contract_advance import applies as contract_advance_applies, note_bcbstx_fallback
 from app.insurance.collection.blue_ppo_family_quote import apply as apply_blue_ppo_family_quote
@@ -14,12 +13,11 @@ from app.insurance.collection.billing_note import apply_billing_note
 from app.insurance.collection.benefit_gates import apply_aetna_televisit_oop_deferral, apply_family_oop_deferrals, apply_trs_hd_office_refundable_deposit, prepare_benefit_evidence, preview_zero_individual_oop_applies
 from app.insurance.collection.healthselect_zero import applies as healthselect_zero_applies
 from app.insurance.collection.humana_office import apply as apply_humana_office_copay
-from app.insurance.collection import secondary_order, blue_advantage_hmo_deposit, uhc_qmb_office
 from app.insurance.identity import patient_benefits_bound
 from app.insurance.benefit_review import annual_oop_conflict_with_known_remaining, selected_service_blocker, selected_service_detail
 from app.insurance.network_participation import participation_conflict, verified_in_network, verified_out_of_network
 from app.insurance import encounter_summary, payer_fees, insurance_product
-from app.insurance.published_plan_benefits import FEP_STANDARD_2026, GEHA_HIGH_PSHB_MA_16615_2026
+from app.insurance.published_plan_benefits import FEP_PSHB_2026, FEP_STANDARD_2026, GEHA_HIGH_PSHB_MA_16615_2026
 def emg_option(result: dict, rates: list[dict], rules: dict, payload: dict | None, service_date: str, review: dict) -> dict:
     return _emg_option(result, rates, rules, payload, service_date, review, build_collection=build)
 def build(result: dict, review: dict | None = None) -> dict:
@@ -41,7 +39,7 @@ def build(result: dict, review: dict | None = None) -> dict:
                 'network': 'In network · clinic agreement' if benefits.get('network_source') == 'clinic_group_agreement' else
                            'In network' if verified_in_network(benefits) else
                            'Out of network' if verified_out_of_network(benefits) else
-                           ('Network not established' if candidate_network or
+                           ('No provider-plan network match' if candidate_network or
                             (result.get('network_evidence') or {}).get('network_name') else 'Not reported'),
                 'network_source': ('Signed Texas BlueCard agreement and scoped clinic provider-network record'
                                    if (result.get('network_evidence') or {}).get('product_network_source') == 'signed_bluecard_agreement' else
@@ -66,7 +64,7 @@ def build(result: dict, review: dict | None = None) -> dict:
                                    'Current scoped clinic nonparticipation rule' if verified_out_of_network(benefits) else
                                    'The plan returned out-of-network benefit terms without establishing this provider tier' if benefits.get('network_status') == 'out_of_network' else
                                    f'No exact product and rendering-provider link to the {candidate_network} agreement' if candidate_network else
-                                   f'Participation for this product and rendering provider is not established by the {(result.get("network_evidence") or {}).get("network_name")} agreement' if (result.get('network_evidence') or {}).get('network_name') else
+                                   f'No exact product and rendering-provider link in the {(result.get("network_evidence") or {}).get("network_name")} agreement' if (result.get('network_evidence') or {}).get('network_name') else
                                    (result.get('network_evidence') or {}).get('reason') or 'No provider participation result available'),
                 'requirements': {}, 'requirement_sources': {}}
     if result.get('eligibility_timing', {}).get('status') == 'too_early':
@@ -78,8 +76,7 @@ def build(result: dict, review: dict | None = None) -> dict:
     identity = result.get('identity') or benefits.get('identity') or {}
     if zero_oop.apply(result, guidance, lines, planning): return guidance
     if guidance['network'] == 'Not reported' and lines and all(line.get('benefits', {}).get('network_independent') for line in lines):
-        guidance['network'] = 'Same benefits in / out of network'
-        guidance['network_source'] = 'Payer benefit schedule. Provider participation not reported.'
+        guidance.update(network='Same benefits in / out of network', network_source='Payer benefit schedule. Provider participation not reported.')
     adverse = summarize_requirements(result, lines, guidance, actions)
     line_blocker = selected_service_blocker(benefits.get('network_status') or 'unknown', identity, lines)
     unresolved_order, same_policy_conflict, primary_secondary_copay, medicare_secondary = secondary_order.state(result)
@@ -104,7 +101,7 @@ def build(result: dict, review: dict | None = None) -> dict:
         and set(recommended) == set(proposed_ids) == set(priced_ids))
     preview_office_copay = unapproved_services and preview_office_copay_applies(benefits, price, lines)
     preview_zero_oop = unapproved_services and preview_zero_individual_oop_applies(benefits, price, lines)
-    safe_without_order = (benefits.get('active') is True and benefits.get('service_date_matches') is not False
+    safe_without_order = (benefits.get('active') is True and benefits.get('service_date_matches') is not False and (result.get('card_check') or {}).get('status') not in {'conflict', 'multiple_cards'}
             and (result.get('card_check') or {}).get('independent_ecw_check') is not True and result.get('refresh_requires_selection') is not True
             and (not unapproved_services or suggested_plan or preview_office_copay or preview_zero_oop)
             and not benefits.get('coverage_status_conflict')
@@ -129,9 +126,9 @@ def build(result: dict, review: dict | None = None) -> dict:
                 source_errors.append({'path': label + '.' + key, 'kind': 'invalid_calculation',
                                       'message': 'Invalid financial evidence: calculation returned an invalid amount.'})
     safe_without_order = safe_without_order and not source_errors
-    safe = safe_without_order and line_blocker is None and (not benefits.get('has_secondary') and not unresolved_order or primary_secondary_copay)
+    safe = safe_without_order and line_blocker is None and not (benefits.get('original_medicare') is True and benefits.get('has_secondary') is True) and (not benefits.get('has_secondary') and not unresolved_order or primary_secondary_copay)
     medicare_office_share = secondary_order.original_medicare_office_share(result, safe=bool(safe_without_order), qmb_protected=bool(qmb_protected))
-    amount = secondary_order.apply_primary_medicare_advance(guidance, medicare_office_share if benefits.get('has_secondary') else None)
+    amount = None
     cigna_oap_televisit = False
     if safe and preview_zero_oop and verified_in_network(benefits) and not primary_secondary_copay:
         amount = 0
@@ -184,8 +181,8 @@ def build(result: dict, review: dict | None = None) -> dict:
                 line.get('allowed_basis') in {'payer_out_of_network', 'medicare_fee_schedule'} for line in lines):
             amount = None
     amount, note = apply_billing_note(result, collection_benefits, price, lines, guidance, assumptions, amount, identity, source_errors, adverse)
-    if (ma_plan and qmb_protected and active_payer_benefits and not benefits.get('has_secondary')
-            and not benefits.get('network_conflict') and not source_errors):
+    if ((ma_plan or benefits.get('original_medicare') is True) and qmb_protected and active_payer_benefits
+            and (not benefits.get('has_secondary') or benefits.get('original_medicare') is True) and not benefits.get('network_conflict') and not source_errors):
         amount = 0
         guidance.update(status='zero_advance', basis='qmb_protection',
             reason='Confirmed member-bound QMB protection prohibits collecting Medicare cost sharing at check-in.')
@@ -266,7 +263,7 @@ def build(result: dict, review: dict | None = None) -> dict:
          or policy.get('allow_medicare_schedule_advance') is True))
     fixed_copay = guidance['basis'] == 'office_copay' or strict.get('status') == 'copay_only'
     published_copay = any((line.get('benefits') or {}).get('published_plan_rule') for line in lines)
-    published_fep_standard = any((line.get('benefits') or {}).get('published_plan_rule') == FEP_STANDARD_2026 for line in lines)
+    published_fep_office = any((line.get('benefits') or {}).get('published_plan_rule') in (FEP_PSHB_2026, FEP_STANDARD_2026) for line in lines)
     bluecard_epo_neurology_copay = neurology_office_copay(
         result, benefits, price, lines, amount, policy_approved, guidance['basis'])
     uhc_registration_copay = uhc_choice_plus_registration_copay(result, benefits, price, lines, amount, guidance['basis'])
@@ -274,7 +271,7 @@ def build(result: dict, review: dict | None = None) -> dict:
         and result.get('nmct_cigna_delegated_office') is True
         and verified_in_network(benefits)
         and result.get('benefit_source') == 'Stedi · plan administrator')
-    policy_allows_advance = (guidance.get('collection_rule') or {}).get('mode') == 'nmct_fixed_office_copay_advance' or uhc_registration_copay or bluecard_epo_neurology_copay or clinic_delegated_copay or (cigna_oap_televisit and not policy_approved) or (guidance['basis'] == 'cigna_refundable_office_copay' and (not policy_approved or policy_mode in {'collect_verified_copay', 'collect_supported_advance'})) or (policy_mode == 'collect_verified_copay' or published_fep_standard and fixed_copay and policy_mode == 'collect_supported_advance' if published_copay else
+    policy_allows_advance = (guidance.get('collection_rule') or {}).get('mode') == 'nmct_fixed_office_copay_advance' or uhc_registration_copay or bluecard_epo_neurology_copay or clinic_delegated_copay or (cigna_oap_televisit and not policy_approved) or (guidance['basis'] == 'cigna_refundable_office_copay' and (not policy_approved or policy_mode in {'collect_verified_copay', 'collect_supported_advance'})) or (policy_mode == 'collect_verified_copay' or published_fep_office and fixed_copay and policy_mode == 'collect_supported_advance' if published_copay else
         policy_mode == 'collect_supported_advance' or
         fixed_copay and policy_mode == 'collect_verified_copay' or
         verified_out_of_network(benefits) and policy_mode == 'defer_to_claim'
@@ -420,7 +417,7 @@ def build(result: dict, review: dict | None = None) -> dict:
                  for reason in benefits.get('review_reasons', [])):
             guidance['reason'] = 'The payer did not return the individual deductible or out-of-pocket balance needed for these services. Check the member-specific benefits or a payer cost estimate.'
         else:
-            guidance['reason'] = 'The returned benefits and clinic rates do not establish a collection amount for the selected services.'
+            guidance['reason'] = 'Confirm the selected CPT benefit terms and applicable clinic rates before collecting.'
         guidance.update(amount_cents=None, status='action_required', basis='missing_collection_inputs',
             patient_message='The insurance estimate is not available yet. Coverage, applicable benefits and clinic prices are needed before an insured amount can be quoted.')
         policy = result.get('collection_policy')
@@ -449,24 +446,27 @@ def build(result: dict, review: dict | None = None) -> dict:
             guidance.update(reason='The Cigna visit share needs its Explanation of Estimate before a check-in amount can be set.',
                 patient_message='Your visit payment is pending a Cigna estimate; this does not mean you owe $0.')
     secondary_order.apply_original_medicare_deferral(result, guidance, source_errors, member_bound, bool(adverse))
+    medicare_dbs_advance.apply(result, guidance, review, member_bound=member_bound, source_errors=source_errors, adverse=bool(adverse))
     secondary_order.apply_part_b_deferral(result, guidance, source_errors, member_bound, ma_plan)
-    apply_family_oop_deferrals(result, guidance, member_bound=member_bound, source_errors=source_errors, adverse=bool(adverse), same_policy_conflict=same_policy_conflict, safe=bool(safe), unconfirmed_zero_oop=unconfirmed_zero_oop)
+    apply_family_oop_deferrals(result, guidance, member_bound=member_bound, source_errors=source_errors, adverse=bool(adverse), same_policy_conflict=same_policy_conflict, safe=bool(safe), unconfirmed_zero_oop=unconfirmed_zero_oop, unresolved_order=bool(unresolved_order), ma_plan=bool(ma_plan))
+    bcbstx_botox_copay.apply(result, guidance, review, member_bound=member_bound, source_errors=source_errors, adverse=bool(adverse), same_policy_conflict=same_policy_conflict)
     apply_aetna_televisit_oop_deferral(result, guidance, member_bound=member_bound, source_errors=source_errors, adverse=bool(adverse), same_policy_conflict=same_policy_conflict)
     apply_trs_hd_office_refundable_deposit(result, guidance, member_bound=member_bound, source_errors=source_errors, adverse=bool(adverse), same_policy_conflict=same_policy_conflict, review=review)
-    apply_bluecard_family_deposit(result, guidance, review, safe=bool(safe), qmb_protected=bool(qmb_protected), qmb_unresolved=bool(qmb_unresolved))
+    bluecard_family_deposit.apply(result, guidance, review, safe=bool(safe), qmb_protected=bool(qmb_protected), qmb_unresolved=bool(qmb_unresolved))
+    bluecard_mri_deposit.apply(result, guidance, review, safe=bool(safe))
     blue_advantage_hmo_deposit.apply(result, guidance, review, safe=bool(safe))
     apply_blue_ppo_family_quote(result, guidance, review, assumptions, safe=bool(safe))
     apply_cigna_quotes(result, guidance, review, assumptions, safe=bool(safe))
     apply_humana_office_copay(result, guidance, review, allowed=not any((qmb_protected, qmb_unresolved, adverse, source_errors, line_blocker, same_policy_conflict, unresolved_order, unconfirmed_zero_oop)))
+    aetna_televisit_assumption.apply(result, guidance, review, source_errors, assumptions, bool(adverse))
     for line in lines:
-        mapped = 'needs mapping' not in line.get('benefit_basis', '')
-        terms = (line.get('benefits') or {}) if mapped else {}
+        mapped = 'needs mapping' not in line.get('benefit_basis', ''); terms = (line.get('benefits') or {}) if mapped else {}
         guidance['services'].append({'id': line.get('id'), 'code': line.get('code'),
             'benefit_source': line.get('benefit_source') or result.get('benefit_source'), 'benefit': (line.get('benefit_basis') or 'Applicable service benefits') if mapped else 'Benefit determined when claim is processed',
-            'patient_cents': (guidance.get('primary_medicare_share_cents') if guidance['basis'] == 'medicare_primary_coinsurance_advance' else (line.get('calculation') or {}).get('patient_cents') if safe and amount is not None and guidance['basis'] != 'claim_after_service' else None),
-            'oop_remaining_cents': terms.get('oop_remaining_cents'),
+            'patient_cents': (medicare_dbs_advance.line_share(guidance, line) if guidance['basis'] == 'medicare_dbs_refundable_advance' else guidance.get('primary_medicare_share_cents') if guidance['basis'] == 'medicare_primary_coinsurance_advance' else (line.get('calculation') or {}).get('patient_cents') if safe and amount is not None and guidance['basis'] != 'claim_after_service' else None),
+            'oop_remaining_cents': terms.get('oop_remaining_cents'), 'oop_balance_scope': terms.get('oop_balance_scope'),
             'copay_cents': terms.get('copay_cents'), 'coinsurance_percent': terms.get('coinsurance_percent'),
-            'deductible_remaining_cents': terms.get('deductible_remaining_cents'), 'deductible_annual_cents': terms.get('deductible_annual_cents'),
+            'deductible_remaining_cents': terms.get('deductible_remaining_cents'), 'deductible_annual_cents': terms.get('deductible_annual_cents'), 'deductible_balance_scope': terms.get('deductible_balance_scope'),
             'deductible_applicability': terms.get('deductible_applicability', 'UNKNOWN'),
             'selected_benefit_ids': list(dict.fromkeys([*(terms.get('selected_benefit_ids') or []),
                 *[terms[key] for key in ('deductible_id', 'oop_id') if terms.get(key)]]))})

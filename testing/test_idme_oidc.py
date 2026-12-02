@@ -41,6 +41,7 @@ CONFIG = {
     "PUBLIC_BASE_URL": "https://app.clinicforce.ai",
     "IDME_REDIRECT_URI": "https://app.clinicforce.ai/api/patient/idme/callback",
     "IDME_SCOPE": "openid tefca",
+    "IDME_TEFCA_AUDIENCE": "",
 }
 DISCOVERY = {
     "issuer": "https://api.idmelabs.com/oidc",
@@ -81,11 +82,38 @@ class IdmeProtocolTests(unittest.IsolatedAsyncioTestCase):
         with patch.dict(os.environ, {**CONFIG, "IDME_ENVIRONMENT": "production"}, clear=False):
             self.assertFalse(idme.configured())
         with patch.dict(
+            os.environ, {**CONFIG, "IDME_TEFCA_AUDIENCE": "urn:oid:1.2.3"}, clear=False
+        ):
+            self.assertEqual(idme._configured_value().tefca_audience, "urn:oid:1.2.3")
+        with patch.dict(
+            os.environ, {**CONFIG, "IDME_TEFCA_AUDIENCE": "https://attacker.example"}, clear=False
+        ):
+            self.assertFalse(idme.configured())
+        with patch.dict(
+            os.environ,
+            {**CONFIG, "IDME_SCOPE": "openid identity", "IDME_TEFCA_AUDIENCE": "urn:oid:1.2.3"},
+            clear=False,
+        ):
+            self.assertFalse(idme.configured())
+        with patch.dict(
             os.environ,
             {**CONFIG, "IDME_REDIRECT_URI": "https://app.clinicforce.ai/a/different/callback"},
             clear=False,
         ):
             self.assertFalse(idme.configured())
+
+    async def test_production_registration_uses_production_issuer_and_oid_audience(self) -> None:
+        production = {
+            **CONFIG,
+            "IDME_ENVIRONMENT": "production",
+            "IDME_OIDC_DISCOVERY_URL": "https://api.id.me/oidc/.well-known/openid-configuration",
+            "IDME_TEFCA_AUDIENCE": "urn:oid:1.2.3",
+        }
+        with patch.dict(os.environ, production, clear=False):
+            config = idme._configured_value()
+        self.assertEqual(config.issuer, "https://api.id.me/oidc")
+        self.assertEqual(config.redirect_uri, "https://app.clinicforce.ai/api/patient/idme/callback")
+        self.assertEqual(config.tefca_audience, "urn:oid:1.2.3")
 
     async def test_authorization_uses_nonce_state_and_s256_pkce(self) -> None:
         get_json = AsyncMock(return_value=DISCOVERY)
@@ -205,6 +233,22 @@ class IdmeProtocolTests(unittest.IsolatedAsyncioTestCase):
             ),
         ), self.assertRaises(idme.IdmeError):
             await idme.complete_authorization("code", "verifier", "nonce", "tefca_ias")
+        with patch.dict(os.environ, {**CONFIG, "IDME_TEFCA_AUDIENCE": "urn:oid:1.2.3"}, clear=False), patch.object(
+            idme, "_discovery", new=AsyncMock(return_value=metadata)
+        ), patch.object(
+            idme, "_post_form", new=AsyncMock(return_value={"id_token": "token", "scope": "tefca"})
+        ), patch.object(
+            idme, "_jwks", new=AsyncMock(return_value={"keys": []})
+        ), patch.object(
+            idme, "_verify_id_token",
+            return_value=idme.VerifiedIdentity(
+                DISCOVERY["issuer"], "subject", "ial2", "tefca", True
+            ),
+        ):
+            self.assertEqual(
+                (await idme.complete_authorization("code", "verifier", "nonce", "tefca_ias")).subject,
+                "subject",
+            )
 
     async def test_token_exchange_rejects_a_downgraded_or_missing_policy_scope(self) -> None:
         metadata = {
@@ -277,6 +321,33 @@ class IdmeProtocolTests(unittest.IsolatedAsyncioTestCase):
                     DISCOVERY["issuer"], "stable-idme-subject", policy_scope="tefca"
                 ),
             )
+            tefca_config = idme.IdmeConfig(
+                config.client_id, config.client_secret, config.discovery_url,
+                config.redirect_uri, config.scope, config.issuer,
+                tefca_audience="urn:oid:1.2.3",
+            )
+            self.assertEqual(
+                idme._verify_id_token(
+                    signed(aud="urn:oid:1.2.3"), {"keys": [public_key]},
+                    tefca_config, "expected-nonce", "tefca_ias",
+                ).subject,
+                "stable-idme-subject",
+            )
+            with self.assertRaises(idme.IdmeError):
+                idme._verify_id_token(
+                    signed(aud="clinicforce-client"), {"keys": [public_key]},
+                    tefca_config, "expected-nonce", "tefca_ias",
+                )
+            for intent in ("login", "link"):
+                for audience in ("clinicforce-client", "urn:oid:1.2.3"):
+                    with self.subTest(intent=intent, audience=audience):
+                        self.assertEqual(
+                            idme._verify_id_token(
+                                signed(aud=audience), {"keys": [public_key]},
+                                tefca_config, "expected-nonce", intent,
+                            ).subject,
+                            "stable-idme-subject",
+                        )
             for overrides in (
                 {"iss": "https://api.id.me/oidc"},
                 {"aud": "another-client"},
@@ -452,7 +523,7 @@ class IdmeRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 403)
         self.assertEqual(response.json(), {"detail": "Sign in again before linking ID.me"})
 
-    async def test_tefca_start_is_distinct_authenticated_and_sandbox_restricted(self) -> None:
+    async def test_tefca_start_uses_patient_session(self) -> None:
         started = idme.StartedAuthorization(
             "https://api.idmelabs.com/oauth/authorize?state=tefca-state",
             "tefca-state",
@@ -460,10 +531,7 @@ class IdmeRouteTests(unittest.IsolatedAsyncioTestCase):
             "provider-nonce",
             "pkce-verifier",
         )
-        environment = {
-            "IDME_ENVIRONMENT": "sandbox",
-            "IDME_ALLOWED_PATIENT_IDS": "patient-1",
-        }
+        environment = {"IDME_ENVIRONMENT": "production"}
         with patch.dict(os.environ, environment, clear=False), (
             patch.object(idme_routes.idme_client, "enabled", return_value=True)
         ), patch.object(idme_routes, "get_patient_session", return_value="patient-1"), patch.object(

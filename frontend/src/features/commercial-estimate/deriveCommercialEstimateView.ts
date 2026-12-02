@@ -10,11 +10,13 @@ import {
   provisionalEstimateAmounts,
   provisionalSummaryExplanation,
 } from './provisionalEstimateAmounts'
-import { networkEvidenceStatus } from './networkEvidenceStatus'
-import { arrivalNetworkSource, stediOfficeAdvance } from './arrivalEvidence'
+import { networkDisplayTone, networkEvidenceStatus, tierLabel } from './networkEvidenceStatus'
+import { arrivalNetworkSource, stediOfficeAdvance, unconfirmedTierAdvance } from './arrivalEvidence'
 import { emgOptionPresentation } from './emgOptionPresentation'
 import { healthselectZero } from './healthselectRows'
 import { officeOnlyAmount } from './officeOnlyAmount'
+import { isOriginalMedicareRecord } from './referenceCoverageRow'
+import { servicePlanActionFor, uncodedInjectionAdvance } from './serviceReviewGates'
 import type { CommercialEstimateActions } from './useCommercialEstimateActions'
 export function deriveCommercialEstimateView({
   result,
@@ -31,28 +33,25 @@ export function deriveCommercialEstimateView({
   const { participationConflict, networkConfirmed, outOfNetworkConfirmed, outOfNetworkAllowance } =
     networkEvidenceStatus(result)
   const selectedCptIssue = firstSelectedCptIssue(result)
-  const servicePlanIssue = price?.service_issues?.find((issue) => issue.trim())
-  const servicePlanAction = servicePlanIssue
-    ? `${servicePlanIssue.replaceAll(';', ',').replace(/\.$/, '')}. Correct the selected service plan and rerun the insured estimate.`
-    : null
+  const servicePlanAction = servicePlanActionFor(result)
   const topCoverageIssue =
     benefits?.coverage_status_conflict === true
       ? 'The payer returned conflicting active and inactive coverage for this visit. Ask which status applies before collecting.'
       : benefits?.coverage_dates_invalid === true
         ? 'The payer coverage date could not be read. Obtain visit-date eligibility before collecting.'
         : null
-  const payerEvidenceSafe = !topCoverageIssue && !selectedCptIssue && !servicePlanAction
+  const serviceIssueSafe = !servicePlanAction || uncodedInjectionAdvance(result)
+  const payerEvidenceSafe = !topCoverageIssue && !selectedCptIssue && serviceIssueSafe
   const financialSourceValid =
     benefits?.historical_only !== true &&
     !result?.encounter_summary?.integrity_error &&
     !benefits?.source_errors?.length &&
     !price?.lines?.some((line) => line.benefits.source_errors?.length)
-  const officeCopayLine = price?.lines?.find(
+  const copayLine = price?.lines?.find(
     (line) => /^992(?:0[2-5]|1[2-5])$/.test(line.code) && line.benefits.copay_id,
   )
-  const copayEvidenceId = officeCopayLine?.benefits.copay_id || benefits?.copay_id
-  const copaySource =
-    officeCopayLine?.benefit_source || result?.benefit_source || 'payer eligibility'
+  const copayEvidenceId = copayLine?.benefits.copay_id || benefits?.copay_id
+  const copaySource = copayLine?.benefit_source || result?.benefit_source || 'payer eligibility'
   const staleEnrollmentFailure =
     benefits?.active === true &&
     !benefits.historical_only &&
@@ -147,51 +146,47 @@ export function deriveCommercialEstimateView({
     result?.collection_guidance?.status !== 'deferred' ? result?.collection_guidance : undefined
   const contractCandidate =
     benefits?.network_status === 'unknown' ? result?.mapping_candidate?.network : null
-  const networkLabel =
-    result?.network_evidence?.decision === 'out_of_network_by_clinic_contract_inventory'
-      ? 'Out of network for estimation · clinic inventory'
-      : result?.network_evidence?.decision === 'excluded_under_available_agreement'
-        ? 'Excluded under uploaded agreement'
-        : result?.network_evidence?.decision === 'in_network_contract_supported' &&
-            patientBenefitsBound
-          ? 'In network · clinic agreement'
-          : benefits?.network_source === 'clinic_attested_aetna_office' && patientBenefitsBound
-            ? 'In network · clinic attestation'
-            : benefits?.network_source === 'clinic_attested_cigna_ppo' && patientBenefitsBound
-              ? 'In network · clinic attestation'
-              : benefits?.active === true &&
-                  !patientBenefitsBound &&
-                  ['in_network', 'out_of_network'].includes(benefits.network_status || '')
-                ? 'Patient plan not matched'
-                : benefits?.network_status === 'in_network'
-                  ? networkConfirmed
-                    ? 'In network'
-                    : 'Network not determined'
-                  : benefits?.network_status === 'out_of_network'
-                    ? outOfNetworkConfirmed
-                      ? 'Out of network'
-                      : 'Network not determined'
-                    : contractCandidate
-                      ? 'Contract match unavailable'
-                      : 'Not determined'
-  let networkTone =
-    !result || tooEarly || result.recovery?.state === 'pending'
-      ? ''
-      : benefits?.active === true && !patientBenefitsBound
-        ? 'is-review'
-        : benefits?.network_status === 'in_network'
-          ? networkConfirmed
-            ? 'is-confirmed'
-            : 'is-review'
-          : benefits?.network_status === 'out_of_network'
-            ? outOfNetworkConfirmed
-              ? benefits.network_source === 'clinic_contract_inventory'
-                ? 'is-review'
-                : 'is-missing'
-              : 'is-review'
-            : 'is-review'
-  if (referenceBenefits?.active === true && networkLabel === 'Not determined')
-    networkTone = 'is-unknown'
+  let networkLabel =
+    benefits?.original_medicare === true && benefits.active === true
+      ? 'Original Medicare · no plan network tier'
+      : isOriginalMedicareRecord(result) && benefits?.active == null
+        ? 'Original Medicare record · no plan network tier'
+        : result?.network_evidence?.decision === 'out_of_network_by_clinic_contract_inventory'
+          ? 'Out of network for estimation · clinic inventory'
+          : result?.network_evidence?.decision === 'excluded_under_available_agreement'
+            ? 'Excluded under uploaded agreement'
+            : result?.network_evidence?.decision === 'in_network_contract_supported' &&
+                patientBenefitsBound
+              ? 'In network · clinic agreement'
+              : benefits?.network_source === 'clinic_attested_aetna_office' && patientBenefitsBound
+                ? 'In network · clinic attestation'
+                : benefits?.network_source === 'clinic_attested_cigna_ppo' && patientBenefitsBound
+                  ? 'In network · clinic attestation'
+                  : benefits?.active === true &&
+                      !patientBenefitsBound &&
+                      ['in_network', 'out_of_network'].includes(benefits.network_status || '')
+                    ? 'Patient plan not matched'
+                    : benefits?.network_status === 'in_network'
+                      ? networkConfirmed
+                        ? 'In network'
+                        : 'Provider network tier missing'
+                      : benefits?.network_status === 'out_of_network'
+                        ? outOfNetworkConfirmed
+                          ? 'Out of network'
+                          : 'Provider network tier missing'
+                        : contractCandidate
+                          ? 'Contract match unavailable'
+                          : 'Provider network tier missing'
+  networkLabel = tierLabel(result, networkLabel)
+  const networkTone = networkDisplayTone({
+    result,
+    tooEarly,
+    patientBenefitsBound,
+    networkConfirmed,
+    outOfNetworkConfirmed,
+    networkLabel,
+    referenceActive: referenceBenefits?.active === true,
+  })
   const unavailableReason = error
     ? 'Current benefits could not be loaded.'
     : failure?.detail || 'The insured advance has not been calculated for the selected services.'
@@ -207,12 +202,7 @@ export function deriveCommercialEstimateView({
     outOfNetworkConfirmed &&
     (outOfNetworkAllowance ||
       ['office_copay', 'qmb_protection', 'bcbstx_proxy_advance'].includes(guidance?.basis || ''))
-  const unconfirmedTierAdvance =
-    (['bcbstx_refundable_advance', 'cigna_refundable_office_copay'].includes(
-      guidance?.basis || '',
-    ) &&
-      result?.encounter_summary?.collect_today_cents === guidance?.amount_cents) ||
-    guidance?.collection_rule?.mode === 'original_medicare_office_coinsurance'
+  const supportsUnconfirmedTier = unconfirmedTierAdvance(result)
   const stediOffice = stediOfficeAdvance(result)
   const currentPayerAmount =
     benefits?.active === true &&
@@ -223,11 +213,13 @@ export function deriveCommercialEstimateView({
     patientBenefitsBound &&
     ((!benefits.has_secondary && result?.recovery?.reason_code !== 'multiple_active_policies') ||
       guidance?.primary_secondary_copay === true ||
-      guidance?.basis === 'medicare_primary_coinsurance_advance') &&
+      ['medicare_primary_coinsurance_advance', 'medicare_dbs_refundable_advance'].includes(
+        guidance?.basis || '',
+      )) &&
     (networkConfirmed ||
       outOfNetworkCollection ||
       independentOfficeCopay ||
-      unconfirmedTierAdvance ||
+      supportsUnconfirmedTier ||
       stediOffice)
   const healthselectZeroArrival =
     result != null &&
@@ -245,7 +237,16 @@ export function deriveCommercialEstimateView({
     result?.encounter_summary?.collect_today_cents === 0
   const clinicInstructionAmount =
     healthselectZeroArrival ||
+    guidance?.basis === 'aetna_clinic_assumed_televisit' ||
+    /^medicare_(assumed|verified)_office_advance$/.test(guidance?.basis || '') ||
     (guidance?.basis === 'published_uhc_tx_qmb_office' && guidance.amount_cents === 0) ||
+    (guidance?.basis === 'qmb_protection' &&
+      guidance.amount_cents === 0 &&
+      benefits?.active === true &&
+      benefits.service_date_matches !== false &&
+      patientBenefitsBound &&
+      payerEvidenceSafe &&
+      financialSourceValid) ||
     guidance?.basis === 'claim_after_service' ||
     (guidance?.basis === 'ecw_billing_note' &&
       (guidance.amount_cents === 0 || benefits?.active !== true))
@@ -385,9 +386,9 @@ export function deriveCommercialEstimateView({
                       : 'Amount to collect now'
   const amountParts = result?.encounter_summary?.components
   const officeDeductible = guidance?.services.find(
-    (service) => service.code === officeCopayLine?.code,
+    (service) => service.code === copayLine?.code,
   )?.deductible_applicability
-  const cashExplanation = `${result?.cash_fallback?.reason ? `${result.cash_fallback.reason} ` : ''}${result?.eligibility_error === 'payer_routing_unresolved' && failure?.detail ? `${failure.detail} ` : ''}${result?.cash_quote?.message || 'The cash price is not established.'}`
+  const cashExplanation = `${result?.cash_fallback?.reason ? `${result.cash_fallback.reason} ` : ''}${result?.eligibility_error === 'payer_routing_unresolved' && failure?.detail ? `${failure.detail} ` : ''}${result?.cash_quote?.message || 'No clinic cash quote is available for this visit.'}`
   const staleInsuredAmount = !cash && guidance?.amount_cents != null && !supportedAmount
   const integrityError = result?.encounter_summary?.integrity_error
   const integrityAction =
@@ -438,7 +439,7 @@ export function deriveCommercialEstimateView({
     selected,
     benefits,
     price,
-    officeCopayLine,
+    officeCopayLine: copayLine,
     copayEvidenceId,
     copaySource,
     failed: !!result?.eligibility_error && !staleEnrollmentFailure,

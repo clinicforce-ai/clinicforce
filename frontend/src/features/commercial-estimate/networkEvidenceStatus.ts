@@ -1,4 +1,16 @@
 import type { PrevisitEstimate } from '../../services/api/commercial-estimator'
+import { aetnaAssumedArrivalAmount } from './aetnaAssumedArrivalAmount'
+
+export function tierLabel(result: PrevisitEstimate | null, label: string) {
+  if (!result?.benefits?.active && result?.eligibility_failure?.codes?.join() === '62')
+    return 'Network not checked'
+  if (
+    result?.collection_guidance?.collection_rule?.reference === 'NMCT Aetna EMG no-advance rule' &&
+    label === 'Provider network tier missing'
+  )
+    return 'NMCT participates with Aetna · member tier unconfirmed'
+  return label
+}
 
 export function networkEvidenceStatus(result: PrevisitEstimate | null) {
   const benefits = result?.benefits
@@ -44,4 +56,37 @@ export function networkEvidenceStatus(result: PrevisitEstimate | null) {
         !!line.calculation,
     )
   return { participationConflict, networkConfirmed, outOfNetworkConfirmed, outOfNetworkAllowance }
+}
+
+export function networkDisplayTone({
+  result,
+  tooEarly,
+  patientBenefitsBound,
+  networkConfirmed,
+  outOfNetworkConfirmed,
+  networkLabel,
+  referenceActive,
+}: {
+  result: PrevisitEstimate | null
+  tooEarly: boolean
+  patientBenefitsBound: boolean
+  networkConfirmed: boolean
+  outOfNetworkConfirmed: boolean
+  networkLabel: string
+  referenceActive: boolean
+}) {
+  if (referenceActive && networkLabel === 'Provider network tier missing') return 'is-unknown'
+  if (!result || tooEarly || result.recovery?.state === 'pending') return ''
+  if (aetnaAssumedArrivalAmount(result) != null) return 'is-reported'
+  const benefits = result.benefits
+  if (benefits?.original_medicare === true && benefits.active === true && patientBenefitsBound)
+    return 'is-reported'
+  if (benefits?.active === true && !patientBenefitsBound) return 'is-review'
+  if (benefits?.network_status === 'in_network')
+    return networkConfirmed ? 'is-confirmed' : 'is-review'
+  if (benefits?.network_status === 'out_of_network')
+    return outOfNetworkConfirmed && benefits.network_source !== 'clinic_contract_inventory'
+      ? 'is-missing'
+      : 'is-review'
+  return 'is-review'
 }

@@ -11,6 +11,11 @@ from app.insurance import golden
 
 EXTRACTION_VERSION = "v1-upload-evidence-5"
 MONEY = r"(?<![-\w])\$\s*(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{2})?(?![\d,.])"
+PHARMACY_HEADING = re.compile(r"Rx(?:BIN|[Il1]{2}N|PCN|Grp)", re.I)
+
+
+def pharmacy_heading(value: str) -> bool:
+    return PHARMACY_HEADING.fullmatch(value.strip()) is not None
 
 
 from app.insurance.v1_pages import outlined_text, read_pages, document_dates
@@ -44,6 +49,10 @@ def card_fields(pages: list[tuple[int, str]]) -> tuple[dict, dict]:
     }
     for page, text in pages:
         lines = [" ".join(line.split()) for line in text.splitlines() if line.strip()]
+        if re.search(r"FEP Blue Basic|Federal Employee Program|fepblue\.org", text, re.I):
+            members = list(re.finditer(r"Member\s+ID[\s\S]{0,80}?\b(R\d{8})\b", text, re.I))
+            if len({member[1].upper() for member in members}) == 1:
+                add("member_id", members[0][1].upper(), page, members[0][0])
         section = section_heading = ""
         for index, line in enumerate(lines):
             if re.fullmatch(r"(?:Sample )?Member ID Cards?", line, re.I):
@@ -51,6 +60,19 @@ def card_fields(pages: list[tuple[int, str]]) -> tuple[dict, dict]:
             # OCR often flattens a card's three-column header into one label
             # row followed by one value row. Accept only the labeled layout.
             following = lines[index + 1] if index + 1 < len(lines) else ""
+            if re.fullmatch(r"Member ID\s+Rx(?:BIN|[Il1]{2}N)", line, re.I):
+                member = re.fullmatch(r"(R\d{8})\s+\d{6}", following, re.I)
+                if member:
+                    add("member_id", member[1].upper(), page, line + "\n" + following)
+                continue  # The pharmacy column heading is never the member ID.
+            if match := re.search(r"\bOffice\s+Visit\s+(\$\d{1,3})\s*/\s*(\$\d{1,3})\b", line, re.I):
+                # Preserve the printed order. The card does not label either
+                # amount as a specialist copay or establish eligibility.
+                add('office_visit_copay_pair', f'{match[1]}/{match[2]}', page, line)
+            elif re.fullmatch(r"Office\s+Visit:?", line, re.I) and (
+                    match := re.fullmatch(r"(\$\d{1,3})\s*/\s*(\$\d{1,3})", following)):
+                add('office_visit_copay_pair', f'{match[1]}/{match[2]}', page,
+                    line + '\n' + following)
             if re.search(r'\bHumana\b', text, re.I) and re.match(r'Member\s+ID\s*:', line, re.I) and index:
                 printed = lines[index - 1]
                 if re.fullmatch(r"[A-Z][A-Z'-]+(?:\s+[A-Z])?\s+[A-Z][A-Z'-]+", printed):
@@ -89,6 +111,10 @@ def card_fields(pages: list[tuple[int, str]]) -> tuple[dict, dict]:
                     quote += "\n" + value
                 if key in {"member_id", "group_number"} and not re.fullmatch(r"[A-Z0-9-]{3,40}", value, re.I):
                     continue
+                if key == "member_id" and pharmacy_heading(value):
+                    continue
+                if key == "member_name" and re.match(r"Subscriber\s+Name\b", line, re.I):
+                    value = re.sub(r"\s+(?:Low|High)\s+Deductible\s+Plan$", "", value, flags=re.I)
                 if key == "member_name" and not re.fullmatch(r"[A-Z][A-Z .,'-]{2,100}", value, re.I):
                     continue
                 if key == "birth_date":

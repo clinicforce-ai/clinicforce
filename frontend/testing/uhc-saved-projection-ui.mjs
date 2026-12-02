@@ -229,7 +229,8 @@ try {
       encoding: 'utf8',
     }),
   )
-  assert.equal(choicePlus.collection_guidance.amount_cents, null)
+  assert.equal(choicePlus.collection_guidance.amount_cents, 3000)
+  assert.equal(choicePlus.price_range.lines[0].benefits.deductible_balance_scope, 'family_fallback')
   const choicePlusModel = deriveCommercialEstimateView({
     result: choicePlus,
     appointments: [],
@@ -242,10 +243,9 @@ try {
   const choicePlusOverview = renderToStaticMarkup(
     React.createElement(CommercialOverview, { model: choicePlusModel, result: choicePlus }),
   )
-  assert(choicePlusOverview.includes('UHC reported active POS CHOICE PLUS medical coverage'))
-  assert(choicePlusOverview.includes('$0.00 professional office copay'))
-  assert(choicePlusOverview.includes('20.00% in-network and 40.00% out-of-network coinsurance'))
-  assert(choicePlusOverview.includes('individual deductible balance for CPT 99203 is unresolved'))
+  assert(choicePlusOverview.includes('Family deductible · CPT 99203'))
+  assert(choicePlusOverview.includes('Annual amount not returned · $0.00 remaining'))
+  assert(choicePlusOverview.includes('$30.00'))
   assert(!choicePlusOverview.includes('Self-pay estimate'))
   const localPpo = structuredClone(projections.regional_ppo.unapproved)
   const officeLine = localPpo.price_range.lines.find((line) => line.code === '99203')
@@ -320,7 +320,7 @@ try {
   assert(futurePpoOverview.includes('CPT 99203: 0%; CPT 95908: 5%'))
   assert(futurePpoOverview.includes('$3,500.00 annual; $795.70 used; $2,704.30 remaining'))
   assert(futurePpoOverview.includes('medical-plan association not confirmed'))
-  assert(futurePpoOverview.includes('CPT 95908: not determined'))
+  assert(/CPT 95908: ask payer about (referral|authorization)/.test(futurePpoOverview))
   const unmatchedPpo = structuredClone(futurePpo)
   unmatchedPpo.identity = { status: 'review', match_version: 2 }
   const unmatchedPpoModel = deriveCommercialEstimateView({
@@ -876,8 +876,8 @@ try {
   assert(supportedOverview.includes('Individual out-of-pocket maximum'))
   assert(supportedOverview.includes('$1,000.00'))
   assert(supportedOverview.includes('Planned CPTs · referral and prior authorization'))
-  assert(visibleText(supportedOverview).includes('CPT 99203: referral not determined'))
-  assert(visibleText(supportedOverview).includes('CPT 93000: referral not determined'))
+  assert(visibleText(supportedOverview).includes('CPT 99203: check payer referral rule'))
+  assert(visibleText(supportedOverview).includes('CPT 93000: check payer referral rule'))
   assert(!supportedOverview.includes('Service not established'))
   assert(supportedOverview.includes('CPT 99203 ×'))
   assert(!supportedOverview.includes('Why and sources'))

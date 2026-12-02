@@ -1,6 +1,8 @@
 """Synthetic payer-order evidence for a commercial primary office visit."""
 
 from copy import deepcopy
+import hashlib
+import json
 
 from app.insurance import commercial
 from app.api.routers import commercial_estimator as api
@@ -51,6 +53,63 @@ def test_mbi_only_other_payer_row_does_not_create_secondary_medical_policy():
     raw['plans'][0]['benefits']['otherOrAdditionalPayer'][0]['relatedEntities'] = [
         {'type': 'SECONDARY_PAYER', 'name': {'organization': 'MEDICARE'}}]
     assert commercial.normalize_stedi_271(raw, '98', True)['has_secondary'] is True
+
+
+def test_medicare_part_a_other_payer_is_not_office_secondary():
+    raw = response()
+    raw['plans'][0]['benefits']['otherOrAdditionalPayer'][0]['insuranceType'] = 'MEDICARE_PART_A'
+    assert commercial.normalize_stedi_271(raw, '98', True, procedure_code='99214',
+        office_visit=True, service_date=DAY, place_of_service='11')['has_secondary'] is False
+    assert commercial.normalize_stedi_271(raw, '98', True)['has_secondary'] is True
+    assert reported_secondary_payer(raw, DAY) is None
+    assert primary_secondary_order(raw, {'coverage_id': 'blue', 'active_coverages': 2}, source(), DAY) is None
+
+
+def test_saved_office_part_a_false_secondary_is_reprojected_only_from_matching_raw(monkeypatch):
+    from app.api.routers.commercial_flow.commercial_previsit_medicare import restore_saved_part_a_office_coverage
+    raw = response()
+    raw['plans'][0]['benefits']['otherOrAdditionalPayer'][0]['insuranceType'] = 'MEDICARE_PART_A'
+    data = json.dumps(raw).encode()
+    monkeypatch.setattr(api.object_store, 'get_object_bytes', lambda key: data)
+    case = {'previsit': {'request_state': 'complete'},
+            'previsit_context': {'source': {'active_coverages': 1}},
+            'previsit_raw_object_key': 'raw',
+            'previsit_raw_sha256': hashlib.sha256(data).hexdigest()}
+    result = {'service_date': DAY, 'benefits': {'active': True, 'has_secondary': True,
+              'review_reasons': ['Confirm which plan pays first and how additional coverage applies.']},
+              'price_range': {'lines': [{'code': '99214', 'benefits': {'has_secondary': True}}]}}
+    restore_saved_part_a_office_coverage(result, case)
+    assert result['benefits']['has_secondary'] is False
+    assert result['price_range']['lines'][0]['benefits']['has_secondary'] is False
+    assert result['benefits']['review_reasons'] == []
+    result['benefits']['has_secondary'] = True
+    case['previsit_cob'] = {'state': 'not_ready', 'reason_code': 'cob_identity_mismatch'}
+    restore_saved_part_a_office_coverage(result, case)
+    assert result['benefits']['has_secondary'] is False
+    result['benefits']['has_secondary'] = True
+    case['previsit_cob'] = {'state': 'complete', 'summary': {'status': 'no_cob_found'}}
+    restore_saved_part_a_office_coverage(result, case)
+    assert result['benefits']['has_secondary'] is True
+    case.pop('previsit_cob')
+    case['previsit_context']['source']['active_coverages'] = 2
+    restore_saved_part_a_office_coverage(result, case)
+    assert result['benefits']['has_secondary'] is True
+    case['previsit_context']['source']['active_coverages'] = 1
+    raw['plans'][0]['benefits']['otherOrAdditionalPayer'][0]['insuranceType'] = 'MEDICARE_PART_B'
+    part_b = json.dumps(raw).encode()
+    case['previsit_raw_sha256'] = hashlib.sha256(part_b).hexdigest()
+    monkeypatch.setattr(api.object_store, 'get_object_bytes', lambda key: part_b)
+    restore_saved_part_a_office_coverage(result, case)
+    assert result['benefits']['has_secondary'] is True
+    raw['plans'][0]['benefits']['otherOrAdditionalPayer'][0]['insuranceType'] = 'MEDICARE_PART_A'
+    raw['errors'] = [{'code': '62', 'description': 'Date of Service Not Within Allowable Inquiry Period'}]
+    rejected = json.dumps(raw).encode()
+    case['previsit_raw_sha256'] = hashlib.sha256(rejected).hexdigest()
+    monkeypatch.setattr(api.object_store, 'get_object_bytes', lambda key: rejected)
+    restore_saved_part_a_office_coverage(result, case)
+    assert result['benefits']['has_secondary'] is True
+    assert commercial.normalize_stedi_271(raw, '98', True, procedure_code='99214',
+        office_visit=True, service_date=DAY, place_of_service='11')['active'] is None
 
 
 def test_primary_order_rejects_wrong_secondary_or_third_policy():

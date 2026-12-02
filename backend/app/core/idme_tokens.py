@@ -65,7 +65,10 @@ def _validate_granted_policy_scope(tokens: dict[str, Any], config: IdmeConfig) -
 
 
 
-def _verify_id_token(raw_token: str, keys: dict[str, Any], config: IdmeConfig, nonce: str) -> VerifiedIdentity:
+def _verify_id_token(
+    raw_token: str, keys: dict[str, Any], config: IdmeConfig, nonce: str,
+    intent: str = "login",
+) -> VerifiedIdentity:
     if len(raw_token) > 64_000:
         raise IdmeError("ID.me returned an invalid ID token")
     parts = raw_token.split(".")
@@ -102,8 +105,14 @@ def _verify_id_token(raw_token: str, keys: dict[str, Any], config: IdmeConfig, n
     if not isinstance(audiences, list) or not audiences or any(not isinstance(item, str) for item in audiences):
         raise IdmeError("ID.me ID token audience is invalid")
     authorized_party = claims.get("azp")
+    expected_audiences = (
+        {config.tefca_audience} if intent == "tefca_ias" else
+        {config.client_id, config.tefca_audience} if config.tefca_audience else
+        {config.client_id}
+    )
     if (
-        config.client_id not in audiences
+        not expected_audiences.intersection(audiences)
+        or any(value not in expected_audiences for value in audiences)
         or (authorized_party is not None and authorized_party != config.client_id)
         or (len(audiences) > 1 and authorized_party != config.client_id)
     ):
@@ -140,4 +149,6 @@ def _verify_id_token(raw_token: str, keys: dict[str, Any], config: IdmeConfig, n
     if jti is not None and (not isinstance(jti, str) or not jti or len(jti) > 255):
         raise IdmeError("ID.me token identifier claim is invalid")
     policy = next((item for item in config.scope.split() if item != "openid"), None)
-    return VerifiedIdentity(config.issuer, subject, assurance, policy, isinstance(jti, str))
+    return VerifiedIdentity(
+        config.issuer, subject, assurance, policy, isinstance(jti, str),
+    )

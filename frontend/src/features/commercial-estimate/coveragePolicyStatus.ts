@@ -1,4 +1,5 @@
 import type { PrevisitEstimate } from '../../services/api/commercial-estimator'
+import { aetnaAssumedArrivalAmount } from './aetnaAssumedArrivalAmount'
 
 export function coveragePolicyStatus({
   result,
@@ -25,6 +26,42 @@ export function coveragePolicyStatus({
     result.insurance_diagnosis?.reasonCodes.includes('ECW_UPSTREAM_NO_COVERAGE')
   )
     return 'No eCW insurance on file · Self Pay'
+  if (
+    !tooEarly &&
+    result?.collection_guidance?.check_in_decision === 'inactive_policy_self_pay_recommended'
+  )
+    return 'Payer policy inactive for visit · self-pay recommended'
+  if (!tooEarly && result?.collection_guidance?.check_in_decision === 'inactive_policy_hold')
+    return 'Payer policy inactive for visit'
+  if (
+    !tooEarly &&
+    result?.eligibility_failure?.kind === 'payer_routing_unresolved' &&
+    result.benefits?.active == null &&
+    result.recovery?.outcome === 'review_needed'
+  )
+    return 'Payer not identified · coverage unverified'
+  if (
+    !tooEarly &&
+    result?.eligibility_failure?.kind === 'cms_us_ip_restriction' &&
+    result.benefits?.active !== true
+  )
+    return 'Medicare access blocked · coverage unverified'
+  if (!tooEarly && aetnaAssumedArrivalAmount(result) != null)
+    return 'Aetna coverage active · clinic date assumption'
+  if (
+    !tooEarly &&
+    result?.benefits?.active !== true &&
+    result?.eligibility_failure?.codes?.length === 1 &&
+    result.eligibility_failure.codes[0] === '62'
+  )
+    return 'Payer date window · recheck in visit month'
+  if (
+    !tooEarly &&
+    result?.ecw_coverage_active &&
+    result.collection_guidance?.collection_rule?.reference === 'NMCT Aetna EMG no-advance rule' &&
+    result.benefits?.active !== true
+  )
+    return 'eCW Aetna policy active · visit benefits unconfirmed'
   const benefits = result?.benefits
   const policyStatus = tooEarly
     ? 'Check closer to visit'
@@ -84,7 +121,7 @@ export function coveragePolicyStatus({
                             'aetna_office_individual_oop_deferral'
                           ? 'Aetna office benefits · $0 check-in'
                           : benefits?.service_date_matches === false
-                            ? 'Coverage dates differ from visit'
+                            ? 'Payer benefits dated earlier than visit'
                             : benefits?.active === true
                               ? 'Coverage active'
                               : benefits?.coverage_evidence?.status === 'EXPIRED'
@@ -137,11 +174,14 @@ export function coveragePolicyTone({
 }) {
   if (
     referenceActive ||
+    policyStatus === 'Aetna coverage active · clinic date assumption' ||
     policyStatus === 'Coverage active' ||
     policyStatus === 'Aetna office benefits · $0 check-in'
   )
     return 'is-confirmed'
-  if (policyStatus === 'Coverage dates differ from visit') return 'is-review'
+  if (policyStatus === 'Payer benefits dated earlier than visit') return 'is-review'
+  if (policyStatus === 'eCW Aetna policy active · visit benefits unconfirmed') return 'is-review'
+  if (policyStatus === 'Medicare access blocked · coverage unverified') return 'is-review'
   if (
     !result ||
     tooEarly ||

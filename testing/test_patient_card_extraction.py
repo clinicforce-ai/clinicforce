@@ -8,7 +8,7 @@ from unittest.mock import patch
 import fitz
 from PIL import Image
 
-from app.insurance import patient_card_extraction
+from app.insurance import patient_card_extraction, v1_sources
 
 
 def scanned_pdf() -> bytes:
@@ -24,6 +24,44 @@ def scanned_pdf() -> bytes:
 
 
 class PatientCardExtractionTests(unittest.TestCase):
+    def test_fep_card_two_column_member_id_is_not_pharmacy_label(self):
+        page = (1, "BlueCross BlueShield Federal Employee Program\n"
+                   "Member Name RxBIN\nPAT EXAMPLE 610239\n"
+                   "Member ID RxlIN\nR12345678 610239\n"
+                   "Plan Type RxPCN\nFEP Blue Basic FEPRX\n"
+                   "Enrollment Code RxGrp\n33A 65006500")
+        fields, evidence = v1_sources.card_fields([page])
+        self.assertEqual(fields['member_id'], 'R12345678')
+        self.assertEqual(evidence['member_id']['quote'], 'Member ID RxlIN\nR12345678 610239')
+        with patch.object(patient_card_extraction, '_pages', return_value=[page]):
+            self.assertEqual(patient_card_extraction.read_identity([b'card'], {'member_id'})['member_id'],
+                             'R12345678')
+
+    def test_fep_card_split_pharmacy_heading_still_finds_printed_member(self):
+        page = (1, "Federal Employee Program FEP Blue Basic\n"
+                   "Member ID\nRxlIN\nR12345678 610239\n"
+                   "Enrollment Code RxGrp\n33A 65006500")
+        fields, evidence = v1_sources.card_fields([page])
+        self.assertEqual(fields['member_id'], 'R12345678')
+        self.assertIn('R12345678', evidence['member_id']['quote'])
+        self.assertTrue(v1_sources.pharmacy_heading('RxlIN'))
+        self.assertNotIn('member_id', v1_sources.card_fields([(1, 'Member ID\nRxIIN')])[0])
+    def test_office_pair_and_subscriber_are_read_without_claiming_eligibility(self):
+        fields, evidence = v1_sources.card_fields([(1,
+            'Subscriber Name:\nFERNANDO EXAMPLE Low Deductible Plan\n'
+            'Group Number: 123456 office Visit $25/$35\nCoverage Date: 01/01/26')])
+        self.assertEqual(fields['member_name'], 'FERNANDO EXAMPLE')
+        self.assertEqual(fields['office_visit_copay_pair'], '$25/$35')
+        self.assertIn('office Visit $25/$35', evidence['office_visit_copay_pair']['quote'])
+        self.assertNotIn('specialist_copay', fields)
+
+    def test_office_pair_on_line_below_label_is_read_as_unlabeled_reference(self):
+        fields, evidence = v1_sources.card_fields([(1,
+            'Office Visit\n$25/$35\nCoverage Date:\n01/01/26')])
+        self.assertEqual(fields['office_visit_copay_pair'], '$25/$35')
+        self.assertEqual(evidence['office_visit_copay_pair']['quote'], 'Office Visit\n$25/$35')
+        self.assertNotIn('specialist_copay', fields)
+
     def test_two_scanned_pages_keep_selectable_dob(self):
         with patch.object(patient_card_extraction.golden, "_image_text",
                           side_effect=["Member Name: ALEX EXAMPLE\nMember ID: SAMPLE123", "Back of card"]) as ocr:

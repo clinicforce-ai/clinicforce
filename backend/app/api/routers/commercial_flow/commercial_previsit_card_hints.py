@@ -1,6 +1,8 @@
 """Read patient-bound insurance card hints for recovery."""
 from __future__ import annotations
 
+import hashlib
+
 from app.api.routers import commercial_estimator as _api
 
 async def _read_card_hints(session: dict, patient_id: str | None, *, allow_pending_reference: bool = False) -> dict:
@@ -15,7 +17,22 @@ async def _read_card_hints(session: dict, patient_id: str | None, *, allow_pendi
         intakes = await _api.run_in_threadpool(_api.staff_store.patient_card_intakes, session['practice_id'], session['patient_id'])
         card_intakes = [intake for intake in intakes if intake.get('documents')]
         if len(card_intakes) > 1:
-            return {'status': 'multiple_cards', 'fields': {}, 'count': 0}
+            if len(card_intakes) > 2:
+                return {'status': 'multiple_cards', 'fields': {}, 'count': 0}
+            fingerprints = set()
+            members = set()
+            for intake in card_intakes:
+                docs = intake['documents']
+                if len(docs) > 2 or any(not doc.get('object_key') or doc.get('size_bytes', 0) > 10_000_000 for doc in docs):
+                    return {'status': 'multiple_cards', 'fields': {}, 'count': 0}
+                members.add(_api.stedi_discovery.normalized((intake.get('fields') or {}).get('member_id')))
+                data = [await _api.run_in_threadpool(_api.object_store.get_object_bytes, doc['object_key']) for doc in docs]
+                fingerprints.add(tuple(sorted(hashlib.sha256(content).digest() for content in data)))
+                if len(fingerprints) > 1 or len(members) > 1:
+                    return {'status': 'multiple_cards', 'fields': {}, 'count': 0}
+                if not contents:
+                    contents = data
+            card_intakes = card_intakes[:1]
         pending = [] if card_intakes or not allow_pending_reference else await _api.run_in_threadpool(
             _api.staff_store.patient_pending_card_references, session['practice_id'], session['patient_id'])
         if len(pending) > 1:
@@ -26,9 +43,10 @@ async def _read_card_hints(session: dict, patient_id: str | None, *, allow_pendi
         submitted_member_id = (selected_intake.get('fields') or {}).get('member_id')
         if len(docs) > 2:
             return {'status': 'multiple_cards', 'fields': {}, 'count': 0}
-        for doc in docs:
-            if doc.get('size_bytes', 0) <= 10_000_000 and doc.get('object_key'):
-                contents.append(await _api.run_in_threadpool(_api.object_store.get_object_bytes, doc['object_key']))
+        if not contents:
+            for doc in docs:
+                if doc.get('size_bytes', 0) <= 10_000_000 and doc.get('object_key'):
+                    contents.append(await _api.run_in_threadpool(_api.object_store.get_object_bytes, doc['object_key']))
         if contents:
             source = 'patient_upload_pending' if reference_only else 'clinicforce_card'
         elif patient_id:
@@ -51,7 +69,7 @@ async def _read_card_hints(session: dict, patient_id: str | None, *, allow_pendi
         for content in contents:
             await _api.run_in_threadpool(inspect_file, content)
         fields, evidence, _ = await _api.asyncio.wait_for(_api.asyncio.to_thread(v1_sources.read_card_fields, contents), timeout=35)
-        if submitted_member_id and not fields.get('member_id'):
+        if submitted_member_id and not fields.get('member_id') and not v1_sources.pharmacy_heading(str(submitted_member_id)):
             fields['member_id'] = submitted_member_id
         return {'status': 'read', 'fields': fields, 'evidence': evidence, 'count': len(contents),
                 'source': source, 'reference_only': reference_only}

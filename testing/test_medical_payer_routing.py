@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import asyncio
+import copy
+import hashlib
+import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 import pytest
@@ -11,7 +14,168 @@ import pytest
 from app.api.routers import commercial_estimator  # noqa: F401
 from app.api.routers.commercial_flow.commercial_previsit_submit import submit_previsit_eligibility
 from app.api.routers.commercial_flow.commercial_previsit_status import _enrollment_failure
-from app.insurance import insurance_product, stedi_payers
+from app.insurance import commercial, insurance_product, stedi_payers
+
+
+def test_cms_us_ip_rejection_is_not_member_ineligibility_or_npi_enrollment():
+    payload = {'payerId': 'JDNSN',
+               'message': 'Stedi requires the originating and X-Forwarded-For IP addresses to be in the U.S.',
+               'errors': [{'code': '41', 'location': 'ENVELOPE',
+                           'followupAction': 'Resubmission Not Allowed'}]}
+    failure = commercial.eligibility_failure(payload)
+    assert failure['kind'] == 'cms_us_ip_restriction'
+    assert failure['codes'] == ['41']
+    assert 'U.S.' in failure['action']
+    assert 'not establish inactive coverage' in failure['detail']
+    assert commercial.eligibility_failure({**payload, 'payerId': 'OTHER'})['kind'] != 'cms_us_ip_restriction'
+
+
+def test_saved_cms_ip_rejection_reclassifies_from_verified_protected_response():
+    from app.api.routers.commercial_flow.commercial_previsit_status import _previsit_result
+    payload = {'payerId': 'JDNSN',
+               'message': 'Stedi requires the originating and X-Forwarded-For IP addresses to be in the U.S.',
+               'errors': [{'code': '41', 'location': 'ENVELOPE',
+                           'followupAction': 'Resubmission Not Allowed'}]}
+    raw = json.dumps(payload).encode()
+    case = {'revision': 2, 'previsit': {'request_state': 'rejected'},
+            'previsit_raw_object_key': 'synthetic-protected-response',
+            'previsit_raw_sha256': hashlib.sha256(raw).hexdigest(),
+            'previsit_context': {'payer_id': 'JDNSN', 'inputs': {'service_date': '2026-12-02'},
+                'source': {'active_coverages': 2},
+                'result': {'payer': 'Medicare of Texas', 'plan': 'MB',
+                    'stedi_payer': {'id': 'JDNSN'}, 'payment_mode': 'insurance',
+                    'service_date': '2026-12-02', 'ecw_coverage_active': True,
+                    'benefits': {'active': None, 'has_secondary': True},
+                    'eligibility_failure': {'kind': 'eligibility_rejected', 'codes': ['41']},
+                    'codes': [{'code': '99203', 'units': 1}],
+                    'selected_ids': [], 'issues': []}}}
+    with patch('app.api.routers.commercial_estimator.object_store.get_object_bytes', return_value=raw):
+        result = _previsit_result(case)
+    assert result['eligibility_failure']['kind'] == 'cms_us_ip_restriction'
+    assert result['collection_guidance']['amount_cents'] is None
+    case['previsit_raw_sha256'] = '0' * 64
+    with patch('app.api.routers.commercial_estimator.object_store.get_object_bytes', return_value=raw):
+        assert _previsit_result(case)['eligibility_failure']['kind'] == 'eligibility_rejected'
+
+
+def test_rejected_medicare_office_collects_assumed_refundable_share():
+    from app.api.routers.commercial_flow.commercial_previsit_status import _previsit_result
+    result = {'payer': 'Medicare of Texas', 'plan': 'MB', 'stedi_payer': {'id': 'JDNSN'},
+              'payment_mode': 'insurance', 'service_date': '2026-12-02',
+              'ecw_coverage_active': True, 'benefits': {'active': None},
+              'eligibility_failure': {'kind': 'cms_us_ip_restriction', 'codes': ['41']},
+              'price_range': {'mode': 'services', 'complete': False,
+                  'lines': [{'id': 'office', 'code': '99203', 'units': 1, 'benefits': {}}]},
+              'codes': [{'id': 'office', 'code': '99203', 'units': 1}],
+              'selected_ids': [], 'issues': []}
+    case = {'revision': 2, 'previsit': {'request_state': 'rejected'},
+            'visit_review': {'payment_mode': 'insurance'},
+            'previsit_context': {'payer_id': 'JDNSN', 'inputs': {'service_date': '2026-12-02',
+                                           'place_of_service': '11'},
+                'source': {'active_coverages': 2, 'coverage_id': 'synthetic-medicare',
+                           'rendering_provider': {'npi': '1234567893'},
+                           'coverage_records': [
+                               {'id': 'synthetic-medicare', 'order': 1, 'status': 'active',
+                                'payer': ['Medicare of Texas']},
+                               {'id': 'synthetic-secondary', 'order': 2, 'status': 'active',
+                                'payer': ['Blue Cross Blue Shield Tx']}]},
+                'result': result}}
+    result['coverage_records'] = case['previsit_context']['source']['coverage_records']
+    fee = {'allowed_cents': 11960, 'basis': 'medicare_fee_schedule'}
+    with patch('app.insurance.medicare_fees.estimate_rate', return_value=fee) as rate:
+        projected = _previsit_result(case)
+    assert rate.call_count == 1
+    assert projected['planning_estimate']['amount_cents'] == 2392
+    assert projected['planning_estimate']['collectable'] is False
+    assert projected['collection_guidance']['amount_cents'] == 2392
+    assert projected['collection_guidance']['basis'] == 'medicare_assumed_office_advance'
+    assert projected['encounter_summary']['collect_today_cents'] == 2392
+    assert 'refundable' in projected['payment_explanation']['sentence'].casefold()
+
+    tampered = copy.deepcopy(projected)
+    tampered['planning_estimate']['amount_cents'] = 2393
+    from app.insurance import encounter_summary
+    assert encounter_summary.build(tampered, case['visit_review'])['collect_today_cents'] is None
+
+    case['visit_review']['payments'] = {'reference': 'synthetic-receipt', 'amount_cents': 1000}
+    with patch('app.insurance.medicare_fees.estimate_rate', return_value=fee):
+        after_payment = _previsit_result(case)
+    assert after_payment['collection_guidance']['amount_cents'] == 1392
+    assert after_payment['encounter_summary']['collect_today_cents'] == 1392
+    case['visit_review'].pop('payments')
+
+    case['previsit_context']['result']['billing_protection'] = {'status': 'qmb'}
+    with patch('app.insurance.medicare_fees.estimate_rate', return_value=fee):
+        protected = _previsit_result(case)
+    assert protected.get('planning_estimate') is None
+    assert protected['collection_guidance']['amount_cents'] is None
+
+    case['previsit_context']['result'].pop('billing_protection')
+    case['previsit_context']['source']['coverage_records'][0]['order'] = 2
+    with patch('app.insurance.medicare_fees.estimate_rate', return_value=fee):
+        wrong_order = _previsit_result(case)
+    assert wrong_order.get('planning_estimate') is None
+
+
+def test_verified_medicare_office_collects_primary_share_before_blue_cross():
+    from app.insurance import amount_explanation, encounter_summary
+    from app.insurance.collection import medicare_verified_office
+
+    result = {
+        'payer': 'Medicare of Texas', 'plan': 'MB', 'stedi_payer': {'id': 'JDNSN'},
+        'payment_mode': 'insurance', 'service_date': '2026-12-02',
+        'eligibility_request_state': 'complete',
+        'appointment_context': {'place_of_service': '11'},
+        'identity': {'status': 'matched', 'binding': 'synthetic-current', 'match_version': 2},
+        'benefits': {'active': True, 'original_medicare': True, 'has_secondary': True,
+                     'deductible_remaining_cents': 0, 'coinsurance_percent': '20.0',
+                     'qmb_status': 'unknown'},
+        'coverage_records': [
+            {'id': 'blue', 'status': 'active', 'order': 2, 'payer': ['Blue Cross Blue Shield Tx']},
+            {'id': 'medicare', 'status': 'active', 'order': 1, 'payer': ['Medicare of Texas']}],
+        'insurance_details': {'coverage_id': 'medicare'},
+        'selected_ids': ['office'],
+        'price_range': {'mode': 'services', 'complete': False, 'lines': [
+            {'id': 'office', 'code': '99203', 'units': 1, 'allowed_cents': 11960,
+             'unit_allowed_cents': 11960, 'allowed_basis': 'medicare_fee_schedule',
+             'rate_effective_from': '2026-11-13', 'rate_resolution': {'status': 'RESOLVED'},
+             'benefits': {'active': True, 'deductible_remaining_cents': 0,
+                          'coinsurance_percent': '20.0'}}]},
+    }
+    guidance = {'basis': 'claim_after_service', 'amount_cents': 0,
+                'collection_rule': {'mode': 'original_medicare_office_deferral'}}
+    medicare_verified_office.apply(result, guidance)
+    assert guidance['basis'] == 'medicare_verified_office_advance'
+    assert guidance['amount_cents'] == guidance['primary_medicare_share_cents'] == 2392
+    result['collection_guidance'] = guidance
+    assert encounter_summary.build(result)['collect_today_cents'] == 2392
+    assert 'refundable' in amount_explanation.build(result, guidance)['sentence'].casefold()
+
+    paid = {'payments': {'reference': 'synthetic-receipt', 'amount_cents': 1000}}
+    after_payment = copy.deepcopy(guidance)
+    after_payment.update(amount_cents=0, basis='claim_after_service',
+                         collection_rule={'mode': 'original_medicare_office_deferral'})
+    medicare_verified_office.apply(result, after_payment, paid)
+    assert after_payment['amount_cents'] == 1392
+    result['collection_guidance'] = after_payment
+    assert encounter_summary.build(result, paid)['collect_today_cents'] == 1392
+
+    for changed in (
+        {'benefits': {**result['benefits'], 'qmb_status': 'protected'}},
+        {'benefits': {**result['benefits'], 'deductible_remaining_cents': 100}},
+        {'benefits': {**result['benefits'], 'medicare_part_b_secondary': {'status': 'reported'}}},
+        {'coverage_records': [{**result['coverage_records'][0], 'order': 1},
+                              {**result['coverage_records'][1], 'order': 2}]},
+        {'card_check': {'status': 'conflict'}},
+        {'billing_note': {'kind': 'no_collection'}},
+    ):
+        assert medicare_verified_office.quote({**result, **changed}) is None
+    tampered = copy.deepcopy(result)
+    tampered['collection_guidance']['amount_cents'] = 2393
+    assert encounter_summary.build(tampered)['collect_today_cents'] is None
+    tampered['collection_guidance']['amount_cents'] = 2392
+    tampered['collection_guidance']['primary_medicare_share_cents'] = 2393
+    assert encounter_summary.build(tampered)['collect_today_cents'] is None
 
 
 def test_cms_271_networkless_part_b_terms_reach_saved_benefits():

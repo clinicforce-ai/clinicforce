@@ -3,6 +3,32 @@ import type { PrevisitBenefits } from '../../services/api/commercial-benefits'
 import type { CostBreakdownRow } from '../insurance-estimate/CostBreakdownTable'
 import type { CommercialEstimateModel } from './useCommercialEstimateModel'
 import { visitDate } from './format'
+import { aetnaAssumedArrivalAmount } from './aetnaAssumedArrivalAmount'
+import { commercialVisitReason } from './commercialCptRows'
+import { suggestedDiagnosisRows } from './suggestedDiagnosisRows'
+
+export function visitContextRows(
+  result: PrevisitEstimate,
+  model: CommercialEstimateModel,
+  benefits: PrevisitBenefits,
+  dsnpOffice: boolean,
+  cardRows: CostBreakdownRow[],
+): CostBreakdownRow[] {
+  const order = payerOrderRow(result, benefits)
+  const member = memberGroupRow(result)
+  return [
+    referenceCoverageRow(result, model, benefits),
+    ...(order ? [order] : []),
+    ...(member ? [member] : []),
+    ...cardRows,
+    networkRow(model, dsnpOffice, result),
+    {
+      label: result.reason ? 'Reason for visit' : 'Planned service',
+      value: commercialVisitReason(result, model.anticipatedService || ''),
+    },
+    ...suggestedDiagnosisRows(result.reason),
+  ]
+}
 
 export function referenceCoverageRow(
   result: PrevisitEstimate,
@@ -28,13 +54,15 @@ export function referenceCoverageRow(
   const value = emptyCash ? 'Self Pay · no eCW insurance on file' : payerValue
   const detail = result.reference_benefits
     ? `Stedi subscriber and benefit values used for this reference; eCW identity differs · Stedi requested ${requestedDate}; payer returned service date ${benefits?.returned_service_dates?.start ? visitDate(benefits.returned_service_dates.start) : 'unavailable'}`
-    : result.collection_guidance?.collection_rule?.mode === 'aetna_office_individual_oop_deferral'
-      ? `Aetna office benefits used for the $0 check-in calculation · Visit ${requestedDate}; payer response ${benefits?.returned_service_dates?.start ? visitDate(benefits.returned_service_dates.start) : 'date unavailable'} · final responsibility follows the claim`
-      : benefits?.service_date_matches === false
-        ? `${model.policyStatus} · Visit ${requestedDate}; payer response ${benefits.returned_service_dates?.start ? visitDate(benefits.returned_service_dates.start) : 'date differs'} · reference estimate only`
-        : result.service_date
-          ? `${model.policyStatus} · Visit ${requestedDate}`
-          : model.policyStatus
+    : aetnaAssumedArrivalAmount(result) != null
+      ? `Aetna coverage active for check-in under the clinic rule · Visit ${requestedDate}; payer response ${benefits?.returned_service_dates?.start ? visitDate(benefits.returned_service_dates.start) : 'date unavailable'} · final responsibility follows the claim`
+      : result.collection_guidance?.collection_rule?.mode === 'aetna_office_individual_oop_deferral'
+        ? `Aetna office benefits used for the $0 check-in calculation · Visit ${requestedDate}; payer response ${benefits?.returned_service_dates?.start ? visitDate(benefits.returned_service_dates.start) : 'date unavailable'} · final responsibility follows the claim`
+        : benefits?.service_date_matches === false
+          ? `${model.policyStatus} · Visit ${requestedDate}; payer response ${benefits.returned_service_dates?.start ? visitDate(benefits.returned_service_dates.start) : 'date differs'} · reference estimate only`
+          : result.service_date
+            ? `${model.policyStatus} · Visit ${requestedDate}`
+            : model.policyStatus
   const order = benefits?.primary_secondary_order
   const bluecardHome =
     result.network_evidence?.product_network_source === 'signed_bluecard_agreement'
@@ -66,20 +94,44 @@ export function memberGroupRow(result: PrevisitEstimate): CostBreakdownRow | nul
   }
 }
 
+export function isOriginalMedicareRecord(result: PrevisitEstimate | null): boolean {
+  return (
+    !!result &&
+    result.plan === 'MB' &&
+    ['CMS', 'JDNSN', 'TPTWE'].includes(result.stedi_payer?.id || '') &&
+    /^Medicare(?: of)? (?:Texas|TX)(?: Part B)?$/i.test(result.payer || '')
+  )
+}
+
 export function networkRow(
   model: CommercialEstimateModel,
   dsnpOffice: boolean,
   result: PrevisitEstimate,
 ): CostBreakdownRow {
+  const recordedMedicare = isOriginalMedicareRecord(result)
   const originalMedicare =
     result.benefits?.original_medicare === true ||
     ['CMS', 'JDNSN', 'TPTWE'].includes(result.stedi_payer?.id || '')
-  if (originalMedicare && result.benefits?.active === true) {
+  if (
+    originalMedicare &&
+    (result.benefits?.active === true || (recordedMedicare && result.benefits?.active == null))
+  ) {
     return {
       label: 'Provider billing status',
-      value: 'Original Medicare · no plan network tier',
+      value:
+        result.benefits?.active === true
+          ? 'Original Medicare · no plan network tier'
+          : 'Original Medicare record · no plan network tier',
       detail:
-        'Original Medicare has no plan network tier. The clinic Medicare fee supports this estimate; eligibility does not establish claim assignment.',
+        result.benefits?.active !== true
+          ? 'eCW lists Original Medicare Part B, but Stedi has not verified coverage or provider assignment for this visit.'
+          : result.price_range?.lines?.length &&
+              result.price_range.lines.every(
+                (line) =>
+                  line.allowed_basis === 'medicare_fee_schedule' && line.allowed_cents != null,
+              )
+            ? 'Original Medicare has no plan network tier. The clinic Medicare fee supports this estimate; eligibility does not establish claim assignment.'
+            : 'Original Medicare has no plan network tier. Eligibility does not establish claim assignment or an allowed fee for every selected CPT.',
     }
   }
   const texasEpo =
@@ -88,17 +140,21 @@ export function networkRow(
   return {
     label: 'Network',
     value:
-      dsnpOffice && model.networkLabel === 'Not determined'
-        ? 'Office benefit in/out of network · provider participation unknown'
-        : model.networkLabel,
+      aetnaAssumedArrivalAmount(result) != null
+        ? 'In network · clinic assumption for check-in'
+        : dsnpOffice && model.networkLabel === 'Provider network tier missing'
+          ? 'Office benefit in/out of network · provider participation unknown'
+          : model.networkLabel,
     detail:
-      texasEpo &&
-      result.network_evidence?.product_network_source === 'signed_bluecard_agreement' &&
-      model.networkLabel.startsWith('In network')
-        ? 'Signed Texas BlueCard agreement and the scoped clinic provider record support this in-network EPO visit.'
-        : texasEpo && model.networkLabel === 'Patient plan not matched'
-          ? 'BCBSTX EPO uses the Blue Choice PPO network. Reconcile the subscriber identity, then confirm the clinic agreement and this provider’s participation for the member plan and visit.'
-          : undefined,
+      aetnaAssumedArrivalAmount(result) != null
+        ? 'The clinic treats this Aetna visit as in network for the advance; the payer did not return a provider tier.'
+        : texasEpo &&
+            result.network_evidence?.product_network_source === 'signed_bluecard_agreement' &&
+            model.networkLabel.startsWith('In network')
+          ? 'Signed Texas BlueCard agreement and the scoped clinic provider record support this in-network EPO visit.'
+          : texasEpo && model.networkLabel === 'Patient plan not matched'
+            ? 'BCBSTX EPO uses the Blue Choice PPO network. Reconcile the subscriber identity, then confirm the clinic agreement and this provider’s participation for the member plan and visit.'
+            : undefined,
   }
 }
 
@@ -159,6 +215,32 @@ export function payerOrderRow(
       value: 'UHC first · TRICARE For Life second (eCW order; payer COB not verified)',
       detail:
         'The eCW policy sequence and general TRICARE coordination rule agree; confirm this member’s claim order before billing. The $0 check-in decision is separate from final liability.',
+    }
+  if (
+    result.plan === 'MB' &&
+    ['CMS', 'JDNSN', 'TPTWE'].includes(result.stedi_payer?.id || '') &&
+    ordered.length === 2 &&
+    ordered[0].order === 1 &&
+    ordered[1].order === 2 &&
+    /^Medicare(?: of)? (?:Texas|TX)(?: Part B)?$/i.test(result.payer || '') &&
+    ordered[0].payer?.some((name) => /^Medicare(?: of)? (?:Texas|TX)/i.test(name))
+  )
+    return {
+      label: 'Payer order',
+      value: `eCW order: Medicare first · ${ordered[1].payer?.join(' / ') || 'second policy'} second · payer order unverified`,
+      detail:
+        'eCW records policy priority; the card date does not establish which payer must pay first. Verify coordination before claim billing.',
+    }
+  if (
+    benefits?.has_secondary &&
+    result.recovery?.reason_code !== 'multiple_active_policies' &&
+    result.coverage_records?.filter((row) => row.status === 'active').length === 1
+  )
+    return {
+      label: 'Payer order',
+      value: 'Other coverage reported · claim order not verified',
+      detail:
+        'eCW lists one active policy; the payer reports other coverage. Reconcile the additional policy for claim billing.',
     }
   return benefits?.has_secondary || result.recovery?.reason_code === 'multiple_active_policies'
     ? { label: 'Payer order', value: 'Multiple active policies · order not verified' }

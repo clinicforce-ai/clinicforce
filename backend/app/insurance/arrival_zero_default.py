@@ -1,7 +1,17 @@
 """Clinic check-in decision when an insured visit has no supported advance."""
 from __future__ import annotations
+from calendar import month_name
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
+import re
 
 from app.insurance.collection import stedi_office_copay
+from app.insurance import aetna_fees, cpt_rules
+from app.insurance.identity import patient_benefits_bound
+
+
+def _clinic_today():
+    return datetime.now(ZoneInfo('America/New_York')).date()
 
 
 def apply(result: dict, guidance: dict, review: dict | None = None) -> dict:
@@ -29,6 +39,85 @@ def apply(result: dict, guidance: dict, review: dict | None = None) -> dict:
             pending['potential_office_collection'] = potential
         return pending
     amount = guidance.get('amount_cents')
+    benefits = result.get('benefits') or {}
+    coverage = benefits.get('coverage_evidence') or {}
+    recovery = result.get('recovery') or {}
+    visit_date = result.get('service_date')
+    if (result.get('payment_mode') != 'cash' and amount is None and result.get('checked_at')
+            and benefits.get('active') is False and coverage.get('status') == 'INACTIVE'
+            and coverage.get('end') and visit_date and coverage['end'] < visit_date
+            and patient_benefits_bound(identity) and not benefits.get('coverage_status_conflict')
+            and not benefits.get('has_secondary')
+            and not recovery.get('active_policy_count')
+            and not any(candidate.get('active_medical') is True for candidate in recovery.get('candidates') or [])):
+        pending = {**guidance, 'check_in_collection_cents': 0,
+                   'check_in_decision': 'inactive_policy_hold',
+                   'reason': f'The payer reports this policy inactive for the {visit_date} visit; its eligibility ended {coverage["end"]}. Collect $0 as an insured copay under this policy. Final patient responsibility is unknown.',
+                   'patient_message': 'No insured copay is due under this inactive policy. A cash quote can be used if no replacement coverage applies.'}
+        price = result.get('price_range') or {}
+        cash_amount = price.get('cash_min_cents')
+        if (price.get('cash_complete') and not price.get('service_issues')
+                and type(cash_amount) is int and cash_amount >= 0
+                and cash_amount == price.get('cash_max_cents')):
+            payments = (review or {}).get('payments') or {}
+            paid = payments.get('amount_cents', 0) if payments.get('reference') else 0
+            pending['self_pay_recommendation'] = {'amount_cents': max(0, cash_amount - paid),
+                'source': 'practice_cash_schedule'}
+            pending['check_in_decision'] = 'inactive_policy_self_pay_recommended'
+            pending['reason'] += f' The clinic cash quote is ${cash_amount / 100:.2f} for the planned services; select Cash if no replacement coverage applies.'
+            if ((review or {}).get('payment_mode') is None
+                    and recovery.get('state') == 'complete' and recovery.get('exhausted') is True
+                    and recovery.get('outcome') in {'no_match', 'review_needed'}
+                    and recovery.get('active_policy_count') == 0
+                    and type(recovery.get('raw_candidate_count')) is int
+                    and not benefits.get('source_errors')
+                    and sum(row.get('status') == 'active' for row in result.get('coverage_records') or []) <= 1
+                    and (result.get('card_check') or {}).get('status') not in {'conflict', 'multiple_cards'}):
+                from app.insurance import collection_guidance
+                result['payment_mode'] = 'cash'
+                result['cash_fallback'] = {'reason': 'the matched policy is inactive for this visit and no active replacement was found; confirm other coverage before charging'}
+                return collection_guidance.build(result, review)
+        return pending
+    failure = result.get('eligibility_failure') or {}
+    lines = (result.get('price_range') or {}).get('lines') or []
+    visit_date = str(result.get('service_date') or '')
+    try:
+        visit_day = date.fromisoformat(visit_date)
+    except ValueError:
+        visit_day = None
+    if (result.get('payment_mode') == 'insurance' and amount is None
+            and result.get('nmct_fixed_office_copay_advance_enabled') is True
+            and (result.get('collection_policy') or {}).get('mode') == 'collect_supported_advance'
+            and re.fullmatch(r'(?:blue cross (?:and )?blue shield (?:of )?(?:tx|texas)|bcbstx)',
+                             str(result.get('payer') or '').strip(), re.I)
+            and result.get('ecw_coverage_active') is True
+            and result.get('eligibility_request_state') == 'rejected'
+            and failure.get('kind') == 'eligibility_rejected' and failure.get('codes') == ['62']
+            and failure.get('attempted_at') and visit_day is not None
+            and visit_day.strftime('%Y-%m') > _clinic_today().strftime('%Y-%m')
+            and (result.get('appointment_context') or {}).get('place_of_service') == '11'
+            and benefits.get('active') is not False and not benefits.get('has_secondary')
+            and (benefits.get('coverage_evidence') or {}).get('status') not in
+                {'INACTIVE', 'EXPIRED', 'CONFLICT'}
+            and not benefits.get('coverage_status_conflict') and not benefits.get('source_errors')
+            and (result.get('card_check') or {}).get('status') not in {'conflict', 'multiple_cards'}
+            and not (result.get('recovery') or {}).get('active_policy_count')
+            and len(lines) == 1 and lines[0].get('code') in
+                {str(n) for n in (*range(99202, 99206), *range(99212, 99216))}
+            and lines[0].get('units') == 1 and not lines[0].get('modifiers')):
+        visit_month = month_name[visit_day.month]
+        first_day = f'{visit_month} 1'
+        return {**guidance, 'amount_cents': 0, 'status': 'zero_advance',
+                'basis': 'claim_after_service',
+                'collection_rule': {'mode': 'clinic_zero_arrival_default',
+                    'reference': 'BCBSTX 270/271 current-month date window; NMCT no-upfront check-in hold'},
+                'reason': (f'Collect $0 at check-in for this proposed office visit while the payer date window is closed. '
+                           f'BCBSTX rejected the {visit_month} eligibility inquiry with code 62; this does not confirm '
+                           f'coverage, network participation or a $0 patient share. Recheck {visit_month} eligibility '
+                           f'and the specialist office benefit on or after {first_day}, then update the collection '
+                           'amount before the visit. Final responsibility follows the processed claim.'),
+                'patient_message': (f'No payment is requested yet. The payer could not check {visit_month} coverage '
+                                    'before that month; the clinic will recheck before the visit.')}
     if result.get('nmct_fixed_office_copay_advance_enabled') is not True:
         return guidance
     if type(amount) is int and 0 <= amount <= 100_000_000:
@@ -37,6 +126,51 @@ def apply(result: dict, guidance: dict, review: dict | None = None) -> dict:
             if potential:
                 return {**guidance, 'potential_office_collection': potential}
         return guidance
+    selected = result.get('codes') or []
+    names = ((result.get('plan_details') or {}).get('stedi') or {}).get('names') or []
+    if (amount is None and result.get('payment_mode') == 'insurance'
+            and aetna_fees.is_aetna_payer(str(result.get('payer') or ''))
+            and result.get('ecw_coverage_active') is True
+            and (result.get('appointment_context') or {}).get('place_of_service') == '11'
+            and benefits.get('active') is not False and not benefits.get('has_secondary')
+            and (benefits.get('coverage_evidence') or {}).get('status') not in {'INACTIVE', 'EXPIRED', 'CONFLICT'}
+            and not benefits.get('coverage_status_conflict') and not benefits.get('network_conflict')
+            and not benefits.get('source_errors') and benefits.get('network_status') != 'out_of_network'
+            and (result.get('card_check') or {}).get('status') != 'conflict'
+            and not (result.get('price_range') or {}).get('service_issues')
+            and len(selected) == 2 and all(row.get('units') == 1 and not row.get('modifiers') for row in selected)
+            and sum(row.get('code') in cpt_rules.NCS_CODES for row in selected) == 1
+            and sum(row.get('code') in cpt_rules.EMG_ADD_ONS for row in selected) == 1):
+        return {**guidance, 'amount_cents': 0, 'status': 'zero_advance',
+                'basis': 'claim_after_service',
+                'reason': ('Collect $0.00 at check-in under NMCT’s Aetna EMG no-advance rule. '
+                           'The clinic will submit the claim and reconcile any allowed patient share after processing. '
+                           'This is a check-in decision; the final patient share is not yet calculated.'),
+                'patient_message': 'No payment is requested at arrival. Final responsibility follows the processed Aetna claim.',
+                'unresolved_collection_reason': guidance.get('reason'),
+                'collection_rule': {'mode': 'clinic_zero_arrival_default',
+                                    'reference': 'NMCT Aetna EMG no-advance rule'},
+                'policy_setup_required': False}
+    context = ' '.join(str(value or '') for value in (
+        result.get('reason'), (result.get('appointment_context') or {}).get('appointment_type')))
+    if (amount is None and not result.get('collection_policy')
+            and not result.get('eligibility_failure')
+            and aetna_fees.is_aetna_payer(str(result.get('payer') or ''))
+            and names == ['Aetna Medicare Signature (PPO)']
+            and re.search(r'\b(?:DBS|deep brain stimulation)\b', context, re.I)
+            and len(selected) == 1 and selected[0].get('code') in {'95971', '95983'}
+            and benefits.get('active') is True and benefits.get('network_status') == 'in_network'
+            and not benefits.get('has_secondary') and not benefits.get('network_conflict')
+            and not benefits.get('coverage_status_conflict') and not benefits.get('coverage_dates_invalid')
+            and not benefits.get('source_errors') and not benefits.get('historical_only')
+            and patient_benefits_bound(identity)
+            and (result.get('card_check') or {}).get('status') not in {'conflict', 'multiple_cards'}):
+        return {**guidance, 'amount_cents': 0, 'status': 'zero_advance', 'basis': 'claim_after_service',
+            'reason': ('Collect $0 at arrival under NMCT’s no-advance rule for unpriced DBS programming. '
+                       'Confirm the performed code and time; final patient liability follows the processed claim and Medicare billing protections.'),
+            'patient_message': 'No payment is requested at arrival. Final responsibility follows the processed claim and Medicare billing protections.',
+            'collection_rule': {'mode': 'clinic_zero_arrival_default',
+                                'reference': 'NMCT Aetna Signature PPO DBS no-advance rule'}}
     pending = {**guidance}
     if amount is not None:
         pending.update(amount_cents=None, status='action_required', basis='invalid_collection_amount',

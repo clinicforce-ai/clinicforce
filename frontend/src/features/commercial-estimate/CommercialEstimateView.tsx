@@ -267,7 +267,7 @@ export default function CommercialEstimateView({
                   Member home plan:{' '}
                   {blueCard
                     ? 'BlueCard indicated. Confirm the issuing state'
-                    : 'In-state or out-of-state not established by eCW or Stedi'}
+                    : 'Issuing state missing from eCW and Stedi'}
                 </small>
               )}
             </dd>

@@ -2,10 +2,17 @@ import type { PrevisitEstimate } from '../../services/api/commercial-estimator'
 import type { CommercialEstimateModel } from './useCommercialEstimateModel'
 import { networkSourceLabel } from './networkSourceLabel'
 
-export function isStediOfficeArrival(result: PrevisitEstimate, model: CommercialEstimateModel) {
+export function isProvisionalOfficeArrival(
+  result: PrevisitEstimate,
+  model: CommercialEstimateModel,
+) {
   return (
     model.supportedAmount &&
-    result.collection_guidance?.collection_rule?.mode === 'nmct_stedi_provisional_office_copay'
+    [
+      'nmct_stedi_provisional_office_copay',
+      'original_medicare_assumed_office_advance',
+      'original_medicare_verified_office_advance',
+    ].includes(result.collection_guidance?.collection_rule?.mode || '')
   )
 }
 
@@ -26,5 +33,18 @@ export function stediOfficeAdvance(result: PrevisitEstimate | null | undefined) 
     guidance?.collection_rule?.mode === 'nmct_stedi_provisional_office_copay' &&
     guidance.payer_response_date != null &&
     result?.encounter_summary?.collect_today_cents === guidance.amount_cents
+  )
+}
+
+export function unconfirmedTierAdvance(result: PrevisitEstimate | null | undefined) {
+  const guidance = result?.collection_guidance
+  return (
+    (['bcbstx_refundable_advance', 'cigna_refundable_office_copay'].includes(
+      guidance?.basis || '',
+    ) &&
+      result?.encounter_summary?.collect_today_cents === guidance?.amount_cents) ||
+    ['original_medicare_office_coinsurance', 'original_medicare_dbs_refundable_advance'].includes(
+      guidance?.collection_rule?.mode || '',
+    )
   )
 }

@@ -1,6 +1,8 @@
 import type { PrevisitEstimate } from '../../services/api/commercial-estimator'
 import { money } from './format'
 import { ambiguousCombinedZeroOop } from './commercialOopRows'
+import { aetnaAssumedArrivalAmount } from './aetnaAssumedArrivalAmount'
+import { dbsCodingIssue, validVisitLines } from './dbsCodingDisplay'
 
 export default function PayerReportedPlanFigures({ result }: { result: PrevisitEstimate }) {
   const benefits = result.benefits!
@@ -10,7 +12,11 @@ export default function PayerReportedPlanFigures({ result }: { result: PrevisitE
     !!id &&
     reported.some((row) => row.id === id && /telemedicine|telehealth/i.test(row.payer_note || ''))
   const combinedZeroNeedsReview = ambiguousCombinedZeroOop(result)
-  const lines = result.price_range?.mode === 'services' ? result.price_range.lines || [] : []
+  const dbsIssue = dbsCodingIssue(result)
+  const lines = validVisitLines(
+    result,
+    result.price_range?.mode === 'services' ? result.price_range.lines || [] : [],
+  )
   const officeLines = lines.filter((line) => /^992(?:0[2-5]|1[2-5])$/.test(line.code))
   const officeCopays = officeLines.map((line) =>
     line.benefits?.active === true ? line.benefits.copay_cents : null,
@@ -28,7 +34,7 @@ export default function PayerReportedPlanFigures({ result }: { result: PrevisitE
     const label = `${Number(percent).toLocaleString()}%${telemedicineRow(line.benefits?.coinsurance_id) ? ' · telemedicine source' : ''}`
     coinsuranceGroups.set(label, [...(coinsuranceGroups.get(label) || []), line.code])
   }
-  const deductibleGroups = new Map<string, string[]>()
+  const deductibleGroups = new Map<string, { scope: string; label: string; codes: string[] }>()
   for (const line of lines) {
     const terms = line.benefits
     if (!terms) continue
@@ -38,7 +44,13 @@ export default function PayerReportedPlanFigures({ result }: { result: PrevisitE
       terms.deductible_applies === false
         ? 'Does not apply'
         : `${remaining != null ? `${money(remaining)} remaining` : 'Remaining balance not returned'}${annual != null ? ` · ${money(annual)} annual` : ''}`
-    deductibleGroups.set(label, [...(deductibleGroups.get(label) || []), line.code])
+    const scope = terms.deductible_balance_scope === 'family_fallback' ? 'Family' : 'Individual'
+    const key = `${scope}:${label}`
+    deductibleGroups.set(key, {
+      scope,
+      label,
+      codes: [...(deductibleGroups.get(key)?.codes || []), line.code],
+    })
   }
   const providerTierEstablished =
     (benefits.network_status === 'in_network' &&
@@ -56,10 +68,20 @@ export default function PayerReportedPlanFigures({ result }: { result: PrevisitE
         'clinic_nonparticipation_rule',
         'clinic_contract_inventory',
       ].includes(benefits.network_source || ''))
-  const conditionalOffice = result.collection_guidance?.potential_office_collection
+  const conditionalOffice = !dbsIssue && result.collection_guidance?.potential_office_collection
+  const aetnaAssumed = !dbsIssue && aetnaAssumedArrivalAmount(result) != null
   return (
     <section className="payer-reported-terms" aria-label="Payer-reported benefit terms">
-      <h3>Payer-reported benefit terms{conditionalOffice ? ' · conditional' : ''}</h3>
+      <h3>
+        Payer-reported benefit terms
+        {dbsIssue ? ' · plan reference only' : conditionalOffice ? ' · conditional' : ''}
+      </h3>
+      {dbsIssue && (
+        <p>
+          Procedure-specific benefits and pricing are still pending. The plan figures below are
+          references and do not establish a charge for this visit.
+        </p>
+      )}
       {conditionalOffice && (
         <p>
           These are the payer’s returned figures, not an approved charge. Resolve the checks above
@@ -67,53 +89,78 @@ export default function PayerReportedPlanFigures({ result }: { result: PrevisitE
           {money(result.collection_guidance?.amount_cents || 0)}.
         </p>
       )}
-      {!providerTierEstablished && (
+      {aetnaAssumed ? (
         <p>
-          Match this plan and rendering provider’s network tier before using these figures for
-          collection.
+          The clinic uses the returned specialist telemedicine terms and treats Aetna as in network
+          for this check-in advance. The payer has not reported the provider tier.
         </p>
+      ) : (
+        !providerTierEstablished &&
+        benefits.original_medicare !== true && (
+          <p>
+            Match this plan and rendering provider’s network tier before using these figures for
+            collection.
+          </p>
+        )
       )}
       <dl className="arrival-money-picture" aria-label="Payer-reported benefit terms">
-        {(officeLines.length ? officeCopay != null : benefits.copay_cents != null) && (
+        {aetnaAssumed && (
           <div>
-            <dt>
-              {officeCopayTelemedicine
-                ? 'Telemedicine specialist copay'
-                : officeLines.length
-                  ? 'Office visit copay'
-                  : 'Copay'}
-            </dt>
-            <dd>{money(officeLines.length ? officeCopay! : benefits.copay_cents!)}</dd>
+            <dt>Specialist telemedicine copay · clinic assumption</dt>
+            <dd>{money(result.collection_guidance!.assumed_copay_cents!)}</dd>
           </div>
         )}
-        {[...deductibleGroups].map(([label, codes]) => (
-          <div key={label}>
-            <dt>Individual deductible · {codes.map((code) => `CPT ${code}`).join(', ')}</dt>
-            <dd>{label}</dd>
+        {!dbsIssue &&
+          !aetnaAssumed &&
+          (officeLines.length ? officeCopay != null : benefits.copay_cents != null) && (
+            <div>
+              <dt>
+                {officeCopayTelemedicine
+                  ? 'Telemedicine specialist copay'
+                  : officeLines.length
+                    ? 'Office visit copay'
+                    : 'Copay'}
+              </dt>
+              <dd>{money(officeLines.length ? officeCopay! : benefits.copay_cents!)}</dd>
+            </div>
+          )}
+        {[...deductibleGroups].map(([key, group]) => (
+          <div key={key}>
+            <dt>
+              {group.scope} deductible · {group.codes.map((code) => `CPT ${code}`).join(', ')}
+            </dt>
+            <dd>{group.label}</dd>
           </div>
         ))}
         {!deductibleGroups.size &&
           (benefits.deductible_annual_cents != null ||
             benefits.deductible_remaining_cents != null) && (
             <div>
-              <dt>Individual deductible</dt>
+              <dt>Individual deductible{dbsIssue ? ' · plan reference' : ''}</dt>
               <dd>
                 {benefits.deductible_remaining_cents != null
                   ? `${money(benefits.deductible_remaining_cents)} remaining`
                   : 'Remaining balance not returned'}
                 {benefits.deductible_annual_cents != null &&
                   ` · ${money(benefits.deductible_annual_cents)} annual`}
+                {dbsIssue && ' · DBS applicability unresolved'}
               </dd>
             </div>
           )}
-        {coinsuranceGroups.size > 0 ? (
+        {aetnaAssumed ? (
+          <div>
+            <dt>Specialist telemedicine coinsurance · clinic assumption</dt>
+            <dd>{result.collection_guidance!.assumed_coinsurance_percent}%</dd>
+          </div>
+        ) : coinsuranceGroups.size > 0 ? (
           [...coinsuranceGroups].map(([percent, codes]) => (
             <div key={percent}>
               <dt>Coinsurance · {codes.map((code) => `CPT ${code}`).join(', ')}</dt>
               <dd>{percent}</dd>
             </div>
           ))
-        ) : benefits.coinsurance_percent != null &&
+        ) : !dbsIssue &&
+          benefits.coinsurance_percent != null &&
           Number.isFinite(Number(benefits.coinsurance_percent)) ? (
           <div>
             <dt>Coinsurance</dt>
@@ -128,7 +175,7 @@ export default function PayerReportedPlanFigures({ result }: { result: PrevisitE
         )}
         {!combinedZeroNeedsReview && benefits.oop_remaining_cents != null && (
           <div>
-            <dt>Individual out-of-pocket remaining</dt>
+            <dt>Individual out-of-pocket remaining{dbsIssue ? ' · plan reference' : ''}</dt>
             <dd>{money(benefits.oop_remaining_cents)}</dd>
           </div>
         )}
@@ -140,7 +187,7 @@ export default function PayerReportedPlanFigures({ result }: { result: PrevisitE
         )}
         {!combinedZeroNeedsReview && benefits.oop_annual_cents != null && (
           <div>
-            <dt>Individual out-of-pocket maximum</dt>
+            <dt>Individual out-of-pocket maximum{dbsIssue ? ' · plan reference' : ''}</dt>
             <dd>{money(benefits.oop_annual_cents)}</dd>
           </div>
         )}

@@ -8,6 +8,7 @@ import { money, range } from './format'
 import { ticTreatmentRows } from './ticTreatmentRows'
 import { uhcNmCardPlan } from './uhcNmOfficeReference'
 import type { CommercialEstimateModel } from './useCommercialEstimateModel'
+import { dbsCodingIssue } from './dbsCodingDisplay'
 
 export function commercialAllowedTotalRow(
   result: PrevisitEstimate,
@@ -31,6 +32,12 @@ export function commercialAllowedTotalRow(
     botoxPreview,
   } = options
   const price = result.price_range
+  if (result.collection_guidance?.basis === 'medicare_dbs_refundable_advance')
+    return {
+      label: 'Medicare physician fee reference',
+      value: money(result.collection_guidance.reference_total_cents || 0),
+      detail: `${(result.collection_guidance.reference_lines || []).some((row) => row.source === 'public_cms_q4_houston') ? 'CMS October 2026 Houston office and applicable clinic Medicare fees' : 'Applicable clinic-approved Medicare fees'} for one planned unit per CPT. This is the primary Medicare reference before any supplemental payment; final coding and allowance follow the claim.`,
+    }
   if (result.collection_guidance?.basis === 'medicare_primary_coinsurance_advance')
     return {
       label: 'Clinic Medicare fee for selected CPT',
@@ -53,6 +60,16 @@ export function commercialAllowedTotalRow(
         'The clinic fee row prices the proposed CPT; telehealth coding and the final Aetna allowance follow the claim.',
     }
   }
+  if (
+    price?.lines?.length &&
+    price.lines.every((line) => line.allowed_basis === 'aetna_fee_schedule')
+  )
+    return {
+      label: 'Clinic Aetna fee reference',
+      value: lineAllowedTotal == null ? 'Fee unavailable' : money(lineAllowedTotal),
+      detail:
+        'Clinic-approved fee schedule; the final Aetna allowance follows the processed claim.',
+    }
   const clinicQuote =
     result.fee_proxy_estimate?.basis === 'cigna_clinic_fee_quote' ? result.fee_proxy_estimate : null
   if (result.collection_guidance?.basis === 'healthselect_ma_zero_office_biopsy')
@@ -81,7 +98,7 @@ export function commercialAllowedTotalRow(
   ) {
     return {
       label: 'Total payer allowed',
-      value: `Not established · ${money(result.collection_guidance!.clinic_fee_reference_cents!)} clinic fee reference`,
+      value: `Payer allowance not returned · ${money(result.collection_guidance!.clinic_fee_reference_cents!)} clinic fee reference`,
     }
   }
   const trsDeposit =
@@ -95,25 +112,25 @@ export function commercialAllowedTotalRow(
         ? 'Clinic-approved payer fee schedule estimate; the processed claim determines the final allowance.'
         : undefined,
     value: trsDeposit
-      ? `Not established · ${money(result.collection_guidance!.reference_total_cents!)} clinic fee reference`
+      ? `Payer allowance not returned · ${money(result.collection_guidance!.reference_total_cents!)} clinic fee reference`
       : healthselectZero
         ? 'Not returned · not needed for the conditional $0 cost share'
         : cardPlanningCopay != null
           ? 'Payer allowance pending'
           : dsnpOffice
-            ? 'Not established · UHC allowance not returned'
+            ? 'UHC allowance not returned'
             : automaticCashFallback
-              ? 'Not established'
+              ? 'Payer allowance not returned'
               : price?.allowed_min_cents != null && price.allowed_max_cents != null
                 ? range(price.allowed_min_cents, price.allowed_max_cents)
                 : lineAllowedTotal != null
                   ? money(lineAllowedTotal)
                   : bluecardDeductible
-                    ? `Not established · ${money(bluecardDeductible.reference)} clinic fee reference`
+                    ? `Payer allowance not returned · ${money(bluecardDeductible.reference)} clinic fee reference`
                     : botoxPreview
                       ? `${money(botoxPreview.allowed_cents)} · clinic fee row`
                       : /\bhumana\b/i.test(result.payer || '')
-                        ? 'Not established'
+                        ? 'Payer allowance not returned'
                         : 'Not fully priced',
   }
 }
@@ -257,6 +274,7 @@ export function commercialCptRows(
   preview: PrevisitEstimate['botox_preview'],
   supportedAmount = false,
 ): { cpt: CostBreakdownRow; candidates: CostBreakdownRow[]; unpriced: CostBreakdownRow } {
+  const dbsIssue = dbsCodingIssue(result)
   const suggestedCodes = [
     ...new Set(
       (result.suggestions?.groups || [])
@@ -288,24 +306,28 @@ export function commercialCptRows(
     result.collection_guidance.amount_cents === 0
   return {
     cpt: {
-      label:
-        result.service_selection_status === 'preview' &&
-        result.service_plan?.method === 'llm' &&
-        !aetnaOfficeCpt
+      label: dbsIssue
+        ? 'Planned programming service'
+        : result.service_selection_status === 'preview' &&
+            result.service_plan?.method === 'llm' &&
+            !aetnaOfficeCpt
           ? 'LLM-proposed CPTs'
           : 'CPTs',
-      value: lines.length
-        ? lines
-            .map(
-              (line) =>
-                `CPT ${line.code} × ${line.units || 1}${line.modifiers?.length ? ` · modifier ${line.modifiers.join(', ')}` : ''}`,
-            )
-            .join('; ')
-        : dsnpScenario
-          ? `No CPT selected · provisional CPT ${dsnpScenario.scenario_cpt} × 1 pricing scenario`
-          : 'No CPTs selected',
-      detail:
-        result.service_selection_status !== 'approved' && !aetnaOfficeCpt
+      value: dbsIssue
+        ? 'Procedure code pending clinician confirmation'
+        : lines.length
+          ? lines
+              .map(
+                (line) =>
+                  `CPT ${line.code} × ${line.units || 1}${line.modifiers?.length ? ` · modifier ${line.modifiers.join(', ')}` : ''}`,
+              )
+              .join('; ')
+          : dsnpScenario
+            ? `No CPT selected · provisional CPT ${dsnpScenario.scenario_cpt} × 1 pricing scenario`
+            : 'No CPTs selected',
+      detail: dbsIssue
+        ? 'Confirm the performed code and programming time before billing.'
+        : result.service_selection_status !== 'approved' && !aetnaOfficeCpt
           ? result.service_plan?.method === 'llm'
             ? 'Model proposal used for this estimate; billed codes follow the services actually performed'
             : 'Provisional service scenario used for this estimate'
@@ -343,13 +365,15 @@ export function commercialCptRows(
     ],
     unpriced: {
       label: 'Planned CPTs',
-      value: preview
-        ? `CPT ${preview.code} × 1 · provisional`
-        : dsnpScenario
-          ? `CPT ${dsnpScenario.scenario_cpt} × 1 · BCBS Texas planning reference`
-          : zeroOopAlternatives
-            ? 'No CPT selected · priced alternatives shown above'
-            : 'No priced CPTs selected',
+      value: dbsIssue
+        ? 'DBS programming code and price pending'
+        : preview
+          ? `CPT ${preview.code} × 1 · provisional`
+          : dsnpScenario
+            ? `CPT ${dsnpScenario.scenario_cpt} × 1 · BCBS Texas planning reference`
+            : zeroOopAlternatives
+              ? 'No CPT selected · priced alternatives shown above'
+              : 'No priced CPTs selected',
       detail: preview
         ? 'Procedure-only scenario; Botox drug and separate E/M are excluded'
         : undefined,

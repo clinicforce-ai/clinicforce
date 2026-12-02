@@ -12,12 +12,13 @@ async function load(path) {
 const { aetnaOfficePlanningCopay } = await load('../frontend/src/features/commercial-estimate/payerReportedPartialCopay.ts')
 const { aetnaPriorDateReferenceCopay } = await load('../frontend/src/features/commercial-estimate/aetnaPriorDateReferenceCopay.ts')
 const { collectionAtVisitRow } = await load('../frontend/src/features/commercial-estimate/collectionAtVisitRow.ts')
+const { commercialAllowedTotalRow } = await load('../frontend/src/features/commercial-estimate/commercialCptRows.ts')
 const { deriveCommercialEstimateView } = await load('../frontend/src/features/commercial-estimate/deriveCommercialEstimateView.ts')
 const { commercialOopRows } = await load('../frontend/src/features/commercial-estimate/commercialOopRows.ts')
 const { default: PayerReportedPlanFigures } = await load('../frontend/src/features/commercial-estimate/PayerReportedPlanFigures.tsx')
 const { suggestedDiagnosisRows } = await load('../frontend/src/features/commercial-estimate/suggestedDiagnosisRows.ts')
 const { commercialRequirementRows } = await load('../frontend/src/features/commercial-estimate/commercialRequirementStatus.ts')
-const { payerOrderRow } = await load('../frontend/src/features/commercial-estimate/referenceCoverageRow.ts')
+const { payerOrderRow, referenceCoverageRow, networkRow } = await load('../frontend/src/features/commercial-estimate/referenceCoverageRow.ts')
 const { coveragePolicyStatus } = await load('../frontend/src/features/commercial-estimate/coveragePolicyStatus.ts')
 const { default: CommercialCostBreakdown } = await load('../frontend/src/features/commercial-estimate/CommercialCostBreakdown.tsx')
 const { default: ArrivalAmountSummary } = await load('../frontend/src/features/commercial-estimate/ArrivalAmountSummary.tsx')
@@ -38,6 +39,14 @@ const result = { payer: 'Aetna', service_date: '2026-11-06',
   collection_guidance: { amount_cents: null, basis: 'missing_collection_inputs',
     positive_advance_policy_missing: true, reason: 'The payer route needs an approved advance policy.' } }
 const model = { cash: false, calculating: false, previousEstimate: false, supportedAmount: false }
+const aetnaFee = { ...result, price_range: { ...result.price_range,
+  lines: [{ ...result.price_range.lines[0], allowed_cents: 7553,
+    allowed_basis: 'aetna_fee_schedule' }] } }
+assert.equal(commercialAllowedTotalRow(aetnaFee, {
+  healthselectZero: false, cardPlanningCopay: null, dsnpOffice: false,
+  automaticCashFallback: false, lineAllowedTotal: 7553,
+  bluecardDeductible: null, botoxPreview: null,
+}).label, 'Clinic Aetna fee reference')
 const planning = aetnaOfficePlanningCopay(result, model, result.price_range.lines)
 assert.equal(planning, 4000)
 assert.equal(aetnaOfficePlanningCopay({ ...result, price_range: { ...result.price_range,
@@ -278,6 +287,53 @@ assert.match(teleTable, /20(?:\.0)?% telemedicine reference; in-person rate not 
 assert.match(teleTable, /Illustrative coinsurance before cap.*\$15\.11/)
 assert.match(teleTable, /Amount to collect at visit.*\$0\.00/)
 assert.doesNotMatch(teleTable, /verification pending|do not collect yet|Match this plan and rendering provider/i)
+const assumedVideo = {
+  ...teleCapped, aetna_office_planning: null,
+  price_range: { ...teleCapped.price_range, mode: 'services', lines: [{ ...teleCapped.price_range.lines[0],
+    allowed_cents: 7553, unit_allowed_cents: 7553, allowed_basis: 'aetna_fee_schedule',
+    rate_resolution: { status: 'RESOLVED' } }] },
+  appointment_context: { place_of_service: '10' },
+  telehealth: { place_of_service: '10', modality: 'audio_video' },
+  benefits: { ...teleCapped.benefits, service_date_matches: false,
+    network_status: 'unknown', network_source: null, oop_remaining_cents: 761 },
+  collection_guidance: { amount_cents: 761, status: 'estimated',
+    basis: 'aetna_clinic_assumed_televisit', reference_total_cents: 761,
+    assumed_coinsurance_percent: '20', assumed_gross_coinsurance_cents: 1511,
+    assumed_copay_cents: 0, reason: 'Clinic-assumed video advance.',
+    collection_rule: { mode: 'aetna_clinic_assumed_televisit' }, services: [] },
+  encounter_summary: { collect_today_cents: 761, payments_verified_cents: 0 },
+}
+const assumedView = deriveCommercialEstimateView({ result: assumedVideo,
+  appointments: [], selectedVisit: null, busy: null, error: null, readOnly: true,
+  recovering: false })
+assert.equal(assumedView.supportedAmount, true)
+const assumedTable = renderToStaticMarkup(React.createElement(CommercialCostBreakdown,
+  { model: assumedView, result: assumedVideo }))
+assert.match(assumedTable, /Amount to collect at visit.*\$7\.61/)
+assert.match(assumedTable, /20% × clinic fee = \$15\.11/)
+assert.match(assumedTable, /Clinic Aetna fee reference.*\$75\.53/)
+assert.match(assumedTable, /Clinic-assumed patient share.*\$7\.61/)
+assert.doesNotMatch(assumedTable, /reference estimate only|ask payer about referral|ask payer about prior authorization/i)
+const assumedRequirements = commercialRequirementRows(assumedVideo, false, false)
+assert.match(assumedRequirements.find((row) => row.label === 'Referral').value, /no referral hold · clinic assumption/)
+assert.match(assumedRequirements.find((row) => row.label === 'Prior authorization').value, /no authorization hold · clinic assumption/)
+const assumedArrival = renderToStaticMarkup(React.createElement(ArrivalAmountSummary,
+  { model: assumedView, result: assumedVideo, partialCopay: null, visibleAmount: true }))
+assert.match(assumedArrival, /\$7\.61/)
+assert.match(assumedArrival, /clinic assumption/i)
+assert.doesNotMatch(assumedArrival, /Choose check-in policy/)
+assert.equal(assumedView.policyStatus, 'Aetna coverage active · clinic date assumption')
+assert.equal(assumedView.coverageTone, 'is-confirmed')
+const assumedCoverage = referenceCoverageRow(assumedVideo, assumedView, assumedVideo.benefits)
+assert.match(assumedCoverage.detail, /Aetna coverage active for check-in under the clinic rule/)
+assert.doesNotMatch(assumedCoverage.detail, /reference estimate only/)
+assert.match(networkRow(assumedView, false, assumedVideo).value, /In network · clinic assumption/)
+const assumedFigures = renderToStaticMarkup(React.createElement(PayerReportedPlanFigures,
+  { result: assumedVideo }))
+assert.match(assumedFigures, /treats Aetna as in network/)
+assert.match(assumedFigures, /Specialist telemedicine copay · clinic assumption.*\$0\.00/)
+assert.match(assumedFigures, /Specialist telemedicine coinsurance · clinic assumption.*20%/)
+assert.doesNotMatch(assumedFigures, /Match this plan and rendering provider/)
 assert.equal(aetnaPriorDateReferenceCopay({ ...unknownNetworkPriorDay, benefits: {
   ...unknownNetworkPriorDay.benefits, reported_options: [{
     ...priorDay.benefits.reported_options[0], amount_cents: 6500 }] } }, model), null)
@@ -380,7 +436,7 @@ assert.equal(coveragePolicyStatus({ result: { ...reportedCob, coordination: unde
   benefits: { ...reportedCob.benefits, active: true, service_date_matches: true } },
   tooEarly: false, readOnly: false, busy: null, patientBenefitsBound: true }),
   'Aetna coverage active · payer order unverified')
-const savedModel = { ...model, networkLabel: 'Not determined', anticipatedService: 'Office visit',
+const savedModel = { ...model, networkLabel: 'Provider network tier missing', anticipatedService: 'Office visit',
   amountText: 'Confirm payer order', planName: 'Aetna Choice POS II',
   policyStatus: 'Coverage dates differ from visit' }
 const savedResult = { ...sharedOfficeMedicare, reason: 'Dizziness', visit_type: 'new',

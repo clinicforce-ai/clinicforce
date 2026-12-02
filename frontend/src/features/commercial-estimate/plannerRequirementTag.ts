@@ -57,5 +57,5 @@ export function scenarioRequirementStatus(
     statuses.every((status) => status === statuses[0]) &&
     statuses[0] !== 'Verification required'
     ? statuses[0]
-    : 'Plan-specific rule not established for all alternatives'
+    : 'Check the payer rule for each proposed CPT'
 }

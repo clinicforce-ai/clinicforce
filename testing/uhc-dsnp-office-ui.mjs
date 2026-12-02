@@ -41,7 +41,7 @@ const result = {
   collection_guidance: { amount_cents: null, basis: 'missing_collection_inputs' },
 }
 const model = { cash: false, previousEstimate: false, calculating: false,
-  supportedAmount: false, networkLabel: 'Not determined', amountText: 'Insured amount unavailable' }
+  supportedAmount: false, networkLabel: 'Provider network tier missing', amountText: 'Insured amount unavailable' }
 const table = renderToStaticMarkup(React.createElement(CommercialCostBreakdown, { model, result }))
 for (const expected of ['ICD-10-CM G51.0', 'provisional CPT 99203', 'Office benefit in/out of network', '$88.07',
   '20% · $17.61', 'Pre-Medicaid planning share', '$0.00 at check-in',

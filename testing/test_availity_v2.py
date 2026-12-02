@@ -168,7 +168,7 @@ class ResultsAndIntakeTests(unittest.TestCase):
         value = results.coverage({'statusCode': '4', 'plans': [{'name': 'TEST', 'benefits': [{'name': 'Medical', 'amounts': {'deductibles': {'inNetwork': [{'remaining': '10.25', 'level': 'Individual'}], 'outOfNetwork': [{'remaining': '500.00', 'level': 'Family'}]}}}]}]})
         benefits = value['plans'][0]['benefits']
         self.assertEqual([(x['network'], x['remaining'], x['level']) for x in benefits], [('inNetwork', '10.25', 'Individual'), ('outOfNetwork', '500.00', 'Family')])
-        self.assertIn('Not established', value['provider_network'])
+        self.assertIn('did not return provider participation', value['provider_network'])
         self.assertIsNone(value['pce_available'])
         self.assertIn('Partially', results.review({'statusCode': 'A2'})['status'])
         self.assertIn('check again', results.review({'statusCode': 'A6'})['status'])

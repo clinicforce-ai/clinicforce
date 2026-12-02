@@ -49,3 +49,19 @@ def medicare_primary_sentence(amount: int, line: dict, guidance: dict) -> tuple[
                 f'{_money(guidance.get("primary_medicare_share_cents") or 0)} before recorded payments. '
                 'eCW lists Medicare first; any secondary payment and final patient balance follow the claims')
     return 'medicare_primary_coinsurance_advance', sentence
+
+
+def medicare_dbs_sentence(amount: int, guidance: dict) -> tuple[str, str]:
+    terms = ' + '.join(f'{_money(row["allowed_cents"])} × 20% = '
+                       f'{_money(row["primary_coinsurance_cents"])} for CPT {row["code"]}'
+                       for row in guidance.get('reference_lines') or [])
+    return ('medicare_dbs_refundable_advance',
+            f'Collect {_money(amount)} as a refundable advance: {terms}. '
+            'Medicare reports no remaining Part B deductible. Reconcile the additional policy, '
+            'recorded payments and final coded claim; refund any excess.')
+
+
+def aetna_assumed_sentence(amount: int) -> tuple[str, str]:
+    return ('aetna_clinic_assumed_televisit', f'Collect {_money(amount)} as the clinic-assumed Aetna video-visit advance. '
+            'The clinic applies the returned specialist telemedicine coinsurance and medical out-of-pocket cap '
+            'to its CPT 99213 fee reference; reconcile and refund any excess after the claim.')

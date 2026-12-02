@@ -10,9 +10,8 @@ from app.insurance.collection.pricing_actions import priced_line_issue, priced_p
 from app.insurance.collection.requirements import requirement_blocker
 from app.insurance.library_network_exclusions import product_kind
 from app.insurance.insurance_product import is_medicare_advantage
-from app.insurance.amount_explanation_terms import choice_plus_reported_terms as _choice_plus_reported_terms, identity_or_date_cause, identity_or_date_reason, missing_planned_cpt, medicare_primary_sentence, _money
-def _cash_cause(result: dict, failure: dict, recovery: dict, card: dict, network: str, benefits: dict, unpriced: list[str],
-                missing: str, source_errors: list[dict] | None = None) -> tuple[str, str]:
+from app.insurance.amount_explanation_terms import choice_plus_reported_terms as _choice_plus_reported_terms, identity_or_date_cause, identity_or_date_reason, missing_planned_cpt, medicare_primary_sentence, medicare_dbs_sentence, aetna_assumed_sentence, _money
+def _cash_cause(result: dict, failure: dict, recovery: dict, card: dict, network: str, benefits: dict, unpriced: list[str], missing: str, source_errors: list[dict] | None = None) -> tuple[str, str]:
     reason = recovery.get('reason_code')
     identity = result.get('identity') or benefits.get('identity') or {}
     active_benefits = benefits.get('active') is True and benefits.get('service_date_matches') is not False
@@ -32,8 +31,9 @@ def _cash_cause(result: dict, failure: dict, recovery: dict, card: dict, network
                     'are not yet tied to this patient and all active policies'), 'multiple_active_policies'
         if coordination.get('status') == 'primacy_conflict':
             return (f'the insurance search returned {count_label} and {"UHC" if result.get("payer") in {"United Healthcare", "UnitedHealthcare"} else "Stedi"} COB reported conflicting medical payer roles'), 'multiple_active_policies'
-        return (f'the insurance search returned {count_label} '
-                'and did not identify which pays first'), 'multiple_active_policies'
+        return f'the insurance search returned {count_label} and did not identify which pays first', 'multiple_active_policies'
+    if dbs_issue := next((issue for issue in (result.get('price_range') or {}).get('service_issues') or [] if 'CPT 95971 is for simple spinal cord' in str(issue)), None):
+        return str(dbs_issue), 'service_selection_invalid'
     if identity_or_date_reason(reason, benefits, identity):
         return identity_or_date_cause(benefits, identity)
     if reason == 'discovered_payer_not_routable' and not active_benefits:
@@ -51,8 +51,7 @@ def _cash_cause(result: dict, failure: dict, recovery: dict, card: dict, network
         return 'the payer returned a coverage date that cannot be interpreted for this visit', 'coverage_date_invalid'
     fep_product = ((result.get('plan_details') or {}).get('stedi') or {}).get('identified_product')
     if fep_product in {'FEP Blue Basic PSHB', 'FEP Blue Standard FEHB'} and active_benefits and network == 'unknown':
-        return (f'{fep_product} is identified, but this rendering provider has no supported FEP Preferred participation for the visit',
-                'fep_preferred_unresolved')
+        return f'{fep_product} is identified, but this rendering provider has no supported FEP Preferred participation for the visit', 'fep_preferred_unresolved'
     if reason in {'no_coverage_found', 'upstream_no_policies'} and not active_benefits:
         return 'the completed insurance search returned no policy for this patient', 'no_policy_returned'
     line_blocker = selected_service_blocker(network, identity, lines)
@@ -91,7 +90,6 @@ def _cash_cause(result: dict, failure: dict, recovery: dict, card: dict, network
             return 'the calculated visit amount is invalid', 'financial_source_error'
         return 'the payer benefit response contains an invalid financial field', 'financial_source_error'
     missing_cpt = missing_planned_cpt(result, benefits)
-    issues = result.get('issues') or []
     if missing_cpt and any('saved estimate' in str(issue).lower() for issue in issues):
         return 'no billable CPT is documented for this visit', 'planned_cpt_missing'
     if any('configuration timestamp for this saved estimate could not be checked' in str(issue).lower()
@@ -121,7 +119,7 @@ def _cash_cause(result: dict, failure: dict, recovery: dict, card: dict, network
         if result.get('botox_review') is not None:
             return (str(result['price_range']['service_issues'][0]), 'botox_clinical_review_required')
         return 'the selected CPTs do not form a billable service combination', 'service_selection_invalid'
-    if benefits.get('active') is True and network == 'unknown':
+    if benefits.get('active') is True and network == 'unknown' and benefits.get('original_medicare') is not True:
         return 'the exact plan and provider have no current clinic network link for this visit', 'provider_network_unresolved'
     plan = ((result.get('plan_details') or {}).get('stedi') or {})
     medical_names = plan.get('names') or []
@@ -225,12 +223,15 @@ def build(result: dict, guidance: dict, review: dict | None = None) -> dict:
                     f"This is NMCT’s cash price{', after the recorded payment' if paid else ''} because {cause}"
                     if amount is not None else
                     f"NMCT has no cash rate for {', '.join(unpriced) if unpriced else 'the selected services'}, and insurance pricing is unavailable because {cause}")
+    elif guidance.get('check_in_decision') in {'inactive_policy_hold', 'inactive_policy_self_pay_recommended'}:
+        sentence, code = guidance['reason'], guidance['check_in_decision']
     elif amount is not None:
-        if basis == 'medicare_primary_coinsurance_advance':
-            code, sentence = medicare_primary_sentence(amount, lines[0] if len(lines) == 1 else {}, guidance)
+        if basis == 'medicare_primary_coinsurance_advance': code, sentence = medicare_primary_sentence(amount, lines[0] if len(lines) == 1 else {}, guidance)
+        elif basis in {'medicare_dbs_refundable_advance', 'medicare_verified_office_advance'}: code, sentence = medicare_dbs_sentence(amount, guidance) if basis == 'medicare_dbs_refundable_advance' else (basis, guidance['reason'])
+        elif basis == 'aetna_clinic_assumed_televisit': code, sentence = aetna_assumed_sentence(amount)
         elif basis == 'claim_after_service':
             cause, code = _cash_cause(result, failure, recovery, card, network, benefits, unpriced, missing, guidance.get('source_errors'))
-            if (guidance.get('collection_rule') or {}).get('mode') in {'clinic_zero_arrival_default', 'aetna_choice_family_oop_deferral', 'aetna_televisit_oop_deferral', 'uhc_choice_plus_family_oop_deferral', 'uhc_choice_plus_unassigned_oop_deferral', 'individual_oop_zero_deferral', 'bcbstx_plus_office_deferral', 'bcbstx_botox_family_oop_deferral', 'bcbstx_ppo_televisit_deferral'}:
+            if (guidance.get('collection_rule') or {}).get('mode') in {'clinic_zero_arrival_default', 'aetna_choice_family_oop_deferral', 'aetna_televisit_oop_deferral', 'uhc_choice_plus_family_oop_deferral', 'uhc_choice_plus_unassigned_oop_deferral', 'individual_oop_zero_deferral', 'bcbstx_plus_office_deferral', 'bcbstx_botox_family_oop_deferral', 'bcbstx_ppo_televisit_deferral', 'family_balance_zero_cost_share_deferral', 'original_medicare_office_deferral', 'original_medicare_injection_deferral', 'original_medicare_ncs_deferral'}:
                 sentence, code = (guidance['reason'], 'collection_deferred')
             elif (guidance.get('collection_rule') or {}).get('mode') == 'cms_msp_part_b_deferral':
                 sentence, code = ('Collect $0.00 at arrival: the payer reports Original Medicare Part B as secondary. Submit the claims and determine any patient balance from the remittances; the office copay is not due at check-in', 'collection_deferred')
@@ -248,6 +249,7 @@ def build(result: dict, guidance: dict, review: dict | None = None) -> dict:
                             'final patient liability follows the processed claim')
             else:
                 sentence = f'Collect $0 today: {cause}, so {_collection_action(code, result, guidance.get("source_errors"))}'
+        elif basis == 'injection_copay_advance': sentence, code = (f'Collect {_money(amount)} as a refundable office-injection advance; the performed procedure and final patient share follow the processed claim', 'injection_copay_advance')
         elif basis == 'diagnostic_day_copay': sentence, code = (f'Collect {_money(amount)} once for diagnostic testing as a per-day copay; deductible and final share follow the claim', 'diagnostic_copay_partial')
         elif basis in {'office_copay', 'ecw_billing_note'} and (amount > 0 or basis == 'office_copay'):
             office_terms = [(line.get('benefits') or {}) for line in lines
@@ -298,7 +300,7 @@ def build(result: dict, guidance: dict, review: dict | None = None) -> dict:
                 f'Collect {_money(amount)} as a refundable Blue PPO quote for the selected services using matched clinic fees and reported family benefits; reconcile and refund any excess after the processed claim' if (guidance.get('collection_rule') or {}).get('mode') == 'blue_ppo_family_deductible_quote' else
                 f'Collect {_money(amount)} as a refundable Cigna PPO office quote using the clinic BCBS Texas fee reference; Cigna allowance remains unknown, {"the clinic reports this provider in network without payer confirmation" if (result.get("benefits") or {}).get("network_source") == "clinic_attested_cigna_ppo" else "provider tier remains unconfirmed"}, and any excess is refunded after the claim' if (guidance.get('collection_rule') or {}).get('mode') == 'cigna_ppo_deductible_quote' else
                 f'Collect {_money(amount)} as a refundable BlueCard office deposit using the clinic BCBS Texas fee reference and reported family deductible; reconcile and refund any excess after the processed claim' if (guidance.get('collection_rule') or {}).get('mode') == 'bluecard_family_office_refundable_deposit' else
-                f'Collect {_money(amount)} as a refundable advance against the selected CPTs using the clinic BCBS Texas fee schedule; the payer returned no financial terms, and final patient liability follows the processed claim', basis)
+                f'Collect {_money(amount)} as a refundable BlueCard office plus MRI deposit using dated fee references and assumed MRI coinsurance; reconcile and refund any excess after the processed claim' if (guidance.get('collection_rule') or {}).get('mode') == 'bluecard_mri_refundable_deposit' else f'Collect {_money(amount)} as a refundable advance against the selected CPTs using the clinic BCBS Texas fee schedule; the payer returned no financial terms, and final patient liability follows the processed claim', basis)
         elif basis == 'ecw_billing_note': sentence, code = 'No payment is due now because the visit’s eCW billing note says not to collect', 'ecw_no_collection'
         elif basis == 'practice_cash_price':
             sentence, code = 'This is NMCT’s cash price for the planned care', 'practice_cash_price'
@@ -365,14 +367,14 @@ def build(result: dict, guidance: dict, review: dict | None = None) -> dict:
                             if network == 'out_of_network' and ma_plan else
                             'This estimate uses the payer’s out-of-network allowed price, though any extra doctor charge remains unknown'
                             if network == 'out_of_network' else
-                            'This is the known payment for the planned care, while other costs remain unknown')
+                            guidance.get('reason') if basis == 'medicare_assumed_office_advance' else 'This is the known payment for the planned care, while other costs remain unknown')
                 if paid:
                     sentence += ', after the recorded payment'
             code = 'insured_services'
         if result.get('service_selection_status') == 'preview' and (result.get('service_plan') or {}).get('recommended_ids'):
-            sentence += '. This estimate uses suggested CPTs; update the service plan if the intended care changes'
+            sentence = sentence.rstrip('.') + '. This estimate uses suggested CPTs; update the service plan if the intended care changes'
     else:
-        cause, cause_code = _cash_cause(result, failure, recovery, card, network, benefits, unpriced, missing, guidance.get('source_errors'))
+        cause, cause_code = (('the payer rejected the visit date outside its eligibility window and returned no member benefits', 'payer_date_outside_window') if failure.get('codes') == ['62'] and benefits.get('active') is not True else _cash_cause(result, failure, recovery, card, network, benefits, unpriced, missing, guidance.get('source_errors')))
         proxy = result.get('fee_proxy_estimate') or {}
         if proxy.get('basis') in {'bcbstx_fee_proxy', 'bcbstx_uhc_in_network_fee_proxy', 'bcbstx_uhc_choice_plus_fee_proxy'} and type(proxy.get('patient_share_cents')) is int:
             condition = ('confirm deductible applicability, clinic collection policy and the UHC allowance before charging' if proxy.get('basis') == 'bcbstx_uhc_choice_plus_fee_proxy' else 'do not collect until the clinic policy and Medicare billing-protection checks clear this member')
@@ -387,7 +389,7 @@ def build(result: dict, guidance: dict, review: dict | None = None) -> dict:
             sentence, code = (f'The 2026 {identified_product or "published plan"} Preferred specialist copay is supported, but no approved clinic policy authorizes its collection at check-in',
                               'collection_policy_approval_required')
         elif identified_product in {'FEP Blue Basic PSHB', 'FEP Blue Standard FEHB'} and network == 'unknown' and benefits.get('active') is True:
-            sentence, code = (f'{identified_product} coverage is active, but the rendering provider’s FEP Preferred status is not established for this visit, so no insured amount is ready',
+            sentence, code = (f'{identified_product} coverage is active, but no FEP Preferred participation record matches the rendering provider for this visit; check the provider tier before collecting',
                               'fep_preferred_unresolved')
         elif guidance.get('positive_advance_policy_missing'):
             sentence, code = ('The patient share is estimated, but this payer route has no approved policy for that check-in advance',
@@ -406,7 +408,7 @@ def build(result: dict, guidance: dict, review: dict | None = None) -> dict:
                         f"to {clinic} verified provider network. The insurance amount cannot be finalized until "
                         'the plan/network match and applicable service benefits are established')
             code = cause_code
-        elif cause_code in {'provider_enrollment', 'multiple_active_policies', 'policy_identity_mismatch',
+        elif cause_code in {'payer_date_outside_window', 'provider_enrollment', 'multiple_active_policies', 'policy_identity_mismatch',
                             'payer_identity_match_missing',
                             'coverage_status_conflict', 'coverage_date_invalid',
                             'service_inactive', 'service_date_mismatch', 'payer_service_date_mismatch', 'service_benefits_historical',
@@ -443,8 +445,6 @@ def build(result: dict, guidance: dict, review: dict | None = None) -> dict:
                 code = 'out_of_network_allowance_missing'
         elif card.get('status') == 'conflict':
             sentence, code = 'No amount is ready because the card and eCW policy details differ', 'card_conflict'
-        elif benefits.get('active') is False:
-            sentence, code = 'No insured amount is ready because the plan reported no active coverage for this visit', 'inactive_coverage'
         elif unpriced:
             sentence, code = f'No insured amount is ready because the price for {missing} is unknown', 'service_price_missing'
         else:
@@ -477,7 +477,7 @@ def build(result: dict, guidance: dict, review: dict | None = None) -> dict:
         plan_label = medical_names[0] if medical_names else result['payer']
         sentence = f'{plan_label} is treated as {tier} for this visit: {sentence[:1].lower()}{sentence[1:]}'
     summary = result.get('encounter_summary') or {}
-    return {'sentence': sentence + '.', 'reason_code': code, 'network_tier': network,
+    return {'sentence': sentence.rstrip('.') + '.', 'reason_code': code, 'network_tier': network,
             'pricing_basis': basis, 'unpriced_codes': unpriced, 'plan_name': identified_product or (medical_names[0] if len(medical_names) == 1 else None),
             'network_decision': inventory.get('decision'),
             'network_source': benefits.get('network_source'),

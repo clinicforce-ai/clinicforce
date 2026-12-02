@@ -9,6 +9,9 @@ from app.insurance.benefit_review import selected_service_blocker
 from app.insurance.collection.requirements import requirement_blocker
 from app.insurance.collection.stedi_office_copay import eligible as stedi_office_copay_eligible
 from app.insurance.collection.secondary_order import original_medicare_office_share
+from app.insurance.collection.medicare_dbs_advance import quote as medicare_dbs_quote
+from app.insurance.collection.medicare_assumed_office import quote as medicare_assumed_office_quote
+from app.insurance.collection.medicare_verified_office import quote as medicare_verified_office_quote
 
 
 def _coinsurance_rate(percent: object) -> Decimal | None:
@@ -119,6 +122,32 @@ def build(result: dict, review: dict | None = None) -> dict:
     collect = guidance.get('amount_cents')
     if type(collect) is not int or collect < 0:
         collect = None
+    dbs_quote = (medicare_dbs_quote(result, review)
+                 if guidance.get('basis') == 'medicare_dbs_refundable_advance' else None)
+    dbs_advance = bool(dbs_quote and collect == dbs_quote['amount_cents']
+        and guidance.get('primary_medicare_share_cents') == dbs_quote['primary_medicare_share_cents']
+        and guidance.get('reference_total_cents') == dbs_quote['reference_total_cents']
+        and guidance.get('reference_lines') == dbs_quote['reference_lines']
+        and (guidance.get('collection_rule') or {}).get('mode') == 'original_medicare_dbs_refundable_advance'
+        and requirement_blocker(result) is None)
+    assumed_quote = (medicare_assumed_office_quote(result, review)
+                     if guidance.get('basis') == 'medicare_assumed_office_advance' else None)
+    assumed_advance = bool(assumed_quote and collect == assumed_quote['amount_cents']
+        and guidance.get('reference_total_cents') == assumed_quote['reference_total_cents']
+        and guidance.get('reference_fee_cents') == assumed_quote['reference_fee_cents']
+        and (guidance.get('collection_rule') or {}).get('mode') == 'original_medicare_assumed_office_advance')
+    if guidance.get('basis') == 'medicare_assumed_office_advance' and not assumed_advance:
+        collect = None
+    verified_office_quote = (medicare_verified_office_quote(result, review)
+                             if guidance.get('basis') == 'medicare_verified_office_advance' else None)
+    verified_office_advance = bool(verified_office_quote and collect == verified_office_quote['amount_cents']
+        and guidance.get('primary_medicare_share_cents') == verified_office_quote['primary_medicare_share_cents']
+        and guidance.get('reference_fee_cents') == verified_office_quote['reference_fee_cents']
+        and (guidance.get('collection_rule') or {}).get('mode') == 'original_medicare_verified_office_advance')
+    if guidance.get('basis') == 'medicare_verified_office_advance' and not verified_office_advance:
+        collect = None
+    if guidance.get('basis') == 'medicare_dbs_refundable_advance' and not dbs_advance:
+        collect = None
     primary_medicare_share = (original_medicare_office_share(result, safe=True,
         qmb_protected=benefits.get('qmb_status') == 'protected' or
             (result.get('billing_protection') or {}).get('status') == 'qmb')
@@ -133,7 +162,7 @@ def build(result: dict, review: dict | None = None) -> dict:
         and not any((line.get('benefits') or {}).get('source_errors') for line in lines)
         and requirement_blocker(result) is None)
     clinic_zero_instruction = (collect == 0 and guidance.get('basis') in {
-        'claim_after_service', 'cash_price_pending', 'ecw_billing_note', 'healthselect_ma_zero_televisit',
+        'claim_after_service', 'qmb_protection', 'cash_price_pending', 'ecw_billing_note', 'healthselect_ma_zero_televisit',
         'healthselect_ma_zero_office_biopsy'})
     if (checkable and integrity_error is None and collect is not None
             and guidance.get('basis') in {'patient_obligations', 'anticipated_services'}
@@ -151,12 +180,23 @@ def build(result: dict, review: dict | None = None) -> dict:
             and (type(guidance.get('payer_reported_office_copay_cents')) is not int
                  or collect != max(0, guidance['payer_reported_office_copay_cents'] - (paid or 0)))):
         integrity_error = 'collection_amount_mismatch'
+    if (guidance.get('basis') == 'aetna_clinic_assumed_televisit' and collect is not None
+            and (type(guidance.get('reference_total_cents')) is not int
+                 or collect != max(0, guidance['reference_total_cents'] - (paid or 0)))):
+        integrity_error = 'collection_amount_mismatch'
+    aetna_assumed_advance = (guidance.get('basis') == 'aetna_clinic_assumed_televisit'
+        and (guidance.get('collection_rule') or {}).get('mode') == 'aetna_clinic_assumed_televisit'
+        and type(guidance.get('reference_total_cents')) is int
+        and collect == max(0, guidance['reference_total_cents'] - (paid or 0))
+        and patient_benefits_bound(identity) and benefits.get('active') is True
+        and not benefits.get('has_secondary') and not benefits.get('source_errors')
+        and not participation_conflict(benefits))
     stedi_office_copay = (guidance.get('collection_rule') or {}).get('mode') == 'nmct_stedi_provisional_office_copay'
     stedi_office_decision = stedi_office_copay_eligible(result, review) if stedi_office_copay else None
     stedi_office_copay = bool(stedi_office_decision
         and (collect, guidance.get('payer_reported_office_copay_cents'), guidance.get('payer_response_date'))
             == stedi_office_decision and not integrity_error)
-    if (integrity_error and guidance.get('basis') in {'patient_obligations', 'anticipated_services', 'bcbstx_proxy_advance', 'cigna_fee_proxy_advance',
+    if (integrity_error and guidance.get('basis') in {'patient_obligations', 'anticipated_services', 'bcbstx_proxy_advance', 'cigna_fee_proxy_advance', 'aetna_clinic_assumed_televisit',
                                                       'bcbstx_refundable_advance', 'cigna_refundable_office_copay', 'calculation_conflict'} and not clinic_zero_instruction):
         collect = None
     office_line = next((line for line in lines if line.get('id') == guidance.get('office_only_line_id')), None)
@@ -175,7 +215,7 @@ def build(result: dict, review: dict | None = None) -> dict:
         and not benefits.get('source_errors') and not (office_line.get('benefits') or {}).get('source_errors')
         and selected_service_blocker(benefits.get('network_status') or 'unknown', identity, [office_line]) is None
         and not participation_conflict(benefits))
-    if (unsupported_insurance or requirement_blocker(result) is not None) and collect is not None and not clinic_zero_instruction and not office_only_collection and not stedi_office_copay and not medicare_advance:
+    if (unsupported_insurance or requirement_blocker(result) is not None) and collect is not None and not clinic_zero_instruction and not office_only_collection and not stedi_office_copay and not medicare_advance and not dbs_advance and not assumed_advance and not verified_office_advance and not aetna_assumed_advance:
         collect = None
     office = [line for line in lines if str(line.get('code') or '').isdigit() and
               (99202 <= int(line['code']) <= 99205 or 99212 <= int(line['code']) <= 99215)]
@@ -189,7 +229,11 @@ def build(result: dict, review: dict | None = None) -> dict:
             and not out_of_network_office_copay and not proxy_advance
             and not original_medicare_share
             and not medicare_advance
+            and not dbs_advance
+            and not assumed_advance
+            and not verified_office_advance
             and not stedi_office_copay
+            and not aetna_assumed_advance
             and not (refundable_advance and not verified_out_of_network(benefits))):
         collect = None
     if guidance.get('basis') == 'office_copay' and components['copay_cents'] is None:
@@ -204,6 +248,14 @@ def build(result: dict, review: dict | None = None) -> dict:
             components['copay_cents'] = min([next(iter(amounts)),
                                             *(cap for cap in caps if type(cap) is int and cap >= 0),
                                             *(allowed if all(type(value) is int and value >= 0 for value in allowed) else [])])
+    if (guidance.get('basis') == 'qmb_protection' and collect == 0
+            and benefits.get('original_medicare') is True
+            and benefits.get('qmb_status') == 'protected'
+            and patient_benefits_bound(identity)):
+        if complete:
+            minimum = maximum = 0
+        components = dict.fromkeys(components)
+        coinsurance_base = coinsurance_percent = None
     later = max(0, minimum - paid - collect) if complete and not price.get('conditional') and minimum == maximum and paid is not None and collect is not None else None
     return {'collect_today_cents': collect, 'estimated_total_patient_min_cents': minimum,
             'estimated_total_patient_max_cents': maximum, 'estimated_later_balance_cents': later,

@@ -157,30 +157,6 @@
   color: var(--green);
 }
 
-.ecw-test-warning {
-  display: flex;
-  align-items: flex-start;
-  gap: 9px;
-  margin-top: 18px;
-  border: 1px solid #e5b86a;
-  border-radius: 10px;
-  background: #fff8e8;
-  padding: 11px;
-  color: #76510e;
-  font-size: 0.78rem;
-  line-height: 1.45;
-}
-
-.ecw-test-warning svg {
-  width: 18px;
-  flex: 0 0 auto;
-  margin-top: 1px;
-}
-
-.ecw-test-warning p {
-  margin: 0;
-}
-
 .ecw-test-button {
   margin-top: 11px;
   font-size: 0.84rem;

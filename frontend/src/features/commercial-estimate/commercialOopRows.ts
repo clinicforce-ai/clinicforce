@@ -120,8 +120,13 @@ export function commercialOopRows(
   const reportedFamilyRemaining =
     reportedMedicalLimit(reportedResult, 'FAMILY', 'REMAINING') ??
     reportedOfficeMedicalLimit(reportedResult, 'FAMILY', 'REMAINING')
+  const selectedFamilyRemaining =
+    selectedOfficeLine?.benefits?.oop_balance_scope === 'family_fallback'
+      ? selectedOfficeLine.benefits.oop_remaining_cents
+      : null
   const familyOopAnnual = reportedFamilyAnnual ?? ehr?.family_oop_annual_cents
-  const familyOopRemaining = reportedFamilyRemaining ?? ehr?.family_oop_remaining_cents
+  const familyOopRemaining =
+    reportedFamilyRemaining ?? selectedFamilyRemaining ?? ehr?.family_oop_remaining_cents
   const ehrFamilyUsed =
     ehr != null && (reportedFamilyAnnual == null || reportedFamilyRemaining == null)
   const ehrFamilyConflict =
@@ -211,7 +216,7 @@ export function commercialOopRows(
                             : unconfirmedZeroOop
                               ? 'Payer reports $0 remaining; confirm this is the applicable medical limit before collection'
                               : individualReportedOop.unassigned
-                                ? 'Payer-reported plan amount; medical applicability needs confirmation before use as a cap'
+                                ? 'Payer did not link this plan amount to the medical benefit; check before using it as a cap'
                                 : 'Payer-reported limit; applicability to these CPTs depends on the completed estimate',
     },
     ...(separateCopayRemaining != null

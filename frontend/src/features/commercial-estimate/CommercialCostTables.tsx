@@ -74,6 +74,40 @@ export default function CommercialCostTables({
   const visibleRows = displayedRows
     .filter((row) => cash || row.label !== 'Cash alternative')
     .map((row) => {
+      const assumed =
+        result.collection_guidance?.basis === 'aetna_clinic_assumed_televisit'
+          ? result.collection_guidance
+          : null
+      if (assumed && row.label === 'Copay')
+        return {
+          ...row,
+          value: '$0.00 · POS 02 telemedicine reference',
+          detail:
+            'The clinic assumes this returned telemedicine copay applies to the planned POS 10 video visit.',
+        }
+      if (assumed && row.label === 'Coinsurance')
+        return {
+          ...row,
+          value: `${assumed.assumed_coinsurance_percent}% × clinic fee = ${money(assumed.assumed_gross_coinsurance_cents!)}`,
+          detail:
+            'The clinic assumes the returned POS 02 specialist telemedicine term applies to this POS 10 visit.',
+        }
+      if (assumed && row.label === 'Estimated patient share')
+        return {
+          ...row,
+          label: 'Clinic-assumed patient share',
+          value: money(assumed.reference_total_cents!),
+          detail:
+            'Coinsurance capped at the returned medical out-of-pocket remainder; before recorded payments.',
+        }
+      if (assumed && row.label === 'Total payer allowed')
+        return {
+          ...row,
+          label: 'Clinic Aetna fee reference',
+          value: money(result.price_range?.lines?.[0]?.allowed_cents || 0),
+          detail:
+            'Clinic fee used for the arrival advance; final Aetna allowance follows the claim.',
+        }
       if (!planning || (model.supportedAmount && !cappedOffice)) return row
       if (row.label === 'Total payer allowed')
         return {
@@ -186,7 +220,7 @@ export default function CommercialCostTables({
         if (row.label === 'Estimated patient share')
           return {
             ...row,
-            value: 'Not established',
+            value: 'Provider tier needed for patient share',
             detail:
               'The applicable copay depends on the verified provider network tier and covered service. Final responsibility follows the claim.',
           }
@@ -194,7 +228,7 @@ export default function CommercialCostTables({
           return {
             ...row,
             label: 'Amount to collect at visit',
-            value: 'Not determined · verify provider network',
+            value: 'Check provider network before collecting',
             detail:
               'Confirm active coverage, provider network, QMB protection, other coverage and prior payments before charging. The $150 cash price is separate.',
           }
@@ -234,6 +268,29 @@ export default function CommercialCostTables({
       : visibleRows
   const potential = result.collection_guidance?.potential_office_collection
   const costRows = [...finalRows]
+  const medicareInjection =
+    result.collection_guidance?.collection_rule?.mode === 'original_medicare_injection_deferral' &&
+    result.benefits?.original_medicare === true &&
+    result.benefits.qmb_status !== 'protected' &&
+    result.benefits.deductible_remaining_cents === 0 &&
+    Number(result.benefits.coinsurance_percent) === 20
+      ? result.price_range?.lines?.find(
+          (line) =>
+            line.code === '96372' &&
+            line.units === 1 &&
+            line.allowed_basis === 'medicare_fee_schedule' &&
+            typeof line.allowed_cents === 'number' &&
+            line.allowed_cents > 0,
+        )
+      : null
+  if (medicareInjection?.allowed_cents != null) {
+    const rowIndex = costRows.findIndex((row) => row.label === 'Estimated patient share')
+    costRows.splice(rowIndex < 0 ? costRows.length : rowIndex, 0, {
+      label: '96372-only illustration',
+      value: `${money(Math.round(medicareInjection.allowed_cents * 0.2))} before other coverage`,
+      detail: `20% × ${money(medicareInjection.allowed_cents)} clinic Medicare fee with $0 deductible remaining. This applies only if 96372 is the sole covered service and the claim uses that allowance; it is not the amount to collect at arrival. Confirm any QMB or secondary protection before billing.`,
+    })
+  }
   if (!cash && potential && result.collection_guidance?.amount_cents === 0) {
     const collectionIndex = costRows.findIndex((row) =>
       row.label.startsWith('Amount to collect at visit'),
@@ -270,6 +327,8 @@ export default function CommercialCostTables({
             !!lppo ||
             !!nmOffice ||
             !!planning ||
+            result.collection_guidance?.collection_rule?.mode ===
+              'original_medicare_injection_deferral' ||
             result.collection_guidance?.basis === 'published_uhc_tx_qmb_office') &&
           !cash
         }

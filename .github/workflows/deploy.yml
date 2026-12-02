@@ -87,6 +87,8 @@ jobs:
           node ../testing/test-healow-review.mjs
           node ../testing/test-insurance-request-context.mjs
           node ../testing/aetna-separate-copay-ui.mjs
+          node ../testing/aetna-dbs-programming-ui.mjs
+          node ../testing/aetna-emg-zero-ui.mjs
           node ../testing/cigna-btx-office-ui.mjs
           node ../testing/test_ecw_visit_dates.mjs
           node testing/member-benefits-ui.mjs
@@ -98,6 +100,7 @@ jobs:
           node testing/umr-choice-plus-collection-ui.mjs
           node testing/umr-choice-plus-cost-table.mjs
           node testing/uhc-choice-plus-zero-office-ui.mjs
+          node testing/family-balance-zero-ui.mjs
           node ../testing/tic-options-ui.mjs
           node ../testing/uhc-biopsy-target-ui.mjs
           node ../testing/uhc-lppo-coinsurance-ui.mjs
@@ -107,8 +110,11 @@ jobs:
           node ../testing/cigna-clinic-quote-ui.mjs
           node ../testing/bluecard-office-ui.mjs
           node ../testing/blue-advantage-hmo-ui.mjs
+          node ../testing/bluecard-mri-planning-ui.mjs
           node ../testing/fep-standard-office-ui.mjs
+          node ../testing/fep-standard-office-ui.mjs --basic
           node testing/bluecard-office-collection-ui.mjs
+          node testing/inactive-policy-hold-ui.mjs
           node testing/bcbstx-epo-unmatched-ui.mjs
           node testing/bcbstx-epo-copay-ui.mjs
           node testing/hand-paresthesia-options-ui.mjs

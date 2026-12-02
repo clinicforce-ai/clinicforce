@@ -21,6 +21,8 @@ import CommercialCashQuoteForm from './CommercialCashQuoteForm'
 import { AvailityArrivalAmount, AvailityVisitTable } from './AvailityVisitPlanning'
 import { availityVisitPlanning } from './availityVisitPlanning'
 import { isClinicZeroArrival } from './isClinicZeroArrival'
+import { dbsCodingIssue } from './dbsCodingDisplay'
+import { aetnaAssumedArrivalAmount } from './aetnaAssumedArrivalAmount'
 import { cignaBtxOfficeScenario } from './cignaBtxOfficeScenario'
 import { uhcLppoOfficeScenario } from './uhcLppoOfficeScenario'
 import { uhcNmCardPlan, uhcNmOfficeReference } from './uhcNmOfficeReference'
@@ -69,7 +71,7 @@ export default function CommercialOverview({
     ? 'Optum Care (UnitedHealthcare delegated administrator)'
     : (!readOnly && result.stedi_payer?.name) || result.payer
   const plannedCodes =
-    result.price_range?.mode === 'services'
+    result.price_range?.mode === 'services' && !dbsCodingIssue(result)
       ? [...new Set(result.price_range.lines?.map((line) => line.code).filter(Boolean) || [])]
       : []
   const plannedCodeLabel = plannedCodes.map((code) => `CPT ${code}`).join(', ')
@@ -123,10 +125,12 @@ export default function CommercialOverview({
     ?.replace(/billing TIN is missing from the visit\.?/i, '')
     .trim()
   const networkExplanation =
-    networkReason ||
+    (aetnaAssumedArrivalAmount(result) != null
+      ? 'Clinic treats Aetna as in network for this advance; payer tier was not returned.'
+      : networkReason) ||
     (result.reference_only &&
     result.reference_benefits?.active === true &&
-    networkLabel === 'Not determined'
+    networkLabel === 'Provider network tier missing'
       ? 'Stedi did not confirm this provider’s network tier'
       : null)
   const chooseServices =
@@ -384,7 +388,7 @@ export default function CommercialOverview({
               result.reason ||
               (showSelectedRequirements
                 ? 'Planned services'
-                : plannedCodeLabel || 'Service not established')}
+                : plannedCodeLabel || 'Planned service pending')}
           </h3>
           {result.reason && result.reason !== anticipatedService && (
             <p>eCW visit reason: {result.reason}</p>
@@ -435,7 +439,9 @@ export default function CommercialOverview({
                 ? 'In network per Aetna'
                 : availity
                   ? 'In network per Availity'
-                  : networkLabel}
+                  : aetnaAssumedArrivalAmount(result) != null
+                    ? 'In network · clinic assumption'
+                    : networkLabel}
             </strong>
             {paidClaim ? (
               <small>Aetna confirmed the rendering provider for this patient and visit date.</small>
@@ -448,7 +454,7 @@ export default function CommercialOverview({
             ) : (
               networkExplanation && <small>{networkExplanation}</small>
             )}
-            {uhcNmCardPlan(result) && networkLabel === 'Not determined' && (
+            {uhcNmCardPlan(result) && networkLabel === 'Provider network tier missing' && (
               <small>The plan's in-network copay does not confirm this clinic participates.</small>
             )}
             {!paidClaim && !availity && result?.network_evidence?.product_source && (

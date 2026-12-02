@@ -42,6 +42,7 @@ def _mismatch_details(result: dict) -> str:
 
 
 def _collection_action(code: str, result: dict, source_errors: list[dict] | None = None) -> str:
+    if code == 'payer_date_outside_window': return 'recheck eligibility when the visit month opens and update the office collection amount before arrival'
     botox = (result.get('service_plan') or {}).get('kind') == 'botox' or result.get('botox_review') is not None
     line_blocker = selected_service_blocker((result.get('benefits') or {}).get('network_status') or 'unknown',
         result.get('identity') or (result.get('benefits') or {}).get('identity') or {},
@@ -184,6 +185,11 @@ def _collection_action(code: str, result: dict, source_errors: list[dict] | None
     if code == 'coverage_date_invalid':
         return 'obtain the correct coverage dates from the payer for this visit, then rerun the insured estimate'
     if code == 'payer_service_date_mismatch':
+        if re.search(r'\baetna\b', str(result.get('payer') or ''), re.I):
+            service = ('telehealth' if (result.get('telehealth') or {}).get('place_of_service') in {'02', '10'}
+                       else 'office')
+            return (f'use Aetna current-date benefits as a reference; confirm the {service} cost-share '
+                    'and billing setting, provider network and remaining balance before collecting for the future visit')
         return (f'obtain {_payer_label(result, "payer")} office benefits for the scheduled visit date when available, '
                 'or use an approved clinic claim-after-service policy')
     if code == 'provider_network_conflict':

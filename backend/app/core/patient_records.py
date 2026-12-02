@@ -110,6 +110,27 @@ def get_manifest(manifest_id: str) -> dict[str, str | None] | None:
         ).fetchone()
     return dict(row) if row else None
 
+
+def get_direct_shl_payload(manifest_id: str, recipient: str) -> str | None:
+    """Return only an active no-PIN eCW share, recording who retrieved it."""
+    now = datetime.now(timezone.utc).isoformat()
+    with _connection() as connection:
+        row = connection.execute(
+            """SELECT encrypted_jwe FROM shl_manifests
+               WHERE manifest_id = %s AND source = 'ecw_compat' AND hashed_pin IS NULL
+                 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > %s)
+               FOR UPDATE""",
+            (manifest_id, now),
+        ).fetchone()
+        if row is None:
+            return None
+        connection.execute(
+            """INSERT INTO shl_access_events (manifest_id, recipient, accessed_at)
+               VALUES (%s, %s, %s)""",
+            (manifest_id, recipient, now),
+        )
+    return str(row["encrypted_jwe"])
+
 def verify_manifest_pin(manifest_id: str, passcode: str) -> dict[str, str | None] | None:
     """Verify a manifest PIN with a race-safe, lifetime brute-force limit."""
     from app.core.shl import verify_pin

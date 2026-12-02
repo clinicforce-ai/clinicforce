@@ -190,7 +190,8 @@ def set_collection_policy(practice_id: str, connection_id: str, mode: str,
                           reference: str, actor_id: str, *, allow_supported_oon_advance: bool = False,
                           allow_medicare_schedule_advance: bool = False,
                           allow_blue_cross_proxy_advance: bool = False,
-                          allow_bluecard_office_refundable_deposit: bool = False) -> dict:
+                          allow_bluecard_office_refundable_deposit: bool = False,
+                          allow_bluecard_mri_refundable_deposit: bool = False) -> dict:
     """Set a practice-scoped payer policy with an administrator and source reference."""
     if mode not in {'defer_to_claim', 'collect_verified_copay', 'collect_supported_advance', 'disabled'} or not reference.strip() or not actor_id:
         raise CommercialError('A collection policy mode, approval reference and administrator are required.')
@@ -198,6 +199,8 @@ def set_collection_policy(practice_id: str, connection_id: str, mode: str,
         raise CommercialError('A Blue Cross fee proxy advance requires an approved out-of-network supported-advance policy.')
     if allow_bluecard_office_refundable_deposit and mode != 'collect_supported_advance':
         raise CommercialError('A BlueCard office refundable deposit requires a supported-advance policy.')
+    if allow_bluecard_mri_refundable_deposit and mode != 'collect_supported_advance':
+        raise CommercialError('A BlueCard MRI refundable deposit requires a supported-advance policy.')
     now = _now()
     with _connection() as db:
         row = db.execute('SELECT rules_json FROM commercial_payer_connections WHERE id=%s AND practice_id=%s FOR UPDATE',
@@ -213,7 +216,10 @@ def set_collection_policy(practice_id: str, connection_id: str, mode: str,
                                           'allow_supported_oon_advance': allow_supported_oon_advance,
                                           'allow_medicare_schedule_advance': allow_medicare_schedule_advance,
                                           'allow_blue_cross_proxy_advance': allow_blue_cross_proxy_advance,
-                                          'allow_bluecard_office_refundable_deposit': allow_bluecard_office_refundable_deposit}
+                                          'allow_bluecard_office_refundable_deposit': allow_bluecard_office_refundable_deposit,
+                                          'allow_bluecard_mri_refundable_deposit': allow_bluecard_mri_refundable_deposit,
+                                          'bluecard_mri_approval_reference': reference.strip() if allow_bluecard_mri_refundable_deposit else None,
+                                          'bluecard_mri_approved_at': now if allow_bluecard_mri_refundable_deposit else None}
         db.execute('UPDATE commercial_payer_connections SET rules_json=%s,updated_at=%s WHERE id=%s AND practice_id=%s',
                    (_json(rules), now, connection_id, practice_id))
     return connection(practice_id, connection_id) or {}

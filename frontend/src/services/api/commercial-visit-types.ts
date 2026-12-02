@@ -22,6 +22,7 @@ export type AetnaOfficePlanning = {
 
 export type FeeProxyBasis =
   | 'bcbstx_fee_proxy'
+  | 'bcbstx_bluecard_mri_proxy'
   | 'bcbstx_uhc_in_network_fee_proxy'
   | 'bcbstx_uhc_choice_plus_fee_proxy'
   | 'bcbstx_uhc_dsnp_office_proxy'
@@ -209,8 +210,10 @@ export type VisitPricedLine = VisitCode & {
     copay_id?: string | null
     coinsurance_id?: string | null
     deductible_id?: string | null
+    deductible_balance_scope?: 'family_fallback'
     deductible_annual_id?: string | null
     oop_id?: string | null
+    oop_balance_scope?: 'family_fallback'
     deductible_applicability_ids?: string[]
     policy_evidence?: { title: string; url: string; section: string }
     requirements: { referral: VisitRequirement; authorization: VisitRequirement }

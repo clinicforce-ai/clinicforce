@@ -172,5 +172,5 @@ def summarize_requirements(result: dict, lines: list[dict], guidance: dict, acti
             guidance['requirement_sources'][kind] = 'Stedi' if explicit_unknown else 'eCW + Stedi'
             if kind == 'referral' and result.get('referral_evidence'):
                 guidance['requirements'][kind] = 'Referral record on file'
-                guidance['requirement_sources'][kind] = 'eCW; applicability to this service not established'
+                guidance['requirement_sources'][kind] = 'eCW referral record does not identify this service'
     return adverse

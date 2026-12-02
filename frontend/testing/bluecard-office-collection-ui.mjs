@@ -59,7 +59,7 @@ try {
   const unpricedHtml = renderToStaticMarkup(React.createElement(ArrivalAmountSummary,
     { result: unpriced, model: { ...model, networkLabel: 'In network', requirementIssue: false,
       guidance: unpriced.collection_guidance }, partialCopay: null, visibleAmount: false }))
-  assert.match(unpricedHtml, /Check CPT prices/)
+  assert.match(unpricedHtml, /Confirm missing rate or benefit/)
   assert.doesNotMatch(unpricedHtml, /Approve collection policy/)
   const blocked = renderToStaticMarkup(React.createElement(ArrivalAmountSummary,
     { result: { ...result, identity: { status: 'review' } }, model,
@@ -169,7 +169,7 @@ try {
     healthselectZero: false, cardPlanningCopay: null, dsnpOffice: false,
     automaticCashFallback: false, lineAllowedTotal: 10117, bluecardDeductible: null,
     botoxPreview: null })
-  assert.match(allowed.value, /Not established.*clinic fee reference/)
+  assert.match(allowed.value, /Payer allowance not returned.*clinic fee reference/)
   const [pricedLine] = commercialPricedCptRows({ result: pricedDeposit,
     lines: pricedDeposit.price_range.lines, fallback: row,
     temporaryRateReference: null, aetnaRateReference: false,
@@ -219,15 +219,15 @@ try {
   const conflictedRosterModel = deriveCommercialEstimateView({ result: conflictedRosterVisit,
     appointments: [], selectedVisit: null, busy: null, error: null,
     readOnly: true, recovering: false })
-  assert.equal(conflictedRosterModel.networkLabel, 'Network not determined')
+  assert.equal(conflictedRosterModel.networkLabel, 'Provider network tier missing')
   assert.equal(nextStep(conflictedRosterModel, conflictedRosterVisit).title, 'Verify network')
   const priorDateVisit = { ...rosterVisit,
     benefits: { ...rosterVisit.benefits, network_status: 'unknown', network_source: null,
       service_date_matches: false } }
-  assert.equal(nextStep({ ...rosterModel, networkLabel: 'Not determined' }, priorDateVisit).title,
-    'Choose check-in policy')
+  assert.equal(nextStep({ ...rosterModel, networkLabel: 'Provider network tier missing' }, priorDateVisit).title,
+    'Recheck on the visit date')
   const identityReviewVisit = { ...priorDateVisit, identity: { status: 'review' } }
-  assert.equal(nextStep({ ...rosterModel, networkLabel: 'Not determined' }, identityReviewVisit).title,
+  assert.equal(nextStep({ ...rosterModel, networkLabel: 'Provider network tier missing' }, identityReviewVisit).title,
     'Reconcile patient and policy')
   const ppoRequirements = commercialRequirementRows(ppoVisit, false, false)
   assert.equal(ppoRequirements.find((row) => row.label === 'Referral').value, 'CPT 99214: not required')

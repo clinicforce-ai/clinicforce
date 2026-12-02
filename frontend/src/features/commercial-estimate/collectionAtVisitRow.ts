@@ -8,6 +8,11 @@ import type { bluecardOfficeDeductibleScenario } from './bluecardOfficeDeductibl
 import { cignaBtxOfficeScenario } from './cignaBtxOfficeScenario'
 import { healthselectOfficeBiopsy, healthselectZero } from './healthselectRows'
 import { officeOnlyCollectionRow } from './officeOnlyAmount'
+import { cardOfficeCollectionRow } from './cardOfficeCollectionRow'
+import { medicareDbsCollectionRow } from './medicareDbsRows'
+import { medicareOfficeRow } from './medicareOfficeRow'
+import { pricedOfficeCopayDetail } from './pricedOfficeCopayDetail'
+import { namedCollectionActionFor, pendingCollectionActionFor } from './pendingCollectionAction'
 
 export { pendingBluecardOfficeCopay, pendingCignaOfficeCopay } from './pendingOfficeCopays'
 import { pendingCignaOfficeCopay } from './pendingOfficeCopays'
@@ -15,41 +20,6 @@ import {
   pendingHumanaSpecialistCopay,
   supportedHumanaSpecialistAdvance,
 } from './commercialCostState'
-function pricedOfficeCopayDetail(result: PrevisitEstimate): string | null {
-  const price = result.price_range
-  const line = price?.mode === 'services' && price.lines?.length === 1 ? price.lines[0] : null
-  const calc = line?.calculation
-  const amount = result.collection_guidance?.amount_cents
-  if (
-    !price?.complete ||
-    !line ||
-    !calc ||
-    !/^992(?:0[2-5]|1[2-5])$/.test(line.code) ||
-    line.rate_resolution?.status !== 'RESOLVED' ||
-    !['clinic_contract', 'payer_fee_schedule', 'aetna_fee_schedule'].includes(
-      line.allowed_basis || '',
-    ) ||
-    line.allowed_cents == null ||
-    calc.patient_cents == null ||
-    calc.plan_cents == null ||
-    calc.copay_cents !== calc.patient_cents ||
-    calc.deductible_cents !== 0 ||
-    calc.coinsurance_cents !== 0 ||
-    calc.allowed_cap_adjustment_cents !== 0 ||
-    calc.oop_adjustment_cents !== 0 ||
-    amount == null
-  )
-    return null
-  const paid = result.encounter_summary?.payments_verified_cents || 0
-  const source =
-    line.allowed_basis === 'aetna_fee_schedule'
-      ? 'clinic Aetna fee reference'
-      : line.allowed_basis === 'payer_fee_schedule'
-        ? 'clinic payer fee reference'
-        : 'clinic contract rate'
-  return `${money(calc.copay_cents)} copay + $0.00 deductible + 0% coinsurance = ${money(calc.patient_cents)} estimated patient share. ${money(line.allowed_cents)} ${source} = ${money(calc.patient_cents)} patient + ${money(calc.plan_cents)} estimated plan share. ${paid ? `Less ${money(paid)} already paid = ${money(amount)} to collect.` : `Collect ${money(amount)} before any verified prior payment; check the clinic ledger.`} Final responsibility follows the processed claim.`
-}
-
 export function collectionAtVisitRow(
   result: PrevisitEstimate,
   model: CommercialEstimateModel,
@@ -76,8 +46,14 @@ export function collectionAtVisitRow(
   const officePlanning = result.aetna_office_planning
   const officeOnly = officeOnlyCollectionRow(result, model.supportedAmount)
   if (officeOnly) return officeOnly
+  const medicareDbs = medicareDbsCollectionRow(result, model.supportedAmount)
+  if (medicareDbs) return medicareDbs
+  const medicare = medicareOfficeRow(result)
+  if (medicare) return medicare
   const zero = zeroCollectionRow(result, model)
   if (zero) return zero
+  const cardOffice = cardOfficeCollectionRow(result)
+  if (cardOffice) return cardOffice
   if (officePlanning?.status === 'planning_only' && officePlanning.collectable === false) {
     const balance = Math.max(
       0,
@@ -114,6 +90,29 @@ export function collectionAtVisitRow(
     proxyFormula,
     bluecardDeductible,
   } = values
+  if (feeProxy?.basis === 'bcbstx_bluecard_mri_proxy') {
+    if (
+      result.collection_guidance?.collection_rule?.mode === 'bluecard_mri_refundable_deposit' &&
+      result.collection_guidance.amount_cents != null
+    ) {
+      return {
+        label: 'Refundable deposit to collect at visit',
+        value: money(result.collection_guidance.amount_cents),
+        detail: result.collection_guidance.reason,
+        emphasis: true,
+      }
+    }
+    const remaining = Math.max(
+      0,
+      feeProxy.patient_share_cents - (result.encounter_summary?.payments_verified_cents || 0),
+    )
+    return {
+      label: 'Amount to collect at visit · verification pending',
+      value: `${money(remaining)} conditional planning share · do not collect yet`,
+      detail: `${feeProxy.message} Do not collect until the clinic deposit rule is approved.`,
+      emphasis: true,
+    }
+  }
   const pendingHumanaCopay = pendingHumanaSpecialistCopay(result, model)
   const choicePlusEmg = feeProxy?.basis === 'bcbstx_uhc_choice_plus_fee_proxy'
   const dsnpOffice = feeProxy?.basis === 'bcbstx_uhc_dsnp_office_proxy'
@@ -193,20 +192,8 @@ export function collectionAtVisitRow(
       ? result.collection_guidance.diagnostic_copay_reference_cents
       : null
   const collectionBlocker = result.payment_explanation
-  const missingRatePrompt = result.price_range?.lines
-    ?.flatMap((line) => line.issues || [])
-    .find((issue) => issue.startsWith('Please enter rate for CPT '))
-  const namedCollectionAction =
-    collectionBlocker?.reason_code === 'clinic_product_mismatch'
-      ? 'Match member plan to clinic agreement'
-      : collectionBlocker?.reason_code === 'contract_rate_missing'
-        ? 'Check plan-to-rate match for selected CPT'
-        : null
-  const pendingCollectionAction =
-    missingRatePrompt ||
-    namedCollectionAction ||
-    collectionBlocker?.sentence ||
-    'Review selected CPT, benefits and clinic rate before collecting'
+  const namedCollectionAction = namedCollectionActionFor(result)
+  const pendingCollectionAction = pendingCollectionActionFor(result)
   const row = {
     label:
       result.collection_guidance?.basis === 'cigna_clinic_fee_quote' &&
@@ -430,6 +417,10 @@ export function collectionAtVisitRow(
   ) {
     row.detail = `For each priced CPT: min(reported copay + any applicable deductible and coinsurance, ${money(0)} individual in-network out-of-pocket remaining) = ${money(0)} patient share. The family out-of-pocket remainder is a limit, not a visit charge. Choose the performed CPT before billing.`
   }
+  if (model.supportedAmount && result.collection_guidance?.basis === 'injection_copay_advance') {
+    row.label = 'Amount to collect at visit · refundable injection advance'
+    row.detail = result.collection_guidance.reason
+  }
   if (result.collection_guidance?.basis === 'bcbstx_refundable_advance') {
     row.label =
       result.collection_guidance.collection_rule?.mode === 'blue_advantage_hmo_oop_deposit'
@@ -460,6 +451,13 @@ export function collectionAtVisitRow(
                 ].includes(result.collection_guidance.collection_rule?.mode || '')
               ? result.collection_guidance.reason
               : 'The payer returned no financial terms. This refundable advance uses the selected CPTs’ BCBS Texas fee references; it is separate from estimated patient liability. Apply it to the processed claim and refund any excess.'
+  }
+  if (
+    model.supportedAmount &&
+    result.collection_guidance?.basis === 'aetna_clinic_assumed_televisit'
+  ) {
+    row.label = 'Amount to collect at visit'
+    row.detail = result.collection_guidance.reason
   }
   if (pendingHumanaCopay != null) {
     row.label = 'Amount approved to collect at visit'
