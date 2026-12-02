@@ -316,6 +316,10 @@ def test_original_medicare_uncoded_emg_booking_collects_no_advance():
     assert collection_guidance.build({**result, 'identity': {'status': 'unmatched'}})['amount_cents'] is None
     assert collection_guidance.build({**result, 'price_range': {
         **result['price_range'], 'service_issues': ['Confirm the selected procedure.']}})['amount_cents'] is None
+    modified_lines = [dict(line) for line in result['price_range']['lines']]
+    modified_lines[0]['modifiers'] = ['TC']
+    assert collection_guidance.build({**result, 'price_range': {
+        **result['price_range'], 'lines': modified_lines}})['amount_cents'] is None
     assert collection_guidance.build({**result, 'service_plan': {'kind': 'office'}})['amount_cents'] is None
 
 
