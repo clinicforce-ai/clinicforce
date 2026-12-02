@@ -418,13 +418,8 @@ def build(result: dict, review: dict | None = None) -> dict:
         elif any('remaining individual deductible' in reason.lower() or 'remaining individual out-of-pocket' in reason.lower()
                  for reason in benefits.get('review_reasons', [])):
             guidance['reason'] = 'The payer did not return the individual deductible or out-of-pocket balance needed for these services. Check the member-specific benefits or a payer cost estimate.'
-        elif missing_rates := [f"CPT {line['code']}" for line in lines
-                               if line.get('code') and line.get('allowed_cents') is None]:
-            guidance['reason'] = ('No applicable clinic rate is linked for '
-                                  + ', '.join(dict.fromkeys(missing_rates))
-                                  + '. Confirm the selected services and their plan-specific rates before collecting.')
         else:
-            guidance['reason'] = 'Confirm the selected CPT benefit terms and clinic prices before collecting.'
+            guidance['reason'] = 'Confirm the selected CPT benefit terms and applicable clinic rates before collecting.'
         guidance.update(amount_cents=None, status='action_required', basis='missing_collection_inputs',
             patient_message='The insurance estimate is not available yet. Coverage, applicable benefits and clinic prices are needed before an insured amount can be quoted.')
         policy = result.get('collection_policy')
