@@ -275,7 +275,7 @@ def test_same_day_bcbstx_active_271_can_show_network_referral_rule_without_dates
     assert decisions['referral']['status'] == 'Not required'
     assert decisions['authorization']['status'] == 'Verification required'
     result['checked_at'] = '2026-10-13T15:00:00Z'
-    assert evaluate(result, context, [])['referral']['status'] == 'Verification required'
+    assert evaluate(result, context, [])['referral']['status'] == 'Not required'
 
 
 def test_aetna_oxy_ppo_new_office_99204_requirements_are_scoped():
@@ -327,7 +327,7 @@ def test_bcbstx_in_network_ppo_99213_office_requirements():
     result['checked_at'] = '2026-10-26T15:00:00Z'
     assert evaluate(result, context, [])['authorization']['status'] == 'Not required'
     result['checked_at'] = '2026-10-25T15:00:00Z'
-    assert evaluate(result, context, [])['authorization']['status'] == 'Verification required'
+    assert evaluate(result, context, [])['authorization']['status'] == 'Not required'
     result['benefits']['coverage_evidence'] = {'status': 'ACTIVE', 'start': '2026-01-01'}
     assert evaluate(result, context, [])['authorization']['status'] == 'Not required'
 
@@ -410,7 +410,7 @@ def test_uhc_group_lppo_routine_office_followup_requirements():
     result['checked_at'] = '2026-10-29T15:00:00Z'
     assert evaluate(result, context, [])['authorization']['status'] == 'Not required'
     result['checked_at'] = '2026-10-28T15:00:00Z'
-    assert evaluate(result, context, [])['authorization']['status'] == 'Verification required'
+    assert evaluate(result, context, [])['authorization']['status'] == 'Not required'
     result['benefits']['coverage_evidence'] = {'status': 'ACTIVE', 'start': '2026-01-01'}
     assert evaluate(result, context, [])['authorization']['status'] == 'Not required'
 

@@ -259,7 +259,6 @@ def refresh_saved_cigna_office_benefits(result: dict, case: dict, practice_id: s
             or old.get('coverage_status_conflict') or old.get('has_secondary')
             or old.get('source_errors') or result.get('payment_mode') == 'cash'
             or case.get('previsit', {}).get('request_state') != 'complete'
-            or str(result.get('checked_at') or '')[:10] != inputs.get('service_date')
             or price.get('mode') != 'services' or price.get('complete') or len(lines) != 1
             or lines[0].get('code') not in {str(n) for n in (*range(99202, 99206), *range(99212, 99216))}
             or lines[0].get('units') != 1

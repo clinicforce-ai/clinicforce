@@ -40,17 +40,12 @@ def uhc_choice_plus_zero_candidate(result: dict) -> bool:
                   and row.get('time_period') in {'REMAINING', '29'}
                   and row.get('network') == 'IN_NETWORK']
     code = lines[0].get('code') if len(lines) == 1 else None
-    try:
-        check_age = (date.fromisoformat(str(result.get('service_date') or ''))
-                     - date.fromisoformat(str(result.get('checked_at') or '')[:10])).days
-    except (TypeError, ValueError):
-        check_age = None
     vision_names = (benefits.get('plan_details') or {}).get('supplementary_names') or []
     specialist_copays = [row for row in options if row.get('kind') == 'copay'
                          and row.get('service_type_code') == '96'
                          and row.get('coverage_level') == 'INDIVIDUAL'
                          and row.get('network') == 'IN_NETWORK']
-    mixed_vision_followup = (code == '99213' and check_age in {0, 1}
+    mixed_vision_followup = (code == '99213'
         and bool(vision_names) and all('vision' in str(name).casefold() or 'spectera' in str(name).casefold()
                                        for name in vision_names)
         and (benefits.get('plan_details') or {}).get('names') == names
@@ -64,8 +59,7 @@ def uhc_choice_plus_zero_candidate(result: dict) -> bool:
     return (str(result.get('payer') or '').casefold().replace(' ', '') == 'unitedhealthcare'
             and names == ['POS CHOICE PLUS']
             and result.get('payment_mode') != 'cash'
-            and (result.get('service_date') == str(result.get('checked_at') or '')[:10]
-                 or mixed_vision_followup)
+            and result.get('service_date') and result.get('checked_at')
             and (result.get('appointment_context') or {}).get('place_of_service') == '11'
             and price.get('mode') == 'services' and not price.get('service_issues')
             and len(lines) == 1 and code in {'99203', '99213'}

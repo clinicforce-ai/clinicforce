@@ -396,6 +396,8 @@ def build(result: dict, guidance: dict, review: dict | None = None) -> dict:
                               'collection_policy_approval_required')
         elif guidance.get('unconfirmed_zero_oop') or basis == 'calculation_conflict':
             sentence, code = guidance.get('reason', 'Recalculate the insured estimate before collecting').rstrip('.'), ('individual_oop_unresolved' if guidance.get('unconfirmed_zero_oop') else 'calculation_conflict')
+        elif guidance.get('family_balance_confirmation_required'):
+            sentence, code = guidance['reason'].rstrip('.'), 'family_balance_confirmation_required'
         elif recovery.get('state') in {'pending', 'indeterminate'}:
             sentence, code = 'No amount is ready because the insurance check has not finished', 'check_pending'
         elif cause_code == 'clinic_product_mismatch' and benefits.get('active') is True:

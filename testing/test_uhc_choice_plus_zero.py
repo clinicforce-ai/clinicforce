@@ -71,6 +71,14 @@ def test_choice_plus_office_by_copay_and_met_family_cap_give_zero_check_in():
     assert 'Collect $0' in amount_explanation.build(result, guidance)['sentence']
 
 
+def test_prior_day_stedi_check_does_not_block_same_visit_benefits():
+    result = estimate()
+    result['checked_at'] = '2026-11-11T15:00:00Z'
+    guidance = collection_guidance.build(result)
+    assert guidance['amount_cents'] == 0
+    assert guidance['collection_rule']['mode'] == 'uhc_choice_plus_family_oop_deferral'
+
+
 @pytest.mark.parametrize('checked_at', ['2026-11-11T15:00:00Z', '2026-11-12T15:00:00Z'])
 def test_choice_plus_followup_with_mixed_vision_rows_defers_check_in(checked_at):
     result = estimate(code='99213', mixed_vision=True)
@@ -150,7 +158,7 @@ def test_choice_plus_followup_unknown_tier_defers_collection_without_claiming_li
 @pytest.mark.parametrize('change', [
     'positive_individual_oop', 'positive_family_oop', 'positive_family_deductible',
     'positive_office_copay',
-    'positive_specialist_copay', 'out_of_network', 'stale_check',
+    'positive_specialist_copay', 'out_of_network',
     'wrong_product', 'different_plan_row', 'secondary_coverage', 'card_conflict', 'second_service',
 ])
 def test_choice_plus_followup_deferral_requires_matching_evidence(change):
@@ -176,8 +184,6 @@ def test_choice_plus_followup_deferral_requires_matching_evidence(change):
              and row.get('service_type_code') == '96' and row.get('network') == 'IN_NETWORK')['amount_cents'] = 100
     elif change == 'out_of_network':
         benefits['network_status'] = 'out_of_network'
-    elif change == 'stale_check':
-        result['checked_at'] = '2026-11-09T15:00:00Z'
     elif change == 'wrong_product':
         result['plan_details']['stedi']['names'] = ['OTHER PLAN']
     elif change == 'different_plan_row':
@@ -249,7 +255,7 @@ def test_choice_plus_unassigned_individual_oop_zero_defers_unpriced_office_visit
         assert collection_guidance.build(altered)['amount_cents'] is None
     assert collection_guidance.build({**result, 'card_check': {'status': 'conflict'}})['amount_cents'] is None
     assert collection_guidance.build({**result, 'plan_details': {'stedi': {'names': ['OTHER PLAN']}}})['amount_cents'] is None
-    assert collection_guidance.build({**result, 'checked_at': '2026-11-09T15:00:00Z'})['amount_cents'] is None
+    assert collection_guidance.build({**result, 'checked_at': '2026-11-09T15:00:00Z'})['amount_cents'] == 0
     assert collection_guidance.build({**result, 'benefits': {**result['benefits'], 'copay_cents': 2500}})['amount_cents'] is None
     no_family = {**result, 'benefits': {**result['benefits'], 'reported_options':
         result['benefits']['reported_options'][:1]}}

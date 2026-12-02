@@ -269,7 +269,6 @@ def cigna_refundable_office_copay(result: dict, benefits: dict, price: dict,
             or office_role((visit.get('rendering_provider') or {}).get('roles') or []) != 'specialist'
             or card.get('status') in {'conflict', 'mismatch'} or card.get('conflicts')
             or card.get('differences')
-            or result.get('service_date') != str(result.get('checked_at') or '')[:10]
             or len((((result.get('plan_details') or {}).get('stedi') or {}).get('names') or [])) != 1
             or price.get('mode') != 'services' or price.get('conditional')
             or len(lines) != 1 or lines[0].get('code') not in
