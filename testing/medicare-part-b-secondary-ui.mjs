@@ -36,6 +36,9 @@ const rejectedMedicare = {
     { id: 'office', code: '99203', units: 1, allowed_cents: null, benefits: {} },
   ] },
   collection_guidance: { amount_cents: null, basis: 'missing_collection_inputs', services: [] },
+  planning_estimate: { amount_cents: 2392, min_cents: 2392, max_cents: 2392,
+    reference_fee_cents: 11960, collectable: false,
+    basis: 'medicare_assumed_met_deductible', explanation: 'Clinic assumption', assumptions: [] },
 }
 const rejectedStatus = coveragePolicyStatus({ result: rejectedMedicare, tooEarly: false,
   readOnly: true, busy: null, patientBenefitsBound: false })
@@ -57,6 +60,7 @@ const rejectedTable = renderToStaticMarkup(React.createElement(CommercialCostBre
 assert.match(rejectedTable, /Medicare access blocked/)
 assert.match(rejectedTable, /Original Medicare record · no plan network tier/)
 assert.match(rejectedTable, /eCW order: Medicare first/)
+assert.match(rejectedTable, /\$23\.92 clinic-assumed planning share · do not collect yet/)
 assert.doesNotMatch(rejectedTable, /Amount to collect at visit<\/th><td>\$0\.00/)
 
 const blocked = { check_id: 'synthetic-check', appointment_id: 'synthetic-visit',

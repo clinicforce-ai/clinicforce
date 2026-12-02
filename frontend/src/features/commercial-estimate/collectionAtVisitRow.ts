@@ -10,6 +10,7 @@ import { healthselectOfficeBiopsy, healthselectZero } from './healthselectRows'
 import { officeOnlyCollectionRow } from './officeOnlyAmount'
 import { cardOfficeCollectionRow } from './cardOfficeCollectionRow'
 import { medicareDbsCollectionRow } from './medicareDbsRows'
+import { medicareAssumedOfficeRow } from './medicareAssumedOfficeRow'
 import { pricedOfficeCopayDetail } from './pricedOfficeCopayDetail'
 
 export { pendingBluecardOfficeCopay, pendingCignaOfficeCopay } from './pendingOfficeCopays'
@@ -46,6 +47,8 @@ export function collectionAtVisitRow(
   if (officeOnly) return officeOnly
   const medicareDbs = medicareDbsCollectionRow(result, model.supportedAmount)
   if (medicareDbs) return medicareDbs
+  const medicareAssumed = medicareAssumedOfficeRow(result)
+  if (medicareAssumed) return medicareAssumed
   const zero = zeroCollectionRow(result, model)
   if (zero) return zero
   const cardOffice = cardOfficeCollectionRow(result)

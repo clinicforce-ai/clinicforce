@@ -57,6 +57,50 @@ def test_saved_cms_ip_rejection_reclassifies_from_verified_protected_response():
         assert _previsit_result(case)['eligibility_failure']['kind'] == 'eligibility_rejected'
 
 
+def test_rejected_medicare_office_shows_assumed_share_without_collection():
+    from app.api.routers.commercial_flow.commercial_previsit_status import _previsit_result
+    result = {'payer': 'Medicare of Texas', 'plan': 'MB', 'stedi_payer': {'id': 'JDNSN'},
+              'payment_mode': 'insurance', 'service_date': '2026-12-02',
+              'ecw_coverage_active': True, 'benefits': {'active': None},
+              'eligibility_failure': {'kind': 'cms_us_ip_restriction', 'codes': ['41']},
+              'price_range': {'mode': 'services', 'complete': False,
+                  'lines': [{'id': 'office', 'code': '99203', 'units': 1, 'benefits': {}}]},
+              'codes': [{'id': 'office', 'code': '99203', 'units': 1}],
+              'selected_ids': [], 'issues': []}
+    case = {'revision': 2, 'previsit': {'request_state': 'rejected'},
+            'visit_review': {'payment_mode': 'insurance'},
+            'previsit_context': {'payer_id': 'JDNSN', 'inputs': {'service_date': '2026-12-02',
+                                           'place_of_service': '11'},
+                'source': {'active_coverages': 2, 'coverage_id': 'synthetic-medicare',
+                           'rendering_provider': {'npi': '1234567893'},
+                           'coverage_records': [
+                               {'id': 'synthetic-medicare', 'order': 1, 'status': 'active',
+                                'payer': ['Medicare of Texas']},
+                               {'id': 'synthetic-secondary', 'order': 2, 'status': 'active',
+                                'payer': ['Blue Cross Blue Shield Tx']}]},
+                'result': result}}
+    fee = {'allowed_cents': 11960, 'basis': 'medicare_fee_schedule'}
+    with patch('app.insurance.medicare_fees.estimate_rate', return_value=fee) as rate:
+        projected = _previsit_result(case)
+    assert rate.call_count == 1
+    assert projected['planning_estimate']['amount_cents'] == 2392
+    assert projected['planning_estimate']['collectable'] is False
+    assert projected['collection_guidance']['amount_cents'] is None
+    assert projected['encounter_summary']['collect_today_cents'] is None
+
+    case['previsit_context']['result']['billing_protection'] = {'status': 'qmb'}
+    with patch('app.insurance.medicare_fees.estimate_rate', return_value=fee):
+        protected = _previsit_result(case)
+    assert protected.get('planning_estimate') is None
+    assert protected['collection_guidance']['amount_cents'] is None
+
+    case['previsit_context']['result'].pop('billing_protection')
+    case['previsit_context']['source']['coverage_records'][0]['order'] = 2
+    with patch('app.insurance.medicare_fees.estimate_rate', return_value=fee):
+        wrong_order = _previsit_result(case)
+    assert wrong_order.get('planning_estimate') is None
+
+
 def test_cms_271_networkless_part_b_terms_reach_saved_benefits():
     from app.api.routers import commercial_estimator as api
 

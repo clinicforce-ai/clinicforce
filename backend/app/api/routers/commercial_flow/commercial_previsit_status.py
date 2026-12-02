@@ -10,7 +10,7 @@ from app.api.routers.commercial_flow.commercial_previsit_saved_pricing import gu
 from app.api.routers.commercial_flow.commercial_saved_cash import finalize_cash_fallback, restore_empty_coverage_cash
 from app.api.routers.commercial_flow.commercial_previsit_requirements import refresh_saved_requirements
 from app.api.routers.commercial_flow.commercial_previsit_enrollment import _enrollment_failure
-from app.api.routers.commercial_flow.commercial_previsit_medicare import restore_saved_cms_ip_rejection
+from app.api.routers.commercial_flow.commercial_previsit_medicare import restore_saved_cms_ip_rejection, apply_assumed_met_deductible_plan
 from app.api.routers.commercial_flow.commercial_previsit_service_scope import retain_incomplete_service_evidence as _retain_incomplete_service_evidence, upgrade_saved_post_botox_followup
 from app.api.routers.commercial_flow.commercial_previsit_benefits import case_benefits as _case_benefits, refresh_saved_expired_inactive_coverage
 @_api.router.get("/configuration")
@@ -442,6 +442,7 @@ def _previsit_result(case: dict, practice_id: str | None = None) -> dict:
     unresolved_telehealth = guard_unresolved_telehealth(result, case)
     published_plan_benefits.apply_saved_group_ma_plan_terms(result)
     restore_saved_part_a_office_coverage(result, case)
+    apply_assumed_met_deductible_plan(result, case)
     _api.cpt_rules.mark_saved_dbs_issue(result, case['previsit_context'].get('inputs') or {})
     insurance_guidance = _api.collection_guidance.build(result, case.get('visit_review'))
     result['insurance_diagnosis'] = _api._insurance_diagnosis(case, result, insurance_guidance)
