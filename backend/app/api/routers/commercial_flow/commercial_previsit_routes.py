@@ -84,6 +84,11 @@ async def saved_previsit(case_id: str, request: _api.Request) -> dict:
     policy can give a $0 check-in advance
     with basis claim_after_service. It does not waive the later patient share or
     change coverage evidence. Saved reads apply the current practice policy.
+    An active, patient-bound Original Medicare EMG booking with no selected CPT
+    and only unmodified NCS study-count alternatives also receives a $0
+    claim-first check-in decision when the payer and visit evidence is sound.
+    The order, final CPT, Medicare allowance and eventual patient share remain
+    unresolved; a failed CPT suggestion does not itself select a billable code.
     For one active, patient-bound 2026-27 BCBSTX TRS-ActiveCare HD office
     CPT 99203 visit with 30% coinsurance and no returned copay or remaining
     deductible/out-of-pocket balance, collection_guidance may return the

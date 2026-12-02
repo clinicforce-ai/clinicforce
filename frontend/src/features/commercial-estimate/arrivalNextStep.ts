@@ -87,6 +87,12 @@ export function nextStep(model: CommercialEstimateModel, result: PrevisitEstimat
       title: 'Check coverage',
       hint: 'Run eligibility for this visit before setting a collection amount.',
     }
+  if (
+    guidance?.collection_rule?.mode === 'original_medicare_uncoded_emg_deferral' &&
+    guidance.amount_cents === 0 &&
+    result.encounter_summary?.collect_today_cents === 0
+  )
+    return { title: 'Collect $0 at check-in', hint: guidance.reason }
   if (!lines.length && result.service_plan?.method === 'unavailable')
     return {
       title: 'CPT suggestion unavailable',
