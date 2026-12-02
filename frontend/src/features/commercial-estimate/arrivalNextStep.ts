@@ -161,9 +161,20 @@ export function nextStep(model: CommercialEstimateModel, result: PrevisitEstimat
       title: 'Review office copay',
       hint: 'Confirm the diagnosis and applicable specialist copay.',
     }
+  if (result.fee_proxy_estimate?.basis === 'bcbstx_bluecard_mri_proxy')
+    return {
+      title:
+        result.collection_guidance?.collection_rule?.mode === 'bluecard_mri_refundable_deposit'
+          ? 'Collect refundable deposit'
+          : 'Conditional planning share',
+      hint:
+        result.collection_guidance?.collection_rule?.mode === 'bluecard_mri_refundable_deposit'
+          ? result.collection_guidance.reason
+          : result.fee_proxy_estimate.message,
+    }
   if (lines.some((line) => line.rate_resolution?.status !== 'RESOLVED'))
     return {
-      title: 'Visit amount unavailable',
+      title: 'Confirm missing rate or benefit',
       hint:
         result.collection_guidance?.reason ||
         'The current evidence does not establish an amount to collect.',

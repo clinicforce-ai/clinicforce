@@ -73,3 +73,27 @@ def test_bluecard_office_deposit_requires_separate_supported_advance_approval():
     stored = json.loads(db.execute.call_args_list[1].args[1][0])
     assert stored['collection_policy']['allow_bluecard_office_refundable_deposit'] is True
     assert stored['collection_policy']['allow_supported_oon_advance'] is False
+
+
+def test_bluecard_mri_deposit_has_separate_policy_flag():
+    value = api.CollectionPolicyInput(mode='collect_supported_advance',
+        reference='Synthetic BlueCard MRI deposit approval',
+        allow_bluecard_mri_refundable_deposit=True)
+    assert value.allow_bluecard_mri_refundable_deposit is True
+    with pytest.raises(commercial_store.CommercialError):
+        commercial_store.set_collection_policy('clinic', 'payer', 'defer_to_claim',
+            value.reference, 'administrator', allow_bluecard_mri_refundable_deposit=True)
+    db = MagicMock(spec=['execute', '__enter__', '__exit__'])
+    db.__enter__.return_value = db
+    db.execute.return_value.fetchone.return_value = {'rules_json': '{}'}
+    with patch.object(commercial_store, '_connection', return_value=db), \
+         patch.object(commercial_store, 'connection', return_value={'id': 'payer'}):
+        commercial_store.set_collection_policy('clinic', 'payer', value.mode,
+            value.reference, 'administrator',
+            allow_bluecard_mri_refundable_deposit=value.allow_bluecard_mri_refundable_deposit)
+    stored = json.loads(db.execute.call_args_list[1].args[1][0])
+    assert stored['collection_policy']['allow_bluecard_mri_refundable_deposit'] is True
+    assert stored['collection_policy']['bluecard_mri_approval_reference'] == value.reference
+    assert stored['collection_policy']['bluecard_mri_approved_at']
+    assert stored['collection_policy']['allow_blue_cross_proxy_advance'] is False
+    assert stored['collection_policy']['allow_bluecard_office_refundable_deposit'] is False

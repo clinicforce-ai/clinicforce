@@ -86,6 +86,29 @@ export function collectionAtVisitRow(
     proxyFormula,
     bluecardDeductible,
   } = values
+  if (feeProxy?.basis === 'bcbstx_bluecard_mri_proxy') {
+    if (
+      result.collection_guidance?.collection_rule?.mode === 'bluecard_mri_refundable_deposit' &&
+      result.collection_guidance.amount_cents != null
+    ) {
+      return {
+        label: 'Refundable deposit to collect at visit',
+        value: money(result.collection_guidance.amount_cents),
+        detail: result.collection_guidance.reason,
+        emphasis: true,
+      }
+    }
+    const remaining = Math.max(
+      0,
+      feeProxy.patient_share_cents - (result.encounter_summary?.payments_verified_cents || 0),
+    )
+    return {
+      label: 'Amount to collect at visit · verification pending',
+      value: `${money(remaining)} conditional planning share · do not collect yet`,
+      detail: `${feeProxy.message} Do not collect until the clinic deposit rule is approved.`,
+      emphasis: true,
+    }
+  }
   const pendingHumanaCopay = pendingHumanaSpecialistCopay(result, model)
   const choicePlusEmg = feeProxy?.basis === 'bcbstx_uhc_choice_plus_fee_proxy'
   const dsnpOffice = feeProxy?.basis === 'bcbstx_uhc_dsnp_office_proxy'
@@ -174,7 +197,7 @@ export function collectionAtVisitRow(
   const pendingCollectionAction =
     namedCollectionAction ||
     collectionBlocker?.sentence ||
-    'Visit amount unavailable from current plan evidence'
+    'Confirm the missing rate or benefit before collection'
   const row = {
     label:
       result.collection_guidance?.basis === 'cigna_clinic_fee_quote' &&

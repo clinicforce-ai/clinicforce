@@ -59,7 +59,7 @@ try {
   const unpricedHtml = renderToStaticMarkup(React.createElement(ArrivalAmountSummary,
     { result: unpriced, model: { ...model, networkLabel: 'In network', requirementIssue: false,
       guidance: unpriced.collection_guidance }, partialCopay: null, visibleAmount: false }))
-  assert.match(unpricedHtml, /Visit amount unavailable/)
+  assert.match(unpricedHtml, /Confirm missing rate or benefit/)
   assert.doesNotMatch(unpricedHtml, /Approve collection policy/)
   const blocked = renderToStaticMarkup(React.createElement(ArrivalAmountSummary,
     { result: { ...result, identity: { status: 'review' } }, model,

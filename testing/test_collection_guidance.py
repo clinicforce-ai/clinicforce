@@ -2857,7 +2857,7 @@ def test_preview_office_copay_can_collect_once_across_em_alternatives():
     assert guidance['basis'] == 'office_copay'
 
 
-@pytest.mark.parametrize('change', ['unchanged', 'contract_removed', 'rate_replaced', 'profile_changed'])
+@pytest.mark.parametrize('change', ['unchanged', 'contract_removed', 'rate_replaced', 'rate_amount_changed', 'profile_changed'])
 def test_reopening_saved_estimate_rechecks_current_clinic_pricing(change):
     result = scenario(4800)
     result.update(payer='United Healthcare', payment_mode='insurance', service_date='2026-10-15',
@@ -2873,16 +2873,17 @@ def test_reopening_saved_estimate_rechecks_current_clinic_pricing(change):
                   'status': 'staff_guidance_enabled', 'rules': {'collection_policy': ADVANCE_POLICY}}
     contract_id = 'replacement-contract' if change == 'contract_removed' else 'original-contract'
     rate_id = 'replacement-rate' if change == 'rate_replaced' else 'original-rate'
+    rate_cents = 12000 if change == 'rate_amount_changed' else 10000
     with patch.object(api.commercial_store, 'list_connections', return_value=[connection]), \
          patch.object(api, '_previsit_practice_path', return_value=({}, {}, {
              'updated_at': '2026-10-16T12:00:00+00:00' if change == 'profile_changed'
                            else '2026-10-14T12:00:00+00:00'})) as path, \
          patch.object(api, '_network_contract_evidence', return_value={'document_id': contract_id}), \
          patch.object(api.commercial_store, 'matching_rates', return_value=[
-             {'code': '99203', 'modifier': '', 'allowed_cents': 10000, 'version_id': rate_id}]):
+                 {'code': '99203', 'modifier': '', 'allowed_cents': rate_cents, 'version_id': rate_id}]):
         reopened = api._previsit_result({'previsit_context': context}, 'clinic')
     assert path.call_args.args[2]['payer_plan_names'] == ['Choice Plus']
-    if change == 'unchanged':
+    if change in {'unchanged', 'rate_replaced', 'profile_changed'}:
         assert reopened['collection_guidance']['amount_cents'] == 4800
         assert reopened['encounter_summary']['estimated_total_patient_min_cents'] == 4800
     else:
@@ -3058,3 +3059,41 @@ def test_emg_scenario_does_not_treat_deferred_checkin_as_zero_patient_cost():
     note_option = collection_guidance.emg_option(result, rates, {'cost_share': 'payer_returned'}, raw, DAY,
                                                  {'emg_required': True})
     assert note_option['total_min_cents'] is None
+
+def test_saved_config_timestamp_alone_does_not_invalidate_matching_contract_and_rate():
+    from app.api.routers.commercial_flow.commercial_previsit_status import _recheck_saved_clinic_pricing
+
+    result = scenario(5000)
+    result.update(calculated_at='2026-12-01T10:00:00Z',
+                  network_evidence={'document_id': 'synthetic-contract'})
+    result['price_range']['lines'][0].update(code='99203', allowed_basis='clinic_contract',
+        allowed_cents=10117, unit_allowed_cents=10117, rate_resolution={'status': 'RESOLVED'})
+    case = {'previsit_context': {'result': result, 'payer_id': 'synthetic-route',
+            'inputs': {'service_date': '2026-12-02'}, 'source': {}}}
+    connection = {'id': 'synthetic-connection', 'stedi_payer_id': 'synthetic-route',
+                  'status': 'staff_guidance_enabled'}
+    current = {'updated_at': '2026-12-01T11:00:00Z'}
+    with patch('app.insurance.payer_fees.schedule_for_result', return_value=None), \
+         patch.object(api.commercial_store, 'list_connections', return_value=[connection]), \
+         patch.object(api, '_previsit_practice_path', return_value=({}, current, current)), \
+         patch.object(api, '_network_contract_evidence',
+                      return_value={'document_id': 'synthetic-contract'}), \
+         patch.object(api.commercial_store, 'matching_rates', return_value=[{
+             'code': '99203', 'modifier': '', 'allowed_cents': 10117}]):
+        _recheck_saved_clinic_pricing(result, case, 'synthetic-practice')
+    assert result['price_range']['lines'][0]['allowed_cents'] == 10117
+    assert not result.get('issues')
+
+def test_saved_unpriced_visit_does_not_claim_its_old_rate_changed():
+    from app.api.routers.commercial_flow.commercial_previsit_status import _recheck_saved_clinic_pricing
+
+    result = scenario(5000)
+    result['price_range']['lines'][0].update(allowed_basis='clinic_contract',
+        allowed_cents=None, unit_allowed_cents=None, calculation=None,
+        rate_resolution={'status': 'RATE_UNAVAILABLE'})
+    case = {'previsit_context': {'result': result, 'payer_id': 'synthetic-route',
+            'inputs': {'service_date': '2026-12-02'}, 'source': {}}}
+    with patch.object(api.commercial_store, 'list_connections', return_value=[]):
+        _recheck_saved_clinic_pricing(result, case, 'synthetic-practice')
+    assert result['benefits']['network_source'] == 'clinic_library_contract'
+    assert not result.get('issues')

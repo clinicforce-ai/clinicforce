@@ -145,6 +145,8 @@ export function visibleRateReference(result: PrevisitEstimate) {
   return {
     temporaryRateReference,
     aetnaRateReference: Boolean(
+      (/\baetna\b/i.test(result.payer || '') &&
+        /\baetna\b/i.test(temporaryRateReference?.source || '')) ||
       result.price_range?.lines?.some(
         (line) =>
           line.allowed_basis === 'aetna_fee_schedule' &&
