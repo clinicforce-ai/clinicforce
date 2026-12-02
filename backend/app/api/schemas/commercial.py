@@ -48,6 +48,10 @@ class CollectionPolicyInput(BaseModel):
         'Approve a refundable check-in deposit for one bound, in-network BlueCard CPT 99203 office visit '
         'with matching family deductible, specialist coinsurance, out-of-pocket and scoped clinic fee evidence. '
         'The fee reference is not the member-specific allowed amount.'))
+    allow_bluecard_mri_refundable_deposit: bool = Field(default=False, description=(
+        'Approve a refundable BlueCard office plus unmodified CPT 72195 MRI deposit when the member-bound '
+        'office coinsurance, zero remaining deductible, remaining out-of-pocket balance and both dated fee '
+        'references pass the scoped checks. The MRI percentage is assumed if STC 62 omitted it.'))
 
 
 class AgreementInventoryScopeInput(BaseModel):

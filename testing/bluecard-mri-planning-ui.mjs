@@ -49,4 +49,24 @@ assert.match(table, /Not returned for this visit/)
 assert.match(table, /MRI assumed/)
 assert.match(table, /do not collect yet/)
 assert.doesNotMatch(table, /\$0\.00 diagnostic copay/)
-console.log('BlueCard MRI planning: $58.16 visible, collection pending')
+const approved = { ...result, collection_guidance: { amount_cents: 5816,
+  status: 'estimated', basis: 'bcbstx_refundable_advance',
+  collection_rule: { mode: 'bluecard_mri_refundable_deposit' },
+  reason: 'Collect a refundable clinic deposit and refund any excess after the claim.' },
+  encounter_summary: { collect_today_cents: 5816, payments_verified_cents: 0 } }
+const approvedRow = collectionAtVisitRow(approved, { ...model, supportedAmount: true }, { feeProxy: share })
+assert.equal(approvedRow.value, '$58.16')
+assert.equal(approvedRow.label, 'Refundable deposit to collect at visit')
+assert.equal(nextStep(model, approved).title, 'Collect refundable deposit')
+const approvedArrival = renderToStaticMarkup(React.createElement(ArrivalAmountSummary, {
+  result: approved, model: { ...model, supportedAmount: true }, partialCopay: null, visibleAmount: true,
+}))
+assert.match(approvedArrival, /Refundable deposit to collect at visit/)
+assert.match(approvedArrival, /\$58\.16/)
+assert.doesNotMatch(approvedArrival, /collection pending/)
+const approvedTable = renderToStaticMarkup(React.createElement(CommercialCostBreakdown, {
+  result: approved, model: { ...model, supportedAmount: true },
+}))
+assert.match(approvedTable, /Refundable deposit to collect at visit/)
+assert.match(approvedTable, /\$58\.16/)
+console.log('BlueCard MRI planning and approved $58.16 refundable deposit: pass')

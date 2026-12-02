@@ -3,6 +3,7 @@
 from copy import deepcopy
 
 from app.insurance.bluecard_mri_planning import estimate
+from app.insurance import amount_explanation, collection_guidance, encounter_summary
 
 
 def _result():
@@ -42,13 +43,51 @@ def _result():
     }
 
 
-def test_office_plus_mri_planning_share_is_positive_but_not_collectable():
+def test_office_plus_mri_planning_share_is_positive_and_conditional():
     result = estimate(_result(), '2026-12-02')
     assert result['patient_share_cents'] == 5816
     assert result['reference_total_cents'] == 29081
     assert [row['coinsurance_cents'] for row in result['lines']] == [2023, 3793]
     assert 'MRI coinsurance was not returned' in result['message']
-    assert 'before collecting' in result['message']
+    assert 'approved refundable clinic deposit rule' in result['message']
+
+
+def test_separate_approved_policy_collects_refundable_share_less_verified_payment():
+    result = _result()
+    result['service_date'] = '2026-12-02'
+    result['fee_proxy_estimate'] = estimate(result, result['service_date'])
+    policy = {'mode': 'collect_supported_advance',
+              'allow_bluecard_mri_refundable_deposit': True,
+              'bluecard_mri_approval_reference': 'Synthetic scoped BlueCard MRI deposit approval',
+              'bluecard_mri_approved_at': '2026-12-01T12:00:00Z',
+              'approved_by': 'synthetic-admin', 'approved_at': '2026-12-01T12:00:00Z',
+              'reference': 'Synthetic scoped BlueCard MRI deposit approval'}
+    result['collection_policy'] = policy
+    review = {'payments': {'amount_cents': 1000, 'reference': 'synthetic payment'}}
+    guidance = collection_guidance.build(result, review)
+    assert guidance['amount_cents'] == 4816
+    assert guidance['collection_rule']['mode'] == 'bluecard_mri_refundable_deposit'
+    assert encounter_summary.build({**result, 'collection_guidance': guidance}, review)['collect_today_cents'] == 4816
+    assert 'refund any excess' in guidance['reason']
+    assert 'office plus MRI deposit' in amount_explanation.build(result, guidance)['sentence']
+    for mutation in ('no_flag', 'secondary', 'different_cpt', 'wrong_patient', 'no_approval', 'no_reference'):
+        blocked = deepcopy(result)
+        if mutation == 'no_flag':
+            blocked['collection_policy']['allow_bluecard_mri_refundable_deposit'] = False
+        elif mutation == 'secondary':
+            blocked['benefits']['has_secondary'] = True
+        elif mutation == 'different_cpt':
+            blocked['codes'][1]['code'] = '72196'
+            blocked['fee_proxy_estimate'] = estimate(blocked, blocked['service_date'])
+        elif mutation == 'wrong_patient':
+            blocked['identity']['status'] = 'review'
+        elif mutation == 'no_approval':
+            blocked['collection_policy']['approved_by'] = ''
+        else:
+            blocked['collection_policy']['bluecard_mri_approval_reference'] = ''
+        if mutation != 'different_cpt':
+            blocked['fee_proxy_estimate'] = estimate(blocked, blocked['service_date'])
+        assert collection_guidance.build(blocked, review)['amount_cents'] is None, mutation
 
 
 def test_mri_planning_rejects_misclassified_or_unmatched_evidence():

@@ -2,6 +2,7 @@ import type { PrevisitEstimate } from '../../services/api/commercial-estimator'
 import type { CommercialEstimateModel } from './useCommercialEstimateModel'
 import { money } from './format'
 import { nextStep } from './arrivalNextStep'
+import { bluecardMriArrival } from './bluecardMriArrival'
 import {
   aetnaOfficePlanningCopay,
   aetnaPendingOfficeCopay,
@@ -177,20 +178,10 @@ export default function ArrivalAmountSummary({
     result.fee_proxy_estimate?.basis === 'bcbstx_cigna_fee_proxy'
       ? result.fee_proxy_estimate
       : null
-  const dsnpOffice =
-    !model.cash &&
-    !model.previousEstimate &&
-    !model.calculating &&
+  const dsnpOffice = !model.cash && !model.previousEstimate && !model.calculating &&
     result.fee_proxy_estimate?.basis === 'bcbstx_uhc_dsnp_office_proxy'
-      ? result.fee_proxy_estimate
-      : null
-  const bluecardMri =
-    !model.cash &&
-    !model.previousEstimate &&
-    !model.calculating &&
-    result.fee_proxy_estimate?.basis === 'bcbstx_bluecard_mri_proxy'
-      ? result.fee_proxy_estimate
-      : null
+      ? result.fee_proxy_estimate : null
+  const bluecardMri = bluecardMriArrival(result, model)
   const aetnaPlanning =
     !model.cash && !model.previousEstimate && result.collection_guidance?.amount_cents == null
       ? result.aetna_diagnostic_reference
@@ -262,7 +253,7 @@ export default function ArrivalAmountSummary({
     <>
       <span>
         {bluecardMri
-          ? 'Conditional patient share · collection pending'
+          ? bluecardMri.label
           : dsnpOffice
           ? 'Amount to collect at visit · dual status unresolved'
           : plan
@@ -310,8 +301,7 @@ export default function ArrivalAmountSummary({
       <strong
         className={
           !visibleAmount &&
-          !dsnpOffice &&
-          !bluecardMri &&
+          !dsnpOffice && !bluecardMri &&
           biopsyBalance == null &&
           !botoxPlanning &&
           !cignaPlanning &&
@@ -328,7 +318,7 @@ export default function ArrivalAmountSummary({
         role="status"
       >
         {bluecardMri
-          ? money(Math.max(0, bluecardMri.patient_share_cents - (result.encounter_summary?.payments_verified_cents || 0)))
+          ? bluecardMri.amount
           : dsnpOffice
           ? `${money(0)} at check-in`
           : plan
@@ -370,7 +360,7 @@ export default function ArrivalAmountSummary({
                                         : model.amountText}
       </strong>
       {bluecardMri ? (
-        <p>{bluecardMri.message}</p>
+        <p>{bluecardMri.detail}</p>
       ) : dsnpOffice ? (
         <p>
           {money(dsnpOffice.patient_share_cents)} provisional pre-Medicaid share for CPT{' '}

@@ -47,8 +47,7 @@ export default function CommercialCostBreakdown({
   const planEnabled = !model.cash && !model.previousEstimate
   const botoxPreview = planEnabled ? result.botox_preview : null
   const combinedPlan = planEnabled ? result.combined_emg_plan : null
-  const biopsyTarget =
-    planEnabled && !model.calculating ? result.provisional_collection_target : null
+  const biopsyTarget = planEnabled && !model.calculating ? result.provisional_collection_target : null
   const cignaFeeProxy = feeProxy?.basis === 'bcbstx_cigna_fee_proxy'
   const bluecardMri = feeProxy?.basis === 'bcbstx_bluecard_mri_proxy'
   const dsnpOffice = feeProxy?.basis === 'bcbstx_uhc_dsnp_office_proxy'
@@ -86,16 +85,14 @@ export default function CommercialCostBreakdown({
   const lineAllowedTotal = resolvedAllowedTotal(lines)
   const calculated = costState.calculatedShare(result, model, automaticCashFallback)
   const copayShare = costState.supportedOfficeCopayShare(result, model)
-  const { temporaryRateReference, aetnaRateReference } = costState.visibleRateReference(result)
-  const bluecardDeductible =
-    model.cash || model.previousEstimate ? null : bluecardOfficeDeductibleScenario(result)
+  const { temporaryRateReference, aetnaRateReference } = model.cash
+    ? { temporaryRateReference: null, aetnaRateReference: false } : costState.visibleRateReference(result)
+  const bluecardDeductible = model.cash || model.previousEstimate ? null : bluecardOfficeDeductibleScenario(result)
   const aetnaPlanning = copay.visibleAetnaDiagnosticPlanning(result, model)
   const aetnaCopayPlanning = copay.aetnaOfficePlanningCopay(result, model, lines)
   const insuredRows: CostBreakdownRow[] = [
     reference.referenceCoverageRow(result, model, benefits),
-    ...[reference.payerOrderRow(result, benefits)].filter(
-      (row): row is CostBreakdownRow => row != null,
-    ),
+    ...[reference.payerOrderRow(result, benefits)].filter((row): row is CostBreakdownRow => row != null),
     ...[reference.memberGroupRow(result)].filter((row): row is CostBreakdownRow => row != null),
     ...healthselectRows.card,
     reference.networkRow(model, dsnpOffice, result),
@@ -153,8 +150,7 @@ export default function CommercialCostBreakdown({
                   : cignaOfficeScenario
                     ? `${money(feeProxy!.copay_cents)} specialist office visit · assumed once`
                     : feeProxy != null
-                      ? bluecardMri
-                        ? 'Not returned for this visit'
+                      ? bluecardMri ? 'Not returned for this visit'
                         : feeProxy.basis.includes('cigna') && feeProxy.copay_unconfirmed
                         ? `${money(0)} assumed for calculation · no CPT copay returned`
                         : dsnpOffice
@@ -203,8 +199,7 @@ export default function CommercialCostBreakdown({
                 ? aetnaPlanning.benefit_source.label
                 : cignaOfficeScenario
                   ? 'Cigna reported this office copay; applicability to the selected diagnostic services is an assumption'
-                  : bluecardMri
-                    ? 'No fixed copay was returned for either selected CPT; the conditional share excludes copays'
+                  : bluecardMri ? 'No fixed copay was returned for either selected CPT; the conditional share excludes copays'
                     : cignaFeeProxy && feeProxy?.copay_unconfirmed
                     ? 'No CPT copay row was returned; this calculation uses $0'
                     : diagnosticCopay != null
@@ -318,8 +313,7 @@ export default function CommercialCostBreakdown({
                   : botoxPreview
                     ? `${botoxPreview.coinsurance_percent}% · ${money(botoxPreview.patient_share_cents)} provisional`
                     : feeProxy != null
-                      ? bluecardMri
-                        ? `${feeProxy.coinsurance_percent}% office reported; MRI assumed · ${money(feeProxy.coinsurance_cents)} on fee references`
+                      ? bluecardMri ? `${feeProxy.coinsurance_percent}% office reported; MRI assumed · ${money(feeProxy.coinsurance_cents)} on fee references`
                         : `${feeProxy.coinsurance_percent}%${cignaOfficeScenario ? ' assumed' : ''} · ${money(feeProxy.coinsurance_cents)} ${feeProxy.basis === 'cigna_clinic_fee_quote' ? 'after deductible' : 'on the fee proxy'}`
                       : result.collection_guidance?.basis === 'out_of_pocket_limit'
                         ? reportedCoinsurance != null

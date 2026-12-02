@@ -87,6 +87,15 @@ export function collectionAtVisitRow(
     bluecardDeductible,
   } = values
   if (feeProxy?.basis === 'bcbstx_bluecard_mri_proxy') {
+    if (result.collection_guidance?.collection_rule?.mode === 'bluecard_mri_refundable_deposit' &&
+        result.collection_guidance.amount_cents != null) {
+      return {
+        label: 'Refundable deposit to collect at visit',
+        value: money(result.collection_guidance.amount_cents),
+        detail: result.collection_guidance.reason,
+        emphasis: true,
+      }
+    }
     const remaining = Math.max(
       0,
       feeProxy.patient_share_cents - (result.encounter_summary?.payments_verified_cents || 0),
@@ -94,7 +103,7 @@ export function collectionAtVisitRow(
     return {
       label: 'Amount to collect at visit · verification pending',
       value: `${money(remaining)} conditional planning share · do not collect yet`,
-      detail: feeProxy.message,
+      detail: `${feeProxy.message} Do not collect until the clinic deposit rule is approved.`,
       emphasis: true,
     }
   }

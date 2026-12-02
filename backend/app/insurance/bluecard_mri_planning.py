@@ -107,4 +107,4 @@ def estimate(result: dict, service_date: str) -> dict | None:
                         'rounded per CPT, then capped by the remaining individual out-of-pocket balance. '
                         + assumption + 'No fixed copay was returned for either CPT, so this share excludes copays. '
                         'The published MRI price is not this member’s confirmed BlueCard allowance. '
-                        'Obtain a member-specific cost estimate or confirmed MRI benefit before collecting.')}
+                        'Collection requires an approved refundable clinic deposit rule or a member-specific estimate.')}

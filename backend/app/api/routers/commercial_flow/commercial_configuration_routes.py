@@ -64,6 +64,7 @@ async def set_collection_policy(connection_id: str, value: _api.CollectionPolicy
     member-specific Medicare billing-protection clearance before collection.
     The BlueCard family-deductible office refundable deposit is a separate
     opt-in scoped to one office CPT, patient, visit date, network and clinic fee.
+    Office plus MRI deposits require their own opt-in and keep the MRI assumption visible.
     """
     session = await _api._session(request)
     _api._admin(session)
@@ -74,7 +75,8 @@ async def set_collection_policy(connection_id: str, value: _api.CollectionPolicy
             allow_supported_oon_advance=value.allow_supported_oon_advance,
             allow_medicare_schedule_advance=value.allow_medicare_schedule_advance,
             allow_blue_cross_proxy_advance=value.allow_blue_cross_proxy_advance,
-            allow_bluecard_office_refundable_deposit=value.allow_bluecard_office_refundable_deposit)
+            allow_bluecard_office_refundable_deposit=value.allow_bluecard_office_refundable_deposit,
+            allow_bluecard_mri_refundable_deposit=value.allow_bluecard_mri_refundable_deposit)
     except _api.commercial.CommercialError as exc:
         raise _api.HTTPException(422, str(exc)) from exc
 
