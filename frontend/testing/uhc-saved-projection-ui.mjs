@@ -229,7 +229,8 @@ try {
       encoding: 'utf8',
     }),
   )
-  assert.equal(choicePlus.collection_guidance.amount_cents, 3000)
+  assert.equal(choicePlus.collection_guidance.amount_cents, null)
+  assert.equal(choicePlus.payment_explanation.reason_code, 'family_balance_confirmation_required')
   assert.equal(choicePlus.price_range.lines[0].benefits.deductible_balance_scope, 'family_fallback')
   const choicePlusModel = deriveCommercialEstimateView({
     result: choicePlus,
@@ -246,6 +247,7 @@ try {
   assert(choicePlusOverview.includes('Family deductible · CPT 99203'))
   assert(choicePlusOverview.includes('Annual amount not returned · $0.00 remaining'))
   assert(choicePlusOverview.includes('$30.00'))
+  assert(choicePlusOverview.includes('member-specific remaining limit'))
   assert(!choicePlusOverview.includes('Self-pay estimate'))
   const localPpo = structuredClone(projections.regional_ppo.unapproved)
   const officeLine = localPpo.price_range.lines.find((line) => line.code === '99203')
