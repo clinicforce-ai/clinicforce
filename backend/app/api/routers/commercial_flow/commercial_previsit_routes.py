@@ -81,14 +81,10 @@ async def saved_previsit(case_id: str, request: _api.Request) -> dict:
     names the next staff action. For NMCT, amount_cents=0 for an unsupported charge; potential_office_collection can show a conditional sourced Stedi office copay with caps and exact identity, QMB or unpriced-service blockers. A supported diagnostic per-day copay without an
     approved positive-advance policy returns diagnostic_copay_reference_cents
     for UI display while amount_cents stays null. An administrator-approved
-    policy can give a $0 check-in advance
-    with basis claim_after_service. It does not waive the later patient share or
-    change coverage evidence. Saved reads apply the current practice policy.
-    An active, patient-bound Original Medicare EMG booking with no selected CPT
-    and only unmodified NCS study-count alternatives also receives a $0
-    claim-first check-in decision when the payer and visit evidence is sound.
-    The order, final CPT, Medicare allowance and eventual patient share remain
-    unresolved; a failed CPT suggestion does not itself select a billable code.
+    policy can set a $0 claim-first advance without waiving later liability.
+    Saved reads use current policy. Active, patient-bound Original Medicare EMG
+    with unmodified NCS alternatives and no selected CPT leaves final coding,
+    allowance and liability unresolved.
     For one active, patient-bound 2026-27 BCBSTX TRS-ActiveCare HD office
     CPT 99203 visit with 30% coinsurance and no returned copay or remaining
     deductible/out-of-pocket balance, collection_guidance may return the
@@ -396,7 +392,6 @@ async def select_coverage_candidate(case_id: str, value: _api.CoverageCandidateI
     case = await _api.run_in_threadpool(_api._save, case, session, 'stedi-discovery-candidate-selected')
     background_tasks.add_task(_api._recheck_discovery_candidate, case, session, provider)
     return _api._previsit_result(case, session['practice_id'])
-
 
 async def _begin_coverage_discovery(result: dict, session: dict, inputs: dict, source: dict, provider: dict,
                                     background_tasks: _api.BackgroundTasks | None, detail: str, *, refresh_benefits: bool = False,
