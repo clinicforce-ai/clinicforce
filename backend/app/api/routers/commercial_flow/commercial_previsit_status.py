@@ -11,7 +11,7 @@ from app.api.routers.commercial_flow.commercial_saved_cash import finalize_cash_
 from app.api.routers.commercial_flow.commercial_previsit_requirements import refresh_saved_requirements
 from app.api.routers.commercial_flow.commercial_previsit_enrollment import _enrollment_failure
 from app.api.routers.commercial_flow.commercial_previsit_medicare import restore_saved_cms_ip_rejection, apply_assumed_met_deductible_plan
-from app.insurance.collection import medicare_assumed_office
+from app.insurance.collection import medicare_assumed_office, medicare_verified_office
 from app.api.routers.commercial_flow.commercial_previsit_service_scope import retain_incomplete_service_evidence as _retain_incomplete_service_evidence, upgrade_saved_post_botox_followup
 from app.api.routers.commercial_flow.commercial_previsit_benefits import case_benefits as _case_benefits, refresh_saved_expired_inactive_coverage
 @_api.router.get("/configuration")
@@ -468,6 +468,7 @@ def _previsit_result(case: dict, practice_id: str | None = None) -> dict:
     guard_telehealth_guidance(result, unresolved_telehealth)
     result['collection_guidance'] = _api.arrival_zero_default.apply(result, result['collection_guidance'], case.get('visit_review'))
     medicare_assumed_office.apply(result, result['collection_guidance'], case.get('visit_review'))
+    medicare_verified_office.apply(result, result['collection_guidance'], case.get('visit_review'))
     result['established_for_planning'] = _api.cpt_suggester.established_visit_for_planning(
         {**(case['previsit_context'].get('inputs') or {}), 'separate_em_planned': result.get('separate_em_planned')}, source)
     result['combined_emg_plan'] = _api.visit_estimate.combined_emg_plan(result, case.get('visit_review'))

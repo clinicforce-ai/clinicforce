@@ -174,6 +174,7 @@ export type CollectionGuidance = {
   clinic_fee_reference_cents?: number
   primary_secondary_copay?: boolean
   primary_medicare_share_cents?: number
+  reference_fee_cents?: number
   reference_lines?: Array<{
     code: string
     allowed_cents: number

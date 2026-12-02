@@ -5,15 +5,19 @@ import { money } from './format'
 
 export function nextStep(model: CommercialEstimateModel, result: PrevisitEstimate) {
   const lines = result.price_range?.mode === 'services' ? result.price_range.lines || [] : []
+  const guidance = result.collection_guidance
   if (
-    result.collection_guidance?.collection_rule?.mode ===
-      'original_medicare_assumed_office_advance' &&
-    result.collection_guidance.amount_cents != null &&
-    result.encounter_summary?.collect_today_cents === result.collection_guidance.amount_cents
+    guidance &&
+    [
+      'original_medicare_assumed_office_advance',
+      'original_medicare_verified_office_advance',
+    ].includes(guidance.collection_rule?.mode || '') &&
+    guidance.amount_cents != null &&
+    result.encounter_summary?.collect_today_cents === guidance.amount_cents
   )
     return {
-      title: `Collect ${money(result.collection_guidance.amount_cents)} refundable advance`,
-      hint: result.collection_guidance.reason,
+      title: `Collect ${money(guidance.amount_cents)} refundable advance`,
+      hint: guidance.reason,
     }
   if (
     result.eligibility_failure?.kind === 'cms_us_ip_restriction' &&

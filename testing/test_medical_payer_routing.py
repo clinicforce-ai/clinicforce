@@ -117,6 +117,67 @@ def test_rejected_medicare_office_collects_assumed_refundable_share():
     assert wrong_order.get('planning_estimate') is None
 
 
+def test_verified_medicare_office_collects_primary_share_before_blue_cross():
+    from app.insurance import amount_explanation, encounter_summary
+    from app.insurance.collection import medicare_verified_office
+
+    result = {
+        'payer': 'Medicare of Texas', 'plan': 'MB', 'stedi_payer': {'id': 'JDNSN'},
+        'payment_mode': 'insurance', 'service_date': '2026-12-02',
+        'eligibility_request_state': 'complete',
+        'appointment_context': {'place_of_service': '11'},
+        'identity': {'status': 'matched', 'binding': 'synthetic-current', 'match_version': 2},
+        'benefits': {'active': True, 'original_medicare': True, 'has_secondary': True,
+                     'deductible_remaining_cents': 0, 'coinsurance_percent': '20.0',
+                     'qmb_status': 'unknown'},
+        'coverage_records': [
+            {'id': 'blue', 'status': 'active', 'order': 2, 'payer': ['Blue Cross Blue Shield Tx']},
+            {'id': 'medicare', 'status': 'active', 'order': 1, 'payer': ['Medicare of Texas']}],
+        'insurance_details': {'coverage_id': 'medicare'},
+        'selected_ids': ['office'],
+        'price_range': {'mode': 'services', 'complete': False, 'lines': [
+            {'id': 'office', 'code': '99203', 'units': 1, 'allowed_cents': 11960,
+             'unit_allowed_cents': 11960, 'allowed_basis': 'medicare_fee_schedule',
+             'rate_effective_from': '2026-11-13', 'rate_resolution': {'status': 'RESOLVED'},
+             'benefits': {'active': True, 'deductible_remaining_cents': 0,
+                          'coinsurance_percent': '20.0'}}]},
+    }
+    guidance = {'basis': 'claim_after_service', 'amount_cents': 0,
+                'collection_rule': {'mode': 'original_medicare_office_deferral'}}
+    medicare_verified_office.apply(result, guidance)
+    assert guidance['basis'] == 'medicare_verified_office_advance'
+    assert guidance['amount_cents'] == guidance['primary_medicare_share_cents'] == 2392
+    result['collection_guidance'] = guidance
+    assert encounter_summary.build(result)['collect_today_cents'] == 2392
+    assert 'refundable' in amount_explanation.build(result, guidance)['sentence'].casefold()
+
+    paid = {'payments': {'reference': 'synthetic-receipt', 'amount_cents': 1000}}
+    after_payment = copy.deepcopy(guidance)
+    after_payment.update(amount_cents=0, basis='claim_after_service',
+                         collection_rule={'mode': 'original_medicare_office_deferral'})
+    medicare_verified_office.apply(result, after_payment, paid)
+    assert after_payment['amount_cents'] == 1392
+    result['collection_guidance'] = after_payment
+    assert encounter_summary.build(result, paid)['collect_today_cents'] == 1392
+
+    for changed in (
+        {'benefits': {**result['benefits'], 'qmb_status': 'protected'}},
+        {'benefits': {**result['benefits'], 'deductible_remaining_cents': 100}},
+        {'benefits': {**result['benefits'], 'medicare_part_b_secondary': {'status': 'reported'}}},
+        {'coverage_records': [{**result['coverage_records'][0], 'order': 1},
+                              {**result['coverage_records'][1], 'order': 2}]},
+        {'card_check': {'status': 'conflict'}},
+        {'billing_note': {'kind': 'no_collection'}},
+    ):
+        assert medicare_verified_office.quote({**result, **changed}) is None
+    tampered = copy.deepcopy(result)
+    tampered['collection_guidance']['amount_cents'] = 2393
+    assert encounter_summary.build(tampered)['collect_today_cents'] is None
+    tampered['collection_guidance']['amount_cents'] = 2392
+    tampered['collection_guidance']['primary_medicare_share_cents'] = 2393
+    assert encounter_summary.build(tampered)['collect_today_cents'] is None
+
+
 def test_cms_271_networkless_part_b_terms_reach_saved_benefits():
     from app.api.routers import commercial_estimator as api
 

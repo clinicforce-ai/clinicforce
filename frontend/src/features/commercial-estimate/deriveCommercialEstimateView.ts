@@ -238,7 +238,7 @@ export function deriveCommercialEstimateView({
   const clinicInstructionAmount =
     healthselectZeroArrival ||
     guidance?.basis === 'aetna_clinic_assumed_televisit' ||
-    guidance?.basis === 'medicare_assumed_office_advance' ||
+    /^medicare_(assumed|verified)_office_advance$/.test(guidance?.basis || '') ||
     (guidance?.basis === 'published_uhc_tx_qmb_office' && guidance.amount_cents === 0) ||
     (guidance?.basis === 'qmb_protection' &&
       guidance.amount_cents === 0 &&
