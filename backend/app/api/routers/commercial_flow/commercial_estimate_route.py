@@ -178,7 +178,6 @@ async def previsit_estimate(value: _api.PrevisitInput, request: _api.Request, ba
     An eCW patient no-match/ambiguity returns HTTP 409 with code
     ecw_patient_selection_required before payer requests; staff must confirm
     a patient through the lookup workflow.
-
     Terminal and unavailable searches do not imply pending recovery. recovery.exhausted stays false until every applicable stage finishes; recovery.steps records outcomes and unavailable prerequisites.
     Completed recovery without usable coverage or a supported insured amount falls back to configured cash unless staff retained Insurance or the payer is UHC. Missing cash rates leave amount_cents null.
     Office estimates reconcile corroborated Cigna base/suffix identifiers, use the

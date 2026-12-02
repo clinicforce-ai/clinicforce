@@ -90,7 +90,6 @@ def _cash_cause(result: dict, failure: dict, recovery: dict, card: dict, network
             return 'the calculated visit amount is invalid', 'financial_source_error'
         return 'the payer benefit response contains an invalid financial field', 'financial_source_error'
     missing_cpt = missing_planned_cpt(result, benefits)
-    issues = result.get('issues') or []
     if missing_cpt and any('saved estimate' in str(issue).lower() for issue in issues):
         return 'no billable CPT is documented for this visit', 'planned_cpt_missing'
     if any('configuration timestamp for this saved estimate could not be checked' in str(issue).lower()
@@ -250,8 +249,7 @@ def build(result: dict, guidance: dict, review: dict | None = None) -> dict:
                             'final patient liability follows the processed claim')
             else:
                 sentence = f'Collect $0 today: {cause}, so {_collection_action(code, result, guidance.get("source_errors"))}'
-        elif basis == 'injection_copay_advance':
-            sentence, code = (f'Collect {_money(amount)} as a refundable office-injection advance; the performed procedure and final patient share follow the processed claim', 'injection_copay_advance')
+        elif basis == 'injection_copay_advance': sentence, code = (f'Collect {_money(amount)} as a refundable office-injection advance; the performed procedure and final patient share follow the processed claim', 'injection_copay_advance')
         elif basis == 'diagnostic_day_copay': sentence, code = (f'Collect {_money(amount)} once for diagnostic testing as a per-day copay; deductible and final share follow the claim', 'diagnostic_copay_partial')
         elif basis in {'office_copay', 'ecw_billing_note'} and (amount > 0 or basis == 'office_copay'):
             office_terms = [(line.get('benefits') or {}) for line in lines
