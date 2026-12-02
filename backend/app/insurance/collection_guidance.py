@@ -1,6 +1,6 @@
 """Derive advance collection from visit evidence and approved clinic policy."""
 from __future__ import annotations
-from app.insurance.collection import cash, office_only, zero_oop
+from app.insurance.collection import cash, office_only, zero_oop, bcbstx_botox_copay, secondary_order, medicare_dbs_advance, blue_advantage_hmo_deposit, bluecard_family_deposit, bluecard_mri_deposit, uhc_qmb_office, aetna_televisit_assumption
 from app.insurance.collection.options import emg_option as _emg_option
 from app.insurance.collection.requirements import summarize_requirements
 from app.insurance.collection.refundable_advance import apply as apply_refundable_advance, advance_patient_message
@@ -13,7 +13,6 @@ from app.insurance.collection.billing_note import apply_billing_note
 from app.insurance.collection.benefit_gates import apply_aetna_televisit_oop_deferral, apply_family_oop_deferrals, apply_trs_hd_office_refundable_deposit, prepare_benefit_evidence, preview_zero_individual_oop_applies
 from app.insurance.collection.healthselect_zero import applies as healthselect_zero_applies
 from app.insurance.collection.humana_office import apply as apply_humana_office_copay
-from app.insurance.collection import secondary_order, medicare_dbs_advance, blue_advantage_hmo_deposit, bluecard_family_deposit, bluecard_mri_deposit, uhc_qmb_office, aetna_televisit_assumption
 from app.insurance.identity import patient_benefits_bound
 from app.insurance.benefit_review import annual_oop_conflict_with_known_remaining, selected_service_blocker, selected_service_detail
 from app.insurance.network_participation import participation_conflict, verified_in_network, verified_out_of_network
@@ -450,6 +449,7 @@ def build(result: dict, review: dict | None = None) -> dict:
     medicare_dbs_advance.apply(result, guidance, review, member_bound=member_bound, source_errors=source_errors, adverse=bool(adverse))
     secondary_order.apply_part_b_deferral(result, guidance, source_errors, member_bound, ma_plan)
     apply_family_oop_deferrals(result, guidance, member_bound=member_bound, source_errors=source_errors, adverse=bool(adverse), same_policy_conflict=same_policy_conflict, safe=bool(safe), unconfirmed_zero_oop=unconfirmed_zero_oop)
+    bcbstx_botox_copay.apply(result, guidance, review, member_bound=member_bound, source_errors=source_errors, adverse=bool(adverse), same_policy_conflict=same_policy_conflict)
     apply_aetna_televisit_oop_deferral(result, guidance, member_bound=member_bound, source_errors=source_errors, adverse=bool(adverse), same_policy_conflict=same_policy_conflict)
     apply_trs_hd_office_refundable_deposit(result, guidance, member_bound=member_bound, source_errors=source_errors, adverse=bool(adverse), same_policy_conflict=same_policy_conflict, review=review)
     bluecard_family_deposit.apply(result, guidance, review, safe=bool(safe), qmb_protected=bool(qmb_protected), qmb_unresolved=bool(qmb_unresolved))

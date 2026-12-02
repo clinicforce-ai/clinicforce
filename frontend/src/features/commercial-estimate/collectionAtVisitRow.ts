@@ -421,6 +421,10 @@ export function collectionAtVisitRow(
   ) {
     row.detail = `For each priced CPT: min(reported copay + any applicable deductible and coinsurance, ${money(0)} individual in-network out-of-pocket remaining) = ${money(0)} patient share. The family out-of-pocket remainder is a limit, not a visit charge. Choose the performed CPT before billing.`
   }
+  if (model.supportedAmount && result.collection_guidance?.basis === 'injection_copay_advance') {
+    row.label = 'Amount to collect at visit · refundable injection advance'
+    row.detail = result.collection_guidance.reason
+  }
   if (result.collection_guidance?.basis === 'bcbstx_refundable_advance') {
     row.label =
       result.collection_guidance.collection_rule?.mode === 'blue_advantage_hmo_oop_deposit'
