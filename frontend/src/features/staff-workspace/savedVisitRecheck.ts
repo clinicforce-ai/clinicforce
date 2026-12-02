@@ -1,4 +1,5 @@
 import type { PrevisitEstimate } from '../../services/api/commercial-estimator'
+import { patientBenefitsBound } from '../commercial-estimate/identityBinding'
 
 export function priorDateBenefitsRecheckAvailable(
   result: PrevisitEstimate,
@@ -27,6 +28,30 @@ export function blockedMedicareCheckCanResume(result: PrevisitEstimate): boolean
     result.eligibility_failure?.kind === 'provider_enrollment' &&
     result.eligibility_request_state === 'not_requested' &&
     result.payment_mode === 'insurance' &&
+    !['pending', 'indeterminate'].includes(result.recovery?.state || '') &&
+    !!result.appointment_id &&
+    !!result.check_id
+  )
+}
+
+export function legacyMatchedBenefitsCanResume(result: PrevisitEstimate): boolean {
+  const identity = result.identity
+  const alternatives = result.price_range?.lines || []
+  return (
+    result.payment_mode === 'insurance' &&
+    result.eligibility_request_state === 'complete' &&
+    result.benefits?.active === true &&
+    result.benefits.service_date_matches !== false &&
+    result.benefits.has_secondary !== true &&
+    identity?.status === 'matched' &&
+    (identity.match_version == null || identity.match_version < 2) &&
+    !identity.differences?.length &&
+    !identity.policy_differences?.length &&
+    !patientBenefitsBound(identity) &&
+    result.collection_guidance?.amount_cents == null &&
+    result.price_range?.mode === 'alternatives' &&
+    alternatives.length > 0 &&
+    alternatives.every((line) => /^992(?:0[2-5]|1[2-5])$/.test(line.code)) &&
     !['pending', 'indeterminate'].includes(result.recovery?.state || '') &&
     !!result.appointment_id &&
     !!result.check_id
