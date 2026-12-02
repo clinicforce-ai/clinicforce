@@ -18,6 +18,7 @@ def test_non_office_procedures_keep_their_configured_or_diagnostic_service_type(
     assert visit_estimate.service_type('11104', {}) == '2'
     assert visit_estimate.service_type('62270', {}) == '2'
     assert visit_estimate.service_type('95886', {}) == '73'
+    assert visit_estimate.service_type('72195', {}) == '62'
     assert visit_estimate.service_type('11104', {'service_type_by_code': {'11104': '98'}}) == '98'
 
 
@@ -399,3 +400,33 @@ def test_coded_emg_wins_over_generic_visit_text_and_duplicate_ncs_cannot_double_
     assert plan['recommended_ids'] == []
     from app.insurance import cpt_rules
     assert cpt_rules.service_selection_issues(['95909', '95909'])
+
+def test_pelvis_mri_does_not_inherit_office_coinsurance():
+    raw = payload()
+    raw['benefitsInformation'][-1]['serviceTypeCodes'] = ['98']
+    benefits = commercial.normalize_stedi_271(raw, '98', True)
+    codes = [{'id': 'office', 'code': '99203', 'units': 1},
+             {'id': 'mri', 'code': '72195', 'units': 1}]
+    rates = [{'code': row['code'], 'allowed_cents': 10000,
+              'source_reference': 'library:synthetic-rate'} for row in codes]
+    result = visit_estimate.price_lines(codes, rates, benefits,
+        {'cost_share': 'payer_returned'}, payload=raw, service_date=DAY)
+    office, mri = result['lines']
+    assert office['benefits']['coinsurance_percent'] == '20.00'
+    assert mri['benefits']['resolved_service_type'] == '62'
+    assert mri['benefits']['coinsurance_percent'] is None
+    assert result['complete'] is False
+
+def test_booked_pelvis_mri_requests_its_own_service_category():
+    assert api._previsit_service_types({'lines': [
+        {'code': '99203', 'service_status': 'scheduled'},
+        {'code': '72195', 'service_status': 'scheduled'}]}) == ['98', '62', '30']
+
+def test_selected_pelvis_mri_carries_mri_category_into_fresh_inquiry():
+    from app.api.routers.commercial_flow.commercial_previsit_service_scope import reviewed_service_types
+    case = {'previsit_context': {'source': {'appointment_id': 'synthetic-visit'},
+            'inputs': {'service_date': DAY}, 'result': {'codes': [
+                {'id': 'office', 'code': '99203'}, {'id': 'mri', 'code': '72195'}]}},
+            'visit_review': {'context_token': 'synthetic-context',
+                             'selected_ids': ['office', 'mri']}}
+    assert reviewed_service_types([case], 'synthetic-visit', DAY, 'synthetic-context') == ['98', '62']

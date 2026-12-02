@@ -4,7 +4,7 @@ from __future__ import annotations
 from app.api.routers import commercial_estimator as _api
 from app.logs.logger import log_warning
 
-BCBSTX_2026_OTHER_CODES = {'70496': 22719, '70498': 22693, '95992': 3412}
+BCBSTX_2026_OTHER_CODES = {'70496': 22719, '70498': 22693, '72195': 18964, '95992': 3412}
 BCBSTX_2026_OFFICE_CODES = {'99202': 5686, '99203': 8807, '99204': 13066, '99205': 17245}
 BCBSTX_2026_OTHER_CODES_SOURCE = ('https://www.bcbstx.com/docs/provider/tx/standards/general-reimbursement-information/'
     'gri-info/professional-schedules/2026-internet-posting-notices/other-codes-2026-files/dft-2026-v1.pdf')

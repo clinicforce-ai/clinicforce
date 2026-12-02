@@ -184,6 +184,13 @@ export default function ArrivalAmountSummary({
     result.fee_proxy_estimate?.basis === 'bcbstx_uhc_dsnp_office_proxy'
       ? result.fee_proxy_estimate
       : null
+  const bluecardMri =
+    !model.cash &&
+    !model.previousEstimate &&
+    !model.calculating &&
+    result.fee_proxy_estimate?.basis === 'bcbstx_bluecard_mri_proxy'
+      ? result.fee_proxy_estimate
+      : null
   const aetnaPlanning =
     !model.cash && !model.previousEstimate && result.collection_guidance?.amount_cents == null
       ? result.aetna_diagnostic_reference
@@ -254,7 +261,9 @@ export default function ArrivalAmountSummary({
   return (
     <>
       <span>
-        {dsnpOffice
+        {bluecardMri
+          ? 'Conditional patient share · collection pending'
+          : dsnpOffice
           ? 'Amount to collect at visit · dual status unresolved'
           : plan
             ? 'Amount to collect at visit · planning estimate'
@@ -302,6 +311,7 @@ export default function ArrivalAmountSummary({
         className={
           !visibleAmount &&
           !dsnpOffice &&
+          !bluecardMri &&
           biopsyBalance == null &&
           !botoxPlanning &&
           !cignaPlanning &&
@@ -317,7 +327,9 @@ export default function ArrivalAmountSummary({
         }
         role="status"
       >
-        {dsnpOffice
+        {bluecardMri
+          ? money(Math.max(0, bluecardMri.patient_share_cents - (result.encounter_summary?.payments_verified_cents || 0)))
+          : dsnpOffice
           ? `${money(0)} at check-in`
           : plan
             ? money(plan.amount_cents)
@@ -357,7 +369,9 @@ export default function ArrivalAmountSummary({
                                         ? action.title
                                         : model.amountText}
       </strong>
-      {dsnpOffice ? (
+      {bluecardMri ? (
+        <p>{bluecardMri.message}</p>
+      ) : dsnpOffice ? (
         <p>
           {money(dsnpOffice.patient_share_cents)} provisional pre-Medicaid share for CPT{' '}
           {dsnpOffice.scenario_cpt}. BCBS Texas fee reference × Stedi office coinsurance; the UHC

@@ -50,6 +50,7 @@ export default function CommercialCostBreakdown({
   const biopsyTarget =
     planEnabled && !model.calculating ? result.provisional_collection_target : null
   const cignaFeeProxy = feeProxy?.basis === 'bcbstx_cigna_fee_proxy'
+  const bluecardMri = feeProxy?.basis === 'bcbstx_bluecard_mri_proxy'
   const dsnpOffice = feeProxy?.basis === 'bcbstx_uhc_dsnp_office_proxy'
   const cignaFamilyOffice = feeProxy?.scenario_kind === 'oap_office_family_deductible'
   const cignaOfficeScenario = cignaFeeProxy && Boolean(feeProxy.scenario_kind) && !cignaFamilyOffice
@@ -152,7 +153,9 @@ export default function CommercialCostBreakdown({
                   : cignaOfficeScenario
                     ? `${money(feeProxy!.copay_cents)} specialist office visit · assumed once`
                     : feeProxy != null
-                      ? feeProxy.basis.includes('cigna') && feeProxy.copay_unconfirmed
+                      ? bluecardMri
+                        ? 'Not returned for this visit'
+                        : feeProxy.basis.includes('cigna') && feeProxy.copay_unconfirmed
                         ? `${money(0)} assumed for calculation · no CPT copay returned`
                         : dsnpOffice
                           ? '$0.00 office copay · Stedi'
@@ -200,7 +203,9 @@ export default function CommercialCostBreakdown({
                 ? aetnaPlanning.benefit_source.label
                 : cignaOfficeScenario
                   ? 'Cigna reported this office copay; applicability to the selected diagnostic services is an assumption'
-                  : cignaFeeProxy && feeProxy?.copay_unconfirmed
+                  : bluecardMri
+                    ? 'No fixed copay was returned for either selected CPT; the conditional share excludes copays'
+                    : cignaFeeProxy && feeProxy?.copay_unconfirmed
                     ? 'No CPT copay row was returned; this calculation uses $0'
                     : diagnosticCopay != null
                       ? 'One payer diagnostic copay for the selected testing; final share follows the claim'
@@ -313,7 +318,9 @@ export default function CommercialCostBreakdown({
                   : botoxPreview
                     ? `${botoxPreview.coinsurance_percent}% · ${money(botoxPreview.patient_share_cents)} provisional`
                     : feeProxy != null
-                      ? `${feeProxy.coinsurance_percent}%${cignaOfficeScenario ? ' assumed' : ''} · ${money(feeProxy.coinsurance_cents)} ${feeProxy.basis === 'cigna_clinic_fee_quote' ? 'after deductible' : 'on the fee proxy'}`
+                      ? bluecardMri
+                        ? `${feeProxy.coinsurance_percent}% office reported; MRI assumed · ${money(feeProxy.coinsurance_cents)} on fee references`
+                        : `${feeProxy.coinsurance_percent}%${cignaOfficeScenario ? ' assumed' : ''} · ${money(feeProxy.coinsurance_cents)} ${feeProxy.basis === 'cigna_clinic_fee_quote' ? 'after deductible' : 'on the fee proxy'}`
                       : result.collection_guidance?.basis === 'out_of_pocket_limit'
                         ? reportedCoinsurance != null
                           ? `${reportedCoinsurance}% reported; $0 payable after out-of-pocket limit`

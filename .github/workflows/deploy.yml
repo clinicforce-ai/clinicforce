@@ -109,6 +109,7 @@ jobs:
           node ../testing/cigna-clinic-quote-ui.mjs
           node ../testing/bluecard-office-ui.mjs
           node ../testing/blue-advantage-hmo-ui.mjs
+          node ../testing/bluecard-mri-planning-ui.mjs
           node ../testing/fep-standard-office-ui.mjs
           node ../testing/fep-standard-office-ui.mjs --basic
           node testing/bluecard-office-collection-ui.mjs
