@@ -17,7 +17,7 @@ async def saved_previsit(case_id: str, request: _api.Request) -> dict:
     empty follow-up search is REVIEW_REQUIRED, never an uninsured conclusion.
     recovery.state separately reports pending/indeterminate transport state.
     Coverage verification does not imply that a price is available.
-    evidence_resolution reports each field's source findings and precise
+    A checksum-verified saved CMS IP-chain AAA 41 rejection can refresh eligibility_failure.kind to cms_us_ip_restriction without another 270; coverage and insured amount remain unverified. evidence_resolution reports each field's source findings and precise
     remaining action after the shared estimator evaluates saved evidence.
     Saved reads project current network rules; an intact protected 2026 FEP Blue Standard response can refresh a Preferred $40 office copay and deductible waiver under current clinic policy without a payer call or write. Older Humana Medicare-risk HMO saves recover the product category from the checksum-verified response before current database CPT repricing and collection. plan_details.stedi.response_payer_name records the organization that answered the protected eligibility response; it does not identify a plan product.
     benefits.reported_secondary_payer names one dated, patient-bound medical

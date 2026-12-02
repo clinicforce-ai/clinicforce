@@ -15,6 +15,7 @@ import { arrivalNetworkSource, stediOfficeAdvance, unconfirmedTierAdvance } from
 import { emgOptionPresentation } from './emgOptionPresentation'
 import { healthselectZero } from './healthselectRows'
 import { officeOnlyAmount } from './officeOnlyAmount'
+import { isOriginalMedicareRecord } from './referenceCoverageRow'
 import type { CommercialEstimateActions } from './useCommercialEstimateActions'
 export function deriveCommercialEstimateView({
   result,
@@ -150,32 +151,34 @@ export function deriveCommercialEstimateView({
   let networkLabel =
     benefits?.original_medicare === true && benefits.active === true
       ? 'Original Medicare · no plan network tier'
-      : result?.network_evidence?.decision === 'out_of_network_by_clinic_contract_inventory'
-        ? 'Out of network for estimation · clinic inventory'
-        : result?.network_evidence?.decision === 'excluded_under_available_agreement'
-          ? 'Excluded under uploaded agreement'
-          : result?.network_evidence?.decision === 'in_network_contract_supported' &&
-              patientBenefitsBound
-            ? 'In network · clinic agreement'
-            : benefits?.network_source === 'clinic_attested_aetna_office' && patientBenefitsBound
-              ? 'In network · clinic attestation'
-              : benefits?.network_source === 'clinic_attested_cigna_ppo' && patientBenefitsBound
+      : isOriginalMedicareRecord(result) && benefits?.active == null
+        ? 'Original Medicare record · no plan network tier'
+        : result?.network_evidence?.decision === 'out_of_network_by_clinic_contract_inventory'
+          ? 'Out of network for estimation · clinic inventory'
+          : result?.network_evidence?.decision === 'excluded_under_available_agreement'
+            ? 'Excluded under uploaded agreement'
+            : result?.network_evidence?.decision === 'in_network_contract_supported' &&
+                patientBenefitsBound
+              ? 'In network · clinic agreement'
+              : benefits?.network_source === 'clinic_attested_aetna_office' && patientBenefitsBound
                 ? 'In network · clinic attestation'
-                : benefits?.active === true &&
-                    !patientBenefitsBound &&
-                    ['in_network', 'out_of_network'].includes(benefits.network_status || '')
-                  ? 'Patient plan not matched'
-                  : benefits?.network_status === 'in_network'
-                    ? networkConfirmed
-                      ? 'In network'
-                      : 'Provider network tier missing'
-                    : benefits?.network_status === 'out_of_network'
-                      ? outOfNetworkConfirmed
-                        ? 'Out of network'
+                : benefits?.network_source === 'clinic_attested_cigna_ppo' && patientBenefitsBound
+                  ? 'In network · clinic attestation'
+                  : benefits?.active === true &&
+                      !patientBenefitsBound &&
+                      ['in_network', 'out_of_network'].includes(benefits.network_status || '')
+                    ? 'Patient plan not matched'
+                    : benefits?.network_status === 'in_network'
+                      ? networkConfirmed
+                        ? 'In network'
                         : 'Provider network tier missing'
-                      : contractCandidate
-                        ? 'Contract match unavailable'
-                        : 'Provider network tier missing'
+                      : benefits?.network_status === 'out_of_network'
+                        ? outOfNetworkConfirmed
+                          ? 'Out of network'
+                          : 'Provider network tier missing'
+                        : contractCandidate
+                          ? 'Contract match unavailable'
+                          : 'Provider network tier missing'
   networkLabel = tierLabel(result, networkLabel)
   const networkTone = networkDisplayTone({
     result,

@@ -16,10 +16,48 @@ const { deriveCommercialEstimateView } = await load('../frontend/src/features/co
 const { default: ArrivalAmountSummary } = await load('../frontend/src/features/commercial-estimate/ArrivalAmountSummary.tsx')
 const { default: CommercialCostBreakdown } = await load('../frontend/src/features/commercial-estimate/CommercialCostBreakdown.tsx')
 const { default: PayerReportedPlanFigures } = await load('../frontend/src/features/commercial-estimate/PayerReportedPlanFigures.tsx')
-const { payerOrderRow } = await load('../frontend/src/features/commercial-estimate/referenceCoverageRow.ts')
+const { payerOrderRow, networkRow } = await load('../frontend/src/features/commercial-estimate/referenceCoverageRow.ts')
+const { coveragePolicyStatus, coveragePolicyTone } = await load('../frontend/src/features/commercial-estimate/coveragePolicyStatus.ts')
 const { blockedMedicareCheckCanResume } = await load('../frontend/src/features/staff-workspace/savedVisitRecheck.ts')
 const React = require('react')
 const { renderToStaticMarkup } = require('react-dom/server')
+
+const rejectedMedicare = {
+  payer: 'Medicare of Texas', plan: 'MB', stedi_payer: { id: 'JDNSN' },
+  ecw_coverage_active: true, eligibility_request_state: 'rejected',
+  eligibility_failure: { kind: 'cms_us_ip_restriction', codes: ['41'],
+    action: 'Resolve Medicare request access before checking again.' },
+  benefits: { active: null, original_medicare: false, has_secondary: true },
+  coverage_records: [
+    { id: 'medicare', status: 'active', order: 1, payer: ['Medicare of Texas'] },
+    { id: 'secondary', status: 'active', order: 2, payer: ['Blue Cross Blue Shield Tx'] },
+  ],
+  price_range: { mode: 'services', complete: false, lines: [
+    { id: 'office', code: '99203', units: 1, allowed_cents: null, benefits: {} },
+  ] },
+  collection_guidance: { amount_cents: null, basis: 'missing_collection_inputs', services: [] },
+}
+const rejectedStatus = coveragePolicyStatus({ result: rejectedMedicare, tooEarly: false,
+  readOnly: true, busy: null, patientBenefitsBound: false })
+assert.match(rejectedStatus, /Medicare.*access.*unverified/i)
+assert.equal(coveragePolicyTone({ policyStatus: rejectedStatus, result: rejectedMedicare,
+  tooEarly: false, referenceActive: false }), 'is-review')
+assert.equal(nextStep({ cashPrice: null }, rejectedMedicare).title, 'Resolve Medicare eligibility access')
+assert.match(networkRow({ networkLabel: 'Provider network tier missing' }, false,
+  rejectedMedicare).value, /no plan network tier/i)
+assert.match(payerOrderRow(rejectedMedicare, rejectedMedicare.benefits).value,
+  /eCW.*Medicare.*first.*Blue Cross.*second.*unverified/i)
+const rejectedModel = deriveCommercialEstimateView({ result: rejectedMedicare,
+  appointments: [], selectedVisit: null, busy: false, error: null,
+  readOnly: true, recovering: false })
+assert.equal(rejectedModel.networkLabel, 'Original Medicare record · no plan network tier')
+assert.equal(rejectedModel.networkTone, 'is-review')
+const rejectedTable = renderToStaticMarkup(React.createElement(CommercialCostBreakdown,
+  { model: rejectedModel, result: rejectedMedicare }))
+assert.match(rejectedTable, /Medicare access blocked/)
+assert.match(rejectedTable, /Original Medicare record · no plan network tier/)
+assert.match(rejectedTable, /eCW order: Medicare first/)
+assert.doesNotMatch(rejectedTable, /Amount to collect at visit<\/th><td>\$0\.00/)
 
 const blocked = { check_id: 'synthetic-check', appointment_id: 'synthetic-visit',
   payment_mode: 'insurance', eligibility_request_state: 'not_requested',
