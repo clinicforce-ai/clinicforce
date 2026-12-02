@@ -448,7 +448,7 @@ def build(result: dict, review: dict | None = None) -> dict:
     secondary_order.apply_original_medicare_deferral(result, guidance, source_errors, member_bound, bool(adverse))
     medicare_dbs_advance.apply(result, guidance, review, member_bound=member_bound, source_errors=source_errors, adverse=bool(adverse))
     secondary_order.apply_part_b_deferral(result, guidance, source_errors, member_bound, ma_plan)
-    apply_family_oop_deferrals(result, guidance, member_bound=member_bound, source_errors=source_errors, adverse=bool(adverse), same_policy_conflict=same_policy_conflict, safe=bool(safe), unconfirmed_zero_oop=unconfirmed_zero_oop)
+    apply_family_oop_deferrals(result, guidance, member_bound=member_bound, source_errors=source_errors, adverse=bool(adverse), same_policy_conflict=same_policy_conflict, safe=bool(safe), unconfirmed_zero_oop=unconfirmed_zero_oop, unresolved_order=bool(unresolved_order), ma_plan=bool(ma_plan))
     bcbstx_botox_copay.apply(result, guidance, review, member_bound=member_bound, source_errors=source_errors, adverse=bool(adverse), same_policy_conflict=same_policy_conflict)
     apply_aetna_televisit_oop_deferral(result, guidance, member_bound=member_bound, source_errors=source_errors, adverse=bool(adverse), same_policy_conflict=same_policy_conflict)
     apply_trs_hd_office_refundable_deposit(result, guidance, member_bound=member_bound, source_errors=source_errors, adverse=bool(adverse), same_policy_conflict=same_policy_conflict, review=review)
@@ -464,9 +464,9 @@ def build(result: dict, review: dict | None = None) -> dict:
         guidance['services'].append({'id': line.get('id'), 'code': line.get('code'),
             'benefit_source': line.get('benefit_source') or result.get('benefit_source'), 'benefit': (line.get('benefit_basis') or 'Applicable service benefits') if mapped else 'Benefit determined when claim is processed',
             'patient_cents': (medicare_dbs_advance.line_share(guidance, line) if guidance['basis'] == 'medicare_dbs_refundable_advance' else guidance.get('primary_medicare_share_cents') if guidance['basis'] == 'medicare_primary_coinsurance_advance' else (line.get('calculation') or {}).get('patient_cents') if safe and amount is not None and guidance['basis'] != 'claim_after_service' else None),
-            'oop_remaining_cents': terms.get('oop_remaining_cents'),
+            'oop_remaining_cents': terms.get('oop_remaining_cents'), 'oop_balance_scope': terms.get('oop_balance_scope'),
             'copay_cents': terms.get('copay_cents'), 'coinsurance_percent': terms.get('coinsurance_percent'),
-            'deductible_remaining_cents': terms.get('deductible_remaining_cents'), 'deductible_annual_cents': terms.get('deductible_annual_cents'),
+            'deductible_remaining_cents': terms.get('deductible_remaining_cents'), 'deductible_annual_cents': terms.get('deductible_annual_cents'), 'deductible_balance_scope': terms.get('deductible_balance_scope'),
             'deductible_applicability': terms.get('deductible_applicability', 'UNKNOWN'),
             'selected_benefit_ids': list(dict.fromkeys([*(terms.get('selected_benefit_ids') or []),
                 *[terms[key] for key in ('deductible_id', 'oop_id') if terms.get(key)]]))})

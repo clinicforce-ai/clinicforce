@@ -69,6 +69,7 @@ export default function ArrivalAmountSummary({
       'bcbstx_plus_office_deferral',
       'bcbstx_botox_family_oop_deferral',
       'bcbstx_ppo_televisit_deferral',
+      'family_balance_zero_cost_share_deferral',
     ].includes(result.collection_guidance?.collection_rule?.mode || '')
   )
     return (

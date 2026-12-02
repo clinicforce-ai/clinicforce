@@ -24,6 +24,92 @@ def scenario(amount=3800):
                     'requirements': {kind: {'required': 'unknown', 'cleared': False} for kind in ('referral', 'authorization')}}}]}}
 
 
+def family_zero_office_result():
+    result = scenario(0)
+    result.update(payment_mode='insurance', payer='Example Commercial', service_date='2026-12-02',
+        appointment_context={'place_of_service': '11'}, service_selection_status='approved',
+        codes=[{'id': 'office', 'code': '99203', 'units': 1}])
+    result['benefits'].update(service_date_matches=True, identity=result['identity'])
+    result['price_range'].update(complete=False, patient_min_cents=None, patient_max_cents=None)
+    line = result['price_range']['lines'][0]
+    line.update(allowed_cents=10036, allowed_basis='clinic_contract',
+        rate_resolution={'status': 'RESOLVED'}, calculation=None,
+        issues=['Confirm whether authorization applies to this service and, if required, that it is approved.',
+                "Confirm the plan's referral requirement and, if required, that a referral is on file.",
+                "Review the payer's benefit limits before estimating patient cost."])
+    line['benefits'].update(network_status='in_network', identity=result['identity'],
+        deductible_balance_scope='family_fallback', deductible_remaining_cents=0,
+        deductible_id='family-deductible', oop_balance_scope='family_fallback',
+        oop_remaining_cents=180550, oop_id='family-oop',
+        copay_cents=0, copay_id='office-copay',
+        coinsurance_percent='0', coinsurance_id='office-coinsurance')
+    return result
+
+
+def test_family_zero_cost_share_sets_check_in_zero_without_claiming_final_share():
+    result = family_zero_office_result()
+    guidance = collection_guidance.build(result)
+    assert guidance['amount_cents'] == 0
+    assert guidance['basis'] == 'claim_after_service'
+    assert guidance['collection_rule']['mode'] == 'family_balance_zero_cost_share_deferral'
+    assert guidance['requirements']['authorization'] == 'No requirement reported'
+    summary = encounter_summary.build({**result, 'collection_guidance': guidance})
+    assert summary['collect_today_cents'] == 0
+    assert summary['complete'] is False
+    assert summary['estimated_total_patient_min_cents'] is None
+
+    proposed = family_zero_office_result()
+    proposed['service_selection_status'] = 'preview'
+    proposed['service_plan'] = {'recommended_ids': ['office']}
+    proposed['price_range']['lines'][0]['allowed_basis'] = 'payer_fee_schedule'
+    proposed['price_range']['lines'][0]['issues'] = [
+        "Review the payer's benefit limits before estimating patient cost."]
+    assert collection_guidance.build(proposed)['amount_cents'] == 0
+
+
+@pytest.mark.parametrize('change', ['copay', 'coinsurance', 'family_deductible', 'family_source',
+    'rate', 'other_issue', 'inactive', 'identity', 'network', 'secondary',
+    'denied_authorization', 'unmatched_preview'])
+def test_family_zero_deferral_requires_sourced_zero_terms_and_safe_coverage(change):
+    result = family_zero_office_result()
+    line = result['price_range']['lines'][0]
+    terms = line['benefits']
+    if change == 'copay': terms['copay_cents'] = 2500
+    elif change == 'coinsurance': terms['coinsurance_percent'] = '20'
+    elif change == 'family_deductible': terms['deductible_remaining_cents'] = 5000
+    elif change == 'family_source': terms['deductible_id'] = None
+    elif change == 'rate': line['rate_resolution']['status'] = 'RATE_UNAVAILABLE'
+    elif change == 'other_issue': line['issues'].append('The service is not covered.')
+    elif change == 'inactive': result['benefits']['active'] = False
+    elif change == 'identity': result['identity']['binding'] = None
+    elif change == 'network': result['benefits']['network_status'] = 'out_of_network'
+    elif change == 'secondary': result['benefits']['has_secondary'] = True
+    elif change == 'denied_authorization': terms['requirements']['authorization']['status'] = 'denied'
+    elif change == 'unmatched_preview': result['service_selection_status'] = 'preview'
+    guidance = collection_guidance.build(result)
+    assert (guidance.get('collection_rule') or {}).get('mode') != 'family_balance_zero_cost_share_deferral'
+
+
+def test_positive_family_balance_proxy_uses_approved_advance_policy():
+    result = scenario(2500)
+    result.update(payment_mode='insurance', payer='UnitedHealthcare', service_date='2026-12-02',
+        appointment_context={'place_of_service': '11'}, service_selection_status='approved',
+        codes=[{'id': 'office', 'code': '99203', 'units': 1}], selected_ids=['office'])
+    result['benefits'].update(service_date_matches=True, identity=result['identity'])
+    line = result['price_range']['lines'][0]
+    line.update(allowed_cents=10000, allowed_basis='clinic_contract',
+        rate_resolution={'status': 'RESOLVED'})
+    line['benefits'].update(network_status='in_network', identity=result['identity'],
+        deductible_balance_scope='family_fallback', oop_balance_scope='family_fallback',
+        deductible_remaining_cents=0, oop_remaining_cents=20000,
+        copay_cents=0, coinsurance_percent='25',
+        requirements={kind: {'required': 'not_required', 'cleared': True}
+                      for kind in ('referral', 'authorization')})
+    guidance = collection_guidance.build(result)
+    assert guidance['amount_cents'] == 2500
+    assert guidance['basis'] == 'anticipated_services'
+
+
 def test_aetna_emg_without_service_terms_collects_zero_at_check_in():
     result = scenario()
     result.update(payment_mode='insurance', payer='Aetna', service_date='2026-12-01',

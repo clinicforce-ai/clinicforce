@@ -290,6 +290,9 @@ export default function CommercialCostBreakdown({
       familyOopApplied,
       bluecardDeductible,
       feeProxy,
+      lines.length === 1 && lines[0].benefits?.deductible_balance_scope === 'family_fallback'
+        ? (lines[0].benefits.deductible_remaining_cents ?? null)
+        : null,
     ),
     ...choicePlusDeductibleRows(feeProxy),
     {
