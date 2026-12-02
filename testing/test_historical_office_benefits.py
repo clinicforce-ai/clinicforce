@@ -174,14 +174,15 @@ def test_telemedicine_and_aba_copays_do_not_price_in_person_office():
     assert len([option for option in terms['reported_options'] if option['kind'] == 'copay']) == 4
 
 
-def test_met_family_oop_supports_zero_advance_without_copying_family_balances_to_individual():
+def test_met_family_oop_supports_zero_advance_with_labeled_family_balances():
     raw = {'plans': [{'benefits': {'statuses': [{'status': 'Active'}],
         'coInsurance': [row(percent='.2')],
         'deductible': [row('0', level='FAMILY', period='REMAINING')],
         'outOfPocket': [row('0', level='FAMILY', period='REMAINING')]}}]}
     guidance, terms = replay(raw)
     assert guidance['amount_cents'] == 0 and guidance['basis'] == 'out_of_pocket_limit'
-    assert terms['deductible_remaining_cents'] is None and terms['oop_remaining_cents'] is None
+    assert terms['deductible_remaining_cents'] == terms['oop_remaining_cents'] == 0
+    assert terms['deductible_balance_scope'] == terms['oop_balance_scope'] == 'family_fallback'
     assert terms['family_oop_zero_applies'] is True
     assert terms['family_oop_ids'] == ['plans[0].benefits.outOfPocket[0]']
     assert any(option['coverage_level'] == 'FAMILY' for option in terms['reported_options'])
@@ -199,7 +200,7 @@ def test_specific_office_network_copay_beats_mixed_network_duplicate():
     assert terms['copay_cents'] == 0
     assert terms['copay_id'] == 'plans[0].benefits.coPayment[0]'
     assert guidance['amount_cents'] == 0
-    assert guidance['basis'] == 'office_copay'
+    assert guidance['basis'] == 'out_of_pocket_limit'
 
 
 def test_diagnostic_medical_family_oop_is_kept_away_from_office_care():

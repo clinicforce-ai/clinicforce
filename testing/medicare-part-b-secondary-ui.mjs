@@ -110,7 +110,7 @@ const qmbModel = deriveCommercialEstimateView({ result: qmbPrimary,
   readOnly: false, recovering: false })
 const qmbTable = renderToStaticMarkup(React.createElement(CommercialCostBreakdown,
   { model: qmbModel, result: qmbPrimary }))
-assert.match(qmbTable, /Confirmed QMB protection makes Medicare cost sharing \$0/)
+assert.match(qmbTable, /QMB protection prohibits collecting Medicare cost sharing for covered care/)
 assert.match(qmbTable, /Amount to collect at visit/)
 assert.match(qmbTable, /\$0\.00/)
 

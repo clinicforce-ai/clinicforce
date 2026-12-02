@@ -1,17 +1,19 @@
 """Derive advance collection from visit evidence and approved clinic policy."""
 from __future__ import annotations
-from app.insurance.collection import cash, office_only, zero_oop
+from app.insurance.collection import cash, zero_oop
 from app.insurance.collection.options import emg_option as _emg_option
 from app.insurance.collection.requirements import summarize_requirements
 from app.insurance.collection.refundable_advance import apply as apply_refundable_advance, advance_patient_message
 from app.insurance.collection.bluecard_family_deposit import apply as apply_bluecard_family_deposit
 from app.insurance.collection.bluecard_epo import neurology_office_copay
-from app.insurance.collection.contract_advance import applies as contract_advance_applies, note_bcbstx_fallback
+from app.insurance.collection.contract_advance import applies as contract_advance_applies
 from app.insurance.collection.blue_ppo_family_quote import apply as apply_blue_ppo_family_quote
 from app.insurance.collection.cigna_quotes import apply as apply_cigna_quotes
 from app.insurance.collection.office_copay import (cigna_oap_televisit_office_copay, diagnostic_day_copay_amount, office_copay_amount, preview_office_copay_applies, uhc_choice_plus_registration_copay)
 from app.insurance.collection.billing_note import apply_billing_note
-from app.insurance.collection.benefit_gates import apply_aetna_televisit_oop_deferral, apply_family_balance_zero_deferral, apply_family_oop_deferrals, apply_trs_hd_office_refundable_deposit, prepare_benefit_evidence, preview_zero_individual_oop_applies
+from app.insurance.collection.benefit_gates import apply_aetna_televisit_oop_deferral, apply_family_oop_deferrals, apply_trs_hd_office_refundable_deposit, prepare_benefit_evidence, preview_zero_individual_oop_applies
+from app.insurance.collection.family_balance_zero import apply_family_balance_zero_deferral
+from app.insurance.collection.finalize_guidance import finalize as finalize_guidance
 from app.insurance.collection.healthselect_zero import applies as healthselect_zero_applies
 from app.insurance.collection.humana_office import apply as apply_humana_office_copay
 from app.insurance.collection import secondary_order, blue_advantage_hmo_deposit, uhc_qmb_office
@@ -471,55 +473,5 @@ def build(result: dict, review: dict | None = None) -> dict:
     apply_blue_ppo_family_quote(result, guidance, review, assumptions, safe=bool(safe))
     apply_cigna_quotes(result, guidance, review, assumptions, safe=bool(safe))
     apply_humana_office_copay(result, guidance, review, allowed=not any((qmb_protected, qmb_unresolved, adverse, source_errors, line_blocker, same_policy_conflict, unresolved_order, unconfirmed_zero_oop)))
-    for line in lines:
-        mapped = 'needs mapping' not in line.get('benefit_basis', '')
-        terms = (line.get('benefits') or {}) if mapped else {}
-        guidance['services'].append({'id': line.get('id'), 'code': line.get('code'),
-            'benefit_source': line.get('benefit_source') or result.get('benefit_source'), 'benefit': (line.get('benefit_basis') or 'Applicable service benefits') if mapped else 'Benefit determined when claim is processed',
-            'patient_cents': (guidance.get('primary_medicare_share_cents') if guidance['basis'] == 'medicare_primary_coinsurance_advance' else (line.get('calculation') or {}).get('patient_cents') if safe and amount is not None and guidance['basis'] != 'claim_after_service' else None),
-            'oop_remaining_cents': terms.get('oop_remaining_cents'),
-            'oop_balance_scope': terms.get('oop_balance_scope'),
-            'copay_cents': terms.get('copay_cents'), 'coinsurance_percent': terms.get('coinsurance_percent'),
-            'deductible_remaining_cents': terms.get('deductible_remaining_cents'), 'deductible_annual_cents': terms.get('deductible_annual_cents'),
-            'deductible_balance_scope': terms.get('deductible_balance_scope'),
-            'deductible_applicability': terms.get('deductible_applicability', 'UNKNOWN'),
-            'selected_benefit_ids': list(dict.fromkeys([*(terms.get('selected_benefit_ids') or []),
-                *[terms[key] for key in ('deductible_id', 'oop_id') if terms.get(key)]]))})
-        for key in ('copay_limit_ids', 'deductible_waiver_ids', 'deductible_applicability_ids', 'family_oop_ids'):
-            guidance['services'][-1]['selected_benefit_ids'].extend(terms.get(key) or [])
-        if guidance['basis'] == 'out_of_pocket_limit': guidance['services'][-1]['patient_cents'] = 0
-    if guidance['basis'] == 'ecw_billing_note':
-        guidance['patient_message'] = ('No payment is requested at arrival under the recorded eCW billing instruction. Final responsibility follows claim processing.'
-            if note['kind'] == 'no_collection' else 'This advance uses the office copay recorded by the clinic. Additional services and final responsibility follow claim processing.')
-        for service in guidance['services']:
-            service['patient_cents'] = None
-    if guidance['amount_cents'] is not None and guidance['basis'] in {'patient_obligations', 'anticipated_services', 'bcbstx_proxy_advance', 'cigna_fee_proxy_advance', 'bcbstx_refundable_advance'}:
-        error = encounter_summary.build({**result, 'collection_guidance': guidance}, review)['integrity_error']
-        if error:
-            reasons = {
-                'patient_total_mismatch': 'The saved patient total differs from its selected CPT calculations',
-                'line_amount_mismatch': 'A saved CPT patient share differs from its copay, deductible and coinsurance calculation',
-                'collection_amount_mismatch': 'The saved collection differs from the selected CPT patient share after recorded payment',
-            }
-            guidance.update(amount_cents=None, status='action_required', basis='calculation_conflict',
-                            integrity_error=error,
-                            reason=f'{reasons[error]}. Rerun the insured estimate before collecting.',
-                            patient_message='The clinic needs to recalculate the insurance advance for this visit.')
-            for service in guidance['services']:
-                service['patient_cents'] = None
-    note_bcbstx_fallback(guidance, assumptions, lines)
-    if (guidance['basis'] == 'office_copay' and guidance['amount_cents'] is not None
-            and len(lines) == len([line for line in lines if str(line.get('code') or '').isdigit()
-                 and (99202 <= int(line['code']) <= 99205 or 99212 <= int(line['code']) <= 99215)])):
-        guidance['office_visit_copay_advance'] = {'amount_cents': guidance['amount_cents'], 'source': 'selected_office_benefit'}
-    guidance = guidance if result.get('_office_only_eval') else office_only.apply(result, review, guidance, build)
-    if (type(guidance.get('amount_cents')) is int and guidance['amount_cents'] > 0
-            and any((line.get('benefits') or {}).get(key) == 'family_fallback'
-                    for line in lines for key in ('deductible_balance_scope', 'oop_balance_scope'))):
-        guidance.update(amount_cents=None, status='action_required', basis='missing_collection_inputs',
-                        reason='The family balance supports a planning calculation, but the member-specific remaining limit is unknown. Confirm individual limits with the payer before a positive check-in collection.',
-                        patient_message='The insured check-in amount is pending confirmation of individual benefit limits.')
-        guidance.pop('office_visit_copay_advance', None)
-        for service in guidance.get('services') or []:
-            service['patient_cents'] = None
-    return guidance
+    return finalize_guidance(result, guidance, review, lines, bool(safe), amount, note,
+                             assumptions, build)

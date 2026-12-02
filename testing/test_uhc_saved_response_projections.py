@@ -155,6 +155,10 @@ def test_choice_plus_zero_copay_and_tier_specific_coinsurance_need_sourced_input
         assert benefits['coinsurance_percent'] == rate
         assert benefits['deductible_remaining_cents'] is None  # Family balance is separate.
         assert price['complete'] and price['patient_max_cents'] == expected
+        if tier == 'in_network':
+            assert guidance['amount_cents'] is None
+            assert guidance['basis'] == 'missing_collection_inputs'
+            continue  # A positive family OOP remainder does not prove the member's remaining cap.
         assert guidance['amount_cents'] == expected
         result['collection_guidance'] = guidance
         result['encounter_summary'] = encounter_summary.build(result)
@@ -176,7 +180,8 @@ def test_choice_plus_zero_copay_and_tier_specific_coinsurance_need_sourced_input
     uncertain.update(identity=identity, network_status='in_network', network_source='clinic_library_contract')
     unresolved = visit_estimate.price_lines([{'id': 'office', 'code': '99203', 'units': 1}],
         [contracted], uncertain, rules, payload=no_waiver, service_date=day)
-    assert unresolved['complete'] is False and unresolved.get('patient_max_cents') is None
+    assert unresolved['complete'] is True and unresolved.get('patient_max_cents') is not None
+    assert unresolved['lines'][0]['benefits']['deductible_balance_scope'] == 'family_fallback'
     unresolved_result = {'payer': 'United Healthcare', 'payment_mode': 'insurance',
                          'identity': identity, 'benefits': uncertain, 'price_range': unresolved,
                          'plan_details': {'stedi': {'names': ['POS CHOICE PLUS']}},
