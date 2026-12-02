@@ -388,7 +388,7 @@ export default function CommercialOverview({
               result.reason ||
               (showSelectedRequirements
                 ? 'Planned services'
-                : plannedCodeLabel || 'Select planned service')}
+                : plannedCodeLabel || 'Planned service pending')}
           </h3>
           {result.reason && result.reason !== anticipatedService && (
             <p>eCW visit reason: {result.reason}</p>
