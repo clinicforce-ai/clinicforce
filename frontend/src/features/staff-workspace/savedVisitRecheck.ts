@@ -36,6 +36,7 @@ export function blockedMedicareCheckCanResume(result: PrevisitEstimate): boolean
 
 export function legacyMatchedBenefitsCanResume(result: PrevisitEstimate): boolean {
   const identity = result.identity
+  const alternatives = result.price_range?.lines || []
   return (
     result.payment_mode === 'insurance' &&
     result.eligibility_request_state === 'complete' &&
@@ -48,6 +49,9 @@ export function legacyMatchedBenefitsCanResume(result: PrevisitEstimate): boolea
     !identity.policy_differences?.length &&
     !patientBenefitsBound(identity) &&
     result.collection_guidance?.amount_cents == null &&
+    result.price_range?.mode === 'alternatives' &&
+    alternatives.length > 0 &&
+    alternatives.every((line) => /^992(?:0[2-5]|1[2-5])$/.test(line.code)) &&
     !['pending', 'indeterminate'].includes(result.recovery?.state || '') &&
     !!result.appointment_id &&
     !!result.check_id

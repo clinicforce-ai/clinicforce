@@ -27,6 +27,8 @@ const old = {
   identity: { status: 'matched', binding: 'old-binding', differences: [] },
   benefits: { active: true, has_secondary: false, service_date_matches: null },
   collection_guidance: { amount_cents: null, basis: 'missing_collection_inputs' },
+  price_range: { mode: 'alternatives', lines: [99202, 99203, 99204, 99205]
+    .map((code) => ({ code: String(code) })) },
 }
 assert.equal(legacyMatchedBenefitsCanResume(old), true)
 assert.equal(legacyMatchedBenefitsCanResume({ ...old,
@@ -45,6 +47,10 @@ assert.equal(legacyMatchedBenefitsCanResume({ ...old,
   eligibility_request_state: 'pending' }), false)
 assert.equal(legacyMatchedBenefitsCanResume({ ...old,
   recovery: { state: 'indeterminate' } }), false)
+assert.equal(legacyMatchedBenefitsCanResume({ ...old,
+  price_range: { mode: 'services', lines: [{ code: '99203' }] } }), false)
+assert.equal(legacyMatchedBenefitsCanResume({ ...old,
+  price_range: { mode: 'alternatives', lines: [{ code: '95907' }] } }), false)
 
 const renewed = {
   ...old,
