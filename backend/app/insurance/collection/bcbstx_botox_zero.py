@@ -1,7 +1,6 @@
 """BCBS Texas Botox zero check-in decision from patient-bound office injection terms."""
 
 import re
-from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 
 from app.insurance.identity import patient_benefits_bound
@@ -46,13 +45,6 @@ def apply_bcbstx_botox_family_oop_deferral(result: dict, guidance: dict, *,
             or policy.get('mode') != 'collect_supported_advance'
             or not all(policy.get(key) for key in ('approved_by', 'approved_at', 'reference'))):
         return
-    try:
-        age = date.fromisoformat(result['service_date']) - date.fromisoformat(result['checked_at'][:10])
-    except (KeyError, TypeError, ValueError):
-        return
-    if not timedelta(0) <= age <= timedelta(days=31):
-        return
-
     def injection(row: dict) -> bool:
         return (row.get('network') in {'IN_NETWORK', 'Y'}
                 and row.get('plan_association') == 'medical'

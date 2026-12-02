@@ -13,6 +13,19 @@ def same_member_and_medical_plan(api: ModuleType, primary: dict, additional: dic
     return _same_member_and_medical_plan(primary, additional)
 
 
+def needs_plus_medical_limits(api: ModuleType, payload: dict, service_date: str) -> bool:
+    """Ask for general medical limits when a Plus office copay lacks a deductible."""
+    names = [str(name).strip().upper() for name in api.commercial.plan_details(payload).get('names') or []]
+    if names != ['PREFERRED PROVIDER OPTION PLUS MEDICAL']:
+        return False
+    office = api.commercial.normalize_stedi_271(payload, '98', False,
+        service_date=service_date, office_visit=True)
+    return (office.get('active') is True and office.get('service_date_matches') is not False
+            and (office.get('copay_cents') or 0) > 0
+            and office.get('deductible_applies') is not False
+            and office.get('deductible_remaining_cents') is None)
+
+
 async def recheck_payer_name(api: ModuleType, *, payload: dict, coverage: dict,
                              basic_body: dict, headers: dict, service_date: str,
                              service_type: str) -> tuple[dict, str]:
@@ -165,6 +178,12 @@ async def submit_previsit_eligibility(api: ModuleType, *, payer: dict, provider:
         inquiry_state = 'partial'
         result['issues'].append('The payer-name recheck did not confirm this member and visit. '
                                 'Check payer activity and reconcile the name before collecting.')
+    optional_medical_limits = (payer_id == 'QDTRP' and requested_stc == ['98']
+        and inquiry_state == 'complete' and needs_plus_medical_limits(api, payload, inputs['service_date']))
+    if optional_medical_limits:
+        requested_stc = [*requested_stc, '30']
+        result['requested_service_types'] = requested_stc
+    supplemental_note = None
     if ((payer_id == 'QDTRP' and len(requested_stc) > 1)
             or (payer_id == 'HGJLR' and '73' in requested_stc)):
         linked = {}
@@ -178,8 +197,11 @@ async def submit_previsit_eligibility(api: ModuleType, *, payer: dict, provider:
                         client, headers,
                         next_body, next_basic)
             except (api.httpx.HTTPError, ValueError):
-                inquiry_state = 'indeterminate'
-                result['issues'].append('A separate service benefit inquiry has an unknown outcome. Check payer activity before retrying.')
+                if optional_medical_limits and stc == '30':
+                    supplemental_note = 'General medical limit inquiry outcome is unknown; the office copay remains provisional.'
+                else:
+                    inquiry_state = 'indeterminate'
+                    result['issues'].append('A separate service benefit inquiry has an unknown outcome. Check payer activity before retrying.')
                 break
             normalized = (api.commercial.normalize_stedi_271(extra, stc, False,
                 service_date=inputs['service_date']) if isinstance(extra, dict) else {})
@@ -188,8 +210,16 @@ async def submit_previsit_eligibility(api: ModuleType, *, payer: dict, provider:
                     or not same_member_and_medical_plan(api, payload, extra)
                     or normalized.get('active') is not True
                     or normalized.get('service_date_matches') is False):
-                inquiry_state = 'partial'
-                result['issues'].append('A separate service benefit inquiry did not establish matching active medical coverage for this visit.')
+                if optional_medical_limits and stc == '30':
+                    rejected_for_date = (isinstance(extra, dict) and any(
+                        str(error.get('code') or '') == '62'
+                        for error in api.commercial.eligibility_errors(extra)))
+                    supplemental_note = ('General medical limit inquiry was rejected for the visit date (payer code 62); '
+                        'the office copay remains provisional.' if rejected_for_date else
+                        'General medical limit inquiry did not return matching visit-date benefits; the office copay remains provisional.')
+                else:
+                    inquiry_state = 'partial'
+                    result['issues'].append('A separate service benefit inquiry did not establish matching active medical coverage for this visit.')
                 break
             linked[stc] = extra
         if linked:
@@ -207,6 +237,8 @@ async def submit_previsit_eligibility(api: ModuleType, *, payer: dict, provider:
     raw_key = await api.run_in_threadpool(api.object_store.put_staff_document, session["practice_id"], case["id"],
                                       "previsit-stedi-271.json", raw_bytes, "application/json")
     benefits = api._previsit_benefits(payload, coverage, inputs["service_date"], requested_stc, inputs=inputs, source=source)
+    if supplemental_note:
+        benefits.setdefault('normalization_notes', []).append(supplemental_note)
     if inquiry_state != 'complete':
         benefits.setdefault('review_reasons', []).append(
             'Separate requested service inquiry evidence is unavailable for the combined visit.')

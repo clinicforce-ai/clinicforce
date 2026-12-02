@@ -145,6 +145,31 @@ def price_lines(codes: list[dict], rates: list[dict], benefits: dict, rules: dic
                 applied['deductible_remaining_cents'] = 0
                 applied['review_reasons'] = [reason for reason in applied.get('review_reasons', []) if 'remaining individual deductible' not in reason]
                 applied['requires_review'] = bool(applied['review_reasons'])
+        # A payer-reported family accumulator can bound this member's share,
+        # but it must remain labeled as family evidence rather than an
+        # individual balance. A met family deductible settles the deductible.
+        if (applied.get('deductible_remaining_cents') is None
+                and type(applied.get('family_deductible_remaining_cents')) is int
+                and applied.get('family_deductible_id')):
+            applied['deductible_remaining_cents'] = applied['family_deductible_remaining_cents']
+            applied['deductible_id'] = applied['family_deductible_id']
+            applied['deductible_balance_scope'] = 'family_fallback'
+            applied['review_reasons'] = [reason for reason in applied.get('review_reasons', [])
+                if reason != 'Confirm the remaining individual deductible that applies to this visit.']
+            if applied['deductible_remaining_cents'] == 0:
+                applied['deductible_applicability'] = 'ALREADY_MET'
+            elif applied.get('deductible_applies') is not False:
+                applied['review_reasons'].append('Confirm whether the positive family deductible balance applies to this service.')
+            applied['requires_review'] = bool(applied['review_reasons'])
+        if (applied.get('oop_remaining_cents') is None
+                and type(applied.get('family_oop_remaining_cents')) is int
+                and applied.get('family_oop_id')):
+            applied['oop_remaining_cents'] = applied['family_oop_remaining_cents']
+            applied['oop_id'] = applied['family_oop_id']
+            applied['oop_balance_scope'] = 'family_fallback'
+            applied['review_reasons'] = [reason for reason in applied.get('review_reasons', [])
+                if reason != 'Confirm the remaining individual out-of-pocket maximum.']
+            applied['requires_review'] = bool(applied['review_reasons'])
         out_of_network = benefits.get('network_status') == 'out_of_network'
         matches = [rate for rate in rates if rate['code'] == code['code']
                    and (rate.get('modifier') or '') == ','.join(code.get('modifiers') or [])

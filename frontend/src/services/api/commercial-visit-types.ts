@@ -209,8 +209,10 @@ export type VisitPricedLine = VisitCode & {
     copay_id?: string | null
     coinsurance_id?: string | null
     deductible_id?: string | null
+    deductible_balance_scope?: 'family_fallback'
     deductible_annual_id?: string | null
     oop_id?: string | null
+    oop_balance_scope?: 'family_fallback'
     deductible_applicability_ids?: string[]
     policy_evidence?: { title: string; url: string; section: string }
     requirements: { referral: VisitRequirement; authorization: VisitRequirement }

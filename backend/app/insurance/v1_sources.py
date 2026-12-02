@@ -51,6 +51,11 @@ def card_fields(pages: list[tuple[int, str]]) -> tuple[dict, dict]:
             # OCR often flattens a card's three-column header into one label
             # row followed by one value row. Accept only the labeled layout.
             following = lines[index + 1] if index + 1 < len(lines) else ""
+            if re.fullmatch(r"Member ID\s+Rx(?:BIN|[Il1]{2}N)", line, re.I):
+                member = re.fullmatch(r"(R\d{8})\s+\d{6}", following, re.I)
+                if member:
+                    add("member_id", member[1].upper(), page, line + "\n" + following)
+                continue  # The pharmacy column heading is never the member ID.
             if re.search(r'\bHumana\b', text, re.I) and re.match(r'Member\s+ID\s*:', line, re.I) and index:
                 printed = lines[index - 1]
                 if re.fullmatch(r"[A-Z][A-Z'-]+(?:\s+[A-Z])?\s+[A-Z][A-Z'-]+", printed):

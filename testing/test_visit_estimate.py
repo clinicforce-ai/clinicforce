@@ -8,8 +8,9 @@ import json
 import httpx
 import pytest
 from fastapi import HTTPException
-from app.insurance import commercial, ecw_backend, visit_estimate
+from app.insurance import collection_guidance, commercial, ecw_backend, visit_estimate
 from app.api.routers import commercial_estimator as api
+from testing.synthetic_policy import ADVANCE_POLICY
 
 DAY = date.today().isoformat()
 
@@ -18,7 +19,41 @@ def test_non_office_procedures_keep_their_configured_or_diagnostic_service_type(
     assert visit_estimate.service_type('11104', {}) == '2'
     assert visit_estimate.service_type('62270', {}) == '2'
     assert visit_estimate.service_type('95886', {}) == '73'
+    assert visit_estimate.service_type('72195', {}) == '62'
     assert visit_estimate.service_type('11104', {'service_type_by_code': {'11104': '98'}}) == '98'
+
+
+def test_pelvis_mri_does_not_inherit_office_coinsurance():
+    raw = payload()
+    raw['benefitsInformation'][-1]['serviceTypeCodes'] = ['98']
+    benefits = commercial.normalize_stedi_271(raw, '98', True)
+    codes = [{'id': 'office', 'code': '99203', 'units': 1},
+             {'id': 'mri', 'code': '72195', 'units': 1}]
+    rates = [{'code': row['code'], 'allowed_cents': 10000,
+              'source_reference': 'library:synthetic-rate'} for row in codes]
+    result = visit_estimate.price_lines(codes, rates, benefits,
+        {'cost_share': 'payer_returned'}, payload=raw, service_date=DAY)
+    office, mri = result['lines']
+    assert office['benefits']['coinsurance_percent'] == '20.00'
+    assert mri['benefits']['resolved_service_type'] == '62'
+    assert mri['benefits']['coinsurance_percent'] is None
+    assert result['complete'] is False
+
+
+def test_booked_pelvis_mri_requests_its_own_service_category():
+    assert api._previsit_service_types({'lines': [
+        {'code': '99203', 'service_status': 'scheduled'},
+        {'code': '72195', 'service_status': 'scheduled'}]}) == ['98', '62', '30']
+
+
+def test_selected_pelvis_mri_carries_mri_category_into_fresh_inquiry():
+    from app.api.routers.commercial_flow.commercial_previsit_service_scope import reviewed_service_types
+    case = {'previsit_context': {'source': {'appointment_id': 'synthetic-visit'},
+            'inputs': {'service_date': DAY}, 'result': {'codes': [
+                {'id': 'office', 'code': '99203'}, {'id': 'mri', 'code': '72195'}]}},
+            'visit_review': {'context_token': 'synthetic-context',
+                             'selected_ids': ['office', 'mri']}}
+    assert reviewed_service_types([case], 'synthetic-visit', DAY, 'synthetic-context') == ['98', '62']
 
 
 def test_booked_ncs_alternatives_price_independently_from_diagnostic_terms():
@@ -68,6 +103,61 @@ def test_out_of_pocket_maximum_is_reported_only_from_a_unique_plan_wide_limit():
     assert terms['oop_annual_id'] == 'benefitsInformation[4]'
     raw['benefitsInformation'].append({**annual, 'benefitAmount': '2000'})
     assert commercial.normalize_stedi_271(raw, '98', True)['oop_annual_cents'] is None
+
+
+def test_family_remaining_balances_fill_missing_individual_calculation_without_relabeling_source():
+    raw = payload()
+    for row in raw['benefitsInformation']:
+        if row.get('code') in {'C', 'G'}:
+            row['coverageLevelCode'] = 'FAM'
+            row['benefitAmount'] = '0' if row['code'] == 'C' else '1805.50'
+        elif row.get('code') == 'A':
+            row['benefitPercent'] = '0'
+    benefits = commercial.normalize_stedi_271(raw, '98', True, service_date=DAY)
+    assert benefits['deductible_remaining_cents'] is None
+    assert benefits['oop_remaining_cents'] is None
+    priced_visit = visit_estimate.price_lines([{'id': 'visit', 'code': '99203', 'units': 1}],
+        [{'code': '99203', 'allowed_cents': 10036, 'source_reference': 'synthetic-contract'}],
+        benefits, {'cost_share': 'payer_returned'}, payload=raw, service_date=DAY)
+    terms = priced_visit['lines'][0]['benefits']
+    assert priced_visit['complete'] and priced_visit['patient_min_cents'] == 0
+    assert terms['deductible_remaining_cents'] == 0
+    assert terms['oop_remaining_cents'] == 180550
+    assert terms['deductible_balance_scope'] == terms['oop_balance_scope'] == 'family_fallback'
+    identity = {'status': 'matched', 'binding': 'synthetic-member', 'match_version': 2}
+    benefits.update(identity=identity, network_status='in_network',
+                    network_source='clinic_library_contract')
+    guidance = collection_guidance.build({'payer': 'UnitedHealthcare', 'service_date': DAY,
+        'checked_at': DAY + 'T12:00:00Z', 'appointment_context': {'place_of_service': '11'},
+        'benefits': benefits, 'identity': identity, 'price_range': priced_visit,
+        'payment_mode': 'insurance', 'collection_policy': ADVANCE_POLICY,
+        'codes': [{'id': 'visit', 'code': '99203', 'units': 1}],
+        'service_selection_status': 'approved'})
+    assert guidance['amount_cents'] == 0
+    raw['benefitsInformation'].append({'code': 'G', 'coverageLevelCode': 'IND',
+        'inPlanNetworkIndicatorCode': 'Y', 'serviceTypeCodes': ['30'],
+        'timeQualifierCode': '29', 'benefitAmount': '10'})
+    individual = visit_estimate.price_lines([{'id': 'visit', 'code': '99203', 'units': 1}],
+        [{'code': '99203', 'allowed_cents': 10036, 'source_reference': 'synthetic-contract'}],
+        commercial.normalize_stedi_271(raw, '98', True, service_date=DAY),
+        {'cost_share': 'payer_returned'}, payload=raw, service_date=DAY)['lines'][0]['benefits']
+    assert individual['oop_remaining_cents'] == 1000
+    assert individual.get('oop_balance_scope') != 'family_fallback'
+
+
+def test_conflicting_family_remaining_rows_do_not_fill_member_balance():
+    raw = payload()
+    rows = raw['benefitsInformation']
+    for row in rows:
+        if row.get('code') in {'C', 'G'}:
+            row['coverageLevelCode'] = 'FAM'
+    rows.append({**rows[2], 'benefitAmount': '40'})
+    benefits = commercial.normalize_stedi_271(raw, '98', True, service_date=DAY)
+    priced_visit = visit_estimate.price_lines([{'id': 'visit', 'code': '99203', 'units': 1}],
+        [{'code': '99203', 'allowed_cents': 10000, 'source_reference': 'synthetic-contract'}],
+        benefits, {'cost_share': 'payer_returned'}, payload=raw, service_date=DAY)
+    assert priced_visit['complete'] is False
+    assert priced_visit['lines'][0]['benefits'].get('oop_balance_scope') != 'family_fallback'
 
 
 def test_network_specific_oop_zero_is_not_a_zero_price_without_participation():

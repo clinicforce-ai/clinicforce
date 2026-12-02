@@ -180,6 +180,19 @@ def normalize_stedi_271(payload: dict[str, Any], service_type_code: str, provide
     family_best = [row for score, row in family_scores if score == max(s for s, _ in family_scores)] if family_scores else []
     family_amounts = {_stedi_cents(row.get('benefitAmount')) for row in family_best}
     family_oop_cents = next(iter(family_amounts)) if len(family_amounts) == 1 else None
+    family_deductible = [row for row in relevant if row.get('code') == 'C'
+                         and (not _procedure(row) or _procedure(row) == procedure_code)
+                         and str(row.get('coverageLevel') or row.get('coverageLevelCode') or '').upper() in {'FAMILY', 'FAM'}
+                         and _network_indicator(row) in accepted_networks
+                         and (not supplementary_present or oop_plan_association(row, payload) == 'medical')
+                         and str(row.get('timeQualifierCode') or row.get('timeQualifier') or '').upper() in {'29', 'REMAINING'}]
+    family_deductible_scores = [(3 if _procedure(row) == procedure_code and procedure_code else
+                                 2 if service_type_code in (row.get('serviceTypeCodes') or []) else 1, row)
+                                for row in family_deductible]
+    family_deductible_best = [row for score, row in family_deductible_scores
+                              if score == max(value for value, _ in family_deductible_scores)] if family_deductible_scores else []
+    family_deductible_amounts = {_stedi_cents(row.get('benefitAmount')) for row in family_deductible_best}
+    family_deductible_cents = next(iter(family_deductible_amounts)) if len(family_deductible_amounts) == 1 else None
     # A zero combined individual limit cannot settle office liability when the
     # same plan still reports a positive in-network family balance.
     zero_combined_individual_unresolved = bool(
@@ -250,17 +263,20 @@ def normalize_stedi_271(payload: dict[str, Any], service_type_code: str, provide
         for row in relevant)
     def qmb_period_applies(row: dict) -> bool:
         dates = row.get('dates')
-        eligibility = dates.get('eligibility') if isinstance(dates, dict) else None
-        eligibility = eligibility if isinstance(eligibility, dict) else {}
-        return ((not eligibility.get('start') or str(eligibility['start'])[:10] <= str(service_date or ''))
-                and (not eligibility.get('end') or str(service_date or '') <= str(eligibility['end'])[:10]))
+        periods = [dates[key] for key in ('eligibility', 'plan', 'benefit')
+                   if isinstance(dates, dict) and isinstance(dates.get(key), dict)]
+        day = str(service_date or '')[:10]
+        return all((not period.get('start') or str(period['start'])[:10] <= day)
+                   and (not period.get('end') or day <= str(period['end'])[:10])
+                   for period in periods)
 
     qmb_ids = [row['evidence_path'] for row in entries if (
-        str(row.get('insuranceTypeCode') or row.get('insuranceType') or '').upper() == 'QM'
-        and qmb_period_applies(row)
-        or any(re.search(r'\b(?:qualified medicare beneficiary|QMB)\b', note, re.I)
+        (str(row.get('insuranceTypeCode') or row.get('insuranceType') or '').upper()
+            in {'QM', 'QUALIFIED_MEDICARE_BENEFICIARY'}
+         or any(re.search(r'\b(?:qualified medicare beneficiary|QMB)\b', note, re.I)
                and not re.search(r'\b(?:not|no|non[- ]?)\s+(?:a\s+)?(?:qualified medicare beneficiary|QMB)\b', note, re.I)
                for note in notes([row.get('messages'), row.get('additionalInformation')])))
+        and qmb_period_applies(row))
         ]
     multiple_plans = len({row["plan_index"] for row in entries if "plan_index" in row and row.get("code") in {"status", "A", "B", "C", "G"}}) > 1
     # Some plans track office copays separately from the general OOP balance.
@@ -444,6 +460,9 @@ def normalize_stedi_271(payload: dict[str, Any], service_type_code: str, provide
             "deductible_default_source": 'clinic_in_network_policy' if deductible_assumed else None,
             "deductible_applicability_ids": list(dict.fromkeys(row['evidence_path'] for _, row in deductible_signals)),
             "family_oop_remaining_cents": family_oop_cents,
+            "family_oop_id": family_best[0]['evidence_path'] if family_oop_cents is not None and len(family_best) == 1 else None,
+            "family_deductible_remaining_cents": family_deductible_cents,
+            "family_deductible_id": family_deductible_best[0]['evidence_path'] if family_deductible_cents is not None and len(family_deductible_best) == 1 else None,
             "family_oop_zero_applies": family_oop_zero_applies,
             "family_oop_ids": [row['evidence_path'] for row in family_best] if family_oop_zero_applies else [],
             "copay_cents": copay_cents, "coinsurance_percent": str(coinsurance_percent) if coinsurance_percent is not None else None,

@@ -47,13 +47,14 @@ def documented_ncs_code(reason: str) -> str | None:
 
 # Versioned clinical planning metadata. This classifies services; it never
 # supplies a payer benefit, covered status, allowance, or billable quantity.
-SERVICE_CATALOGUE_VERSION = 3
+SERVICE_CATALOGUE_VERSION = 4
 SERVICE_FAMILIES = {
     'office_consultation': {'codes': {str(n) for n in (*range(99202, 99206), *range(99212, 99216))},
                             'group': 'visit', 'role': 'consultation', 'service_type': '98'},
     'nerve_conduction': {'codes': NCS_CODES, 'group': 'nerve', 'role': 'diagnostic_test', 'service_type': '73'},
     'needle_emg': {'codes': EMG_ADD_ONS, 'group': 'muscle', 'role': 'diagnostic_test', 'service_type': '73'},
     'standalone_emg': {'codes': STANDALONE_EMG_CODES, 'group': 'muscle', 'role': 'diagnostic_test', 'service_type': '73'},
+    'pelvis_mri': {'codes': {'72195'}, 'group': 'imaging', 'role': 'diagnostic_test', 'service_type': '62'},
     'diagnostic_procedure': {'codes': {'11104', '11105', '62270', '62328'},
                              'group': 'other', 'role': 'procedure', 'service_type': '2'},
     'dbs_analysis': {'codes': {'95970'}, 'group': 'other', 'role': 'procedure',

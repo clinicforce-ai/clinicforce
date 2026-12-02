@@ -208,7 +208,7 @@ def _published_rule(kind: str, result: dict, context: dict, plans: list[str], co
     same_day_uhc_lppo_office = (
         benefits.get('service_date_matches') is None
         and benefits.get('network_status') == 'in_network'
-        and str(result.get('checked_at') or '')[:10] == day
+        and stedi_cpt_authorization.coverage_period_allows(benefits, day)
         and str(context.get('pos') or '') == '11'
         and bool({'unitedhealthcare', 'uhc'} & payer_names)
         and codes <= {str(n) for n in (*range(99202, 99205), *range(99212, 99216))}

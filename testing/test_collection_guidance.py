@@ -21,6 +21,93 @@ def scenario(amount=3800):
                     'requirements': {kind: {'required': 'unknown', 'cleared': False} for kind in ('referral', 'authorization')}}}]}}
 
 
+def family_zero_office_result():
+    result = scenario(0)
+    result.update(payment_mode='insurance', payer='Example Commercial', service_date='2026-12-02',
+        appointment_context={'place_of_service': '11'}, service_selection_status='approved',
+        codes=[{'id': 'office', 'code': '99203', 'units': 1}])
+    result['benefits'].update(service_date_matches=True, identity=result['identity'])
+    result['price_range'].update(complete=False, patient_min_cents=None, patient_max_cents=None)
+    line = result['price_range']['lines'][0]
+    line.update(allowed_cents=10036, allowed_basis='clinic_contract',
+        rate_resolution={'status': 'RESOLVED'}, calculation=None,
+        issues=['Confirm whether authorization applies to this service and, if required, that it is approved.',
+                "Confirm the plan's referral requirement and, if required, that a referral is on file.",
+                "Review the payer's benefit limits before estimating patient cost."])
+    line['benefits'].update(network_status='in_network', identity=result['identity'],
+        deductible_balance_scope='family_fallback', deductible_remaining_cents=0,
+        deductible_id='family-deductible', oop_balance_scope='family_fallback',
+        oop_remaining_cents=180550, oop_id='family-oop',
+        copay_cents=0, copay_id='office-copay',
+        coinsurance_percent='0', coinsurance_id='office-coinsurance')
+    return result
+
+
+def test_family_zero_cost_share_sets_check_in_zero_without_claiming_final_share():
+    result = family_zero_office_result()
+    guidance = collection_guidance.build(result)
+    assert guidance['amount_cents'] == 0
+    assert guidance['basis'] == 'claim_after_service'
+    assert guidance['collection_rule']['mode'] == 'family_balance_zero_cost_share_deferral'
+    assert guidance['requirements']['authorization'] == 'No requirement reported'
+    summary = encounter_summary.build({**result, 'collection_guidance': guidance})
+    assert summary['collect_today_cents'] == 0
+    assert summary['complete'] is False
+    assert summary['estimated_total_patient_min_cents'] is None
+
+    proposed = family_zero_office_result()
+    proposed['service_selection_status'] = 'preview'
+    proposed['service_plan'] = {'recommended_ids': ['office']}
+    proposed['price_range']['lines'][0]['allowed_basis'] = 'payer_fee_schedule'
+    proposed['price_range']['lines'][0]['issues'] = [
+        "Review the payer's benefit limits before estimating patient cost."]
+    assert collection_guidance.build(proposed)['amount_cents'] == 0
+
+
+@pytest.mark.parametrize('change', ['copay', 'coinsurance', 'family_deductible', 'family_source',
+    'rate', 'other_issue', 'inactive', 'identity', 'network', 'secondary',
+    'denied_authorization', 'unmatched_preview'])
+def test_family_zero_deferral_requires_sourced_zero_terms_and_safe_coverage(change):
+    result = family_zero_office_result()
+    line = result['price_range']['lines'][0]
+    terms = line['benefits']
+    if change == 'copay': terms['copay_cents'] = 2500
+    elif change == 'coinsurance': terms['coinsurance_percent'] = '20'
+    elif change == 'family_deductible': terms['deductible_remaining_cents'] = 5000
+    elif change == 'family_source': terms['deductible_id'] = None
+    elif change == 'rate': line['rate_resolution']['status'] = 'RATE_UNAVAILABLE'
+    elif change == 'other_issue': line['issues'].append('The service is not covered.')
+    elif change == 'inactive': result['benefits']['active'] = False
+    elif change == 'identity': result['identity']['binding'] = None
+    elif change == 'network': result['benefits']['network_status'] = 'out_of_network'
+    elif change == 'secondary': result['benefits']['has_secondary'] = True
+    elif change == 'denied_authorization': terms['requirements']['authorization']['status'] = 'denied'
+    elif change == 'unmatched_preview': result['service_selection_status'] = 'preview'
+    guidance = collection_guidance.build(result)
+    assert (guidance.get('collection_rule') or {}).get('mode') != 'family_balance_zero_cost_share_deferral'
+
+
+def test_positive_family_balance_proxy_is_estimated_but_not_collected_as_member_cap():
+    result = scenario(2500)
+    result.update(payment_mode='insurance', payer='UnitedHealthcare', service_date='2026-12-02',
+        appointment_context={'place_of_service': '11'}, service_selection_status='approved',
+        codes=[{'id': 'office', 'code': '99203', 'units': 1}], selected_ids=['office'])
+    result['benefits'].update(service_date_matches=True, identity=result['identity'])
+    line = result['price_range']['lines'][0]
+    line.update(allowed_cents=10000, allowed_basis='clinic_contract',
+        rate_resolution={'status': 'RESOLVED'})
+    line['benefits'].update(network_status='in_network', identity=result['identity'],
+        deductible_balance_scope='family_fallback', oop_balance_scope='family_fallback',
+        deductible_remaining_cents=0, oop_remaining_cents=20000,
+        copay_cents=0, coinsurance_percent='25',
+        requirements={kind: {'required': 'not_required', 'cleared': True}
+                      for kind in ('referral', 'authorization')})
+    guidance = collection_guidance.build(result)
+    assert guidance['amount_cents'] is None
+    assert guidance['basis'] == 'missing_collection_inputs'
+    assert 'member-specific remaining limit' in guidance['reason']
+
+
 @pytest.mark.parametrize('gap', ['prior_date', 'identity', 'unpriced', 'no_payer_benefits', 'no_ecw_policy'])
 def test_unresolved_insured_visit_has_pending_collection_without_zero_patient_share(gap):
     result = scenario()
@@ -47,6 +134,8 @@ def test_unresolved_insured_visit_has_pending_collection_without_zero_patient_sh
     guidance = arrival_zero_default.apply(result, collection_guidance.build(result))
     assert guidance['amount_cents'] is None
     assert guidance['status'] == 'action_required'
+    if gap == 'unpriced':
+        assert 'No applicable clinic rate is linked for CPT 99203' in guidance['reason']
     if gap == 'identity':
         assert guidance['basis'] == 'identity_recheck_required'
     else:
@@ -344,6 +433,7 @@ def test_bcbstx_ppo_unpriced_home_follow_up_defers_check_in_without_staff_confir
     assert encounter_summary.build({**result, 'collection_guidance': guidance})['collect_today_cents'] == 0
     explanation = amount_explanation.build(result, guidance)['sentence']
     assert 'Collect $0' in explanation and 'planned home televisit' in explanation
+    assert collection_guidance.build({**result, 'checked_at': '2026-10-01T10:00:00Z'})['amount_cents'] == 0
     proposed = deepcopy(result)
     proposed.update(codes=[{'id': 'office', 'code': '99213', 'units': 1, 'modifiers': []}],
                     selected_ids=['office'], service_plan={'kind': 'office', 'recommended_ids': ['office']})
@@ -369,7 +459,6 @@ def test_bcbstx_ppo_unpriced_home_follow_up_defers_check_in_without_staff_confir
         lambda value: value['benefits']['reported_options'].append({
             'kind': 'copay', 'service_type_code': '98', 'network': 'IN_NETWORK',
             'plan_association': 'unassigned', 'places_of_service': ['10'], 'amount_cents': 2500}),
-        lambda value: value.update(checked_at='2026-10-01T10:00:00Z'),
         lambda value: value['appointment_context'].update(place_of_service='11'),
         lambda value: value.update(codes=[{'id': 'drug', 'code': 'J0585', 'units': 100}]),
     ):
@@ -409,6 +498,7 @@ def test_bcbstx_botox_met_family_oop_defers_check_in_without_a_priced_cpt():
     payer_did_not_echo_date = deepcopy(result)
     payer_did_not_echo_date['benefits']['service_date_matches'] = None
     assert collection_guidance.build(payer_did_not_echo_date)['amount_cents'] == 0
+    assert collection_guidance.build({**result, 'checked_at': '2026-09-01T12:00:00Z'})['amount_cents'] == 0
     for mutation in (
         lambda value: value['benefits']['reported_options'][2].update(amount_cents=100),
         lambda value: value['benefits']['reported_options'][2].update(plan_association='unassigned'),
@@ -423,7 +513,6 @@ def test_bcbstx_botox_met_family_oop_defers_check_in_without_a_priced_cpt():
         lambda value: value['benefits'].update(has_secondary=True),
         lambda value: value['benefits'].update(network_conflict=True),
         lambda value: value['benefits'].update(service_date_matches=False),
-        lambda value: value.update(checked_at='2026-09-01T12:00:00Z'),
         lambda value: value['benefits'].update(source_errors=[{'kind': 'invalid_source'}]),
         lambda value: value['plan_details']['stedi'].update(names=['OTHER PRODUCT']),
         lambda value: value.update(separate_em_planned=True),
@@ -2556,7 +2645,7 @@ def test_reopening_saved_estimate_rechecks_current_clinic_pricing(change):
                  {'code': '99203', 'modifier': '', 'allowed_cents': rate_cents, 'version_id': rate_id}]):
         reopened = api._previsit_result({'previsit_context': context}, 'clinic')
     assert path.call_args.args[2]['payer_plan_names'] == ['Choice Plus']
-    if change in {'unchanged', 'rate_replaced'}:
+    if change in {'unchanged', 'rate_replaced', 'profile_changed'}:
         assert reopened['collection_guidance']['amount_cents'] == 4800
         assert reopened['encounter_summary']['estimated_total_patient_min_cents'] == 4800
     else:
@@ -2620,6 +2709,46 @@ def test_saved_rate_change_keeps_current_network_for_fixed_office_copay():
     assert result['price_range']['lines'][0]['allowed_cents'] is None
     assert result['benefits']['network_source'] == 'clinic_library_contract'
     assert collection_guidance.build(result)['amount_cents'] == 5000
+
+
+def test_saved_config_timestamp_alone_does_not_invalidate_matching_contract_and_rate():
+    from app.api.routers.commercial_flow.commercial_previsit_status import _recheck_saved_clinic_pricing
+
+    result = scenario(5000)
+    result.update(calculated_at='2026-12-01T10:00:00Z',
+                  network_evidence={'document_id': 'synthetic-contract'})
+    result['price_range']['lines'][0].update(code='99203', allowed_basis='clinic_contract',
+        allowed_cents=10117, unit_allowed_cents=10117, rate_resolution={'status': 'RESOLVED'})
+    case = {'previsit_context': {'result': result, 'payer_id': 'synthetic-route',
+            'inputs': {'service_date': '2026-12-02'}, 'source': {}}}
+    connection = {'id': 'synthetic-connection', 'stedi_payer_id': 'synthetic-route',
+                  'status': 'staff_guidance_enabled'}
+    current = {'updated_at': '2026-12-01T11:00:00Z'}
+    with patch('app.insurance.payer_fees.schedule_for_result', return_value=None), \
+         patch.object(api.commercial_store, 'list_connections', return_value=[connection]), \
+         patch.object(api, '_previsit_practice_path', return_value=({}, current, current)), \
+         patch.object(api, '_network_contract_evidence',
+                      return_value={'document_id': 'synthetic-contract'}), \
+         patch.object(api.commercial_store, 'matching_rates', return_value=[{
+             'code': '99203', 'modifier': '', 'allowed_cents': 10117}]):
+        _recheck_saved_clinic_pricing(result, case, 'synthetic-practice')
+    assert result['price_range']['lines'][0]['allowed_cents'] == 10117
+    assert not result.get('issues')
+
+
+def test_saved_unpriced_visit_does_not_claim_its_old_rate_changed():
+    from app.api.routers.commercial_flow.commercial_previsit_status import _recheck_saved_clinic_pricing
+
+    result = scenario(5000)
+    result['price_range']['lines'][0].update(allowed_basis='clinic_contract',
+        allowed_cents=None, unit_allowed_cents=None, calculation=None,
+        rate_resolution={'status': 'RATE_UNAVAILABLE'})
+    case = {'previsit_context': {'result': result, 'payer_id': 'synthetic-route',
+            'inputs': {'service_date': '2026-12-02'}, 'source': {}}}
+    with patch.object(api.commercial_store, 'list_connections', return_value=[]):
+        _recheck_saved_clinic_pricing(result, case, 'synthetic-practice')
+    assert result['benefits']['network_source'] == 'clinic_library_contract'
+    assert not result.get('issues')
 
 
 def test_saved_contract_recheck_uses_the_same_patient_bound_payer_product_as_initial_pricing():

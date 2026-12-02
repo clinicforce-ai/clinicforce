@@ -108,6 +108,7 @@ jobs:
           node ../testing/bluecard-office-ui.mjs
           node ../testing/blue-advantage-hmo-ui.mjs
           node ../testing/fep-standard-office-ui.mjs
+          node ../testing/fep-standard-office-ui.mjs --basic
           node testing/bluecard-office-collection-ui.mjs
           node testing/bcbstx-epo-unmatched-ui.mjs
           node testing/bcbstx-epo-copay-ui.mjs

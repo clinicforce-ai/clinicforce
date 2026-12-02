@@ -60,7 +60,10 @@ export function nextStep(model: CommercialEstimateModel, result: PrevisitEstimat
           ? 'Request visit-date office cost sharing and provider participation from the plan administrator.'
           : 'Request visit-date cost sharing and provider participation from the plan administrator.',
     }
-  if (!/^in network|^out of network/i.test(model.networkLabel || ''))
+  if (
+    result.benefits?.original_medicare !== true &&
+    !/^in network|^out of network/i.test(model.networkLabel || '')
+  )
     return { title: 'Verify network', hint: 'Confirm this plan and provider’s network tier.' }
   if (model.requirementIssue)
     return {
@@ -86,6 +89,11 @@ export function nextStep(model: CommercialEstimateModel, result: PrevisitEstimat
       hint: 'Confirm the diagnosis and applicable specialist copay.',
     }
   if (lines.some((line) => line.rate_resolution?.status !== 'RESOLVED'))
-    return { title: 'Check CPT prices', hint: 'Match payer rates to the selected services.' }
+    return {
+      title: 'Visit amount unavailable',
+      hint:
+        result.collection_guidance?.reason ||
+        'The current evidence does not establish an amount to collect.',
+    }
   return { title: 'Review estimate', hint: 'See the missing item in the table below.' }
 }

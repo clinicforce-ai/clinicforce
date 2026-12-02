@@ -11,7 +11,7 @@ from app.insurance.collection.blue_ppo_family_quote import apply as apply_blue_p
 from app.insurance.collection.cigna_quotes import apply as apply_cigna_quotes
 from app.insurance.collection.office_copay import (cigna_oap_televisit_office_copay, diagnostic_day_copay_amount, office_copay_amount, preview_office_copay_applies, uhc_choice_plus_registration_copay)
 from app.insurance.collection.billing_note import apply_billing_note
-from app.insurance.collection.benefit_gates import apply_aetna_televisit_oop_deferral, apply_family_oop_deferrals, apply_trs_hd_office_refundable_deposit, prepare_benefit_evidence, preview_zero_individual_oop_applies
+from app.insurance.collection.benefit_gates import apply_aetna_televisit_oop_deferral, apply_family_balance_zero_deferral, apply_family_oop_deferrals, apply_trs_hd_office_refundable_deposit, prepare_benefit_evidence, preview_zero_individual_oop_applies
 from app.insurance.collection.healthselect_zero import applies as healthselect_zero_applies
 from app.insurance.collection.humana_office import apply as apply_humana_office_copay
 from app.insurance.collection import secondary_order, blue_advantage_hmo_deposit, uhc_qmb_office
@@ -19,7 +19,7 @@ from app.insurance.identity import patient_benefits_bound
 from app.insurance.benefit_review import annual_oop_conflict_with_known_remaining, selected_service_blocker, selected_service_detail
 from app.insurance.network_participation import participation_conflict, verified_in_network, verified_out_of_network
 from app.insurance import encounter_summary, payer_fees, insurance_product
-from app.insurance.published_plan_benefits import FEP_STANDARD_2026, GEHA_HIGH_PSHB_MA_16615_2026
+from app.insurance.published_plan_benefits import FEP_PSHB_2026, FEP_STANDARD_2026, GEHA_HIGH_PSHB_MA_16615_2026
 def emg_option(result: dict, rates: list[dict], rules: dict, payload: dict | None, service_date: str, review: dict) -> dict:
     return _emg_option(result, rates, rules, payload, service_date, review, build_collection=build)
 def build(result: dict, review: dict | None = None) -> dict:
@@ -104,7 +104,7 @@ def build(result: dict, review: dict | None = None) -> dict:
         and set(recommended) == set(proposed_ids) == set(priced_ids))
     preview_office_copay = unapproved_services and preview_office_copay_applies(benefits, price, lines)
     preview_zero_oop = unapproved_services and preview_zero_individual_oop_applies(benefits, price, lines)
-    safe_without_order = (benefits.get('active') is True and benefits.get('service_date_matches') is not False
+    safe_without_order = (benefits.get('active') is True and benefits.get('service_date_matches') is not False and (result.get('card_check') or {}).get('status') not in {'conflict', 'multiple_cards'}
             and (result.get('card_check') or {}).get('independent_ecw_check') is not True and result.get('refresh_requires_selection') is not True
             and (not unapproved_services or suggested_plan or preview_office_copay or preview_zero_oop)
             and not benefits.get('coverage_status_conflict')
@@ -184,8 +184,8 @@ def build(result: dict, review: dict | None = None) -> dict:
                 line.get('allowed_basis') in {'payer_out_of_network', 'medicare_fee_schedule'} for line in lines):
             amount = None
     amount, note = apply_billing_note(result, collection_benefits, price, lines, guidance, assumptions, amount, identity, source_errors, adverse)
-    if (ma_plan and qmb_protected and active_payer_benefits and not benefits.get('has_secondary')
-            and not benefits.get('network_conflict') and not source_errors):
+    if ((ma_plan or benefits.get('original_medicare') is True) and qmb_protected and active_payer_benefits
+            and (not benefits.get('has_secondary') or benefits.get('original_medicare') is True) and not benefits.get('network_conflict') and not source_errors):
         amount = 0
         guidance.update(status='zero_advance', basis='qmb_protection',
             reason='Confirmed member-bound QMB protection prohibits collecting Medicare cost sharing at check-in.')
@@ -266,7 +266,7 @@ def build(result: dict, review: dict | None = None) -> dict:
          or policy.get('allow_medicare_schedule_advance') is True))
     fixed_copay = guidance['basis'] == 'office_copay' or strict.get('status') == 'copay_only'
     published_copay = any((line.get('benefits') or {}).get('published_plan_rule') for line in lines)
-    published_fep_standard = any((line.get('benefits') or {}).get('published_plan_rule') == FEP_STANDARD_2026 for line in lines)
+    published_fep_office = any((line.get('benefits') or {}).get('published_plan_rule') in (FEP_PSHB_2026, FEP_STANDARD_2026) for line in lines)
     bluecard_epo_neurology_copay = neurology_office_copay(
         result, benefits, price, lines, amount, policy_approved, guidance['basis'])
     uhc_registration_copay = uhc_choice_plus_registration_copay(result, benefits, price, lines, amount, guidance['basis'])
@@ -274,7 +274,7 @@ def build(result: dict, review: dict | None = None) -> dict:
         and result.get('nmct_cigna_delegated_office') is True
         and verified_in_network(benefits)
         and result.get('benefit_source') == 'Stedi · plan administrator')
-    policy_allows_advance = (guidance.get('collection_rule') or {}).get('mode') == 'nmct_fixed_office_copay_advance' or uhc_registration_copay or bluecard_epo_neurology_copay or clinic_delegated_copay or (cigna_oap_televisit and not policy_approved) or (guidance['basis'] == 'cigna_refundable_office_copay' and (not policy_approved or policy_mode in {'collect_verified_copay', 'collect_supported_advance'})) or (policy_mode == 'collect_verified_copay' or published_fep_standard and fixed_copay and policy_mode == 'collect_supported_advance' if published_copay else
+    policy_allows_advance = (guidance.get('collection_rule') or {}).get('mode') == 'nmct_fixed_office_copay_advance' or uhc_registration_copay or bluecard_epo_neurology_copay or clinic_delegated_copay or (cigna_oap_televisit and not policy_approved) or (guidance['basis'] == 'cigna_refundable_office_copay' and (not policy_approved or policy_mode in {'collect_verified_copay', 'collect_supported_advance'})) or (policy_mode == 'collect_verified_copay' or published_fep_office and fixed_copay and policy_mode == 'collect_supported_advance' if published_copay else
         policy_mode == 'collect_supported_advance' or
         fixed_copay and policy_mode == 'collect_verified_copay' or
         verified_out_of_network(benefits) and policy_mode == 'defer_to_claim'
@@ -416,11 +416,21 @@ def build(result: dict, review: dict | None = None) -> dict:
         elif price.get('service_issues'):
             guidance['reason'] = (str(price['service_issues'][0]) if result.get('botox_review') is not None else
                 'The selected services do not form a complete billable plan. A collection amount cannot be calculated for this selection.')
+        elif any((line.get('benefits') or {}).get(key) == 'family_fallback'
+                 for line in lines for key in ('deductible_balance_scope', 'oop_balance_scope')):
+            guidance['reason'] = ('The payer-reported family remaining balances were used as labeled planning inputs, '
+                                  'but the selected service still has unresolved benefit or authorization conditions. '
+                                  'Confirm those conditions before collecting.')
         elif any('remaining individual deductible' in reason.lower() or 'remaining individual out-of-pocket' in reason.lower()
                  for reason in benefits.get('review_reasons', [])):
             guidance['reason'] = 'The payer did not return the individual deductible or out-of-pocket balance needed for these services. Check the member-specific benefits or a payer cost estimate.'
+        elif missing_rates := [f"CPT {line['code']}" for line in lines
+                               if line.get('code') and line.get('allowed_cents') is None]:
+            guidance['reason'] = ('No applicable clinic rate is linked for '
+                                  + ', '.join(dict.fromkeys(missing_rates))
+                                  + '. Confirm the selected services and their plan-specific rates before collecting.')
         else:
-            guidance['reason'] = 'The returned benefits and clinic rates do not establish a collection amount for the selected services.'
+            guidance['reason'] = 'Confirm the selected CPT benefit terms and clinic prices before collecting.'
         guidance.update(amount_cents=None, status='action_required', basis='missing_collection_inputs',
             patient_message='The insurance estimate is not available yet. Coverage, applicable benefits and clinic prices are needed before an insured amount can be quoted.')
         policy = result.get('collection_policy')
@@ -451,6 +461,9 @@ def build(result: dict, review: dict | None = None) -> dict:
     secondary_order.apply_original_medicare_deferral(result, guidance, source_errors, member_bound, bool(adverse))
     secondary_order.apply_part_b_deferral(result, guidance, source_errors, member_bound, ma_plan)
     apply_family_oop_deferrals(result, guidance, member_bound=member_bound, source_errors=source_errors, adverse=bool(adverse), same_policy_conflict=same_policy_conflict, safe=bool(safe), unconfirmed_zero_oop=unconfirmed_zero_oop)
+    apply_family_balance_zero_deferral(result, guidance, source_errors=source_errors,
+        adverse=bool(adverse), same_policy_conflict=same_policy_conflict,
+        unresolved_order=bool(unresolved_order), ma_plan=bool(ma_plan))
     apply_aetna_televisit_oop_deferral(result, guidance, member_bound=member_bound, source_errors=source_errors, adverse=bool(adverse), same_policy_conflict=same_policy_conflict)
     apply_trs_hd_office_refundable_deposit(result, guidance, member_bound=member_bound, source_errors=source_errors, adverse=bool(adverse), same_policy_conflict=same_policy_conflict, review=review)
     apply_bluecard_family_deposit(result, guidance, review, safe=bool(safe), qmb_protected=bool(qmb_protected), qmb_unresolved=bool(qmb_unresolved))
@@ -465,8 +478,10 @@ def build(result: dict, review: dict | None = None) -> dict:
             'benefit_source': line.get('benefit_source') or result.get('benefit_source'), 'benefit': (line.get('benefit_basis') or 'Applicable service benefits') if mapped else 'Benefit determined when claim is processed',
             'patient_cents': (guidance.get('primary_medicare_share_cents') if guidance['basis'] == 'medicare_primary_coinsurance_advance' else (line.get('calculation') or {}).get('patient_cents') if safe and amount is not None and guidance['basis'] != 'claim_after_service' else None),
             'oop_remaining_cents': terms.get('oop_remaining_cents'),
+            'oop_balance_scope': terms.get('oop_balance_scope'),
             'copay_cents': terms.get('copay_cents'), 'coinsurance_percent': terms.get('coinsurance_percent'),
             'deductible_remaining_cents': terms.get('deductible_remaining_cents'), 'deductible_annual_cents': terms.get('deductible_annual_cents'),
+            'deductible_balance_scope': terms.get('deductible_balance_scope'),
             'deductible_applicability': terms.get('deductible_applicability', 'UNKNOWN'),
             'selected_benefit_ids': list(dict.fromkeys([*(terms.get('selected_benefit_ids') or []),
                 *[terms[key] for key in ('deductible_id', 'oop_id') if terms.get(key)]]))})
@@ -497,4 +512,14 @@ def build(result: dict, review: dict | None = None) -> dict:
             and len(lines) == len([line for line in lines if str(line.get('code') or '').isdigit()
                  and (99202 <= int(line['code']) <= 99205 or 99212 <= int(line['code']) <= 99215)])):
         guidance['office_visit_copay_advance'] = {'amount_cents': guidance['amount_cents'], 'source': 'selected_office_benefit'}
-    return guidance if result.get('_office_only_eval') else office_only.apply(result, review, guidance, build)
+    guidance = guidance if result.get('_office_only_eval') else office_only.apply(result, review, guidance, build)
+    if (type(guidance.get('amount_cents')) is int and guidance['amount_cents'] > 0
+            and any((line.get('benefits') or {}).get(key) == 'family_fallback'
+                    for line in lines for key in ('deductible_balance_scope', 'oop_balance_scope'))):
+        guidance.update(amount_cents=None, status='action_required', basis='missing_collection_inputs',
+                        reason='The family balance supports a planning calculation, but the member-specific remaining limit is unknown. Confirm individual limits with the payer before a positive check-in collection.',
+                        patient_message='The insured check-in amount is pending confirmation of individual benefit limits.')
+        guidance.pop('office_visit_copay_advance', None)
+        for service in guidance.get('services') or []:
+            service['patient_cents'] = None
+    return guidance

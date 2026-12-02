@@ -14,8 +14,7 @@ def provider_verified(benefits: dict, source: dict, inputs: dict,
     if benefits.get('network_source') == 'payer_participation_message':
         return benefits.get('network_provider_npi') == npi
     evidence = evidence or {}
-    return (product == 'FEP Blue Standard FEHB'
-            and benefits.get('network_source') == 'clinic_group_agreement'
+    return (benefits.get('network_source') == 'clinic_group_agreement'
             and evidence.get('decision') == 'in_network_contract_supported'
             and evidence.get('product_network_source') == 'official_payer_provider_manual'
             and bool(evidence.get('document_id') and evidence.get('document_sha256'))
