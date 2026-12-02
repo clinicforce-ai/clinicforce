@@ -74,8 +74,12 @@ export default function LatestSavedEstimate({
 
   useEffect(() => {
     const result = featured?.snapshot.result
-    if (!featured || !result ||
-      !(blockedMedicareCheckCanResume(result) || legacyMatchedBenefitsCanResume(result))) return
+    if (
+      !featured ||
+      !result ||
+      !(blockedMedicareCheckCanResume(result) || legacyMatchedBenefitsCanResume(result))
+    )
+      return
     const key = `${featured.intakeId}:${result.check_id}`
     if (resumedChecks.current.has(key)) return
     resumedChecks.current.add(key)
