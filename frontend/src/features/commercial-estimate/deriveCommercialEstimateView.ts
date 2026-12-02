@@ -16,6 +16,7 @@ import { emgOptionPresentation } from './emgOptionPresentation'
 import { healthselectZero } from './healthselectRows'
 import { officeOnlyAmount } from './officeOnlyAmount'
 import { isOriginalMedicareRecord } from './referenceCoverageRow'
+import { servicePlanActionFor, uncodedInjectionAdvance } from './serviceReviewGates'
 import type { CommercialEstimateActions } from './useCommercialEstimateActions'
 export function deriveCommercialEstimateView({
   result,
@@ -32,17 +33,15 @@ export function deriveCommercialEstimateView({
   const { participationConflict, networkConfirmed, outOfNetworkConfirmed, outOfNetworkAllowance } =
     networkEvidenceStatus(result)
   const selectedCptIssue = firstSelectedCptIssue(result)
-  const servicePlanIssue = price?.service_issues?.find((issue) => issue.trim())
-  const servicePlanAction = servicePlanIssue
-    ? `${servicePlanIssue.replaceAll(';', ',').replace(/\.$/, '')}. Correct the selected service plan and rerun the insured estimate.`
-    : null
+  const servicePlanAction = servicePlanActionFor(result)
   const topCoverageIssue =
     benefits?.coverage_status_conflict === true
       ? 'The payer returned conflicting active and inactive coverage for this visit. Ask which status applies before collecting.'
       : benefits?.coverage_dates_invalid === true
         ? 'The payer coverage date could not be read. Obtain visit-date eligibility before collecting.'
         : null
-  const payerEvidenceSafe = !topCoverageIssue && !selectedCptIssue && !servicePlanAction
+  const serviceIssueSafe = !servicePlanAction || uncodedInjectionAdvance(result)
+  const payerEvidenceSafe = !topCoverageIssue && !selectedCptIssue && serviceIssueSafe
   const financialSourceValid =
     benefits?.historical_only !== true &&
     !result?.encounter_summary?.integrity_error &&
