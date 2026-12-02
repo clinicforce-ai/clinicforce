@@ -101,10 +101,12 @@ assert.match(injectionRow.label, /refundable injection advance/)
 assert.match(injectionRow.value, /\$50\.00/)
 const injectionTable = renderToStaticMarkup(React.createElement(CommercialCostBreakdown, {
   result: { ...injection, benefits: { ...injection.benefits, reported_options: [
-    { kind: 'copay', service_type_code: 'BY', payer_note: 'INJECTIONS - PROFESSIONAL', amount_cents: 5000 },
+    { kind: 'copay', service_type_code: 'BY', network: 'OUT_OF_NETWORK', payer_note: 'INJECTIONS - PROFESSIONAL', amount_cents: 9000 },
+    { kind: 'copay', service_type_code: 'BY', network: 'IN_NETWORK', plan_association: 'medical', coverage_level: 'INDIVIDUAL', places_of_service: ['11'], payer_note: 'INJECTIONS - PROFESSIONAL', amount_cents: 5000 },
   ] } }, model: injectionModel,
 }))
 assert.match(injectionTable, /\$50\.00 professional injection/)
+assert.doesNotMatch(injectionTable, /\$90\.00 professional injection/)
 assert.match(injectionTable, /refundable injection advance/)
 assert.doesNotMatch(injectionTable, /Select services/)
 console.log('Cigna BTX refundable office advance shown with office-only limits')

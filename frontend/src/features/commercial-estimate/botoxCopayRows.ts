@@ -12,6 +12,10 @@ export function applyBotoxCopayRows(
     (row) =>
       row.kind === 'copay' &&
       row.service_type_code === 'BY' &&
+      row.network === 'IN_NETWORK' &&
+      row.plan_association === 'medical' &&
+      row.coverage_level === 'INDIVIDUAL' &&
+      row.places_of_service?.includes('11') &&
       row.payer_note === 'INJECTIONS - PROFESSIONAL',
   )?.amount_cents
   const copayRow = rows.find((row) => row.label === 'Copay')
