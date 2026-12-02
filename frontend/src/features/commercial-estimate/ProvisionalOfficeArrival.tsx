@@ -2,7 +2,9 @@ import type { PrevisitEstimate } from '../../services/api/commercial-estimator'
 import { money } from './format'
 
 export default function ProvisionalOfficeArrival({ result }: { result: PrevisitEstimate }) {
-  const medicare = result.collection_guidance?.basis === 'medicare_assumed_office_advance'
+  const medicare = /^medicare_(assumed|verified)_office_advance$/.test(
+    result.collection_guidance?.basis || '',
+  )
   return (
     <>
       <span>

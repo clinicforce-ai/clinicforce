@@ -1,8 +1,11 @@
 import type { PrevisitEstimate } from '../../services/api/commercial-estimator'
 import type { CostBreakdownRow } from '../insurance-estimate/CostBreakdownTable'
 import { money } from './format'
+import { medicareVerifiedOfficeRow } from './medicareVerifiedOfficeRow'
 
-export function medicareAssumedOfficeRow(result: PrevisitEstimate): CostBreakdownRow | null {
+export function medicareOfficeRow(result: PrevisitEstimate): CostBreakdownRow | null {
+  const verified = medicareVerifiedOfficeRow(result)
+  if (verified) return verified
   const plan = result.planning_estimate
   if (
     plan?.basis !== 'medicare_assumed_met_deductible' ||

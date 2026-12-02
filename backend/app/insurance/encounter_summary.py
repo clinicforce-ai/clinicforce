@@ -11,6 +11,7 @@ from app.insurance.collection.stedi_office_copay import eligible as stedi_office
 from app.insurance.collection.secondary_order import original_medicare_office_share
 from app.insurance.collection.medicare_dbs_advance import quote as medicare_dbs_quote
 from app.insurance.collection.medicare_assumed_office import quote as medicare_assumed_office_quote
+from app.insurance.collection.medicare_verified_office import quote as medicare_verified_office_quote
 
 
 def _coinsurance_rate(percent: object) -> Decimal | None:
@@ -137,6 +138,14 @@ def build(result: dict, review: dict | None = None) -> dict:
         and (guidance.get('collection_rule') or {}).get('mode') == 'original_medicare_assumed_office_advance')
     if guidance.get('basis') == 'medicare_assumed_office_advance' and not assumed_advance:
         collect = None
+    verified_office_quote = (medicare_verified_office_quote(result, review)
+                             if guidance.get('basis') == 'medicare_verified_office_advance' else None)
+    verified_office_advance = bool(verified_office_quote and collect == verified_office_quote['amount_cents']
+        and guidance.get('primary_medicare_share_cents') == verified_office_quote['primary_medicare_share_cents']
+        and guidance.get('reference_fee_cents') == verified_office_quote['reference_fee_cents']
+        and (guidance.get('collection_rule') or {}).get('mode') == 'original_medicare_verified_office_advance')
+    if guidance.get('basis') == 'medicare_verified_office_advance' and not verified_office_advance:
+        collect = None
     if guidance.get('basis') == 'medicare_dbs_refundable_advance' and not dbs_advance:
         collect = None
     primary_medicare_share = (original_medicare_office_share(result, safe=True,
@@ -206,7 +215,7 @@ def build(result: dict, review: dict | None = None) -> dict:
         and not benefits.get('source_errors') and not (office_line.get('benefits') or {}).get('source_errors')
         and selected_service_blocker(benefits.get('network_status') or 'unknown', identity, [office_line]) is None
         and not participation_conflict(benefits))
-    if (unsupported_insurance or requirement_blocker(result) is not None) and collect is not None and not clinic_zero_instruction and not office_only_collection and not stedi_office_copay and not medicare_advance and not dbs_advance and not assumed_advance and not aetna_assumed_advance:
+    if (unsupported_insurance or requirement_blocker(result) is not None) and collect is not None and not clinic_zero_instruction and not office_only_collection and not stedi_office_copay and not medicare_advance and not dbs_advance and not assumed_advance and not verified_office_advance and not aetna_assumed_advance:
         collect = None
     office = [line for line in lines if str(line.get('code') or '').isdigit() and
               (99202 <= int(line['code']) <= 99205 or 99212 <= int(line['code']) <= 99215)]
@@ -222,6 +231,7 @@ def build(result: dict, review: dict | None = None) -> dict:
             and not medicare_advance
             and not dbs_advance
             and not assumed_advance
+            and not verified_office_advance
             and not stedi_office_copay
             and not aetna_assumed_advance
             and not (refundable_advance and not verified_out_of_network(benefits))):

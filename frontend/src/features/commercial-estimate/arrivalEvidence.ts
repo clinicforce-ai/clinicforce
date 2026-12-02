@@ -8,9 +8,11 @@ export function isProvisionalOfficeArrival(
 ) {
   return (
     model.supportedAmount &&
-    ['nmct_stedi_provisional_office_copay', 'original_medicare_assumed_office_advance'].includes(
-      result.collection_guidance?.collection_rule?.mode || '',
-    )
+    [
+      'nmct_stedi_provisional_office_copay',
+      'original_medicare_assumed_office_advance',
+      'original_medicare_verified_office_advance',
+    ].includes(result.collection_guidance?.collection_rule?.mode || '')
   )
 }
 

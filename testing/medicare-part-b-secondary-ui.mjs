@@ -299,6 +299,33 @@ assert.match(secondaryTable, /Multiple active policies · order not verified/)
 assert.doesNotMatch(secondaryTable, /provisional Medicare share before secondary payment/)
 assert.match(secondaryTable, /No Original Medicare annual maximum/)
 
+const verifiedOffice = structuredClone(medicareWithSecondary)
+verifiedOffice.coverage_records[1].payer = ['Blue Cross Blue Shield Tx']
+verifiedOffice.collection_guidance = {
+  amount_cents: 2392, status: 'estimated', basis: 'medicare_verified_office_advance',
+  primary_medicare_share_cents: 2392, reference_fee_cents: 11960,
+  reason: 'Collect the refundable 20% Medicare Part B share; reconcile Blue Cross and refund any excess.',
+  collection_rule: { mode: 'original_medicare_verified_office_advance' }, services: [],
+}
+verifiedOffice.encounter_summary.collect_today_cents = 2392
+const verifiedOfficeModel = deriveCommercialEstimateView({ result: verifiedOffice,
+  appointments: [], selectedVisit: null, busy: false, error: null,
+  readOnly: false, recovering: false })
+assert.equal(verifiedOfficeModel.supportedAmount, true)
+assert.equal(verifiedOfficeModel.amountText, '$23.92')
+assert.match(nextStep(verifiedOfficeModel, verifiedOffice).title, /Collect \$23\.92 refundable advance/)
+const verifiedOfficeTable = renderToStaticMarkup(React.createElement(CommercialCostBreakdown,
+  { model: verifiedOfficeModel, result: verifiedOffice }))
+assert.match(verifiedOfficeTable, /Amount to collect at visit · refundable Medicare advance/)
+assert.match(verifiedOfficeTable, /\$23\.92/)
+assert.match(verifiedOfficeTable, /20% × \$119\.60/)
+const verifiedOfficeArrival = renderToStaticMarkup(React.createElement(ArrivalAmountSummary,
+  { model: verifiedOfficeModel, result: verifiedOffice,
+    partialCopay: null, visibleAmount: true }))
+assert.match(verifiedOfficeArrival, /Amount to collect at visit · refundable Medicare advance/)
+assert.match(verifiedOfficeArrival, /\$23\.92/)
+assert.doesNotMatch(verifiedOfficeArrival, /Confirm payer order/)
+
 const dbsWithSecondary = structuredClone(medicareWithSecondary)
 dbsWithSecondary.price_range.lines = [
   { id: 'office', code: '99214', units: null, allowed_cents: null,
