@@ -109,6 +109,14 @@ def apply_original_medicare_deferral(result: dict, guidance: dict, source_errors
                 and result.get('selected_ids') == [lines[0].get('id')]
                 and (lines[0].get('allowed_cents') is None
                      or (lines[0].get('benefits') or {}).get('deductible_remaining_cents') is None))
+    uncoded_emg = (price.get('mode') == 'alternatives' and price.get('complete') is not True
+                   and (result.get('service_plan') or {}).get('kind') == 'emg_ncs'
+                   and (result.get('provisional_scenario') or {}).get('kind') == 'ncs_study_count'
+                   and not result.get('selected_ids') and not benefits.get('has_secondary')
+                   and not price.get('service_issues') and len(lines) == 7
+                   and {line.get('code') for line in lines} == {str(code) for code in range(95907, 95914)}
+                   and all(line.get('units') == 1 and not line.get('modifiers')
+                           and not line.get('conditions') for line in lines))
     ncs_missing = []
     if ncs_plan:
         if lines[0].get('allowed_cents') is None:
@@ -129,11 +137,13 @@ def apply_original_medicare_deferral(result: dict, guidance: dict, source_errors
             and guidance.get('amount_cents') is None
             and (price.get('mode') == 'alternatives' or injection_plan or ncs_plan or dbs_plan or benefits.get('has_secondary')
                  or (result.get('recovery') or {}).get('reason_code') == 'multiple_active_policies')
-            and (injection_plan or ncs_plan or dbs_plan or all(line.get('code') in office_codes
+            and (injection_plan or ncs_plan or uncoded_emg or dbs_plan or all(line.get('code') in office_codes
                                        and line.get('units') == 1 for line in lines))):
         guidance.update(amount_cents=0, status='zero_advance', basis='claim_after_service',
             reason=('Clinic policy collects no advance for this Original Medicare DBS visit. Use the documented device work, programming time and separately billable E/M service to code the claim; reconcile Medicare and any secondary remittance before determining a patient balance.'
                     if dbs_plan else
+                    'Clinic policy collects $0 at arrival for this Original Medicare EMG booking while the order, nerve-study count, possible needle examination and billable CPT remain unconfirmed. Confirm the clinical plan, submit the documented claim and use the remittance to determine any later patient balance.'
+                    if uncoded_emg else
                     'Clinic policy collects no advance for this unpriced Original Medicare injection visit. Confirm the route, medication, any separately billable E/M service and complete claim price; submit the claim and use the remittance to determine any later patient balance.'
                     if injection_plan else
                     f'Clinic policy collects $0 at arrival for the selected Original Medicare CPT {lines[0]["code"]} because {" and ".join(ncs_missing)}. Confirm the study count, submit the claim, and use the remittance to determine any later patient balance.'
@@ -142,7 +152,8 @@ def apply_original_medicare_deferral(result: dict, guidance: dict, source_errors
             patient_message='No payment is requested at arrival. Final responsibility follows the processed Medicare claim and member protections.')
         guidance.pop('policy_setup_required', None)
         guidance.pop('positive_advance_policy_missing', None)
-        guidance['collection_rule'] = {'mode': 'original_medicare_dbs_deferral' if dbs_plan
+        guidance['collection_rule'] = {'mode': 'original_medicare_uncoded_emg_deferral' if uncoded_emg
+                                         else 'original_medicare_dbs_deferral' if dbs_plan
                                          else 'original_medicare_injection_deferral' if injection_plan
                                          else 'original_medicare_ncs_deferral' if ncs_plan
                                          else 'original_medicare_office_deferral',

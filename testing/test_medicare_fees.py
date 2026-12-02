@@ -287,6 +287,42 @@ def test_original_medicare_unpriced_ncs_has_explicit_claim_first_zero():
         assert collection_guidance.build(unsafe)['amount_cents'] is None
 
 
+def test_original_medicare_uncoded_emg_booking_collects_no_advance():
+    identity = {'status': 'matched', 'binding': 'synthetic', 'match_version': 2}
+    benefits = {'active': True, 'original_medicare': True, 'has_secondary': False,
+                'service_date_matches': True, 'network_status': 'unknown',
+                'deductible_annual_cents': 28300, 'deductible_remaining_cents': 0,
+                'coinsurance_percent': '20.0', 'qmb_status': 'unknown', 'identity': identity}
+    codes = [{'id': f'ncs-option:{code}', 'code': str(code), 'units': 1,
+              'source': 'conditional NCS alternative'} for code in range(95907, 95914)]
+    result = {'payer': 'Medicare of Texas', 'service_date': '2026-12-03',
+              'stedi_payer': {'id': 'JDNSN'}, 'identity': identity, 'benefits': benefits,
+              'service_selection_status': 'preview',
+              'service_plan': {'kind': 'emg_ncs', 'method': 'unavailable', 'recommended_ids': []},
+              'provisional_scenario': {'kind': 'ncs_study_count', 'count': 1},
+              'selected_ids': [], 'codes': codes,
+              'price_range': {'mode': 'alternatives', 'complete': False,
+                              'lines': [{**code, 'modifiers': [], 'allowed_cents': None,
+                                         'calculation': None, 'benefits': benefits} for code in codes]}}
+    guidance = collection_guidance.build(result)
+    assert guidance['amount_cents'] == 0
+    assert guidance['basis'] == 'claim_after_service'
+    assert guidance['collection_rule']['mode'] == 'original_medicare_uncoded_emg_deferral'
+    assert encounter_summary.build({**result, 'collection_guidance': guidance})['collect_today_cents'] == 0
+    for changed in ({'active': False}, {'service_date_matches': False},
+                    {'source_errors': [{'kind': 'rejected'}]}, {'has_secondary': True}):
+        unsafe = {**result, 'benefits': {**benefits, **changed}}
+        assert collection_guidance.build(unsafe)['amount_cents'] is None
+    assert collection_guidance.build({**result, 'identity': {'status': 'unmatched'}})['amount_cents'] is None
+    assert collection_guidance.build({**result, 'price_range': {
+        **result['price_range'], 'service_issues': ['Confirm the selected procedure.']}})['amount_cents'] is None
+    modified_lines = [dict(line) for line in result['price_range']['lines']]
+    modified_lines[0]['modifiers'] = ['TC']
+    assert collection_guidance.build({**result, 'price_range': {
+        **result['price_range'], 'lines': modified_lines}})['amount_cents'] is None
+    assert collection_guidance.build({**result, 'service_plan': {'kind': 'office'}})['amount_cents'] is None
+
+
 def test_original_medicare_dbs_with_secondary_collects_refundable_primary_share(monkeypatch):
     monkeypatch.setattr(medicare_fees, 'estimate_rate', lambda *args, **kwargs: None)
     identity = {'status': 'matched', 'binding': 'synthetic', 'match_version': 2}

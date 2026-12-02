@@ -211,6 +211,30 @@ assert.match(ncsTable, /no approved Medicare fee/)
 assert.doesNotMatch(ncsTable, /link the exact plan/)
 assert.doesNotMatch(ncsTable, /clinic Medicare fee supports this estimate/)
 
+const uncodedEmg = structuredClone(ncs)
+uncodedEmg.service_plan = { kind: 'emg_ncs', method: 'unavailable', recommended_ids: [] }
+uncodedEmg.selected_ids = []
+uncodedEmg.codes = Array.from({ length: 7 }, (_, index) => ({
+  id: `ncs-option:${95907 + index}`, code: String(95907 + index), units: 1,
+  source: 'conditional NCS alternative',
+}))
+uncodedEmg.price_range = { mode: 'alternatives', complete: false, lines: uncodedEmg.codes.map((row) => ({
+  ...row, allowed_cents: null, benefits: uncodedEmg.benefits,
+})) }
+uncodedEmg.collection_guidance = { amount_cents: 0, status: 'zero_advance',
+  basis: 'claim_after_service', services: [],
+  reason: 'Collect $0 at arrival while the clinical order and billable CPT are unconfirmed.',
+  collection_rule: { mode: 'original_medicare_uncoded_emg_deferral', reference: 'Clinic Original Medicare collection policy' },
+}
+const uncodedEmgModel = deriveCommercialEstimateView({ result: uncodedEmg, appointments: [],
+  selectedVisit: null, busy: false, error: null, readOnly: false, recovering: false })
+assert.equal(uncodedEmgModel.amountText, '$0.00')
+assert.equal(nextStep(uncodedEmgModel, uncodedEmg).title, 'Collect $0 at check-in')
+const uncodedEmgTable = renderToStaticMarkup(React.createElement(CommercialCostBreakdown,
+  { model: uncodedEmgModel, result: uncodedEmg }))
+assert.match(uncodedEmgTable, /Amount to collect at visit[^]*?\$0\.00/)
+assert.match(uncodedEmgTable, /billable CPT are unconfirmed/)
+
 const qmbPrimary = structuredClone(primary)
 qmbPrimary.benefits.qmb_status = 'protected'
 qmbPrimary.collection_guidance = { amount_cents: 0, status: 'zero_advance',
