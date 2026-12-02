@@ -40,6 +40,12 @@ export function coveragePolicyStatus({
     result.recovery?.outcome === 'review_needed'
   )
     return 'Payer not identified · coverage unverified'
+  if (
+    !tooEarly &&
+    result?.eligibility_failure?.kind === 'cms_us_ip_restriction' &&
+    result.benefits?.active !== true
+  )
+    return 'Medicare access blocked · coverage unverified'
   if (!tooEarly && aetnaAssumedArrivalAmount(result) != null)
     return 'Aetna coverage active · clinic date assumption'
   if (
@@ -175,6 +181,7 @@ export function coveragePolicyTone({
     return 'is-confirmed'
   if (policyStatus === 'Payer benefits dated earlier than visit') return 'is-review'
   if (policyStatus === 'eCW Aetna policy active · visit benefits unconfirmed') return 'is-review'
+  if (policyStatus === 'Medicare access blocked · coverage unverified') return 'is-review'
   if (
     !result ||
     tooEarly ||

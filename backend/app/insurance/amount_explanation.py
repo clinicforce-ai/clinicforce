@@ -367,7 +367,7 @@ def build(result: dict, guidance: dict, review: dict | None = None) -> dict:
                             if network == 'out_of_network' and ma_plan else
                             'This estimate uses the payer’s out-of-network allowed price, though any extra doctor charge remains unknown'
                             if network == 'out_of_network' else
-                            'This is the known payment for the planned care, while other costs remain unknown')
+                            guidance.get('reason') if basis == 'medicare_assumed_office_advance' else 'This is the known payment for the planned care, while other costs remain unknown')
                 if paid:
                     sentence += ', after the recorded payment'
             code = 'insured_services'

@@ -94,25 +94,44 @@ export function memberGroupRow(result: PrevisitEstimate): CostBreakdownRow | nul
   }
 }
 
+export function isOriginalMedicareRecord(result: PrevisitEstimate | null): boolean {
+  return (
+    !!result &&
+    result.plan === 'MB' &&
+    ['CMS', 'JDNSN', 'TPTWE'].includes(result.stedi_payer?.id || '') &&
+    /^Medicare(?: of)? (?:Texas|TX)(?: Part B)?$/i.test(result.payer || '')
+  )
+}
+
 export function networkRow(
   model: CommercialEstimateModel,
   dsnpOffice: boolean,
   result: PrevisitEstimate,
 ): CostBreakdownRow {
+  const recordedMedicare = isOriginalMedicareRecord(result)
   const originalMedicare =
     result.benefits?.original_medicare === true ||
     ['CMS', 'JDNSN', 'TPTWE'].includes(result.stedi_payer?.id || '')
-  if (originalMedicare && result.benefits?.active === true) {
+  if (
+    originalMedicare &&
+    (result.benefits?.active === true || (recordedMedicare && result.benefits?.active == null))
+  ) {
     return {
       label: 'Provider billing status',
-      value: 'Original Medicare · no plan network tier',
+      value:
+        result.benefits?.active === true
+          ? 'Original Medicare · no plan network tier'
+          : 'Original Medicare record · no plan network tier',
       detail:
-        result.price_range?.lines?.length &&
-        result.price_range.lines.every(
-          (line) => line.allowed_basis === 'medicare_fee_schedule' && line.allowed_cents != null,
-        )
-          ? 'Original Medicare has no plan network tier. The clinic Medicare fee supports this estimate; eligibility does not establish claim assignment.'
-          : 'Original Medicare has no plan network tier. Eligibility does not establish claim assignment or an allowed fee for every selected CPT.',
+        result.benefits?.active !== true
+          ? 'eCW lists Original Medicare Part B, but Stedi has not verified coverage or provider assignment for this visit.'
+          : result.price_range?.lines?.length &&
+              result.price_range.lines.every(
+                (line) =>
+                  line.allowed_basis === 'medicare_fee_schedule' && line.allowed_cents != null,
+              )
+            ? 'Original Medicare has no plan network tier. The clinic Medicare fee supports this estimate; eligibility does not establish claim assignment.'
+            : 'Original Medicare has no plan network tier. Eligibility does not establish claim assignment or an allowed fee for every selected CPT.',
     }
   }
   const texasEpo =
@@ -196,6 +215,21 @@ export function payerOrderRow(
       value: 'UHC first · TRICARE For Life second (eCW order; payer COB not verified)',
       detail:
         'The eCW policy sequence and general TRICARE coordination rule agree; confirm this member’s claim order before billing. The $0 check-in decision is separate from final liability.',
+    }
+  if (
+    result.plan === 'MB' &&
+    ['CMS', 'JDNSN', 'TPTWE'].includes(result.stedi_payer?.id || '') &&
+    ordered.length === 2 &&
+    ordered[0].order === 1 &&
+    ordered[1].order === 2 &&
+    /^Medicare(?: of)? (?:Texas|TX)(?: Part B)?$/i.test(result.payer || '') &&
+    ordered[0].payer?.some((name) => /^Medicare(?: of)? (?:Texas|TX)/i.test(name))
+  )
+    return {
+      label: 'Payer order',
+      value: `eCW order: Medicare first · ${ordered[1].payer?.join(' / ') || 'second policy'} second · payer order unverified`,
+      detail:
+        'eCW records policy priority; the card date does not establish which payer must pay first. Verify coordination before claim billing.',
     }
   if (
     benefits?.has_secondary &&

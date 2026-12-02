@@ -2,10 +2,15 @@ import type { PrevisitEstimate } from '../../services/api/commercial-estimator'
 import type { CommercialEstimateModel } from './useCommercialEstimateModel'
 import { networkSourceLabel } from './networkSourceLabel'
 
-export function isStediOfficeArrival(result: PrevisitEstimate, model: CommercialEstimateModel) {
+export function isProvisionalOfficeArrival(
+  result: PrevisitEstimate,
+  model: CommercialEstimateModel,
+) {
   return (
     model.supportedAmount &&
-    result.collection_guidance?.collection_rule?.mode === 'nmct_stedi_provisional_office_copay'
+    ['nmct_stedi_provisional_office_copay', 'original_medicare_assumed_office_advance'].includes(
+      result.collection_guidance?.collection_rule?.mode || '',
+    )
   )
 }
 

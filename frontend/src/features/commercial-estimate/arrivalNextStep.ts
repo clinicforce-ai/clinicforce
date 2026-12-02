@@ -1,9 +1,28 @@
 import type { PrevisitEstimate } from '../../services/api/commercial-estimator'
 import type { CommercialEstimateModel } from './useCommercialEstimateModel'
 import { patientBenefitsBound } from './identityBinding'
+import { money } from './format'
 
 export function nextStep(model: CommercialEstimateModel, result: PrevisitEstimate) {
   const lines = result.price_range?.mode === 'services' ? result.price_range.lines || [] : []
+  if (
+    result.collection_guidance?.collection_rule?.mode ===
+      'original_medicare_assumed_office_advance' &&
+    result.collection_guidance.amount_cents != null &&
+    result.encounter_summary?.collect_today_cents === result.collection_guidance.amount_cents
+  )
+    return {
+      title: `Collect ${money(result.collection_guidance.amount_cents)} refundable advance`,
+      hint: result.collection_guidance.reason,
+    }
+  if (
+    result.eligibility_failure?.kind === 'cms_us_ip_restriction' &&
+    result.benefits?.active !== true
+  )
+    return {
+      title: 'Resolve Medicare eligibility access',
+      hint: result.eligibility_failure.action,
+    }
   if (result.payment_mode === 'cash' && result.cash_fallback?.kind === 'phcs_routing_unresolved')
     return {
       title: 'Collect clinic Cash price',
