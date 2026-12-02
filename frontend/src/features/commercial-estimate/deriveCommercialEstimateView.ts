@@ -48,12 +48,11 @@ export function deriveCommercialEstimateView({
     !result?.encounter_summary?.integrity_error &&
     !benefits?.source_errors?.length &&
     !price?.lines?.some((line) => line.benefits.source_errors?.length)
-  const officeCopayLine = price?.lines?.find(
+  const copayLine = price?.lines?.find(
     (line) => /^992(?:0[2-5]|1[2-5])$/.test(line.code) && line.benefits.copay_id,
   )
-  const copayEvidenceId = officeCopayLine?.benefits.copay_id || benefits?.copay_id
-  const copaySource =
-    officeCopayLine?.benefit_source || result?.benefit_source || 'payer eligibility'
+  const copayEvidenceId = copayLine?.benefits.copay_id || benefits?.copay_id
+  const copaySource = copayLine?.benefit_source || result?.benefit_source || 'payer eligibility'
   const staleEnrollmentFailure =
     benefits?.active === true &&
     !benefits.historical_only &&
@@ -239,9 +238,8 @@ export function deriveCommercialEstimateView({
     result?.encounter_summary?.collect_today_cents === 0
   const clinicInstructionAmount =
     healthselectZeroArrival ||
-    ['aetna_clinic_assumed_televisit', 'medicare_assumed_office_advance'].includes(
-      guidance?.basis || '',
-    ) ||
+    guidance?.basis === 'aetna_clinic_assumed_televisit' ||
+    guidance?.basis === 'medicare_assumed_office_advance' ||
     (guidance?.basis === 'published_uhc_tx_qmb_office' && guidance.amount_cents === 0) ||
     (guidance?.basis === 'qmb_protection' &&
       guidance.amount_cents === 0 &&
@@ -389,7 +387,7 @@ export function deriveCommercialEstimateView({
                       : 'Amount to collect now'
   const amountParts = result?.encounter_summary?.components
   const officeDeductible = guidance?.services.find(
-    (service) => service.code === officeCopayLine?.code,
+    (service) => service.code === copayLine?.code,
   )?.deductible_applicability
   const cashExplanation = `${result?.cash_fallback?.reason ? `${result.cash_fallback.reason} ` : ''}${result?.eligibility_error === 'payer_routing_unresolved' && failure?.detail ? `${failure.detail} ` : ''}${result?.cash_quote?.message || 'No clinic cash quote is available for this visit.'}`
   const staleInsuredAmount = !cash && guidance?.amount_cents != null && !supportedAmount
@@ -442,7 +440,7 @@ export function deriveCommercialEstimateView({
     selected,
     benefits,
     price,
-    officeCopayLine,
+    officeCopayLine: copayLine,
     copayEvidenceId,
     copaySource,
     failed: !!result?.eligibility_error && !staleEnrollmentFailure,
