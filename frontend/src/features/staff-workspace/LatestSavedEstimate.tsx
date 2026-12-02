@@ -14,6 +14,7 @@ import InsuranceCards from '../insurance-card/InsuranceCards'
 import { visitDate, visitTime } from '../commercial-estimate/format'
 import {
   blockedMedicareCheckCanResume,
+  legacyMatchedBenefitsCanResume,
   priorDateBenefitsRecheckAvailable,
 } from './savedVisitRecheck'
 
@@ -73,7 +74,8 @@ export default function LatestSavedEstimate({
 
   useEffect(() => {
     const result = featured?.snapshot.result
-    if (!featured || !result || !blockedMedicareCheckCanResume(result)) return
+    if (!featured || !result ||
+      !(blockedMedicareCheckCanResume(result) || legacyMatchedBenefitsCanResume(result))) return
     const key = `${featured.intakeId}:${result.check_id}`
     if (resumedChecks.current.has(key)) return
     resumedChecks.current.add(key)
@@ -169,6 +171,17 @@ export default function LatestSavedEstimate({
                 ? 'ClinicForce is rechecking Medicare eligibility automatically…'
                 : checkError ||
                   'ClinicForce could not complete the automatic Medicare check. Coverage remains unverified.'}
+            </p>
+          ) : legacyMatchedBenefitsCanResume(featured.snapshot.result) ? (
+            <p role="status" className="staff-small">
+              {checking
+                ? 'ClinicForce is updating the patient match and office benefit automatically…'
+                : 'The saved payer response needs a new patient-bound office benefit check.'}
+              {!checking && (
+                <button type="button" onClick={() => void checkInsuranceVisit()}>
+                  Recheck insurance
+                </button>
+              )}
             </p>
           ) : featured.snapshot.result.appointment_id &&
             ((featured.snapshot.result.payment_mode === 'cash' &&
