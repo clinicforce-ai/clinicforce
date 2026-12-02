@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import hashlib
 import json
 from types import SimpleNamespace
@@ -57,7 +58,7 @@ def test_saved_cms_ip_rejection_reclassifies_from_verified_protected_response():
         assert _previsit_result(case)['eligibility_failure']['kind'] == 'eligibility_rejected'
 
 
-def test_rejected_medicare_office_shows_assumed_share_without_collection():
+def test_rejected_medicare_office_collects_assumed_refundable_share():
     from app.api.routers.commercial_flow.commercial_previsit_status import _previsit_result
     result = {'payer': 'Medicare of Texas', 'plan': 'MB', 'stedi_payer': {'id': 'JDNSN'},
               'payment_mode': 'insurance', 'service_date': '2026-12-02',
@@ -79,14 +80,29 @@ def test_rejected_medicare_office_shows_assumed_share_without_collection():
                                {'id': 'synthetic-secondary', 'order': 2, 'status': 'active',
                                 'payer': ['Blue Cross Blue Shield Tx']}]},
                 'result': result}}
+    result['coverage_records'] = case['previsit_context']['source']['coverage_records']
     fee = {'allowed_cents': 11960, 'basis': 'medicare_fee_schedule'}
     with patch('app.insurance.medicare_fees.estimate_rate', return_value=fee) as rate:
         projected = _previsit_result(case)
     assert rate.call_count == 1
     assert projected['planning_estimate']['amount_cents'] == 2392
     assert projected['planning_estimate']['collectable'] is False
-    assert projected['collection_guidance']['amount_cents'] is None
-    assert projected['encounter_summary']['collect_today_cents'] is None
+    assert projected['collection_guidance']['amount_cents'] == 2392
+    assert projected['collection_guidance']['basis'] == 'medicare_assumed_office_advance'
+    assert projected['encounter_summary']['collect_today_cents'] == 2392
+    assert 'refundable' in projected['payment_explanation']['sentence'].casefold()
+
+    tampered = copy.deepcopy(projected)
+    tampered['planning_estimate']['amount_cents'] = 2393
+    from app.insurance import encounter_summary
+    assert encounter_summary.build(tampered, case['visit_review'])['collect_today_cents'] is None
+
+    case['visit_review']['payments'] = {'reference': 'synthetic-receipt', 'amount_cents': 1000}
+    with patch('app.insurance.medicare_fees.estimate_rate', return_value=fee):
+        after_payment = _previsit_result(case)
+    assert after_payment['collection_guidance']['amount_cents'] == 1392
+    assert after_payment['encounter_summary']['collect_today_cents'] == 1392
+    case['visit_review'].pop('payments')
 
     case['previsit_context']['result']['billing_protection'] = {'status': 'qmb'}
     with patch('app.insurance.medicare_fees.estimate_rate', return_value=fee):

@@ -21,8 +21,8 @@ import { uhcNmOfficeReference } from './uhcNmOfficeReference'
 import UhcNmOfficeArrival from './UhcNmOfficeArrival'
 import ClinicZeroArrival from './ClinicZeroArrival'
 import { isClinicZeroArrival } from './isClinicZeroArrival'
-import StediOfficeArrival from './StediOfficeArrival'
-import { isStediOfficeArrival } from './arrivalEvidence'
+import ProvisionalOfficeArrival from './ProvisionalOfficeArrival'
+import { isProvisionalOfficeArrival } from './arrivalEvidence'
 import { BotoxCopayArrival } from './BotoxCopayAdvance'
 import InactivePolicyArrival from './InactivePolicyArrival'
 import OfficeOnlyArrival from './OfficeOnlyArrival'
@@ -49,7 +49,7 @@ export default function ArrivalAmountSummary({
   if (result.collection_guidance?.check_in_decision)
     return <InactivePolicyArrival guidance={result.collection_guidance} />
   if (isClinicZeroArrival(result, model)) return <ClinicZeroArrival result={result} />
-  if (isStediOfficeArrival(result, model)) return <StediOfficeArrival result={result} />
+  if (isProvisionalOfficeArrival(result, model)) return <ProvisionalOfficeArrival result={result} />
   if (model.supportedAmount && result.collection_guidance?.basis === 'injection_copay_advance')
     return <BotoxCopayArrival result={result} />
   if (model.supportedAmount && result.collection_guidance?.scope === 'office_only')

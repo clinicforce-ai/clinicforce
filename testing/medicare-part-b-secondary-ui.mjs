@@ -63,6 +63,28 @@ assert.match(rejectedTable, /eCW order: Medicare first/)
 assert.match(rejectedTable, /\$23\.92 clinic-assumed planning share · do not collect yet/)
 assert.doesNotMatch(rejectedTable, /Amount to collect at visit<\/th><td>\$0\.00/)
 
+const assumedAdvance = structuredClone(rejectedMedicare)
+assumedAdvance.collection_guidance = { amount_cents: 2392,
+  status: 'estimated', basis: 'medicare_assumed_office_advance',
+  reason: 'Collect a refundable 20% Part B advance with the deductible assumed met.',
+  collection_rule: { mode: 'original_medicare_assumed_office_advance' }, services: [] }
+assumedAdvance.encounter_summary = { collect_today_cents: 2392, complete: false }
+const advanceModel = deriveCommercialEstimateView({ result: assumedAdvance,
+  appointments: [], selectedVisit: null, busy: false, error: null,
+  readOnly: true, recovering: false })
+assert.equal(advanceModel.supportedAmount, true)
+assert.equal(advanceModel.amountText, '$23.92')
+assert.match(nextStep(advanceModel, assumedAdvance).title, /Collect \$23\.92 refundable advance/)
+const advanceTable = renderToStaticMarkup(React.createElement(CommercialCostBreakdown,
+  { model: advanceModel, result: assumedAdvance }))
+assert.match(advanceTable, /Amount to collect at visit · refundable Medicare advance/)
+assert.match(advanceTable, /\$23\.92/)
+assert.doesNotMatch(advanceTable, /do not collect yet/)
+const advanceSummary = renderToStaticMarkup(React.createElement(ArrivalAmountSummary,
+  { model: advanceModel, result: assumedAdvance, partialCopay: null, visibleAmount: true }))
+assert.match(advanceSummary, /Amount to collect at visit · refundable Medicare advance/)
+assert.match(advanceSummary, /\$23\.92/)
+
 const blocked = { check_id: 'synthetic-check', appointment_id: 'synthetic-visit',
   payment_mode: 'insurance', eligibility_request_state: 'not_requested',
   eligibility_failure: { kind: 'provider_enrollment' },
