@@ -6,7 +6,8 @@ import { money } from './format'
 export function nextStep(model: CommercialEstimateModel, result: PrevisitEstimate) {
   const lines = result.price_range?.mode === 'services' ? result.price_range.lines || [] : []
   if (
-    result.collection_guidance?.collection_rule?.mode === 'original_medicare_assumed_office_advance' &&
+    result.collection_guidance?.collection_rule?.mode ===
+      'original_medicare_assumed_office_advance' &&
     result.collection_guidance.amount_cents != null &&
     result.encounter_summary?.collect_today_cents === result.collection_guidance.amount_cents
   )
