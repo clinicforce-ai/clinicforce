@@ -133,7 +133,7 @@ export function ApplicableBenefits({
                 )}
                 {row.deductible_remaining_cents != null && (
                   <div>
-                    <dt>Deductible remaining</dt>
+                    <dt>{row.deductible_balance_scope && 'Family '}Deductible remaining</dt>
                     <dd>
                       {money(row.deductible_remaining_cents)}
                       {responseRow(terms?.deductible_id)}
@@ -165,7 +165,7 @@ export function ApplicableBenefits({
                 </div>
                 {row.oop_remaining_cents != null && (
                   <div>
-                    <dt>Out-of-pocket remaining</dt>
+                    <dt>{row.oop_balance_scope && 'Family '}Out-of-pocket remaining</dt>
                     <dd>
                       {money(row.oop_remaining_cents)}
                       {responseRow(terms?.oop_id)}

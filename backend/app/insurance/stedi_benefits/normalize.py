@@ -174,12 +174,28 @@ def normalize_stedi_271(payload: dict[str, Any], service_type_code: str, provide
                   and _network_indicator(row) in accepted_networks
                   and (not supplementary_present or oop_plan_association(row, payload) == 'medical')
                   and str(row.get('timeQualifierCode') or row.get('timeQualifier') or '').upper() in {'29', 'REMAINING'}]
-    family_scores = [(3 if _procedure(row) == procedure_code and procedure_code else
-                      2 if service_type_code in (row.get('serviceTypeCodes') or []) else 1, row)
+    exact_networks = accepted_networks - {'W', 'IN_AND_OUT_OF_NETWORK'}
+    family_scores = [((3 if _procedure(row) == procedure_code and procedure_code else
+                       2 if service_type_code in (row.get('serviceTypeCodes') or []) else 1,
+                       1 if _network_indicator(row) in exact_networks else 0), row)
                      for row in family_oop]
     family_best = [row for score, row in family_scores if score == max(s for s, _ in family_scores)] if family_scores else []
     family_amounts = {_stedi_cents(row.get('benefitAmount')) for row in family_best}
     family_oop_cents = next(iter(family_amounts)) if len(family_amounts) == 1 else None
+    family_deductible = [row for row in relevant if row.get('code') == 'C'
+                         and (not _procedure(row) or _procedure(row) == procedure_code)
+                         and str(row.get('coverageLevel') or row.get('coverageLevelCode') or '').upper() in {'FAMILY', 'FAM'}
+                         and _network_indicator(row) in accepted_networks
+                         and (not supplementary_present or oop_plan_association(row, payload) == 'medical')
+                         and str(row.get('timeQualifierCode') or row.get('timeQualifier') or '').upper() in {'29', 'REMAINING'}]
+    family_deductible_scores = [((3 if _procedure(row) == procedure_code and procedure_code else
+                                  2 if service_type_code in (row.get('serviceTypeCodes') or []) else 1,
+                                  1 if _network_indicator(row) in exact_networks else 0), row)
+                                for row in family_deductible]
+    family_deductible_best = [row for score, row in family_deductible_scores
+                              if score == max(value for value, _ in family_deductible_scores)] if family_deductible_scores else []
+    family_deductible_amounts = {_stedi_cents(row.get('benefitAmount')) for row in family_deductible_best}
+    family_deductible_cents = next(iter(family_deductible_amounts)) if len(family_deductible_amounts) == 1 else None
     # A zero combined individual limit cannot settle office liability when the
     # same plan still reports a positive in-network family balance.
     zero_combined_individual_unresolved = bool(
@@ -438,6 +454,9 @@ def normalize_stedi_271(payload: dict[str, Any], service_type_code: str, provide
             "deductible_applicability": deductible_applicability,
             "deductible_applicability_ids": list(dict.fromkeys(row['evidence_path'] for _, row in deductible_signals)),
             "family_oop_remaining_cents": family_oop_cents,
+            "family_oop_id": family_best[0]['evidence_path'] if family_oop_cents is not None and len(family_best) == 1 else None,
+            "family_deductible_remaining_cents": family_deductible_cents,
+            "family_deductible_id": family_deductible_best[0]['evidence_path'] if family_deductible_cents is not None and len(family_deductible_best) == 1 else None,
             "family_oop_zero_applies": family_oop_zero_applies,
             "family_oop_ids": [row['evidence_path'] for row in family_best] if family_oop_zero_applies else [],
             "copay_cents": copay_cents, "coinsurance_percent": str(coinsurance_percent) if coinsurance_percent is not None else None,

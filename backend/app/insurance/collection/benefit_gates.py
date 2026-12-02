@@ -6,6 +6,7 @@ from app.insurance.network_participation import verified_in_network
 from app.insurance.identity import patient_benefits_bound
 from app.insurance import aetna_fees
 from app.insurance.collection.bcbstx_botox_zero import apply_bcbstx_botox_family_oop_deferral
+from app.insurance.collection.family_balance_zero import apply_family_balance_zero_deferral
 from app.insurance.collection.uhc_choice_plus_oop import apply as apply_uhc_choice_plus_unassigned_oop_deferral
 
 
@@ -124,7 +125,9 @@ def prepare_benefit_evidence(benefits: dict, lines: list[dict]) -> tuple[dict, b
     collection_benefits = (benefits if benefits.get('network_status') != 'in_network'
                            or verified_in_network(benefits) else {**benefits, 'network_status': 'unknown'})
     unconfirmed_zero_oop = (benefits.get('oop_remaining_cents') is None and
-        all((line.get('benefits') or {}).get('oop_remaining_cents') is None for line in lines) and
+        all((line.get('benefits') or {}).get('oop_remaining_cents') is None
+            or (line.get('benefits') or {}).get('oop_balance_scope') == 'family_fallback'
+            for line in lines) and
         any(row.get('kind') == 'out_of_pocket' and row.get('service_type_code') == '30'
             and row.get('coverage_level') in {'INDIVIDUAL', 'IND'}
             and row.get('time_period') in {'REMAINING', '29'}
@@ -223,7 +226,8 @@ def apply_aetna_choice_family_oop_deferral(result: dict, guidance: dict, *,
 def apply_family_oop_deferrals(result: dict, guidance: dict, *, member_bound: bool,
                                source_errors: list, adverse: bool,
                                same_policy_conflict: bool, safe: bool,
-                               unconfirmed_zero_oop: bool) -> None:
+                               unconfirmed_zero_oop: bool, unresolved_order: bool,
+                               ma_plan: bool) -> None:
     apply_bcbstx_botox_family_oop_deferral(result, guidance, member_bound=member_bound,
         source_errors=source_errors, adverse=adverse, same_policy_conflict=same_policy_conflict)
     apply_aetna_choice_family_oop_deferral(result, guidance, member_bound=member_bound,
@@ -234,6 +238,9 @@ def apply_family_oop_deferrals(result: dict, guidance: dict, *, member_bound: bo
         same_policy_conflict=same_policy_conflict, source_errors=source_errors)
     apply_uhc_choice_plus_unassigned_oop_deferral(result, guidance, safe=safe,
         unconfirmed_zero_oop=unconfirmed_zero_oop)
+    apply_family_balance_zero_deferral(result, guidance, source_errors=source_errors,
+        adverse=adverse, same_policy_conflict=same_policy_conflict,
+        unresolved_order=unresolved_order, ma_plan=ma_plan)
 
 
 

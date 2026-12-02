@@ -8,8 +8,9 @@ import json
 import httpx
 import pytest
 from fastapi import HTTPException
-from app.insurance import commercial, ecw_backend, visit_estimate
+from app.insurance import collection_guidance, commercial, ecw_backend, visit_estimate
 from app.api.routers import commercial_estimator as api
+from testing.synthetic_policy import ADVANCE_POLICY
 
 DAY = date.today().isoformat()
 
@@ -78,6 +79,76 @@ def test_network_specific_oop_zero_is_not_a_zero_price_without_participation():
     assert visit_estimate.planning_estimate(price, benefit, {}) is None
     benefit['network_status'] = 'in_network'
     assert visit_estimate.planning_estimate(price, benefit, benefit['identity'])['basis'] == 'out_of_pocket_limit'
+
+
+def test_family_remaining_balances_fill_missing_individual_calculation_without_relabeling_source():
+    raw = payload()
+    for row in raw['benefitsInformation']:
+        if row.get('code') in {'C', 'G'}:
+            row['coverageLevelCode'] = 'FAM'
+            row['benefitAmount'] = '0' if row['code'] == 'C' else '1805.50'
+        elif row.get('code') == 'A':
+            row['benefitPercent'] = '0'
+    benefits = commercial.normalize_stedi_271(raw, '98', True, service_date=DAY)
+    assert benefits['deductible_remaining_cents'] is None
+    assert benefits['oop_remaining_cents'] is None
+    priced_visit = visit_estimate.price_lines([{'id': 'visit', 'code': '99203', 'units': 1}],
+        [{'code': '99203', 'allowed_cents': 10036, 'source_reference': 'synthetic-contract'}],
+        benefits, {'cost_share': 'payer_returned'}, payload=raw, service_date=DAY)
+    terms = priced_visit['lines'][0]['benefits']
+    assert priced_visit['complete'] and priced_visit['patient_min_cents'] == 0
+    assert terms['deductible_remaining_cents'] == 0
+    assert terms['oop_remaining_cents'] == 180550
+    assert terms['deductible_balance_scope'] == terms['oop_balance_scope'] == 'family_fallback'
+    identity = {'status': 'matched', 'binding': 'synthetic-member', 'match_version': 2}
+    benefits.update(identity=identity, network_status='in_network',
+                    network_source='clinic_library_contract')
+    guidance = collection_guidance.build({'payer': 'UnitedHealthcare', 'service_date': DAY,
+        'checked_at': DAY + 'T12:00:00Z', 'appointment_context': {'place_of_service': '11'},
+        'benefits': benefits, 'identity': identity, 'price_range': priced_visit,
+        'payment_mode': 'insurance', 'collection_policy': ADVANCE_POLICY,
+        'codes': [{'id': 'visit', 'code': '99203', 'units': 1}],
+        'service_selection_status': 'approved'})
+    assert guidance['amount_cents'] == 0
+    raw['benefitsInformation'].append({'code': 'G', 'coverageLevelCode': 'IND',
+        'inPlanNetworkIndicatorCode': 'Y', 'serviceTypeCodes': ['30'],
+        'timeQualifierCode': '29', 'benefitAmount': '10'})
+    individual = visit_estimate.price_lines([{'id': 'visit', 'code': '99203', 'units': 1}],
+        [{'code': '99203', 'allowed_cents': 10036, 'source_reference': 'synthetic-contract'}],
+        commercial.normalize_stedi_271(raw, '98', True, service_date=DAY),
+        {'cost_share': 'payer_returned'}, payload=raw, service_date=DAY)['lines'][0]['benefits']
+    assert individual['oop_remaining_cents'] == 1000
+    assert individual.get('oop_balance_scope') != 'family_fallback'
+
+
+def test_conflicting_family_remaining_rows_do_not_fill_member_balance():
+    raw = payload()
+    rows = raw['benefitsInformation']
+    for row in rows:
+        if row.get('code') in {'C', 'G'}:
+            row['coverageLevelCode'] = 'FAM'
+    rows.append({**rows[2], 'benefitAmount': '40'})
+    benefits = commercial.normalize_stedi_271(raw, '98', True, service_date=DAY)
+    priced_visit = visit_estimate.price_lines([{'id': 'visit', 'code': '99203', 'units': 1}],
+        [{'code': '99203', 'allowed_cents': 10000, 'source_reference': 'synthetic-contract'}],
+        benefits, {'cost_share': 'payer_returned'}, payload=raw, service_date=DAY)
+    assert priced_visit['complete'] is False
+    assert priced_visit['lines'][0]['benefits'].get('oop_balance_scope') != 'family_fallback'
+
+
+def test_exact_in_network_family_balance_precedes_combined_network_balance():
+    raw = payload()
+    for row in list(raw['benefitsInformation']):
+        if row.get('code') in {'C', 'G'}:
+            row['coverageLevelCode'] = 'FAM'
+            row['benefitAmount'] = '0' if row['code'] == 'C' else '1805.50'
+            raw['benefitsInformation'].append({**row,
+                'inPlanNetworkIndicatorCode': 'W', 'benefitAmount': '1000'})
+    benefits = commercial.normalize_stedi_271(raw, '98', True, service_date=DAY)
+    assert benefits['family_deductible_remaining_cents'] == 0
+    assert benefits['family_oop_remaining_cents'] == 180550
+    assert benefits['family_deductible_id'] == 'benefitsInformation[1]'
+    assert benefits['family_oop_id'] == 'benefitsInformation[2]'
 
 
 def test_nested_stedi_plan_out_of_pocket_maximum_uses_contract_period():

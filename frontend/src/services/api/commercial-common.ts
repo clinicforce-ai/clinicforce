@@ -210,9 +210,11 @@ export type CollectionGuidance = {
     benefit_source?: string | null
     patient_cents: number | null
     oop_remaining_cents?: number | null
+    oop_balance_scope?: 'family_fallback' | null
     copay_cents?: number | null
     coinsurance_percent?: string | null
     deductible_remaining_cents?: number | null
+    deductible_balance_scope?: 'family_fallback' | null
     deductible_annual_cents?: number | null
     deductible_applicability?: 'DOES_NOT_APPLY' | 'APPLIES' | 'ALREADY_MET' | 'UNKNOWN'
     selected_benefit_ids: string[]

@@ -120,8 +120,13 @@ export function commercialOopRows(
   const reportedFamilyRemaining =
     reportedMedicalLimit(reportedResult, 'FAMILY', 'REMAINING') ??
     reportedOfficeMedicalLimit(reportedResult, 'FAMILY', 'REMAINING')
+  const selectedFamilyRemaining =
+    selectedOfficeLine?.benefits?.oop_balance_scope === 'family_fallback'
+      ? selectedOfficeLine.benefits.oop_remaining_cents
+      : null
   const familyOopAnnual = reportedFamilyAnnual ?? ehr?.family_oop_annual_cents
-  const familyOopRemaining = reportedFamilyRemaining ?? ehr?.family_oop_remaining_cents
+  const familyOopRemaining =
+    reportedFamilyRemaining ?? selectedFamilyRemaining ?? ehr?.family_oop_remaining_cents
   const ehrFamilyUsed =
     ehr != null && (reportedFamilyAnnual == null || reportedFamilyRemaining == null)
   const ehrFamilyConflict =

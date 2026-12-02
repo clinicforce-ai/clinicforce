@@ -34,7 +34,7 @@ export default function PayerReportedPlanFigures({ result }: { result: PrevisitE
     const label = `${Number(percent).toLocaleString()}%${telemedicineRow(line.benefits?.coinsurance_id) ? ' · telemedicine source' : ''}`
     coinsuranceGroups.set(label, [...(coinsuranceGroups.get(label) || []), line.code])
   }
-  const deductibleGroups = new Map<string, string[]>()
+  const deductibleGroups = new Map<string, { scope: string; label: string; codes: string[] }>()
   for (const line of lines) {
     const terms = line.benefits
     if (!terms) continue
@@ -44,7 +44,13 @@ export default function PayerReportedPlanFigures({ result }: { result: PrevisitE
       terms.deductible_applies === false
         ? 'Does not apply'
         : `${remaining != null ? `${money(remaining)} remaining` : 'Remaining balance not returned'}${annual != null ? ` · ${money(annual)} annual` : ''}`
-    deductibleGroups.set(label, [...(deductibleGroups.get(label) || []), line.code])
+    const scope = terms.deductible_balance_scope === 'family_fallback' ? 'Family' : 'Individual'
+    const key = `${scope}:${label}`
+    deductibleGroups.set(key, {
+      scope,
+      label,
+      codes: [...(deductibleGroups.get(key)?.codes || []), line.code],
+    })
   }
   const providerTierEstablished =
     (benefits.network_status === 'in_network' &&
@@ -118,10 +124,12 @@ export default function PayerReportedPlanFigures({ result }: { result: PrevisitE
               <dd>{money(officeLines.length ? officeCopay! : benefits.copay_cents!)}</dd>
             </div>
           )}
-        {[...deductibleGroups].map(([label, codes]) => (
-          <div key={label}>
-            <dt>Individual deductible · {codes.map((code) => `CPT ${code}`).join(', ')}</dt>
-            <dd>{label}</dd>
+        {[...deductibleGroups].map(([key, group]) => (
+          <div key={key}>
+            <dt>
+              {group.scope} deductible · {group.codes.map((code) => `CPT ${code}`).join(', ')}
+            </dt>
+            <dd>{group.label}</dd>
           </div>
         ))}
         {!deductibleGroups.size &&

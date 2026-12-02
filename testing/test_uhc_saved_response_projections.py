@@ -176,17 +176,17 @@ def test_choice_plus_zero_copay_and_tier_specific_coinsurance_need_sourced_input
     uncertain.update(identity=identity, network_status='in_network', network_source='clinic_library_contract')
     unresolved = visit_estimate.price_lines([{'id': 'office', 'code': '99203', 'units': 1}],
         [contracted], uncertain, rules, payload=no_waiver, service_date=day)
-    assert unresolved['complete'] is False and unresolved.get('patient_max_cents') is None
+    assert unresolved['complete'] is True and unresolved.get('patient_max_cents') == 3000
+    assert unresolved['lines'][0]['benefits']['deductible_balance_scope'] == 'family_fallback'
     unresolved_result = {'payer': 'United Healthcare', 'payment_mode': 'insurance',
                          'identity': identity, 'benefits': uncertain, 'price_range': unresolved,
                          'plan_details': {'stedi': {'names': ['POS CHOICE PLUS']}},
                          'service_plan': {'selected_codes': ['99203']}}
     unresolved_guidance = collection_guidance.build(unresolved_result)
     unresolved_sentence = amount_explanation.build(unresolved_result, unresolved_guidance)['sentence']
-    assert unresolved_guidance['amount_cents'] is None
-    assert unresolved_sentence.startswith('UHC reported active POS CHOICE PLUS medical coverage.')
-    assert '$0.00 professional office copay, 20.00% in-network and 40.00% out-of-network coinsurance' in unresolved_sentence
-    assert 'No insured amount is ready' in unresolved_sentence
+    assert unresolved_guidance['amount_cents'] == 3000
+    assert unresolved_sentence.startswith('POS CHOICE PLUS is treated as in-network for this visit: collect $30.00 now')
+    assert '$0.00 office copay' in unresolved_sentence
 
 
 def test_same_policy_visit_benefit_conflict_withholds_existing_positive_advance():

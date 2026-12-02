@@ -21,6 +21,7 @@ export function zeroCollectionRow(
         (rule === 'individual_oop_zero_deferral' ||
           rule === 'bcbstx_botox_family_oop_deferral' ||
           rule === 'bcbstx_ppo_televisit_deferral' ||
+          rule === 'family_balance_zero_cost_share_deferral' ||
           rule === 'uhc_choice_plus_family_oop_deferral'))
     )
   )

@@ -57,11 +57,17 @@ export type PrevisitBenefits = null | {
   qmb_evidence_ids?: string[]
   network_provider_npi?: string | null
   deductible_remaining_cents?: number | null
+  family_deductible_remaining_cents?: number | null
+  family_deductible_id?: string | null
+  deductible_balance_scope?: 'family_fallback'
   deductible_applies?: boolean | null
   published_plan_rule?: { label: string; url: string; effective_from: string; effective_to: string }
   published_preferred_office_copay_cents?: number
   deductible_annual_cents?: number | null
   oop_remaining_cents?: number | null
+  family_oop_remaining_cents?: number | null
+  family_oop_id?: string | null
+  oop_balance_scope?: 'family_fallback'
   family_oop_zero_applies?: boolean
   oop_annual_cents?: number | null
   oop_annual_conflict_ids?: string[]

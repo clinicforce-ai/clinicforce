@@ -11,6 +11,7 @@ export function familyDeductibleRow(
   familyOopApplied: boolean,
   bluecard: ReturnType<typeof bluecardOfficeDeductibleScenario>,
   feeProxy: PrevisitEstimate['fee_proxy_estimate'],
+  selectedFamilyRemaining: number | null,
 ): CostBreakdownRow {
   if (reportedResult.benefits?.original_medicare === true)
     return {
@@ -34,9 +35,11 @@ export function familyDeductibleRow(
         ? 'Not applicable to this Medicare Advantage individual plan'
         : family.value !== unknown
           ? family.value
-          : surgical.value !== unknown
-            ? `${surgical.value} · surgical services`
-            : unknown,
+          : selectedFamilyRemaining != null
+            ? `Annual amount not returned · ${money(selectedFamilyRemaining)} remaining`
+            : surgical.value !== unknown
+              ? `${surgical.value} · surgical services`
+              : unknown,
     detail: familyOopApplied
       ? 'No deductible payment due for the selected covered services after the family out-of-pocket limit'
       : applied != null
