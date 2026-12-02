@@ -3097,3 +3097,70 @@ def test_saved_unpriced_visit_does_not_claim_its_old_rate_changed():
         _recheck_saved_clinic_pricing(result, case, 'synthetic-practice')
     assert result['benefits']['network_source'] == 'clinic_library_contract'
     assert not result.get('issues')
+
+
+def test_bcbstx_uncoded_botox_injection_uses_only_sourced_refundable_copay():
+    result = scenario()
+    result.update(payment_mode='insurance', payer='Blue Cross Blue Shield Tx',
+        stedi_payer={'id': 'QDTRP'}, service_date='2026-12-02', checked_at='2026-12-02T05:30:00Z',
+        requested_service_types=['98', '1', '2'],
+        appointment_context={'place_of_service': '11', 'appointment_type': 'Botox Injection'},
+        plan_details={'stedi': {'names': ['PREFERRED PROVIDER OPTION MEDICAL']}},
+        service_plan={'kind': 'botox', 'recommended_ids': []}, service_selection_status='preview',
+        codes=[], selected_ids=[], botox_review={}, separate_em_planned=False)
+    result['benefits'].update(identity=result['identity'], network_source='clinic_group_agreement',
+        service_date_matches=True, has_secondary=False, reported_options=[
+            {'id': 'injection-copay', 'kind': 'copay', 'service_type_code': 'BY',
+             'coverage_level': 'INDIVIDUAL', 'network': 'IN_NETWORK', 'places_of_service': ['11'],
+             'plan_association': 'medical', 'plan_index': 0, 'time_period': 'DAY',
+             'payer_note': 'INJECTIONS - PROFESSIONAL', 'amount_cents': 5000},
+            {'id': 'injection-coinsurance', 'kind': 'coinsurance', 'service_type_code': 'BY',
+             'coverage_level': 'INDIVIDUAL', 'network': 'IN_NETWORK', 'places_of_service': ['11'],
+             'plan_association': 'medical', 'plan_index': 0,
+             'payer_note': 'INJECTIONS - PROFESSIONAL', 'percent': '0'},
+            {'id': 'surgery-coinsurance', 'kind': 'coinsurance', 'service_type_code': '2',
+             'coverage_level': 'INDIVIDUAL', 'network': 'IN_NETWORK', 'places_of_service': ['11'],
+             'plan_association': 'medical', 'plan_index': 0,
+             'payer_note': 'SURGERY - PROFESSIONAL', 'percent': '10'},
+            {'id': 'individual-oop', 'kind': 'out_of_pocket', 'service_type_code': '30',
+             'coverage_level': 'INDIVIDUAL', 'network': 'IN_NETWORK', 'time_period': 'REMAINING',
+             'plan_association': 'medical', 'plan_index': 0, 'amount_cents': 278512},
+            {'id': 'family-oop', 'kind': 'out_of_pocket', 'service_type_code': '30',
+             'coverage_level': 'FAMILY', 'network': 'IN_NETWORK', 'time_period': 'REMAINING',
+             'plan_association': 'medical', 'plan_index': 0, 'amount_cents': 423686}])
+    result['price_range'].update(complete=False, patient_min_cents=None, patient_max_cents=None,
+                                 lines=[], service_issues=['No billable CPT is selected.'])
+    guidance = collection_guidance.build(result)
+    assert guidance['amount_cents'] == 5000
+    assert guidance['basis'] == 'injection_copay_advance'
+    assert guidance['collection_rule']['mode'] == 'bcbstx_botox_injection_copay_advance'
+    assert encounter_summary.build({**result, 'collection_guidance': guidance})['collect_today_cents'] == 5000
+    assert 'refundable' in amount_explanation.build(result, guidance)['sentence'].lower()
+    assert collection_guidance.build(result, {'payments': {'amount_cents': 1000, 'reference': 'synthetic-ledger'}})['amount_cents'] == 4000
+    for index, mutation in enumerate((
+        lambda value: value['benefits']['reported_options'][0].update(amount_cents=None),
+        lambda value: value['benefits']['reported_options'][0].update(payer_note='OFFICE VISIT - PROFESSIONAL'),
+        lambda value: value['benefits']['reported_options'].append({
+            'kind': 'copay', 'service_type_code': 'BY', 'coverage_level': 'INDIVIDUAL',
+            'network': 'IN_NETWORK', 'places_of_service': ['11'], 'plan_association': 'medical',
+            'plan_index': 0, 'payer_note': 'OTHER INJECTION', 'amount_cents': 5500}),
+        lambda value: value['benefits']['reported_options'][1].update(percent='10'),
+        lambda value: value['benefits']['reported_options'][3].update(amount_cents=0),
+        lambda value: value['benefits']['reported_options'][4].update(plan_index=1),
+        lambda value: value['benefits'].update(has_secondary=True),
+        lambda value: value['benefits'].update(network_conflict=True),
+        lambda value: value['benefits'].update(service_date_matches=False),
+        lambda value: value['benefits'].update(source_errors=[{'kind': 'invalid_source'}]),
+        lambda value: value['plan_details']['stedi'].update(names=['OTHER PRODUCT']),
+        lambda value: value['appointment_context'].update(appointment_type='Botox follow-up'),
+        lambda value: value.update(codes=[{'id': 'procedure', 'code': '64612', 'units': 1}]),
+        lambda value: value.update(separate_em_planned=True),
+        lambda value: value.update(reference_benefits={'active': True}),
+        lambda value: value.update(eligibility_request_state='pending'),
+    )):
+        blocked = deepcopy(result)
+        mutation(blocked)
+        assert collection_guidance.build(blocked)['amount_cents'] is None, index
+    deferred = deepcopy(result)
+    deferred['collection_policy']['mode'] = 'defer_to_claim'
+    assert collection_guidance.build(deferred)['amount_cents'] == 0

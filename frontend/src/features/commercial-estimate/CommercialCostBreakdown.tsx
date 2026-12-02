@@ -28,6 +28,7 @@ import { bluecardOfficeDeductibleScenario } from './bluecardOfficeDeductibleScen
 import * as costState from './commercialCostState'
 import { leadingPatientShare } from './leadingPatientShare'
 import { validVisitLines } from './dbsCodingDisplay'
+import { applyBotoxCopayRows } from './botoxCopayRows'
 import { medicareDbsCptRows, medicarePrimaryShare } from './medicareDbsRows'
 export default function CommercialCostBreakdown({
   model,
@@ -367,6 +368,7 @@ export default function CommercialCostBreakdown({
     ),
     commercialCashAlternativeRow(price, model.cashPrice, automaticCashFallback, pricedCashLines),
   ]
+  applyBotoxCopayRows(insuredRows, result, model.supportedAmount)
   const patientShare =
     leadingPatientShare(result, {
       medicarePrimaryShare: medicareShare,

@@ -70,7 +70,13 @@ export function nextStep(model: CommercialEstimateModel, result: PrevisitEstimat
       hint: 'Retry the coding suggestion for this visit.',
     }
   if (!lines.length && !result.selected_ids?.length)
-    return { title: 'Select services', hint: 'Choose the planned CPTs for this visit.' }
+    return {
+      title: 'Visit amount pending',
+      hint:
+        result.service_plan?.kind === 'botox'
+          ? 'The booking does not identify the injection procedure; confirm the clinical plan before billing.'
+          : 'The visit record does not identify one planned service; confirm the clinical plan before billing.',
+    }
   if (
     (result.benefits.has_secondary ||
       result.recovery?.reason_code === 'multiple_active_policies') &&
