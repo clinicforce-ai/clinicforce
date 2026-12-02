@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 import pytest
@@ -11,7 +13,48 @@ import pytest
 from app.api.routers import commercial_estimator  # noqa: F401
 from app.api.routers.commercial_flow.commercial_previsit_submit import submit_previsit_eligibility
 from app.api.routers.commercial_flow.commercial_previsit_status import _enrollment_failure
-from app.insurance import insurance_product, stedi_payers
+from app.insurance import commercial, insurance_product, stedi_payers
+
+
+def test_cms_us_ip_rejection_is_not_member_ineligibility_or_npi_enrollment():
+    payload = {'payerId': 'JDNSN',
+               'message': 'Stedi requires the originating and X-Forwarded-For IP addresses to be in the U.S.',
+               'errors': [{'code': '41', 'location': 'ENVELOPE',
+                           'followupAction': 'Resubmission Not Allowed'}]}
+    failure = commercial.eligibility_failure(payload)
+    assert failure['kind'] == 'cms_us_ip_restriction'
+    assert failure['codes'] == ['41']
+    assert 'U.S.' in failure['action']
+    assert 'not establish inactive coverage' in failure['detail']
+    assert commercial.eligibility_failure({**payload, 'payerId': 'OTHER'})['kind'] != 'cms_us_ip_restriction'
+
+
+def test_saved_cms_ip_rejection_reclassifies_from_verified_protected_response():
+    from app.api.routers.commercial_flow.commercial_previsit_status import _previsit_result
+    payload = {'payerId': 'JDNSN',
+               'message': 'Stedi requires the originating and X-Forwarded-For IP addresses to be in the U.S.',
+               'errors': [{'code': '41', 'location': 'ENVELOPE',
+                           'followupAction': 'Resubmission Not Allowed'}]}
+    raw = json.dumps(payload).encode()
+    case = {'revision': 2, 'previsit': {'request_state': 'rejected'},
+            'previsit_raw_object_key': 'synthetic-protected-response',
+            'previsit_raw_sha256': hashlib.sha256(raw).hexdigest(),
+            'previsit_context': {'payer_id': 'JDNSN', 'inputs': {'service_date': '2026-12-02'},
+                'source': {'active_coverages': 2},
+                'result': {'payer': 'Medicare of Texas', 'plan': 'MB',
+                    'stedi_payer': {'id': 'JDNSN'}, 'payment_mode': 'insurance',
+                    'service_date': '2026-12-02', 'ecw_coverage_active': True,
+                    'benefits': {'active': None, 'has_secondary': True},
+                    'eligibility_failure': {'kind': 'eligibility_rejected', 'codes': ['41']},
+                    'codes': [{'code': '99203', 'units': 1}],
+                    'selected_ids': [], 'issues': []}}}
+    with patch('app.api.routers.commercial_estimator.object_store.get_object_bytes', return_value=raw):
+        result = _previsit_result(case)
+    assert result['eligibility_failure']['kind'] == 'cms_us_ip_restriction'
+    assert result['collection_guidance']['amount_cents'] is None
+    case['previsit_raw_sha256'] = '0' * 64
+    with patch('app.api.routers.commercial_estimator.object_store.get_object_bytes', return_value=raw):
+        assert _previsit_result(case)['eligibility_failure']['kind'] == 'eligibility_rejected'
 
 
 def test_cms_271_networkless_part_b_terms_reach_saved_benefits():

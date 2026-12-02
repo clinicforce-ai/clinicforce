@@ -7,6 +7,27 @@ from app.insurance.stedi_benefits.payer_order import reported_medicare_part_b_se
 from app.insurance.stedi_benefits.fields import _stedi_cents, _stedi_entries, eligibility_errors
 
 
+def restore_saved_cms_ip_rejection(result: dict, case: dict) -> None:
+    """Explain an older saved rejection from its checksum-verified Stedi response."""
+    failure = result.get('eligibility_failure') or {}
+    if ((case.get('previsit') or {}).get('request_state') != 'rejected'
+            or failure.get('kind') != 'eligibility_rejected'
+            or failure.get('codes') != ['41']
+            or not case.get('previsit_raw_object_key') or not case.get('previsit_raw_sha256')):
+        return
+    from app.api.routers import commercial_estimator as api
+    try:
+        raw = api.object_store.get_object_bytes(case['previsit_raw_object_key'])
+        if api.hashlib.sha256(raw).hexdigest() != case['previsit_raw_sha256']:
+            return
+        corrected = api.commercial.eligibility_failure(api.json.loads(raw))
+    except Exception:
+        return
+    if corrected.get('kind') == 'cms_us_ip_restriction':
+        result['eligibility_failure'] = {**corrected, 'attempted_at': failure.get('attempted_at')}
+        result['eligibility_error'] = corrected['kind']
+
+
 def apply_part_b_met_deductible(payload: dict, service_date: str, benefits: dict) -> None:
     """Carry a verified zero general Part B remainder into a DBS service scope."""
     if (benefits.get('original_medicare') is not True or benefits.get('active') is not True

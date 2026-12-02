@@ -33,6 +33,7 @@ from app.insurance.stedi_271_fields import (
     _provider_participation,
 )
 from app.insurance.stedi_271 import normalize_stedi_271
+from app.insurance.stedi_payers import original_medicare_route
 from app.insurance.network_participation import verified_out_of_network
 
 
@@ -91,6 +92,15 @@ def eligibility_failure(payload: dict) -> dict:
     errors = eligibility_errors(payload)
     codes = sorted({str(row.get('code')) for row in errors if re.fullmatch(r'\d{2}', str(row.get('code') or ''))})
     validation = any(row.get('path') for row in errors)
+    message = str(payload.get('message') or '').casefold()
+    if ('41' in codes and original_medicare_route({'stediId': payload.get('payerId')})
+            and any(row.get('location') == 'ENVELOPE' for row in errors)
+            and all(part in message for part in ('originating', 'x-forwarded-for', 'ip addresses'))
+            and ('u.s.' in message or 'united states' in message)):
+        return {'kind': 'cms_us_ip_restriction', 'codes': codes,
+                'title': 'Medicare eligibility blocked by U.S. IP rule',
+                'action': 'The clinic administrator should verify the complete CMS request IP chain and use authorized U.S. network access before checking again.',
+                'detail': 'Stedi rejected the request before returning payer benefits. This does not establish inactive coverage.'}
     title, action = 'The payer could not complete the check', 'Review the saved payer response before checking again.'
     if '72' in codes:
         title = 'The payer rejected the member ID'

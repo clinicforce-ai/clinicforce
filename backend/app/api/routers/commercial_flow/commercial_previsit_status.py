@@ -10,6 +10,7 @@ from app.api.routers.commercial_flow.commercial_previsit_saved_pricing import gu
 from app.api.routers.commercial_flow.commercial_saved_cash import finalize_cash_fallback, restore_empty_coverage_cash
 from app.api.routers.commercial_flow.commercial_previsit_requirements import refresh_saved_requirements
 from app.api.routers.commercial_flow.commercial_previsit_enrollment import _enrollment_failure
+from app.api.routers.commercial_flow.commercial_previsit_medicare import restore_saved_cms_ip_rejection
 from app.api.routers.commercial_flow.commercial_previsit_service_scope import retain_incomplete_service_evidence as _retain_incomplete_service_evidence, upgrade_saved_post_botox_followup
 from app.api.routers.commercial_flow.commercial_previsit_benefits import case_benefits as _case_benefits, refresh_saved_expired_inactive_coverage
 @_api.router.get("/configuration")
@@ -314,6 +315,7 @@ def _recheck_saved_payer_allowance(result: dict, case: dict, practice_id: str) -
     result.pop('planning_estimate', None)
 def _previsit_result(case: dict, practice_id: str | None = None) -> dict:
     result = {**_api.deepcopy(case['previsit_context']['result']), 'eligibility_request_state': (case.get('previsit') or {}).get('request_state')}
+    restore_saved_cms_ip_rejection(result, case)
     refresh_saved_expired_inactive_coverage(result, case)
     upgrade_saved_post_botox_followup(result, case)
     refresh_saved_aetna_identity(result, case)

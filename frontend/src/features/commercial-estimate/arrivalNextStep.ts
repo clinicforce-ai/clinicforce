@@ -4,6 +4,14 @@ import { patientBenefitsBound } from './identityBinding'
 
 export function nextStep(model: CommercialEstimateModel, result: PrevisitEstimate) {
   const lines = result.price_range?.mode === 'services' ? result.price_range.lines || [] : []
+  if (
+    result.eligibility_failure?.kind === 'cms_us_ip_restriction' &&
+    result.benefits?.active !== true
+  )
+    return {
+      title: 'Resolve Medicare eligibility access',
+      hint: result.eligibility_failure.action,
+    }
   if (result.payment_mode === 'cash' && result.cash_fallback?.kind === 'phcs_routing_unresolved')
     return {
       title: 'Collect clinic Cash price',
