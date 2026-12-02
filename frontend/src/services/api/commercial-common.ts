@@ -135,7 +135,7 @@ export type CollectionGuidance = {
   check_in_collection_cents?: number
   check_in_decision?: 'inactive_policy_hold' | 'inactive_policy_self_pay_recommended'
   self_pay_recommendation?: { amount_cents: number; source: 'practice_cash_schedule' }
-  scope?: 'office_only'
+  scope?: 'office_only' | 'injection_only'
   office_only_line_id?: string
   unresolved_service_issues?: string[]
   office_visit_copay_advance?: { amount_cents: number; source: 'selected_office_benefit' } | null
