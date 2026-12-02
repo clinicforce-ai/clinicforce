@@ -565,6 +565,7 @@ def test_nmct_payer_confirmed_cigna_office_copay_is_collectible_without_route_po
     assert result['collection_guidance']['amount_cents'] == 5000
     assert result['collection_guidance']['basis'] == 'cigna_refundable_office_copay'
     assert result['encounter_summary']['collect_today_cents'] == 5000
+    assert collection_guidance.build({**result, 'checked_at': '2026-11-01T15:00:00Z'})['amount_cents'] == 5000
     paid = finish(payload, inputs, source, payer='Cigna', practice_id='primary',
                   review={'selected_ids': ['99203:1'],
                           'payments': {'reference': 'synthetic-receipt', 'amount_cents': 1500}},

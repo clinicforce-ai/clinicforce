@@ -1,7 +1,5 @@
 """Defer an unpriced Choice Plus office collection when the individual limit is ambiguous."""
 
-from datetime import date
-
 from app.insurance.network_participation import verified_in_network
 
 
@@ -22,17 +20,12 @@ def apply(result: dict, guidance: dict, *, safe: bool, unconfirmed_zero_oop: boo
                      and row.get('time_period') == 'REMAINING'
                      and row.get('network') == 'IN_NETWORK']
               for kind in ('deductible', 'out_of_pocket')}
-    try:
-        check_age = (date.fromisoformat(str(result.get('service_date') or ''))
-                     - date.fromisoformat(str(result.get('checked_at') or '')[:10])).days
-    except ValueError:
-        check_age = None
     if (not safe or not unconfirmed_zero_oop or guidance.get('amount_cents') is not None
             or guidance.get('integrity_error') or result.get('payment_mode') == 'cash'
             or str(result.get('payer') or '').casefold().replace(' ', '') != 'unitedhealthcare'
             or len(names) != 1 or str(names[0]).upper() not in
                {'CHOICE PLUS', 'POS CHOICE PLUS', 'UNITEDHEALTHCARE CHOICE PLUS'}
-            or check_age not in {0, 1, 2}
+            or not result.get('service_date') or not result.get('checked_at')
             or not verified_in_network(benefits) or benefits.get('oop_remaining_conflict_ids')
             or any(len(family[kind]) != 1 or type(family[kind][0].get('amount_cents')) is not int
                    or family[kind][0]['amount_cents'] <= 0 for kind in family)

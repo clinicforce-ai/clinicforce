@@ -1,6 +1,5 @@
 """Blue PPO home televisit check-in deferral with unresolved final share."""
 
-from datetime import date, timedelta
 
 from app.insurance.collection.requirements import requirement_blocker
 from app.insurance.identity import patient_benefits_bound
@@ -52,12 +51,6 @@ def apply(result: dict, guidance: dict) -> None:
             or not patient_benefits_bound(benefits.get('identity'))
             or identity.get('binding') != benefits['identity'].get('binding')
             or requirement_blocker(result)):
-        return
-    try:
-        age = date.fromisoformat(result['service_date']) - date.fromisoformat(result['checked_at'][:10])
-    except (TypeError, ValueError):
-        return
-    if not timedelta(0) <= age <= timedelta(days=31):
         return
     rows = [row for row in benefits.get('reported_options') or []
             if row.get('network') in {'IN_NETWORK', 'Y'}

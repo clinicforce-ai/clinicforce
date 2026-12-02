@@ -12,6 +12,7 @@ import { cardOfficeCollectionRow } from './cardOfficeCollectionRow'
 import { medicareDbsCollectionRow } from './medicareDbsRows'
 import { medicareOfficeRow } from './medicareOfficeRow'
 import { pricedOfficeCopayDetail } from './pricedOfficeCopayDetail'
+import { namedCollectionActionFor, pendingCollectionActionFor } from './pendingCollectionAction'
 
 export { pendingBluecardOfficeCopay, pendingCignaOfficeCopay } from './pendingOfficeCopays'
 import { pendingCignaOfficeCopay } from './pendingOfficeCopays'
@@ -191,16 +192,8 @@ export function collectionAtVisitRow(
       ? result.collection_guidance.diagnostic_copay_reference_cents
       : null
   const collectionBlocker = result.payment_explanation
-  const namedCollectionAction =
-    collectionBlocker?.reason_code === 'clinic_product_mismatch'
-      ? 'Match member plan to clinic agreement'
-      : collectionBlocker?.reason_code === 'contract_rate_missing'
-        ? 'Check plan-to-rate match for selected CPT'
-        : null
-  const pendingCollectionAction =
-    namedCollectionAction ||
-    collectionBlocker?.sentence ||
-    'Confirm the missing rate or benefit before collection'
+  const namedCollectionAction = namedCollectionActionFor(result)
+  const pendingCollectionAction = pendingCollectionActionFor(result)
   const row = {
     label:
       result.collection_guidance?.basis === 'cigna_clinic_fee_quote' &&

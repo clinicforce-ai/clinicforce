@@ -155,6 +155,10 @@ def test_choice_plus_zero_copay_and_tier_specific_coinsurance_need_sourced_input
         assert benefits['coinsurance_percent'] == rate
         assert benefits['deductible_remaining_cents'] is None  # Family balance is separate.
         assert price['complete'] and price['patient_max_cents'] == expected
+        if tier == 'in_network':
+            assert guidance['amount_cents'] is None
+            assert guidance['basis'] == 'missing_collection_inputs'
+            continue  # A positive family OOP remainder does not prove the member's remaining cap.
         assert guidance['amount_cents'] == expected
         result['collection_guidance'] = guidance
         result['encounter_summary'] = encounter_summary.build(result)
@@ -184,9 +188,10 @@ def test_choice_plus_zero_copay_and_tier_specific_coinsurance_need_sourced_input
                          'service_plan': {'selected_codes': ['99203']}}
     unresolved_guidance = collection_guidance.build(unresolved_result)
     unresolved_sentence = amount_explanation.build(unresolved_result, unresolved_guidance)['sentence']
-    assert unresolved_guidance['amount_cents'] == 3000
-    assert unresolved_sentence.startswith('POS CHOICE PLUS is treated as in-network for this visit: collect $30.00 now')
-    assert '$0.00 office copay' in unresolved_sentence
+    assert unresolved_guidance['amount_cents'] is None
+    assert unresolved_guidance['basis'] == 'missing_collection_inputs'
+    assert 'member-specific remaining limit' in unresolved_guidance['reason']
+    assert 'member-specific remaining limit' in unresolved_sentence
 
 
 def test_same_policy_visit_benefit_conflict_withholds_existing_positive_advance():

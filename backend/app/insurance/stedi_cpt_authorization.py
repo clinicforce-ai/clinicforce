@@ -5,6 +5,17 @@ import re
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 
+def coverage_period_allows(benefits: dict, service_date: str) -> bool:
+    """Use stated coverage bounds without comparing the inquiry timestamp to the visit."""
+    coverage = benefits.get('coverage_evidence') or {}
+    return (benefits.get('active') is True
+            and not benefits.get('coverage_dates_invalid')
+            and not benefits.get('coverage_status_conflict')
+            and coverage.get('status') not in {'INACTIVE', 'EXPIRED', 'FUTURE', 'CONFLICT'}
+            and (not coverage.get('start') or coverage['start'] <= service_date)
+            and (not coverage.get('end') or service_date <= coverage['end']))
+
+
 def visit_coverage_bound(benefits: dict, service_date: str) -> bool:
     """Accept a dated active coverage period when the 271 omits a visit-date echo."""
     if benefits.get('active') is not True:

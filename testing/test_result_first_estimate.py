@@ -236,6 +236,44 @@ def test_saved_uhc_registration_response_rebinds_and_reprices_with_library_contr
     assert called and called[0][-1] == route
 
 
+@pytest.mark.parametrize(('basis', 'status'), [
+    ('bcbstx_rate_fallback', 'RESOLVED'),
+    ('clinic_contract', 'RATE_UNAVAILABLE'),
+])
+def test_saved_visit_reprices_after_a_fee_is_added(monkeypatch, basis, status):
+    result = {'payer': 'Synthetic insurer',
+              'benefits': {'network_status': 'in_network', 'network_source': 'clinic_library_contract'},
+              'price_range': {'lines': [{'allowed_basis': basis,
+                                         'rate_resolution': {'status': status}}]}}
+    case = {'previsit_context': {'payer_id': 'synthetic-route',
+                                 'source': {'payer_plan_bound': True}}}
+    route = {'id': 'synthetic-route', 'display_name': 'Synthetic insurer'}
+    calls = []
+    monkeypatch.setattr(saved_pricing.payer_fees, 'schedule_for_result', lambda _: None)
+    monkeypatch.setattr(saved_pricing.group_contract_support, 'eligibility_route', lambda *_: None)
+    monkeypatch.setattr(saved_pricing, '_reprice_saved_new_network', lambda *args: calls.append(args))
+    saved_pricing.refresh_saved_network_pricing(result, case, 'synthetic-clinic', route,
+                                                ('in_network', 'clinic_library_contract'))
+    assert calls and calls[0][-1] == route
+
+
+def test_saved_pelvis_mri_with_old_office_scope_reprices_from_protected_response(monkeypatch):
+    result = {'payer': 'Blue Cross Blue Shield Tx',
+              'benefits': {'network_status': 'in_network', 'network_source': 'clinic_product_roster'},
+              'price_range': {'lines': [{'code': '72195', 'allowed_cents': None,
+                                         'benefits': {'resolved_service_type': '98',
+                                                      'coinsurance_percent': '20.0'}}]}}
+    case = {'previsit_context': {'payer_id': 'QDTRP', 'source': {'payer_plan_bound': None}}}
+    route = {'id': 'bcbs', 'display_name': 'Blue Cross Blue Shield Tx'}
+    calls = []
+    monkeypatch.setattr(saved_pricing.payer_fees, 'schedule_for_result', lambda _: None)
+    monkeypatch.setattr(saved_pricing.group_contract_support, 'eligibility_route', lambda *_: None)
+    monkeypatch.setattr(saved_pricing, '_reprice_saved_new_network', lambda *args: calls.append(args))
+    saved_pricing.refresh_saved_network_pricing(result, case, 'synthetic-clinic', route,
+                                                ('in_network', 'clinic_product_roster'))
+    assert calls and calls[0][-1] == route
+
+
 def test_saved_uhc_office_middle_name_rebinds_from_protected_response_and_reprices(monkeypatch):
     raw = json.dumps({'payerId': 'KMQTZ', 'subscriber': {'memberId': 'SYN123456'}}).encode()
     case = {'previsit': {'request_state': 'complete'}, 'previsit_raw_object_key': 'synthetic-key',
@@ -1140,6 +1178,38 @@ def test_2026_unmodified_cta_uses_published_bcbstx_reference_only(monkeypatch):
     inputs['service_date'] = '2027-01-01'
     rate_reference._attach_temporary_blue_cross_rates(result, 'primary', inputs, source, result['payer'])
     assert [row['code'] for row in result['temporary_rate_reference']['lines']] == ['99214']
+
+
+def test_unmodified_pelvis_mri_uses_published_bcbstx_reference_with_clinic_office_rate(monkeypatch):
+    from app.api.routers.commercial_flow import commercial_previsit_rate_reference as rate_reference
+    payer = {'id': 'bcbs', 'display_name': 'Blue Cross and Blue Shield of Texas',
+             'stedi_payer_id': 'QDTRP', 'status': 'staff_guidance_enabled'}
+    network = {'id': 'network', 'payer_connection_id': 'bcbs', 'status': 'verified',
+               'billing_npi': '1111111111', 'rendering_npi': '2222222222',
+               'location_id': 'office', 'place_of_service': '11', 'effective_from': '2026-01-01'}
+    profile = {'payer_connection_id': 'bcbs', 'provider_network_id': 'network',
+               'status': 'staff_guidance_enabled'}
+    monkeypatch.setattr(api.commercial_store, 'list_connections', lambda *_: [payer])
+    monkeypatch.setattr(api.commercial_store, 'list_networks', lambda *_: [network])
+    monkeypatch.setattr(api.commercial_store, 'list_profiles', lambda *_: [profile])
+    monkeypatch.setattr(api.commercial_store, 'matching_rates', lambda *_, **__: [
+        {'code': '99203', 'modifier': '', 'allowed_cents': 10117,
+         'source_reference': 'library:synthetic-fee-schedule'}])
+    inputs = {'service_date': '2026-12-02', 'rendering_provider': {'npi': '2222222222'},
+              'place_of_service': '11'}
+    source = {'billing_provider': {'npi': '1111111111'}, 'location_id': 'office'}
+    result = {'payer': 'Blue Cross Blue Shield Tx', 'codes': [
+        {'id': 'office', 'code': '99203', 'units': 1},
+        {'id': 'mri', 'code': '72195', 'units': 1}]}
+    rate_reference._attach_temporary_blue_cross_rates(result, 'primary', inputs, source, result['payer'])
+    reference = result['temporary_rate_reference']
+    assert reference['complete'] is True
+    assert [row['unit_reference_cents'] for row in reference['lines']] == [10117, 18964]
+    assert reference['lines'][1]['source_reference'] == rate_reference.BCBSTX_2026_OTHER_CODES_SOURCE
+    assert 'not Blue Cross Blue Shield Tx contracted allowances' in reference['message']
+    result['codes'][1]['modifiers'] = ['26']
+    rate_reference._attach_temporary_blue_cross_rates(result, 'primary', inputs, source, result['payer'])
+    assert [row['code'] for row in result['temporary_rate_reference']['lines']] == ['99203']
 
 
 def test_cigna_office_reference_prices_unselected_em_levels_separately(monkeypatch):

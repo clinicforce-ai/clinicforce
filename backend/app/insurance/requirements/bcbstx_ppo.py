@@ -31,8 +31,7 @@ def same_day_visit(kind: str, result: dict, benefits: dict, context: dict,
              and str(context.get('pos') or '') == '11')
             and benefits.get('service_date_matches') is None
             and benefits.get('network_status') == 'in_network'
-            and (str(result.get('checked_at') or '')[:10] == day
-                 or stedi_cpt_authorization.visit_coverage_bound(benefits, day))
+            and stedi_cpt_authorization.coverage_period_allows(benefits, day)
             and bool(payer_names & PAYER_NAMES))
 
 

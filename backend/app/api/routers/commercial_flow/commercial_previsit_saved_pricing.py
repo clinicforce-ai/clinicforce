@@ -259,7 +259,6 @@ def refresh_saved_cigna_office_benefits(result: dict, case: dict, practice_id: s
             or old.get('coverage_status_conflict') or old.get('has_secondary')
             or old.get('source_errors') or result.get('payment_mode') == 'cash'
             or case.get('previsit', {}).get('request_state') != 'complete'
-            or str(result.get('checked_at') or '')[:10] != inputs.get('service_date')
             or price.get('mode') != 'services' or price.get('complete') or len(lines) != 1
             or lines[0].get('code') not in {str(n) for n in (*range(99202, 99206), *range(99212, 99216))}
             or lines[0].get('units') != 1
@@ -451,10 +450,15 @@ def refresh_saved_network_pricing(result: dict, case: dict, practice_id: str,
         'clinic_attested_phcs_roster'})
     payer_name = str((route_payer or {}).get('display_name') or result.get('payer') or '')
     is_schedule_payer = aetna_fees.is_aetna_payer(payer_name) or bool(payer_fees.schedule_for_result({**result, 'payer': payer_name}))
+    rate_needs_refresh = (benefits.get('network_status') == 'in_network'
+        and (case.get('previsit_context') or {}).get('source', {}).get('payer_plan_bound') is True
+        and any((line.get('rate_resolution') or {}).get('status') == 'RATE_UNAVAILABLE'
+                or line.get('allowed_basis') == 'bcbstx_rate_fallback'
+                for line in (result.get('price_range') or {}).get('lines') or []))
     legacy_mri_scope = any(line.get('code') == '72195'
         and (line.get('benefits') or {}).get('resolved_service_type') != '62'
         for line in (result.get('price_range') or {}).get('lines') or [])
-    if network_changed or identity_refreshed or saved_fep_standard_office_needs_reprice(result) or is_schedule_payer or legacy_mri_scope:
+    if network_changed or identity_refreshed or saved_fep_standard_office_needs_reprice(result) or is_schedule_payer or rate_needs_refresh or legacy_mri_scope:
         payer_id = str((case.get('previsit_context') or {}).get('payer_id') or '')
         route = group_contract_support.eligibility_route(result, payer_id, route_payer)
         _reprice_saved_new_network(result, case, practice_id, route or route_payer)

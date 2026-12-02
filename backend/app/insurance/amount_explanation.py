@@ -392,10 +392,10 @@ def build(result: dict, guidance: dict, review: dict | None = None) -> dict:
             sentence, code = (f'{identified_product} coverage is active, but no FEP Preferred participation record matches the rendering provider for this visit; check the provider tier before collecting',
                               'fep_preferred_unresolved')
         elif guidance.get('positive_advance_policy_missing'):
-            sentence, code = ('The patient share is estimated, but this payer route has no approved policy for that check-in advance',
-                              'collection_policy_approval_required')
+            sentence, code = 'The patient share is estimated, but this payer route has no approved policy for that check-in advance', 'collection_policy_approval_required'
         elif guidance.get('unconfirmed_zero_oop') or basis == 'calculation_conflict':
             sentence, code = guidance.get('reason', 'Recalculate the insured estimate before collecting').rstrip('.'), ('individual_oop_unresolved' if guidance.get('unconfirmed_zero_oop') else 'calculation_conflict')
+        elif guidance.get('family_balance_confirmation_required'): sentence, code = guidance['reason'].rstrip('.'), 'family_balance_confirmation_required'
         elif recovery.get('state') in {'pending', 'indeterminate'}:
             sentence, code = 'No amount is ready because the insurance check has not finished', 'check_pending'
         elif cause_code == 'clinic_product_mismatch' and benefits.get('active') is True:
