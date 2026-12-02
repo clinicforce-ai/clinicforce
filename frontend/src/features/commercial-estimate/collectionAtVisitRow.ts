@@ -87,8 +87,10 @@ export function collectionAtVisitRow(
     bluecardDeductible,
   } = values
   if (feeProxy?.basis === 'bcbstx_bluecard_mri_proxy') {
-    if (result.collection_guidance?.collection_rule?.mode === 'bluecard_mri_refundable_deposit' &&
-        result.collection_guidance.amount_cents != null) {
+    if (
+      result.collection_guidance?.collection_rule?.mode === 'bluecard_mri_refundable_deposit' &&
+      result.collection_guidance.amount_cents != null
+    ) {
       return {
         label: 'Refundable deposit to collect at visit',
         value: money(result.collection_guidance.amount_cents),

@@ -4,6 +4,31 @@ import type { CostBreakdownRow } from '../insurance-estimate/CostBreakdownTable'
 import type { CommercialEstimateModel } from './useCommercialEstimateModel'
 import { visitDate } from './format'
 import { aetnaAssumedArrivalAmount } from './aetnaAssumedArrivalAmount'
+import { commercialVisitReason } from './commercialCptRows'
+import { suggestedDiagnosisRows } from './suggestedDiagnosisRows'
+
+export function visitContextRows(
+  result: PrevisitEstimate,
+  model: CommercialEstimateModel,
+  benefits: PrevisitBenefits,
+  dsnpOffice: boolean,
+  cardRows: CostBreakdownRow[],
+): CostBreakdownRow[] {
+  const order = payerOrderRow(result, benefits)
+  const member = memberGroupRow(result)
+  return [
+    referenceCoverageRow(result, model, benefits),
+    ...(order ? [order] : []),
+    ...(member ? [member] : []),
+    ...cardRows,
+    networkRow(model, dsnpOffice, result),
+    {
+      label: result.reason ? 'Reason for visit' : 'Planned service',
+      value: commercialVisitReason(result, model.anticipatedService || ''),
+    },
+    ...suggestedDiagnosisRows(result.reason),
+  ]
+}
 
 export function referenceCoverageRow(
   result: PrevisitEstimate,

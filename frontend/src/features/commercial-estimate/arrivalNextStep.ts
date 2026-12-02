@@ -163,10 +163,14 @@ export function nextStep(model: CommercialEstimateModel, result: PrevisitEstimat
     }
   if (result.fee_proxy_estimate?.basis === 'bcbstx_bluecard_mri_proxy')
     return {
-      title: result.collection_guidance?.collection_rule?.mode === 'bluecard_mri_refundable_deposit'
-        ? 'Collect refundable deposit' : 'Conditional planning share',
-      hint: result.collection_guidance?.collection_rule?.mode === 'bluecard_mri_refundable_deposit'
-        ? result.collection_guidance.reason : result.fee_proxy_estimate.message,
+      title:
+        result.collection_guidance?.collection_rule?.mode === 'bluecard_mri_refundable_deposit'
+          ? 'Collect refundable deposit'
+          : 'Conditional planning share',
+      hint:
+        result.collection_guidance?.collection_rule?.mode === 'bluecard_mri_refundable_deposit'
+          ? result.collection_guidance.reason
+          : result.fee_proxy_estimate.message,
     }
   if (lines.some((line) => line.rate_resolution?.status !== 'RESOLVED'))
     return {

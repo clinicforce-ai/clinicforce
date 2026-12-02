@@ -3,6 +3,7 @@ import type { CommercialEstimateModel } from './useCommercialEstimateModel'
 import { money } from './format'
 import { nextStep } from './arrivalNextStep'
 import { bluecardMriArrival } from './bluecardMriArrival'
+import DsnpOfficeArrival from './DsnpOfficeArrival'
 import {
   aetnaOfficePlanningCopay,
   aetnaPendingOfficeCopay,
@@ -178,10 +179,23 @@ export default function ArrivalAmountSummary({
     result.fee_proxy_estimate?.basis === 'bcbstx_cigna_fee_proxy'
       ? result.fee_proxy_estimate
       : null
-  const dsnpOffice = !model.cash && !model.previousEstimate && !model.calculating &&
+  const dsnpOffice =
+    !model.cash &&
+    !model.previousEstimate &&
+    !model.calculating &&
     result.fee_proxy_estimate?.basis === 'bcbstx_uhc_dsnp_office_proxy'
-      ? result.fee_proxy_estimate : null
+      ? result.fee_proxy_estimate
+      : null
   const bluecardMri = bluecardMriArrival(result, model)
+  if (bluecardMri)
+    return (
+      <>
+        <span>{bluecardMri.label}</span>
+        <strong role="status">{bluecardMri.amount}</strong>
+        <p>{bluecardMri.detail}</p>
+      </>
+    )
+  if (dsnpOffice) return <DsnpOfficeArrival scenario={dsnpOffice} />
   const aetnaPlanning =
     !model.cash && !model.previousEstimate && result.collection_guidance?.amount_cents == null
       ? result.aetna_diagnostic_reference
@@ -252,56 +266,51 @@ export default function ArrivalAmountSummary({
   return (
     <>
       <span>
-        {bluecardMri
-          ? bluecardMri.label
-          : dsnpOffice
-          ? 'Amount to collect at visit · dual status unresolved'
-          : plan
-            ? 'Amount to collect at visit · planning estimate'
-            : biopsyBalance != null
-              ? biopsyOfficePending
-                ? 'Provisional biopsy target · office share pending'
-                : 'Provisional collection target · confirmation pending'
-              : botoxPlanning
-                ? 'Planned amount to collect · provisional CPT scenario'
-                : cignaPlanning
-                  ? 'Cigna planning estimate · collection pending'
-                  : bluecardDeductible
-                    ? bluecardDeposit
-                      ? 'Refundable deposit to collect at visit'
-                      : 'Amount to collect at visit · provisional target'
-                    : aetnaPlanning
-                      ? 'Planned amount to collect at visit'
-                      : diagnosticCopayReference != null
-                        ? 'Diagnostic copay · collection pending'
-                        : officeBalance != null
-                          ? officePolicyPending
-                            ? 'Amount to collect at visit · pending policy approval'
-                            : 'Planned amount to collect at visit'
-                          : pendingAetnaCopay != null ||
-                              pendingCignaCopay != null ||
-                              pendingBluecardCopay != null
-                            ? 'Amount to collect at visit · pending verification'
-                            : partialCopay != null
-                              ? pendingUhcHmoPosCopay
-                                ? 'Amount to collect at visit · verify Medicare protection'
-                                : referenceOnly
-                                  ? 'Office-only reference · collection pending'
-                                  : 'Suggested amount to collect at visit'
-                              : cardPlanningCopay != null
-                                ? 'Card-based office suggestion · collection pending'
-                                : priorDateAetnaCopay != null
-                                  ? aetnaMedicareScenario
-                                    ? 'Aetna office copay · Medicare review'
-                                    : 'Payer-reported office copay'
-                                  : needsAction
-                                    ? 'Next step'
-                                    : model.amountLabel}
+        {plan
+          ? 'Amount to collect at visit · planning estimate'
+          : biopsyBalance != null
+            ? biopsyOfficePending
+              ? 'Provisional biopsy target · office share pending'
+              : 'Provisional collection target · confirmation pending'
+            : botoxPlanning
+              ? 'Planned amount to collect · provisional CPT scenario'
+              : cignaPlanning
+                ? 'Cigna planning estimate · collection pending'
+                : bluecardDeductible
+                  ? bluecardDeposit
+                    ? 'Refundable deposit to collect at visit'
+                    : 'Amount to collect at visit · provisional target'
+                  : aetnaPlanning
+                    ? 'Planned amount to collect at visit'
+                    : diagnosticCopayReference != null
+                      ? 'Diagnostic copay · collection pending'
+                      : officeBalance != null
+                        ? officePolicyPending
+                          ? 'Amount to collect at visit · pending policy approval'
+                          : 'Planned amount to collect at visit'
+                        : pendingAetnaCopay != null ||
+                            pendingCignaCopay != null ||
+                            pendingBluecardCopay != null
+                          ? 'Amount to collect at visit · pending verification'
+                          : partialCopay != null
+                            ? pendingUhcHmoPosCopay
+                              ? 'Amount to collect at visit · verify Medicare protection'
+                              : referenceOnly
+                                ? 'Office-only reference · collection pending'
+                                : 'Suggested amount to collect at visit'
+                            : cardPlanningCopay != null
+                              ? 'Card-based office suggestion · collection pending'
+                              : priorDateAetnaCopay != null
+                                ? aetnaMedicareScenario
+                                  ? 'Aetna office copay · Medicare review'
+                                  : 'Payer-reported office copay'
+                                : needsAction
+                                  ? 'Next step'
+                                  : model.amountLabel}
       </span>
       <strong
         className={
           !visibleAmount &&
-          !dsnpOffice && !bluecardMri &&
           biopsyBalance == null &&
           !botoxPlanning &&
           !cignaPlanning &&
@@ -317,58 +326,45 @@ export default function ArrivalAmountSummary({
         }
         role="status"
       >
-        {bluecardMri
-          ? bluecardMri.amount
-          : dsnpOffice
-          ? `${money(0)} at check-in`
-          : plan
-            ? money(plan.amount_cents)
-            : biopsyBalance != null
-              ? `${money(biopsyBalance)}${biopsyOfficePending ? ' biopsy only' : ''}`
-              : botoxPlanning
-                ? money(botoxPlanning.patient_share_cents)
-                : cignaPlanning
-                  ? money(cignaPlanning.patient_share_cents)
-                  : bluecardDeductible
-                    ? money(
-                        bluecardDeposit
-                          ? result.collection_guidance!.amount_cents!
-                          : bluecardDeductible.collect,
-                      )
-                    : aetnaPlanning
-                      ? money(aetnaBalance!)
-                      : diagnosticCopayReference != null
-                        ? money(diagnosticCopayReference)
-                        : officeBalance != null
-                          ? officePolicyPending
-                            ? `Pending · ${money(officeBalance)}`
-                            : money(officeBalance)
-                          : pendingAetnaCopay != null
-                            ? `Pending · ${money(pendingAetnaCopay)}`
-                            : pendingBluecardCopay != null
-                              ? `Pending · ${money(pendingBluecardCopay)}`
-                              : pendingCignaCopay != null
-                                ? `Pending · ${money(pendingCignaCopay)}`
-                                : partialCopay != null
-                                  ? money(partialCopay)
-                                  : cardPlanningCopay != null
-                                    ? money(cardPlanningCopay)
-                                    : priorDateAetnaCopay != null
-                                      ? money(priorDateAetnaBalance!)
-                                      : needsAction
-                                        ? action.title
-                                        : model.amountText}
+        {plan
+          ? money(plan.amount_cents)
+          : biopsyBalance != null
+            ? `${money(biopsyBalance)}${biopsyOfficePending ? ' biopsy only' : ''}`
+            : botoxPlanning
+              ? money(botoxPlanning.patient_share_cents)
+              : cignaPlanning
+                ? money(cignaPlanning.patient_share_cents)
+                : bluecardDeductible
+                  ? money(
+                      bluecardDeposit
+                        ? result.collection_guidance!.amount_cents!
+                        : bluecardDeductible.collect,
+                    )
+                  : aetnaPlanning
+                    ? money(aetnaBalance!)
+                    : diagnosticCopayReference != null
+                      ? money(diagnosticCopayReference)
+                      : officeBalance != null
+                        ? officePolicyPending
+                          ? `Pending · ${money(officeBalance)}`
+                          : money(officeBalance)
+                        : pendingAetnaCopay != null
+                          ? `Pending · ${money(pendingAetnaCopay)}`
+                          : pendingBluecardCopay != null
+                            ? `Pending · ${money(pendingBluecardCopay)}`
+                            : pendingCignaCopay != null
+                              ? `Pending · ${money(pendingCignaCopay)}`
+                              : partialCopay != null
+                                ? money(partialCopay)
+                                : cardPlanningCopay != null
+                                  ? money(cardPlanningCopay)
+                                  : priorDateAetnaCopay != null
+                                    ? money(priorDateAetnaBalance!)
+                                    : needsAction
+                                      ? action.title
+                                      : model.amountText}
       </strong>
-      {bluecardMri ? (
-        <p>{bluecardMri.detail}</p>
-      ) : dsnpOffice ? (
-        <p>
-          {money(dsnpOffice.patient_share_cents)} provisional pre-Medicaid share for CPT{' '}
-          {dsnpOffice.scenario_cpt}. BCBS Texas fee reference × Stedi office coinsurance; the UHC
-          allowance and this member’s dual cost-sharing protection are unresolved. Do not collect
-          this share at check-in.
-        </p>
-      ) : plan ? (
+      {plan ? (
         <p>
           {money(plan.office_copay_cents)} office copay + {plan.coinsurance_percent}% ×{' '}
           {money(plan.diagnostic_allowed_cents)} diagnostic allowance ={' '}

@@ -19,11 +19,9 @@ import {
   commercialCptRows,
   commercialFeeReferenceRows,
   commercialPricedCptRows,
-  commercialVisitReason,
 } from './commercialCptRows'
 import { commercialOopRows, familyOopLimitApplied } from './commercialOopRows'
 import { choicePlusDeductibleRows, familyDeductibleRow } from './familyDeductibleRow'
-import { suggestedDiagnosisRows } from './suggestedDiagnosisRows'
 import { cignaCardReference, cignaCardRows } from './cignaCardReference'
 import { hasGeneralOnlyOfficeDeductible, selectedDeductibleValue } from './deductibleSource'
 import { bluecardOfficeDeductibleScenario } from './bluecardOfficeDeductibleScenario'
@@ -47,7 +45,8 @@ export default function CommercialCostBreakdown({
   const planEnabled = !model.cash && !model.previousEstimate
   const botoxPreview = planEnabled ? result.botox_preview : null
   const combinedPlan = planEnabled ? result.combined_emg_plan : null
-  const biopsyTarget = planEnabled && !model.calculating ? result.provisional_collection_target : null
+  const biopsyTarget =
+    planEnabled && !model.calculating ? result.provisional_collection_target : null
   const cignaFeeProxy = feeProxy?.basis === 'bcbstx_cigna_fee_proxy'
   const bluecardMri = feeProxy?.basis === 'bcbstx_bluecard_mri_proxy'
   const dsnpOffice = feeProxy?.basis === 'bcbstx_uhc_dsnp_office_proxy'
@@ -86,21 +85,14 @@ export default function CommercialCostBreakdown({
   const calculated = costState.calculatedShare(result, model, automaticCashFallback)
   const copayShare = costState.supportedOfficeCopayShare(result, model)
   const { temporaryRateReference, aetnaRateReference } = model.cash
-    ? { temporaryRateReference: null, aetnaRateReference: false } : costState.visibleRateReference(result)
-  const bluecardDeductible = model.cash || model.previousEstimate ? null : bluecardOfficeDeductibleScenario(result)
+    ? { temporaryRateReference: null, aetnaRateReference: false }
+    : costState.visibleRateReference(result)
+  const bluecardDeductible =
+    model.cash || model.previousEstimate ? null : bluecardOfficeDeductibleScenario(result)
   const aetnaPlanning = copay.visibleAetnaDiagnosticPlanning(result, model)
   const aetnaCopayPlanning = copay.aetnaOfficePlanningCopay(result, model, lines)
   const insuredRows: CostBreakdownRow[] = [
-    reference.referenceCoverageRow(result, model, benefits),
-    ...[reference.payerOrderRow(result, benefits)].filter((row): row is CostBreakdownRow => row != null),
-    ...[reference.memberGroupRow(result)].filter((row): row is CostBreakdownRow => row != null),
-    ...healthselectRows.card,
-    reference.networkRow(model, dsnpOffice, result),
-    {
-      label: result.reason ? 'Reason for visit' : 'Planned service',
-      value: commercialVisitReason(result, model.anticipatedService || ''),
-    },
-    ...suggestedDiagnosisRows(result.reason),
+    ...reference.visitContextRows(result, model, benefits, dsnpOffice, healthselectRows.card),
     cptRows.cpt,
     ...cptRows.candidates,
     ...healthselectRows.coding,
@@ -150,16 +142,17 @@ export default function CommercialCostBreakdown({
                   : cignaOfficeScenario
                     ? `${money(feeProxy!.copay_cents)} specialist office visit · assumed once`
                     : feeProxy != null
-                      ? bluecardMri ? 'Not returned for this visit'
+                      ? bluecardMri
+                        ? 'Not returned for this visit'
                         : feeProxy.basis.includes('cigna') && feeProxy.copay_unconfirmed
-                        ? `${money(0)} assumed for calculation · no CPT copay returned`
-                        : dsnpOffice
-                          ? '$0.00 office copay · Stedi'
-                          : feeProxy.copay_cents
-                            ? `${money(feeProxy.copay_cents)} specialist follow-up; $0.00 diagnostic copay`
-                            : cignaFamilyOffice
-                              ? `${money(0)} assumed for calculation · no fixed office copay returned`
-                              : '$0.00 diagnostic copay'
+                          ? `${money(0)} assumed for calculation · no CPT copay returned`
+                          : dsnpOffice
+                            ? '$0.00 office copay · Stedi'
+                            : feeProxy.copay_cents
+                              ? `${money(feeProxy.copay_cents)} specialist follow-up; $0.00 diagnostic copay`
+                              : cignaFamilyOffice
+                                ? `${money(0)} assumed for calculation · no fixed office copay returned`
+                                : '$0.00 diagnostic copay'
                       : botoxPreview
                         ? 'Not returned for office injection'
                         : officeReferenceCopay != null
@@ -199,28 +192,29 @@ export default function CommercialCostBreakdown({
                 ? aetnaPlanning.benefit_source.label
                 : cignaOfficeScenario
                   ? 'Cigna reported this office copay; applicability to the selected diagnostic services is an assumption'
-                  : bluecardMri ? 'No fixed copay was returned for either selected CPT; the conditional share excludes copays'
+                  : bluecardMri
+                    ? 'No fixed copay was returned for either selected CPT; the conditional share excludes copays'
                     : cignaFeeProxy && feeProxy?.copay_unconfirmed
-                    ? 'No CPT copay row was returned; this calculation uses $0'
-                    : diagnosticCopay != null
-                      ? 'One payer diagnostic copay for the selected testing; final share follows the claim'
-                      : result.collection_guidance?.basis === 'out_of_pocket_limit'
-                        ? 'Plan copay before the applicable out-of-pocket limit; $0 due for covered care'
-                        : calculated &&
-                            components?.copay_cents === 0 &&
-                            !lines.some((line) => line.benefits?.copay_cents != null)
-                          ? 'No separate copay was applied to the priced CPTs'
-                          : singleOfficeCopayLine
-                            ? `CPT ${singleOfficeCopayLine.code} specialist office copay. Confirm visit-date coverage, applicable billing protections, and prior payments before collecting.`
-                            : cignaTelevisit != null
-                              ? 'Current in-network Cigna specialist office benefit; separate contracted-vendor telehealth copay does not apply.'
-                              : !lines.length && reportedOfficeCopay != null
-                                ? 'Payer category term; applicability to planned CPTs and visit date is not confirmed'
-                                : cardPlanningCopay != null
-                                  ? 'Card-based office suggestion; payer applicability and imaging cost are unresolved'
-                                  : cignaCard
-                                    ? 'The card prints tiered office copays. Confirm the provider tier and a separately performed office visit; neither amount is a diagnostic CPT copay.'
-                                    : undefined,
+                      ? 'No CPT copay row was returned; this calculation uses $0'
+                      : diagnosticCopay != null
+                        ? 'One payer diagnostic copay for the selected testing; final share follows the claim'
+                        : result.collection_guidance?.basis === 'out_of_pocket_limit'
+                          ? 'Plan copay before the applicable out-of-pocket limit; $0 due for covered care'
+                          : calculated &&
+                              components?.copay_cents === 0 &&
+                              !lines.some((line) => line.benefits?.copay_cents != null)
+                            ? 'No separate copay was applied to the priced CPTs'
+                            : singleOfficeCopayLine
+                              ? `CPT ${singleOfficeCopayLine.code} specialist office copay. Confirm visit-date coverage, applicable billing protections, and prior payments before collecting.`
+                              : cignaTelevisit != null
+                                ? 'Current in-network Cigna specialist office benefit; separate contracted-vendor telehealth copay does not apply.'
+                                : !lines.length && reportedOfficeCopay != null
+                                  ? 'Payer category term; applicability to planned CPTs and visit date is not confirmed'
+                                  : cardPlanningCopay != null
+                                    ? 'Card-based office suggestion; payer applicability and imaging cost are unresolved'
+                                    : cignaCard
+                                      ? 'The card prints tiered office copays. Confirm the provider tier and a separately performed office visit; neither amount is a diagnostic CPT copay.'
+                                      : undefined,
     },
     ...cignaCardRows(cignaCard, cignaFeeProxy),
     {
@@ -313,7 +307,8 @@ export default function CommercialCostBreakdown({
                   : botoxPreview
                     ? `${botoxPreview.coinsurance_percent}% · ${money(botoxPreview.patient_share_cents)} provisional`
                     : feeProxy != null
-                      ? bluecardMri ? `${feeProxy.coinsurance_percent}% office reported; MRI assumed · ${money(feeProxy.coinsurance_cents)} on fee references`
+                      ? bluecardMri
+                        ? `${feeProxy.coinsurance_percent}% office reported; MRI assumed · ${money(feeProxy.coinsurance_cents)} on fee references`
                         : `${feeProxy.coinsurance_percent}%${cignaOfficeScenario ? ' assumed' : ''} · ${money(feeProxy.coinsurance_cents)} ${feeProxy.basis === 'cigna_clinic_fee_quote' ? 'after deductible' : 'on the fee proxy'}`
                       : result.collection_guidance?.basis === 'out_of_pocket_limit'
                         ? reportedCoinsurance != null
