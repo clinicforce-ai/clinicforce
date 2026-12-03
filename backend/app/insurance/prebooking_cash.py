@@ -94,6 +94,8 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
     result = dict(result)
     collection = dict(result.get("collection") or {})
     result["collection"] = collection
+    if type(collection.get("amount_cents")) is not int or not 0 <= collection["amount_cents"] <= 100_000_000:
+        collection["amount_cents"] = None
     unresolved_reason = str(collection.get("reason") or "").strip()
     benefits = result.get("benefits") or {}
     product = f"{payer.get('displayName') or ''} {result.get('plan_name') or ''}".casefold()
