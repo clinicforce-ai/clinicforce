@@ -227,7 +227,7 @@ def test_cigna_oap_televisit_requires_matching_office_evidence(change):
         source['active_coverages'] = 2
     result = finish(payload, inputs, source, payer='Cigna', card_check=card,
                     configured_connections=[])
-    assert result['collection_guidance']['amount_cents'] is None
+    assert result['collection_guidance']['amount_cents'] == (0 if change == 'secondary' else None)
 
 
 def test_tpa_office_copay_with_long_cigna_member_suffix_and_distinct_admin_group():
@@ -776,7 +776,8 @@ def test_corroborated_cigna_member_suffix_qualifies_for_member_specific_rules():
     assert identity.payer_identity_verified(other)
     result = finish(payload, inputs, source, payer='Cigna')
     assert result['benefits']['has_secondary'] is True
-    assert result['collection_guidance']['amount_cents'] is None
+    assert result['collection_guidance']['amount_cents'] == 0
+    assert result['collection_guidance']['collection_rule']['mode'] == 'multiple_policy_no_copay'
 
 
 def test_in_person_cigna_office_copay_uses_rendering_provider_role():

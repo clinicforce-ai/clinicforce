@@ -2317,6 +2317,69 @@ def test_discovered_multiple_policies_block_collection_even_without_271_secondar
     assert collection_guidance.build(result)['amount_cents'] is None
 
 
+def test_multiple_active_commercial_policies_collect_only_sourced_office_copay():
+    result = scenario(9000)
+    result.update(payment_mode='insurance', payer='Example Commercial',
+        checked_at='2026-12-03T12:00:00Z', service_date='2026-12-03',
+        nmct_fixed_office_copay_advance_enabled=True,
+        appointment_context={'place_of_service': '11'}, service_selection_status='approved',
+        codes=[{'id': 'office', 'code': '99203', 'units': 1}], selected_ids=['office'],
+        card_check={'status': 'not_found'},
+        recovery={'reason_code': 'multiple_active_policies', 'active_policy_count': 2},
+        collection_policy=COPAY_POLICY)
+    result['benefits'].update(service_date_matches=True, has_secondary=True,
+                              identity=result['identity'])
+    result['price_range'].update(complete=False, patient_min_cents=None,
+                                 patient_max_cents=None)
+    result['price_range']['lines'][0].update(calculation=None, allowed_cents=None,
+        benefits={'active': True, 'network_status': 'in_network', 'copay_cents': 4000,
+                  'copay_period': 'VISIT', 'copay_id': 'payer-copay',
+                  'oop_remaining_cents': 100000, 'reported_options': [{
+                      'id': 'payer-copay', 'kind': 'copay', 'amount_cents': 4000,
+                      'service_type_code': '98', 'network': 'IN_NETWORK',
+                      'coverage_level': 'INDIVIDUAL', 'time_period': 'VISIT',
+                      'payer_note': 'Specialist office visit'}]})
+    for card in ({'status': 'not_found'},
+                 {'status': 'matched', 'payer_response_match': True}):
+        result['card_check'] = card
+        guidance = arrival_zero_default.apply(result, collection_guidance.build(result))
+        assert guidance['amount_cents'] == 4000
+        assert guidance['basis'] == 'payer_reported_copay'
+        assert encounter_summary.build({**result, 'collection_guidance': guidance})['collect_today_cents'] == 4000
+    result['card_check'] = {'status': 'matched', 'payer_response_match': False}
+    assert arrival_zero_default.apply(result, collection_guidance.build(result))['amount_cents'] == 0
+    result['card_check'] = {'status': 'not_found'}
+    result['price_range']['lines'][0]['benefits']['copay_id'] = None
+    assert arrival_zero_default.apply(result, collection_guidance.build(result))['amount_cents'] == 0
+    result['price_range']['lines'][0]['benefits']['copay_id'] = 'payer-copay'
+    result['benefits']['medicare_part_b_secondary'] = {'status': 'reported'}
+    assert arrival_zero_default.apply(result, collection_guidance.build(result))['amount_cents'] == 0
+    result['benefits'].pop('medicare_part_b_secondary')
+    result['benefits']['qmb_status'] = 'protected'
+    assert arrival_zero_default.apply(result, collection_guidance.build(result))['amount_cents'] == 0
+    result['benefits'].pop('qmb_status')
+    result['plan_details'] = {'stedi': {'names': ['Dual Special Needs HMO']}}
+    assert arrival_zero_default.apply(result, collection_guidance.build(result))['amount_cents'] == 0
+    result['stedi_payer'] = {'id': 'synthetic-ma-route'}
+    result['benefits']['primary_secondary_order'] = {'status': 'verified',
+        'primary_payer_id': 'synthetic-ma-route', 'secondary_payer': 'Other Commercial'}
+    result['billing_protection'] = {'status': 'not_qmb', 'reference': 'synthetic verification',
+        'verified_at': '2026-12-03T12:00:00Z', 'identity_binding': result['identity']['binding']}
+    assert arrival_zero_default.apply(result, collection_guidance.build(result))['amount_cents'] == 4000
+    result['benefits'].pop('primary_secondary_order')
+    result.pop('billing_protection')
+    result.pop('stedi_payer')
+    result.pop('plan_details')
+    result['collection_policy'] = None
+    assert arrival_zero_default.apply(result, collection_guidance.build(result))['amount_cents'] == 0
+    result['collection_policy'] = COPAY_POLICY
+    result['price_range']['lines'][0]['benefits']['reported_options'][0]['amount_cents'] = 5000
+    assert arrival_zero_default.apply(result, collection_guidance.build(result))['amount_cents'] == 0
+    result['price_range']['lines'][0]['benefits']['reported_options'][0]['amount_cents'] = 4000
+    paid = {'payments': {'amount_cents': 1500, 'reference': 'synthetic-payment'}}
+    assert arrival_zero_default.apply(result, collection_guidance.build(result, paid), paid)['amount_cents'] == 2500
+
+
 def test_verified_primary_plan_can_collect_only_its_office_copay_with_non_medicare_secondary():
     result = scenario(4000)
     result['payer'] = 'Blue Cross and Blue Shield of Texas'

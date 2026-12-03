@@ -60,6 +60,12 @@ def enrollment_required(payer: dict | None) -> bool:
         ((payer or {}).get('transactionSupport') or {}).get('eligibilityCheck') == 'ENROLLMENT_REQUIRED')
 
 
+def enrollment_error(payer: dict | None) -> str:
+    if original_medicare_route(payer):
+        return 'Original Medicare Part A/B eligibility requires CMS HETS enrollment for the clinic provider NPI through Stedi. The clinic administrator must complete the provider attestation before checking coverage.'
+    return 'This insurer requires a live clinic enrollment before coverage can be checked.'
+
+
 def original_medicare_routing_conflict(payer: dict | None, *, product: str = '', issuer: str = '') -> bool:
     """Do not submit a known issuer or MA product to HETS because of a stale Part B code."""
     if not original_medicare_route(payer):

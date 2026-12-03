@@ -143,6 +143,14 @@ def plan(reason: str, visit_type: str, suggestions: dict) -> dict:
     """Pair optional AI ideas with one clearly labelled office-visit planning baseline."""
     groups = []
     seen = set()
+    explicit = re.search(r'\bCPT(?:\s+codes?)?\s*[:#-]?\s*([^.;\n]{0,70})', reason, re.I)
+    explicit_codes = (set(re.findall(r'\b\d{5}\b', explicit[1]))
+                      if explicit and not re.search(r'\b(?:possible|consider|history|prior|previous)\b',
+                          reason[:explicit.start()].split(';')[-1], re.I) else set())
+    ncs = cpt_rules.documented_ncs_code(reason)
+    emg = explicit_codes & cpt_rules.EMG_ADD_ONS
+    emg = emg if len(emg) == 1 else set()
+    default_codes = emg | ({ncs} if ncs in explicit_codes else set())
     for group in (suggestions.get("groups") or [])[:8]:
         if not isinstance(group, dict):
             continue
@@ -160,15 +168,29 @@ def plan(reason: str, visit_type: str, suggestions: dict) -> dict:
                           "reason": str(candidate.get("reason") or "Possible planned service")[:500],
                           "role": cpt_rules.service_definition(code)["role"],
                           "service_type": visit_estimate.service_type(code, {}),
-                          "selected_by_default": False})
+                          "selected_by_default": code in default_codes})
         if codes or group.get("description") or group.get("codes"):
             groups.append({"label": str(group.get("label") or "Possible services")[:120],
                            "description": str(group.get("description") or (
                                "Confirm the exact planned service details before pricing." if not codes else ""))[:500],
                            "selection_mode": "single" if group.get("selection_mode") == "single" else "multiple",
                            "codes": codes})
+    if ncs and ncs not in seen:
+        groups.append({"label": "Planned nerve-conduction service", "description":
+                       "Confirm the planned study count and same-day needle work before estimating.",
+                       "selection_mode": "single", "codes": [{"code": ncs, "label": "Nerve-conduction study",
+                       "reason": "Explicit CPT or study count in the visit reason.",
+                       "role": cpt_rules.service_definition(ncs)["role"], "service_type": "73",
+                       "selected_by_default": ncs in default_codes}]})
+    for code in sorted(emg - seen):
+        groups.append({"label": "Planned needle EMG", "description":
+                       "Confirm the same-day nerve-conduction service and planned muscles.",
+                       "selection_mode": "multiple", "codes": [{"code": code, "label": "Needle EMG add-on",
+                       "reason": "Explicit CPT in the visit reason.", "role": cpt_rules.service_definition(code)["role"],
+                       "service_type": "73", "selected_by_default": True}]})
     if visit_type in {"new", "established"}:
-        code = "99203" if visit_type == "new" else "99213"
+        codes = ("99202", "99203", "99204", "99205") if visit_type == "new" else ("99213",)
+        default_code = "99204" if visit_type == "new" else "99213"
         label = "new-patient" if visit_type == "new" else "returning-patient"
         groups.insert(0, {"label": "Office visit included in estimate",
                           "description": "This is a starting price scenario; the final billed level may differ.",
@@ -176,9 +198,9 @@ def plan(reason: str, visit_type: str, suggestions: dict) -> dict:
                                      "label": "Office visit",
                                      "reason": f"Planning baseline for a {label} office visit; the billed level can differ.",
                                      "role": "consultation", "service_type": "98",
-                                     "selected_by_default": True}]})
+                                     "selected_by_default": code == default_code} for code in codes]})
     return {"groups": groups, "notes": [str(note)[:500] for note in (suggestions.get("notes") or [])[:5]],
-            "message": "The office visit is included as a planning example. Optional services are ideas based on the visit reason, not a prediction of care."}
+            "message": "The office visit and explicitly named EMG CPTs start in this planning scenario. Other services are optional ideas; final coding depends on care performed."}
 
 
 def validate_services(services: list[dict], visit_type: str, reason: str) -> list[dict]:

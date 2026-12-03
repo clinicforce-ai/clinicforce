@@ -208,7 +208,7 @@ export default function CommercialCostTables({
             ...row,
             value: 'One card plan referenced · eCW entries need reconciliation',
             detail:
-              'Optum Care and UnitedHealthcare may describe one administered plan. Confirm payer order before billing.',
+              'Optum Care and UnitedHealthcare may describe one administered plan. Establish each plan’s payment responsibility before billing.',
           }
         if (row.label === 'Copay')
           return {

@@ -66,7 +66,7 @@ async def submit_previsit_eligibility(api: ModuleType, *, payer: dict, provider:
                                       result: dict, coverage: dict, inputs: dict,
                                       source: dict, background_tasks,
                                       requested_stc: list[str], body: dict,
-                                      basic_body: dict) -> dict:
+                                      basic_body: dict, card_candidate: dict | None = None) -> dict:
     """Persist pending before the paid request and retain indeterminate outcomes."""
     payer_id = payer['stediId']
     rendering_npi = provider['rendering_npi']
@@ -247,6 +247,9 @@ async def submit_previsit_eligibility(api: ModuleType, *, payer: dict, provider:
             'path': 'separate_service_inquiry', 'kind': 'incomplete',
             'message': 'A required service inquiry did not return complete matching benefit evidence.'})
     result["benefits"] = benefits
+    if card_candidate and api.stedi_discovery.card_followup_confirms(
+            card_candidate, payload, inputs, payer_id, payer.get('primaryPayerId')):
+        result['card_check']['payer_response_match'] = True
     result["checked_at"] = api._now()
     api.collection_event('eligibility_received', practice_id=session['practice_id'], intake_id=(session.get('intake') or {}).get('id'),
                      case_id=case['id'], stage='eligibility', source='stedi', http_status=response.status_code)

@@ -35,6 +35,7 @@ export type CommercialCardCheck = {
   differences: string[]
   alternative_supported?: boolean
   independent_ecw_check?: boolean
+  payer_response_match?: boolean
   payer_comparison?: { ecw: string; card: string }
   office_copay_cents?: number
   office_visit_copay_pair?: string
