@@ -728,21 +728,26 @@ def test_medicare_prebooking_stops_before_payer_when_hets_enrollment_missing():
         app = FastAPI()
         app.include_router(staff.router)
         payer = {"stediId": "CMS", "primaryPayerId": "CMS", "displayName": "Original Medicare"}
+        context = {"id": "medicare-office", "status": "verified",
+                   "billing_npi": PROVIDER["npi"], "rendering_npi": "1720615453",
+                   "location_id": "office-1", "place_of_service": "11"}
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test",
                                      headers={"Origin": "http://test"}) as client:
             with patch.object(staff, "require_staff", AsyncMock(return_value={"practice_id": "primary", "practice_name": "Clinic"})), \
                  patch.object(staff_prebooking.stedi_financial, "credentials", return_value="synthetic-key"), \
                  patch.object(staff_prebooking.clinic_store, "get_for_practice", return_value=PROVIDER), \
-                 patch.object(staff_prebooking.commercial_store, "list_networks", return_value=[]), \
+                 patch.object(staff_prebooking.commercial_store, "list_networks", return_value=[context]), \
                  patch.object(staff_prebooking.stedi_payers, "search_payer", AsyncMock(return_value=payer)), \
-                 patch.object(staff_prebooking.stedi_payers, "eligibility_enrolled", AsyncMock(return_value=False)), \
+                 patch.object(staff_prebooking.stedi_payers, "eligibility_enrolled", AsyncMock(return_value=False)) as enrolled, \
                  patch.object(stedi.Client, "check", AsyncMock()) as check, \
                  patch.dict(os.environ, {"STEDI_EXECUTION_MODE": "commercial_pilot", "STEDI_LIVE_ELIGIBILITY_ENABLED": "true"}):
                 result = await client.post("/api/staff/prebooking-estimate/check", json={**PERSON,
                     "payer_id": "CMS", "reason": "Office consultation", "visit_type": "new",
+                    "network_context_id": context["id"],
                     "selected_services": [{"code": "99204", "units": 1}]})
         assert result.status_code == 503
         assert "CMS HETS enrollment" in result.json()["detail"]
+        enrolled.assert_awaited_once_with("CMS", context["billing_npi"], "synthetic-key")
         check.assert_not_called()
     asyncio.run(run())
 
