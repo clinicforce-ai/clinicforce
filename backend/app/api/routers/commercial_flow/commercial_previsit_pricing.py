@@ -4,7 +4,7 @@ from app.api.routers import commercial_estimator as _api
 from app.api.routers.commercial_flow.commercial_previsit_catalog import requirement_candidates as _requirement_candidates
 from app.api.routers.commercial_flow.commercial_previsit_rate_reference import _attach_temporary_uhc_rates, _attach_temporary_blue_cross_rates, attach_prudent_buyer_office_reference, attach_blue_cross_reference_if_unpriced, prudent_buyer_office_reference
 from app.api.routers.commercial_flow.commercial_previsit_network_guard import apply_admin_nonparticipation, apply_nmct_cigna_administrator_attestation, apply_nmct_product_attestation, apply_nmct_library_contract, apply_nmct_contract_absence, scoped_admin_nonparticipation, record_confirmed_out_of_network, resolve_unlinked_blue_route, bluecard_pricing_route
-from app.api.routers.commercial_flow.commercial_previsit_service_scope import reviewed_service_types as _reviewed_service_types
+from app.api.routers.commercial_flow.commercial_previsit_service_scope import reviewed_service_types as _reviewed_service_types, office_service_types as _office_service_types
 from app.api.routers.commercial_flow.commercial_previsit_context import ecw_case_data as _ecw_case_data
 from app.api.routers.commercial_flow.commercial_previsit_context import past_visit_with_saved_estimate as _past_visit_with_saved_estimate
 from app.api.routers.commercial_flow.commercial_previsit_context import benefit_context as _benefit_context
@@ -13,6 +13,7 @@ from app.insurance import aetna_fees, botox_review, cpt_rules, fep_preferred, in
 from app.insurance.stedi_benefits.payer_order import primary_secondary_order
 from app.insurance.stedi_benefits.linked import merge_linked_medical_oop
 from app.api.routers.commercial_flow.commercial_previsit_medicare import bind as bind_medicare_part_b, price_original_medicare, apply_part_b_met_deductible
+from app.api.routers.commercial_flow import commercial_previsit_epo
 def _commercial_slot(appointment_id: str) -> str:
     return "commercial:" + _api.hashlib.sha256(appointment_id.encode()).hexdigest()
 def _previsit_service_types(inputs: dict) -> list[str]:
@@ -75,10 +76,6 @@ def _previsit_codes(inputs: dict) -> list[dict[str, _api.Any]]:
     return [{"id": f"{code}:{index}", "code": str(code), "source": "conditional office E/M alternative", "units": 1}
             for index, code in enumerate(family)] if family else []
 
-def _office_service_types(practice_id: str, source: dict) -> list[str]:
-    specialist = _api.provider_specialty.office_role((source.get('rendering_provider') or {}).get('roles', [])) == 'specialist'
-    return ['98', 'BQ', 'BY', '1'] if specialist else ['98', 'BY', '1']
-
 def _previsit_range(practice_id: str, inputs: dict, source: dict, payer_id: str,
                     codes: list[dict], benefits: dict, *, payload: dict | None = None,
                     review: dict | None = None, payer_route_id: str | None = None,
@@ -95,6 +92,9 @@ def _previsit_range(practice_id: str, inputs: dict, source: dict, payer_id: str,
     selected = [row for row in codes if 'selected_ids' not in review or row.get("id") in review['selected_ids']]
     office_types = _api._office_service_types(practice_id, source)
     rates, rules, issues = [], {'office_service_types': office_types, **_api._benefit_context(inputs, source)}, []
+    evidence = network_evidence or {}
+    if commercial_previsit_epo.current_nmct_scope(practice_id, inputs, source, benefits, evidence, payer_name):
+        rules['bcbstx_epo_office'] = True
     fep_name = (benefits.get('plan_details') or {}).get('identified_product')
     fep_product = (fep_name in {'FEP Blue Basic PSHB', 'FEP Blue Standard FEHB'}
                    and source.get('payer_plan_bound') is True

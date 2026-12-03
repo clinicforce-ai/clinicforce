@@ -287,11 +287,14 @@ def test_saved_uhc_registration_response_rebinds_and_reprices_with_library_contr
 ])
 def test_saved_visit_reprices_after_a_fee_is_added(monkeypatch, basis, status):
     result = {'payer': 'Synthetic insurer',
-              'benefits': {'network_status': 'in_network', 'network_source': 'clinic_library_contract'},
+              'identity': {'status': 'matched', 'match_version': 2, 'binding': 'synthetic'},
+              'benefits': {'active': True, 'service_date_matches': True,
+                           'network_status': 'in_network', 'network_source': 'clinic_library_contract'},
               'price_range': {'lines': [{'allowed_basis': basis,
                                          'rate_resolution': {'status': status}}]}}
     case = {'previsit_context': {'payer_id': 'synthetic-route',
-                                 'source': {'payer_plan_bound': True}}}
+                                 'inputs': {'service_date': '2026-12-03'},
+                                 'source': {'payer_plan_bound': None}}}
     route = {'id': 'synthetic-route', 'display_name': 'Synthetic insurer'}
     calls = []
     monkeypatch.setattr(saved_pricing.payer_fees, 'schedule_for_result', lambda _: None)
@@ -300,6 +303,41 @@ def test_saved_visit_reprices_after_a_fee_is_added(monkeypatch, basis, status):
     saved_pricing.refresh_saved_network_pricing(result, case, 'synthetic-clinic', route,
                                                 ('in_network', 'clinic_library_contract'))
     assert calls and calls[0][-1] == route
+
+    result['identity']['status'] = 'review'
+    calls.clear()
+    saved_pricing.refresh_saved_network_pricing(result, case, 'synthetic-clinic', route,
+                                                ('in_network', 'clinic_library_contract'))
+    assert not calls
+
+
+@pytest.mark.parametrize(('linked', 'expected'), [(True, True), (False, False)])
+def test_bcbstx_epo_rule_uses_current_library_contract_when_provider_rate_record_is_missing(
+        monkeypatch, linked, expected):
+    from app.api.routers.commercial_flow import commercial_previsit_pricing as pricing
+    from app.api.routers.commercial_flow import commercial_previsit_rate_fallback as fallback
+    from fastapi import HTTPException
+
+    captured = []
+    monkeypatch.setattr(pricing._api.network_participation, 'nmct_library_contract',
+        lambda *_: {'id': 'synthetic-contract'} if linked else None)
+    monkeypatch.setattr(pricing._api.staff_store, 'list_library', lambda *_: [])
+    monkeypatch.setattr(pricing._api, '_previsit_practice_path',
+        lambda *_: (_ for _ in ()).throw(HTTPException(409,
+            'This practice has no single verified provider-network record for this eCW provider and location.')))
+    monkeypatch.setattr(fallback, 'apply_missing_commercial_rates', lambda *args: args[3])
+    monkeypatch.setattr(fallback, 'annotate_missing_rate_prompts', lambda *_: None)
+    monkeypatch.setattr(pricing._api.visit_estimate, 'price_lines',
+        lambda codes, rates, benefits, rules, **kwargs: captured.append(rules) or
+            {'mode': 'services', 'complete': False, 'lines': []})
+    pricing._previsit_range('primary', {'service_date': '2026-12-03', 'place_of_service': '11'},
+        {'payer_plan_bound': True}, 'synthetic-route',
+        [{'id': 'office', 'code': '99203', 'units': 1}],
+        {'network_status': 'in_network', 'network_source': 'clinic_library_contract'},
+        network_evidence={'decision': 'confirmed_participating',
+                          'document_id': 'synthetic-contract'},
+        payer_name='Blue Cross Blue Shield Tx')
+    assert bool(captured[0].get('bcbstx_epo_office')) is expected
 
 
 def test_saved_pelvis_mri_with_old_office_scope_reprices_from_protected_response(monkeypatch):

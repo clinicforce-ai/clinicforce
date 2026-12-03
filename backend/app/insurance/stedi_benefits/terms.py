@@ -151,6 +151,13 @@ def select_cost_share_rows(entries: list[dict[str, Any]], payload: dict[str, Any
                 [note.strip().upper() for note in _benefit_notes(row.get('messages'))]
                 in ([], ['PHY VISIT - SPECIALIST']) for row in selected):
             nonfinancial.add('messages')
+        if code in {'C', 'G'} and len(selected) > 1 and all(
+                [note.strip().upper() for note in _benefit_notes(row.get('messages'))]
+                in (['EPO NETWORK'], ['PAR NETWORK']) for row in selected):
+            # Equal medical accumulators repeated for these two subnetworks
+            # describe the same usable balance. Keep different amounts or
+            # other restrictions distinct in the signature check below.
+            nonfinancial.add('messages')
         signatures = {json.dumps({k: v for k, v in row.items()
                                   if k != 'evidence_path' and k not in nonfinancial}, sort_keys=True)
                       for row in selected}
