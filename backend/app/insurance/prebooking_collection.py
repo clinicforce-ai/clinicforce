@@ -61,5 +61,3 @@ def _prospective_collection(practice_id: str, payer_id: str, benefits: dict, com
     return {"amount_cents": amount, "basis": guidance.get("basis") or "needs_review",
             "reason": guidance.get("reason") or missing["reason"],
             "components": components if complete_components else None}
-
-
