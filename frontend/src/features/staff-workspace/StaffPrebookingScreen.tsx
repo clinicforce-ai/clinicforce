@@ -3,6 +3,7 @@ import { ArrowLeft } from 'lucide-react'
 import { ApiError } from '../../services/api/client'
 import StaffPrebookingResult from './StaffPrebookingResult'
 import StaffPrebookingPlan from './StaffPrebookingPlan'
+import StaffPrebookingOtherDetails from './StaffPrebookingOtherDetails'
 import PrebookingUnavailable from './PrebookingUnavailable'
 import { visitTypeHint } from './prebookingHints'
 import {
@@ -403,84 +404,25 @@ export default function StaffPrebookingScreen({
             </small>
           </label>
         )}
-        <details className="prebooking-more-options">
-          <summary>Other details: dependent and visit date</summary>
-          <div className="staff-two-columns">
-            <label className="staff-field">
-              <span>Insurance belongs to</span>
-              <select
-                value={relationship}
-                disabled={Boolean(busy)}
-                onChange={(event) => {
-                  setRelationship(event.target.value as 'self' | 'dependent')
-                  setResult(null)
-                }}
-              >
-                <option value="self">Patient</option>
-                <option value="dependent">Someone else (dependent)</option>
-              </select>
-            </label>
-            {relationship === 'dependent' && (
-              <>
-                <label className="staff-field">
-                  <span>Policyholder's first name *</span>
-                  <input
-                    value={subscriber.given}
-                    required
-                    maxLength={100}
-                    disabled={Boolean(busy)}
-                    onChange={(event) => {
-                      setSubscriber({ ...subscriber, given: event.target.value })
-                      setResult(null)
-                    }}
-                  />
-                </label>
-                <label className="staff-field">
-                  <span>Policyholder's last name *</span>
-                  <input
-                    value={subscriber.family}
-                    required
-                    maxLength={100}
-                    disabled={Boolean(busy)}
-                    onChange={(event) => {
-                      setSubscriber({ ...subscriber, family: event.target.value })
-                      setResult(null)
-                    }}
-                  />
-                </label>
-                <label className="staff-field">
-                  <span>Policyholder's birth date *</span>
-                  <input
-                    type="date"
-                    value={subscriber.birth}
-                    required
-                    min="1850-01-01"
-                    max={today}
-                    disabled={Boolean(busy)}
-                    onChange={(event) => {
-                      setSubscriber({ ...subscriber, birth: event.target.value })
-                      setResult(null)
-                    }}
-                  />
-                </label>
-              </>
-            )}
-            <label className="staff-field">
-              <span>Possible service date</span>
-              <input
-                type="date"
-                value={serviceDate}
-                min={today}
-                disabled={Boolean(busy)}
-                onChange={(event) => {
-                  setServiceDate(event.target.value)
-                  setResult(null)
-                }}
-              />
-              <small>Blank checks today. Some payers reject future dates.</small>
-            </label>
-          </div>
-        </details>
+        <StaffPrebookingOtherDetails
+          relationship={relationship}
+          subscriber={subscriber}
+          serviceDate={serviceDate}
+          busy={Boolean(busy)}
+          today={today}
+          onRelationshipChange={(value) => {
+            setRelationship(value)
+            setResult(null)
+          }}
+          onSubscriberChange={(key, value) => {
+            setSubscriber((current) => ({ ...current, [key]: value }))
+            setResult(null)
+          }}
+          onServiceDateChange={(value) => {
+            setServiceDate(value)
+            setResult(null)
+          }}
+        />
         {contexts.length === 1 && (
           <p className="staff-small staff-muted">
             {`Clinic provider and office used for pricing: ${contexts[0]?.label || 'None selected'}.`}
