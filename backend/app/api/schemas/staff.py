@@ -118,6 +118,7 @@ class PrebookingEligibility(Model):
 class PrebookingPayerOption(Model):
     id: str
     name: str
+    eligibility_support: Literal["NOT_SUPPORTED"] | None = Field(default=None, description="When present, Stedi cannot check this payer's eligibility; selecting it can show only clinic pricing until an electronic benefit route exists")
 
 
 class PrebookingOptions(Model):
@@ -162,6 +163,7 @@ class PrebookingEstimateRequest(PrebookingEligibility, PrebookingPlanRequest):
     family_name: str = Field(default="", max_length=100, description="Optional for a self-policy inquiry using member ID and birth date; both names are required for a dependent or when the payer needs them")
     member_id: str = Field(min_length=1, max_length=80, description="Required to match a member-bound plan before estimating cost")
     selected_services: list[PrebookingSelectedService] = Field(min_length=1, max_length=8)
+    payer_eligibility_support: Literal["NOT_SUPPORTED"] | None = Field(default=None, description="Stedi directory option marker; the server verifies an unsupported route before skipping a 270")
     network_context_id: str | None = Field(default=None, max_length=100)
     service_date: date | None = Field(default=None, description="Tentative date; defaults to today")
     relationship: Literal["self", "dependent"] = "self"
@@ -301,6 +303,13 @@ class PrebookingNextStep(Model):
     value_to_check: str
 
 
+class PrebookingCashReference(Model):
+    amount_cents: int = Field(ge=0, description="Exact active clinic cash schedule price for the stated scope; not a verified insured patient share")
+    source: str
+    basis: Literal["clinic_cash_schedule"]
+    scope: Literal["full_visit", "office_component"] = Field(description="Whether the exact cash price covers all selected services or only the selected office visit")
+
+
 class PrebookingEstimateResponse(Model):
     """Unknown visit price and arrival amount stay null with actionable next steps."""
 
@@ -316,6 +325,7 @@ class PrebookingEstimateResponse(Model):
         description="Patient address returned by the matched Stedi response; null if absent or identity is unverified")
     network_status: Literal["in_network", "out_of_network", "unknown"]
     original_medicare: bool = Field(default=False, description="The payer response identifies a CMS Original Medicare route; a separately verified current Part B status is required for office pricing, and commercial network participation does not apply")
+    deposit_protected: bool = Field(default=False, description="The returned payer evidence identifies a QMB billing protection or another payer that blocks the generic refundable clinic deposit")
     network_evidence: dict[str, Any] | None
     plan_name: str | None
     plan_type: Literal["PPO", "HMO", "EPO", "POS"] | None = Field(description="Plan type reported on the active general-medical payer status; null if absent or conflicting, and never evidence of this provider's network participation")
@@ -326,6 +336,8 @@ class PrebookingEstimateResponse(Model):
     patient_min_cents: int | None
     patient_max_cents: int | None
     collection: PrebookingCollection
+    cash_reference: PrebookingCashReference | None = Field(default=None, description="Exact dated clinic cash price supporting a separately labeled refundable deposit when insured liability is unknown")
+    stedi_eligibility_support: Literal["NOT_SUPPORTED"] | None = Field(default=None, description="Stedi directory confirms this payer has no live eligibility route; no patient 270 was submitted")
     estimate_status: Literal["priced", "conditional", "needs_review"]
     issues: list[str]
     next_steps: list[PrebookingNextStep] = Field(default_factory=list,

@@ -147,7 +147,7 @@ def select_payer(items: list[dict[str, Any]], name: str, identifiers: list[str])
 
 
 async def payer_suggestions(query: str, api_key: str, *, transport: httpx.AsyncBaseTransport | None = None) -> list[dict]:
-    """Return Stedi-ranked medical eligibility payers for a staff choice."""
+    """Return medical payers, marking any without a Stedi eligibility route."""
     async with httpx.AsyncClient(timeout=httpx.Timeout(10, connect=5), transport=transport) as client:
         response = await client.get(SEARCH_URL, params={"query": query[:200], "pageSize": 100},
                                     headers={"Authorization": api_key})
@@ -163,15 +163,34 @@ async def payer_suggestions(query: str, api_key: str, *, transport: httpx.AsyncB
         support = payer.get("transactionSupport")
         types = payer.get("coverageTypes")
         payer_id, name = payer.get("stediId"), payer.get("displayName")
-        if (not isinstance(support, dict) or support.get("eligibilityCheck") not in {"SUPPORTED", "ENROLLMENT_REQUIRED"}
+        if (not isinstance(support, dict) or support.get("eligibilityCheck") not in {"SUPPORTED", "ENROLLMENT_REQUIRED", "NOT_SUPPORTED"}
                 or types and (not isinstance(types, list) or "medical" not in types)
                 or not isinstance(payer_id, str) or not payer_id
                 or not isinstance(name, str) or not name):
             continue
-        suggestions.setdefault(payer_id, {"id": payer_id, "name": name})
-        if len(suggestions) == 10:
-            break
-    return list(suggestions.values())
+        option = {"id": payer_id, "name": name}
+        if support["eligibilityCheck"] == "NOT_SUPPORTED":
+            option["eligibility_support"] = "NOT_SUPPORTED"
+        suggestions.setdefault(payer_id, option)
+    return sorted(suggestions.values(), key=lambda row: row.get("eligibility_support") == "NOT_SUPPORTED")[:10]
+
+
+async def unsupported_payer(payer_id: str, api_key: str,
+                            *, transport: httpx.AsyncBaseTransport | None = None) -> dict | None:
+    """Verify one exact unsupported medical payer without sending a patient inquiry."""
+    async with httpx.AsyncClient(timeout=httpx.Timeout(10, connect=5), transport=transport) as client:
+        response = await client.get(SEARCH_URL, params={"query": payer_id[:200], "pageSize": 100},
+                                    headers={"Authorization": api_key})
+        response.raise_for_status()
+        payload = response.json()
+    if not isinstance(payload, dict) or not isinstance(payload.get("items"), list):
+        raise ValueError("Invalid payer search response")
+    matches = [row["payer"] for row in payload.get("items", []) if isinstance(row, dict)
+               and isinstance(row.get("payer"), dict)
+               and row["payer"].get("stediId") == payer_id
+               and (row["payer"].get("transactionSupport") or {}).get("eligibilityCheck") == "NOT_SUPPORTED"
+               and (not row["payer"].get("coverageTypes") or "medical" in row["payer"]["coverageTypes"])]
+    return matches[0] if matches and all(row == matches[0] for row in matches) else None
 
 
 async def search_payer(name: str, identifiers: list[str], api_key: str,

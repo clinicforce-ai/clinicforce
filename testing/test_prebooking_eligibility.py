@@ -9,13 +9,74 @@ from fastapi import FastAPI, HTTPException
 from app.api.routers import staff
 from app.api.routers.staff_flow import staff_prebooking
 from app.api.schemas.staff import PrebookingEstimateRequest, PrebookingEstimateResponse
-from app.insurance import commercial, cpt_rules, network_participation, prebooking, prebooking_reason, prebooking_resolution, stedi, stedi_payers, visit_estimate
+from app.insurance import commercial, cpt_rules, network_participation, prebooking, prebooking_cash, prebooking_reason, prebooking_resolution, stedi, stedi_payers, visit_estimate
 
 
 PAYER = {"stediId": "EXAMPLE", "displayName": "Example Health", "transactionSupport": {"eligibilityCheck": "SUPPORTED"}}
 PROVIDER = {"npi": "1234567893", "name": "Example Clinic"}
 PERSON = {"payer_id": "EXAMPLE", "given_name": "Pat", "family_name": "Example",
           "birth_date": "1980-01-01", "member_id": "MEM123"}
+
+
+def test_prebooking_cash_reference_uses_exact_active_price_only():
+    config = {"id": "synthetic", "filename": "Synthetic clinic schedule",
+              "effective_from": "2026-01-01", "rows": [
+                  {"code": "99204", "cash_cents": 25000, "price_kind": "per_unit"},
+                  {"code": "99204", "cash_cents": 25000, "price_kind": "per_unit"},
+                  {"code": "named:both-hands", "label": "Carpal Tunnel Evaluation - Both Hands",
+                   "cash_cents": 70000, "price_kind": "named_package"}]}
+    with patch.object(prebooking_cash.practice_prices, "current", return_value=config):
+        office = prebooking_cash.quote("clinic-1", "2026-11-18", [
+            {"id": "office", "code": "99204", "units": 1}])
+        emg = prebooking_cash.quote("clinic-1", "2026-11-18", [
+            {"id": "ncs", "code": "95911", "units": 1},
+            {"id": "needle", "code": "95886", "units": 1}])
+    assert office == {"amount_cents": 25000, "source": "Synthetic clinic schedule",
+                      "basis": "clinic_cash_schedule", "scope": "full_visit"}
+    assert emg is None
+
+
+def test_refundable_deposit_uses_exact_office_component_when_emg_price_is_missing():
+    config = {"id": "synthetic", "filename": "Synthetic clinic schedule",
+              "effective_from": "2026-01-01", "rows": [
+                  {"code": "99204", "cash_cents": 25000, "price_kind": "per_unit"}]}
+    selected = [{"id": "office", "code": "99204", "units": 1},
+                {"id": "ncs", "code": "95911", "units": 1},
+                {"id": "needle", "code": "95886", "units": 1}]
+    result = {"coverage": {"status": "active_today"}, "original_medicare": False,
+              "collection": {"amount_cents": None, "basis": "needs_review", "reason": "Missing allowance",
+                             "components": None}, "benefits": {}, "issues": []}
+    payer = {"stediId": "EXAMPLE", "displayName": "Example Commercial"}
+    with patch.object(prebooking_cash.practice_prices, "current", return_value=config):
+        answer = prebooking_cash.finalize(result, network_participation.NMCT_PRACTICE_ID, payer, "2026-11-18", selected)
+    assert answer["collection"]["amount_cents"] == 25000
+    assert answer["collection"]["basis"] == "refundable_clinic_deposit"
+    assert answer["cash_reference"]["scope"] == "office_component"
+    assert "other planned services" in answer["collection"]["reason"]
+    assert answer["next_steps"]
+
+
+def test_refundable_deposit_preserves_supported_zero_and_medicare_protection():
+    config = {"id": "synthetic", "filename": "Synthetic clinic schedule",
+              "effective_from": "2026-01-01", "rows": [
+                  {"code": "99204", "cash_cents": 25000, "price_kind": "per_unit"}]}
+    selected = [{"id": "office", "code": "99204", "units": 1}]
+    payer = {"stediId": "EXAMPLE", "displayName": "Example Commercial"}
+    base = {"coverage": {"status": "active_today"}, "collection": {"amount_cents": None},
+            "benefits": {}, "original_medicare": False}
+    with patch.object(prebooking_cash.practice_prices, "current", return_value=config):
+        assert prebooking_cash.finalize({**base, "collection": {"amount_cents": 0}},
+            network_participation.NMCT_PRACTICE_ID, payer, "2026-11-18", selected)["collection"]["amount_cents"] == 0
+        assert prebooking_cash.finalize({**base, "original_medicare": True},
+            network_participation.NMCT_PRACTICE_ID, payer, "2026-11-18", selected)["collection"]["amount_cents"] is None
+        assert prebooking_cash.finalize({**base, "benefits": {"qmb_status": "protected"}},
+            network_participation.NMCT_PRACTICE_ID, payer, "2026-11-18", selected)["collection"]["amount_cents"] is None
+        assert prebooking_cash.finalize({**base, "deposit_protected": True},
+            network_participation.NMCT_PRACTICE_ID, payer, "2026-11-18", selected)["collection"]["amount_cents"] is None
+        assert prebooking_cash.finalize({**base, "coverage": {"status": "inactive_today"}},
+            network_participation.NMCT_PRACTICE_ID, payer, "2026-11-18", selected)["collection"]["amount_cents"] is None
+        assert prebooking_cash.finalize(dict(base), "another-clinic", payer,
+            "2026-11-18", selected)["collection"]["amount_cents"] is None
 
 
 def test_prebooking_unknown_amount_names_exact_values_to_resolve():
@@ -368,6 +429,48 @@ def test_prebooking_pdf_pattern_gives_zero_arrival_and_names_missing_clinic_rate
     assert any("no matching NMCT contract or approved payer fee" in issue for issue in result["issues"])
 
 
+def test_prebooking_keeps_sourced_out_of_network_allowance_and_reconciled_share():
+    from app.api.routers import commercial_estimator
+
+    details = {**PERSON, "reason": "Office consultation", "visit_type": "new"}
+    selected = prebooking.validate_services([{"code": "99204", "units": 1}], "new", details["reason"])
+    context = {"billing_npi": PROVIDER["npi"], "rendering_npi": PROVIDER["npi"],
+               "location_id": "office-1", "place_of_service": "11"}
+    payload = response()
+    payload["plans"][0]["name"] = "Synthetic PPO"
+    basis = {"value": "payer_out_of_network"}
+
+    def sourced_allowance(result, practice_id, inputs, source, payer_id, benefits, **kwargs):
+        benefits.update(network_status="out_of_network", network_source="clinic_no_insurer_contract")
+        result["price_range"] = {"complete": True, "conditional": False, "mode": "services",
+            "lines": [{"id": selected[0]["id"], "code": "99204", "units": 1,
+                       "allowed_cents": 10000, "allowed_basis": basis["value"],
+                       "rate_source": "Synthetic member-bound payer quote",
+                       "rate_resolution": {"status": "RESOLVED"},
+                       "calculation": {"patient_cents": 3000, "plan_cents": 7000},
+                       "benefits": {}, "issues": [], "conditions": []}],
+            "allowed_min_cents": 10000, "allowed_max_cents": 10000,
+            "plan_min_cents": 7000, "plan_max_cents": 7000,
+            "patient_min_cents": 3000, "patient_max_cents": 3000}
+
+    with patch.object(commercial_estimator, "_attach_previsit_pricing", side_effect=sourced_allowance), \
+         patch.object(staff_prebooking.commercial_store, "list_connections", return_value=[]):
+        quote = staff_prebooking._estimate_from_payer(network_participation.NMCT_PRACTICE_ID,
+            details, context, PAYER, PROVIDER, payload, "2026-11-18", selected)
+    assert quote["network_status"] == "out_of_network"
+    assert quote["allowed_total_cents"] == 10000
+    assert quote["patient_max_cents"] == 3000
+    assert quote["lines"][0]["rate_source"] == "Synthetic member-bound payer quote"
+    assert quote["collection"]["amount_cents"] is None  # No OON advance policy was approved.
+    basis["value"] = "payer_fee_schedule"
+    with patch.object(commercial_estimator, "_attach_previsit_pricing", side_effect=sourced_allowance), \
+         patch.object(staff_prebooking.commercial_store, "list_connections", return_value=[]):
+        wrong_basis = staff_prebooking._estimate_from_payer(network_participation.NMCT_PRACTICE_ID,
+            details, context, PAYER, PROVIDER, payload, "2026-11-18", selected)
+    assert wrong_basis["allowed_total_cents"] is None
+    assert wrong_basis["patient_max_cents"] is None
+
+
 def test_out_of_network_office_pdf_pattern_names_returned_deductible():
     from app.api.routers import commercial_estimator
 
@@ -447,7 +550,116 @@ def test_payer_suggestions_keep_stedi_ranked_medical_matches():
     found = asyncio.run(stedi_payers.payer_suggestions(
         "Example Health", "synthetic-key", transport=httpx.MockTransport(respond)))
     assert found == [{"id": "EXACT", "name": "Example Health"},
-                     {"id": "CLOSE", "name": "Example Health East"}]
+                     {"id": "CLOSE", "name": "Example Health East"},
+                     {"id": "UNSUPPORTED", "name": "Example Unsupported",
+                      "eligibility_support": "NOT_SUPPORTED"}]
+
+
+def test_prebooking_directory_verifies_exact_unsupported_medical_route():
+    def respond(request):
+        assert request.url.params["query"] in {"FKZCT", "OTHER"}
+        assert request.headers["Authorization"] == "synthetic-key"
+        return httpx.Response(200, json={"items": [{"payer": payer} for payer in (
+            {"stediId": "FKZCT", "displayName": "Synthetic SBMA",
+             "coverageTypes": ["medical"],
+             "transactionSupport": {"eligibilityCheck": "NOT_SUPPORTED"}},
+            {"stediId": "OTHER", "displayName": "Other",
+             "coverageTypes": ["medical"],
+             "transactionSupport": {"eligibilityCheck": "SUPPORTED"}})]})
+    transport = httpx.MockTransport(respond)
+    payer = asyncio.run(stedi_payers.unsupported_payer("FKZCT", "synthetic-key", transport=transport))
+    assert payer and payer["stediId"] == "FKZCT"
+    assert asyncio.run(stedi_payers.unsupported_payer("OTHER", "synthetic-key", transport=transport)) is None
+
+
+def test_prebooking_unsupported_stedi_payer_returns_refundable_deposit_without_270():
+    async def run():
+        app = FastAPI()
+        app.include_router(staff.router)
+        payer = {"stediId": "FKZCT", "displayName": "Example Administrator",
+                 "transactionSupport": {"eligibilityCheck": "NOT_SUPPORTED"}}
+        schedule = {"id": "synthetic", "filename": "Synthetic clinic schedule",
+                    "effective_from": "2026-01-01", "rows": [
+                        {"code": "99204", "cash_cents": 25000, "price_kind": "per_unit"}]}
+        body = {**PERSON, "payer_id": "FKZCT", "reason": "New patient office visit",
+                "visit_type": "new", "payer_eligibility_support": "NOT_SUPPORTED",
+                "selected_services": [{"code": "99204", "units": 1}]}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test",
+                                     headers={"Origin": "http://test"}) as client:
+            with patch.object(staff, "require_staff", AsyncMock(return_value={
+                    "practice_id": network_participation.NMCT_PRACTICE_ID,
+                    "practice_name": "Example Clinic"})), \
+                 patch.object(staff_prebooking.clinic_store, "get_for_practice", return_value=PROVIDER), \
+                 patch.object(staff_prebooking.commercial_store, "list_networks", return_value=[]), \
+                 patch.object(staff_prebooking, "_today", return_value="2026-11-18"), \
+                 patch.object(staff_prebooking.stedi_financial, "credentials", return_value="synthetic-key"), \
+                 patch.object(staff_prebooking.stedi_payers, "search_payer", AsyncMock(return_value=None)), \
+                 patch.object(staff_prebooking.stedi_payers, "unsupported_payer", AsyncMock(return_value=payer)), \
+                 patch.object(prebooking_cash.practice_prices, "current", return_value=schedule), \
+                 patch.object(stedi.Client, "check", AsyncMock(side_effect=AssertionError("No 270 route"))) as check, \
+                 patch.dict(os.environ, {"STEDI_EXECUTION_MODE": "commercial_pilot",
+                                        "STEDI_LIVE_ELIGIBILITY_ENABLED": "true"}):
+                reply = await client.post("/api/staff/prebooking-estimate/check", json=body)
+        assert reply.status_code == 200, reply.text
+        result = reply.json()
+        assert result["coverage"]["status"] == "needs_review"
+        assert result["cash_reference"]["amount_cents"] == 25000
+        assert result["collection"]["amount_cents"] == 25000
+        assert result["collection"]["basis"] == "refundable_clinic_deposit"
+        assert result["check_ids"] == []
+        assert result["next_steps"]
+        check.assert_not_awaited()
+        PrebookingEstimateResponse.model_validate(result)
+    asyncio.run(run())
+
+
+def test_prebooking_active_out_of_network_emg_uses_office_component_deposit():
+    async def run():
+        app = FastAPI()
+        app.include_router(staff.router)
+        payer = {"stediId": "EXAMPLE", "displayName": "Example Commercial",
+                 "transactionSupport": {"eligibilityCheck": "SUPPORTED"}}
+        schedule = {"id": "synthetic", "filename": "Synthetic clinic schedule",
+                    "effective_from": "2026-01-01", "rows": [
+                        {"code": "99204", "cash_cents": 25000, "price_kind": "per_unit"}]}
+        body = {**PERSON, "reason": "New patient EMG with 95911 and 95886",
+                "visit_type": "new", "selected_services": [
+                    {"code": "99204", "units": 1}, {"code": "95911", "units": 1},
+                    {"code": "95886", "units": 1}]}
+        unresolved = {"network_status": "out_of_network", "network_evidence": None,
+                      "plan_name": "Example PPO", "plan_type": "PPO", "benefits": None,
+                      "lines": [], "allowed_total_cents": None, "plan_total_cents": None,
+                      "patient_min_cents": None, "patient_max_cents": None,
+                      "collection": {"amount_cents": None, "basis": "needs_review",
+                                     "reason": "No out-of-network allowance.", "components": None},
+                      "estimate_status": "needs_review", "issues": ["No out-of-network allowance."]}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test",
+                                     headers={"Origin": "http://test"}) as client:
+            with patch.object(staff, "require_staff", AsyncMock(return_value={
+                    "practice_id": network_participation.NMCT_PRACTICE_ID,
+                    "practice_name": "Example Clinic"})), \
+                 patch.object(staff_prebooking.clinic_store, "get_for_practice", return_value=PROVIDER), \
+                 patch.object(staff_prebooking.commercial_store, "list_networks", return_value=[]), \
+                 patch.object(staff_prebooking, "_today", return_value="2026-11-18"), \
+                 patch.object(staff_prebooking.stedi_financial, "credentials", return_value="synthetic-key"), \
+                 patch.object(staff_prebooking.stedi_payers, "search_payer", AsyncMock(return_value=payer)), \
+                 patch.object(staff_prebooking, "_estimate_from_payer", return_value=unresolved), \
+                 patch.object(prebooking_cash.practice_prices, "current", return_value=schedule), \
+                 patch.object(stedi.Client, "check", AsyncMock(side_effect=[
+                     {"outcome": "complete", "payload": response(service=service)}
+                     for service in ("30", "98", "73")])), \
+                 patch.dict(os.environ, {"STEDI_EXECUTION_MODE": "commercial_pilot",
+                                        "STEDI_LIVE_ELIGIBILITY_ENABLED": "true"}):
+                reply = await client.post("/api/staff/prebooking-estimate/check", json=body)
+        assert reply.status_code == 200, reply.text
+        result = reply.json()
+        assert result["coverage"]["status"] == "active_today", result["coverage"]
+        assert result["collection"]["amount_cents"] == 25000
+        assert result["collection"]["basis"] == "refundable_clinic_deposit"
+        assert result["cash_reference"]["scope"] == "office_component"
+        assert result["patient_max_cents"] is None
+        PrebookingEstimateResponse.model_validate(result)
+    asyncio.run(run())
 
 
 def response(status="ACTIVE_COVERAGE", service="30"):

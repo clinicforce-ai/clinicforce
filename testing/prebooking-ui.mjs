@@ -23,7 +23,10 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
   } else if (url.pathname === '/api/staff/patients/today-appointments') {
     body = { date: '2026-10-29', visits: [] }
   } else if (url.pathname === '/api/staff/prebooking-eligibility/options') {
-    body = { payers: /Unlisted|PHCS/i.test(url.searchParams.get('query') || '') ? [] : [{ id: 'EXAMPLE', name: 'Example Health' }] }
+    const query = url.searchParams.get('query') || ''
+    body = { payers: /Unlisted|PHCS/i.test(query) ? [] : /SBMA/i.test(query)
+      ? [{ id: 'FKZCT', name: 'Example Administrator', eligibility_support: 'NOT_SUPPORTED' }]
+      : [{ id: 'EXAMPLE', name: 'Example Health' }] }
   } else if (url.pathname === '/api/staff/prebooking-estimate/contexts') {
     body = { contexts: [
       { id: 'context-1', label: 'Example Clinic · location 1 · provider 1234567893 · POS 11' },
@@ -47,7 +50,17 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
     const addedEmg = inquiry.selected_services.some((service) => service.code === '95909')
     assert.equal(inquiry.selected_services.length, addedEmg ? 2 : 1)
     if (addedEmg) assert.equal(inquiry.selected_services.find((service) => service.code === '95909').units, 1)
-    body = copayOnly ? { coverage: { status: 'active_today', message: 'Synthetic active coverage.', coverage_start: null, coverage_end: null },
+    body = inquiry.payer_eligibility_support === 'NOT_SUPPORTED' ? {
+      coverage: { status: 'needs_review', message: 'Stedi has no eligibility route.', coverage_start: null, coverage_end: null },
+      payer: 'Example Administrator', checked_at: '2026-10-29T12:00:00Z', checked_on: '2026-10-29', check_ids: [],
+      patient_given_name: 'Pat', patient_family_name: 'Example', patient_birth_date: '1980-01-01', patient_address: null,
+      network_status: 'unknown', network_evidence: null, plan_name: null, plan_type: null, benefits: null, lines: [],
+      allowed_total_cents: null, plan_total_cents: null, patient_min_cents: null, patient_max_cents: null,
+      collection: { amount_cents: 25000, basis: 'refundable_clinic_deposit', reason: 'Collect a refundable clinic deposit using the active office cash price. Refund any excess after the claim.', components: null },
+      cash_reference: { amount_cents: 25000, source: 'Synthetic clinic schedule', basis: 'clinic_cash_schedule', scope: 'full_visit' },
+      stedi_eligibility_support: 'NOT_SUPPORTED', estimate_status: 'needs_review', issues: [],
+      next_steps: [{ why: 'Insurance benefit unverified.', action: 'Configure a Stedi route.', value_to_check: 'Insured patient share.' }],
+    } : copayOnly ? { coverage: { status: 'active_today', message: 'Synthetic active coverage.', coverage_start: null, coverage_end: null },
       payer: 'Example Health', checked_at: '2026-10-29T12:00:00Z', checked_on: '2026-10-29', check_ids: ['ec_synthetic'],
       patient_given_name: 'Pat', patient_family_name: 'Example', patient_birth_date: '1980-01-01', patient_address: null,
       network_status: 'in_network', network_evidence: { source: 'clinic_library_contract', reason: 'Synthetic NMCT contract.' }, plan_name: 'Example PPO', plan_type: 'PPO',
@@ -198,7 +211,7 @@ try {
   await page.getByText(/Stedi has no matching eligibility route for this search/).waitFor()
   assert.match(await page.getByText('Collect on arrival').locator('..').innerText(), /Not calculated/)
   await page.getByLabel('Insurance company').fill('PHCS')
-  await page.getByText(/Use the exact member ID on the card in the SBMA provider portal/).waitFor()
+  await page.getByText(/Search for the benefits administrator printed on the card, such as SBMA/).waitFor()
   multipleContexts = true
   newOfficeCode = '99204'
   await page.reload()
@@ -219,6 +232,12 @@ try {
   await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
   await page.getByText('Estimate ready').waitFor()
   assert.equal(checks, beforeProviderChoice + 1)
+  await page.getByLabel('Insurance company').fill('SBMA')
+  await page.getByRole('option', { name: /Example Administrator.*Stedi eligibility unavailable/ }).click()
+  await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
+  await page.getByText('Refundable clinic deposit', { exact: true }).waitFor()
+  assert.match(await page.getByText('Collect on arrival').locator('..').innerText(), /\$250\.00/)
+  assert.match(await page.getByText('What remains unverified for insurance').locator('..').innerText(), /Insured patient share/)
   console.log('PASS: prebooking review and priced totals reconcile in responsive staff UI')
 } finally {
   await browser.close()

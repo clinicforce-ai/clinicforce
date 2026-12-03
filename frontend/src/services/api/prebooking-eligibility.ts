@@ -2,6 +2,7 @@ import { json, request } from './client'
 
 export type PrebookingDetails = {
   payer_id: string
+  payer_eligibility_support?: 'NOT_SUPPORTED' | null
   given_name: string
   family_name: string
   birth_date: string
@@ -21,7 +22,7 @@ export type PrebookingResult = {
 
 export const getPrebookingOptions = (query: string) =>
   request<{
-    payers: Array<{ id: string; name: string }>
+    payers: Array<{ id: string; name: string; eligibility_support?: 'NOT_SUPPORTED' }>
   }>(`/api/staff/prebooking-eligibility/options?query=${encodeURIComponent(query)}`)
 
 export const checkPrebookingEligibility = (details: PrebookingDetails) =>
@@ -89,6 +90,7 @@ export type PrebookingEstimate = {
   } | null
   network_status: 'in_network' | 'out_of_network' | 'unknown'
   original_medicare?: boolean
+  deposit_protected?: boolean
   network_evidence: {
     reason?: string
     reason_code?: string
@@ -127,6 +129,13 @@ export type PrebookingEstimate = {
       oop_adjustment_cents: number | null
     } | null
   }
+  cash_reference?: {
+    amount_cents: number
+    source: string
+    basis: 'clinic_cash_schedule'
+    scope: 'full_visit' | 'office_component'
+  } | null
+  stedi_eligibility_support?: 'NOT_SUPPORTED' | null
   estimate_status: 'priced' | 'conditional' | 'needs_review'
   issues: string[]
   next_steps?: Array<{ why: string; action: string; value_to_check: string }>

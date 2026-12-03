@@ -112,11 +112,13 @@ export default function StaffPrebookingResult({
   const resultLabel =
     result.collection.amount_cents == null
       ? 'Collection amount not calculated'
-      : priced
-        ? result.estimate_status === 'conditional'
-          ? 'Conditional estimate'
-          : 'Estimate ready'
-        : 'Arrival amount ready'
+      : result.collection.basis === 'refundable_clinic_deposit'
+        ? 'Refundable clinic deposit'
+        : priced
+          ? result.estimate_status === 'conditional'
+            ? 'Conditional estimate'
+            : 'Estimate ready'
+          : 'Arrival amount ready'
   const networkSource =
     result.network_status === 'unknown'
       ? null
@@ -190,9 +192,22 @@ export default function StaffPrebookingResult({
         <strong>{money(result.collection.amount_cents)}</strong>
         <small>{result.collection.reason}</small>
       </div>
-      {result.collection.amount_cents == null && (result.next_steps?.length ?? 0) > 0 && (
+      {result.cash_reference && result.collection.basis !== 'refundable_clinic_deposit' && (
+        <div className="prebooking-cost-card" role="note">
+          <span>Clinic direct-pay price reference</span>
+          <strong>{money(result.cash_reference.amount_cents)}</strong>
+          <small>
+            {result.cash_reference.source}. This is not an insurer-verified patient share.
+          </small>
+        </div>
+      )}
+      {(result.next_steps?.length ?? 0) > 0 && (
         <section className="prebooking-review" aria-label="Steps to calculate collection">
-          <h3>What is needed to calculate the amount</h3>
+          <h3>
+            {result.collection.basis === 'refundable_clinic_deposit'
+              ? 'What remains unverified for insurance'
+              : 'What is needed to calculate the amount'}
+          </h3>
           <ol>
             {result.next_steps?.map((step, index) => (
               <li key={index}>

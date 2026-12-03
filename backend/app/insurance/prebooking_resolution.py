@@ -4,7 +4,8 @@ from __future__ import annotations
 
 
 def steps(result: dict) -> list[dict[str, str]]:
-    if (result.get('collection') or {}).get('amount_cents') is not None:
+    if ((result.get('collection') or {}).get('amount_cents') is not None
+            and (result.get('collection') or {}).get('basis') != 'refundable_clinic_deposit'):
         return []
 
     coverage = (result.get('coverage') or {}).get('status')
@@ -21,8 +22,13 @@ def steps(result: dict) -> list[dict[str, str]]:
         answer.append({'why': why, 'action': action, 'value_to_check': value_to_check})
 
     if coverage != 'active_today':
+        if result.get('stedi_eligibility_support') == 'NOT_SUPPORTED':
+            add('Stedi has no live eligibility route for this benefit administrator, so insured benefits are unverified.',
+                'Configure an electronic eligibility/benefit route with the administrator; reconcile the refundable deposit after the processed claim.',
+                'Active member coverage, the selected office and procedure benefits, and the actual insured patient share.')
+            return answer
         add('ClinicForce has no confirmed coverage for the proposed visit date.',
-            'Open this Stedi check by its check ID. Correct the card payer, member ID, patient and subscriber details if the payer rejected them; otherwise run a dated eligibility and benefits inquiry in the payer or Availity portal.',
+            'Open this Stedi check by its check ID. Correct the card payer, member ID, patient and subscriber details if the payer rejected them; otherwise configure an electronic eligibility route for this payer and visit date.',
             'Active medical coverage for the visit date and the selected service categories' +
             (f' ({categories})' if categories else '') + '.')
         return answer
@@ -44,8 +50,8 @@ def steps(result: dict) -> list[dict[str, str]]:
             'Check provider participation for the selected NMCT clinician and office against this exact member product.',
             'Rendering NPI, billing TIN, office location/POS 11, plan product, and in-network or out-of-network tier.')
     elif network == 'out_of_network':
-        add('This provider is out-of-network and the current prebooking price path accepts clinic in-network contract rates only.',
-            'Obtain a service-date out-of-network patient cost estimate or allowance from the payer or Availity and add a verified out-of-network pricing route for prebooking.',
+        add('This provider is out-of-network, but the selected CPTs have no member-bound payer allowance for this visit.',
+            'Configure a sourced, service-date out-of-network payer allowance for every selected CPT before calculating the insured share; Stedi benefit percentages alone do not supply a dollar price.',
             'Payer allowed amount and out-of-network copay, coinsurance, deductible and out-of-pocket remaining for each selected CPT' +
             (f' ({codes})' if codes else '') + '; any balance-billing limit.')
 
@@ -59,7 +65,7 @@ def steps(result: dict) -> list[dict[str, str]]:
     if (any('service category' in issue.lower() for issue in issues)
             or any(line.get('patient_cents') is None for line in lines)):
         add('The applicable service benefit or cost-sharing amount is incomplete.',
-            'Review the service-specific eligibility rows in Stedi or Availity; use office STC 98 for E/M and diagnostic STC 73 for NCS/EMG.',
+            'Review the service-specific eligibility rows in Stedi; use office STC 98 for E/M and diagnostic STC 73 for NCS/EMG.',
             'Coverage, specialist copay, coinsurance percent, individual and family deductible remaining, '
             'individual and family out-of-pocket remaining, and authorization/referral status for the selected CPTs' +
             (f' ({codes})' if codes else '') + '.')

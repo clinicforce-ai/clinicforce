@@ -86,7 +86,11 @@ export default function StaffPrebookingScreen({
   }, [insurer, form.payer_id])
 
   function change(key: keyof PrebookingDetails, value: string) {
-    setForm((current) => ({ ...current, [key]: value }))
+    setForm((current) => ({
+      ...current,
+      [key]: value,
+      ...(key === 'payer_id' && !value ? { payer_eligibility_support: null } : {}),
+    }))
     setResult(null)
     setError('')
     setPayerCheckUnavailable(false)
@@ -322,9 +326,16 @@ export default function StaffPrebookingScreen({
                       setPayers([])
                       setOptionsState('idle')
                       change('payer_id', payer.id)
+                      setForm((current) => ({
+                        ...current,
+                        payer_eligibility_support: payer.eligibility_support ?? null,
+                      }))
                     }}
                   >
                     {payer.name} ({payer.id})
+                    {payer.eligibility_support === 'NOT_SUPPORTED'
+                      ? ' · Stedi eligibility unavailable'
+                      : ''}
                   </button>
                 ))}
               </div>
@@ -340,6 +351,12 @@ export default function StaffPrebookingScreen({
                       ? 'Search unavailable.'
                       : 'Type at least two letters and choose the exact insurer.'}
             </small>
+            {/\b(?:phcs|multiplan)\b/i.test(insurer) && !/\bsbma\b/i.test(insurer) && (
+              <small>
+                PHCS and MultiPlan name a provider network. Search for the benefits administrator
+                printed on the card, such as SBMA.
+              </small>
+            )}
           </div>
           <label className="staff-field">
             <span>Member ID from insurance card *</span>
