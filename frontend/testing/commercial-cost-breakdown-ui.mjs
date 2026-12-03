@@ -11,6 +11,12 @@ try {
   const { default: ArrivalAmountSummary } = await server.ssrLoadModule(
     '/src/features/commercial-estimate/ArrivalAmountSummary.tsx',
   )
+  const { deriveCommercialEstimateView } = await server.ssrLoadModule(
+    '/src/features/commercial-estimate/deriveCommercialEstimateView.ts',
+  )
+  const { nextStep } = await server.ssrLoadModule(
+    '/src/features/commercial-estimate/arrivalNextStep.ts',
+  )
   const { default: TemporaryRateReference } = await server.ssrLoadModule(
     '/src/features/commercial-estimate/TemporaryRateReference.tsx',
   )
@@ -107,6 +113,41 @@ try {
     networkLabel: 'In network',
     policyStatus: 'Active',
     supportedAmount: false,
+  }
+  for (const amount of [4000, 0]) {
+    const multiplePolicies = {
+      payer: 'Example Payer', payment_mode: 'insurance', service_date: '2026-12-03',
+      eligibility_request_state: 'complete',
+      identity: { status: 'matched', binding: 'synthetic-member', match_version: 2 },
+      benefits: { active: true, has_secondary: true, service_date_matches: true,
+        network_status: 'in_network', network_source: 'clinic_library_contract' },
+      recovery: { reason_code: 'multiple_active_policies' },
+      selected_ids: ['office'],
+      codes: [{ id: 'office', code: '99213', units: 1 }],
+      price_range: { mode: 'services', complete: false,
+        lines: [{ id: 'office', code: '99213', units: 1, benefits: { active: true,
+          has_secondary: true, network_status: 'in_network' } }] },
+      collection_guidance: { amount_cents: amount, status: amount ? 'estimated' : 'zero_advance',
+        basis: amount ? 'payer_reported_copay' : 'claim_after_service',
+        services: [],
+        collection_rule: { mode: amount ? 'multiple_policy_payer_copay' : 'multiple_policy_no_copay' },
+        reason: 'Reconcile all claims and refund any excess.' },
+      encounter_summary: { collect_today_cents: amount },
+    }
+    const derived = deriveCommercialEstimateView({ result: multiplePolicies,
+      appointments: [], selectedVisit: '', busy: null, error: null,
+      readOnly: false, recovering: false })
+    assert.equal(derived.supportedAmount, true)
+    assert.equal(derived.amount, amount ? '$40.00' : '$0.00')
+    assert.equal(nextStep(derived, multiplePolicies).title,
+      amount ? 'Collect $40.00 at check-in' : 'Collect $0.00 at check-in')
+    const headline = renderToStaticMarkup(React.createElement(ArrivalAmountSummary, {
+      model: derived,
+      result: multiplePolicies, partialCopay: null, visibleAmount: false,
+    }))
+    assert(headline.includes(amount ? '$40.00' : '$0.00'), headline)
+    assert(!headline.includes('collection on hold'), headline)
+    assert(!headline.includes('Confirm payer order'))
   }
   const cardResult = {
     payer: 'phcs', service_date: '2026-10-30', reason: 'Transient cerebral ischemia',

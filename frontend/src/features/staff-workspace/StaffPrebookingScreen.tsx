@@ -3,6 +3,7 @@ import { ArrowLeft } from 'lucide-react'
 import { ApiError } from '../../services/api/client'
 import StaffPrebookingResult from './StaffPrebookingResult'
 import StaffPrebookingPlan from './StaffPrebookingPlan'
+import { payerLookupHint, visitTypeHint } from './prebookingHints'
 import { clinicFallbackReason } from '../commercial-estimate/isClinicZeroArrival'
 import {
   checkPrebookingEstimate,
@@ -223,9 +224,7 @@ export default function StaffPrebookingScreen({
             <span>Collect on arrival</span>
             <strong>Pending</strong>
             <small>
-              {payerNotListed
-                ? 'Stedi did not list an insurer matching this search, so no payer benefit amount was obtained. '
-                : ''}
+              {payerNotListed ? payerLookupHint(insurer) : ''}
               {clinicFallbackReason}
             </small>
           </div>
@@ -343,9 +342,7 @@ export default function StaffPrebookingScreen({
               <option value="new">New to NMCT</option>
               <option value="established">Returning to NMCT</option>
             </select>
-            <small>
-              Starts with a common office-visit level; the final billed level may differ.
-            </small>
+            <small>{visitTypeHint(visitType)}</small>
           </label>
         </div>
         <label className="staff-field">

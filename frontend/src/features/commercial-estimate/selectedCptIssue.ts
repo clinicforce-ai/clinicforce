@@ -22,6 +22,7 @@ export function firstSelectedCptIssue(result?: PrevisitEstimate | null): string 
         if (
           terms.has_secondary === true &&
           !(
+            result?.collection_guidance?.collection_rule?.mode === 'multiple_policy_payer_copay' ||
             result?.collection_guidance?.basis === 'medicare_primary_coinsurance_advance' ||
             result?.collection_guidance?.basis === 'medicare_dbs_refundable_advance' ||
             (result?.benefits?.original_medicare === true &&
