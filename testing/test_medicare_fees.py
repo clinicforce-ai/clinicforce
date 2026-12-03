@@ -34,6 +34,45 @@ def test_original_medicare_general_met_deductible_applies_to_dbs_scope():
     assert conflicted['deductible_remaining_cents'] is None
 
 
+def test_medicare_office_line_keeps_general_part_b_met_deductible(monkeypatch):
+    """An office STC 98 re-normalization must retain the sourced STC 30 Part B balance."""
+    payload = {'payerId': 'CMS', 'plans': [{'benefits': {
+        'statuses': [{'status': 'ACTIVE_COVERAGE', 'insuranceType': 'MEDICARE_PART_A',
+                      'service': {'system': 'STC', 'value': '30'}},
+                     {'status': 'ACTIVE_COVERAGE', 'insuranceType': 'MEDICARE_PART_B',
+                      'service': {'system': 'STC', 'value': '30'}}],
+        'coInsurance': [{'insuranceType': 'MEDICARE_PART_B', 'percent': '0.2',
+                         'service': {'system': 'STC', 'value': '30'}}],
+        'deductible': [{'insuranceType': 'MEDICARE_PART_A', 'amount': '1736',
+                        'coverageLevel': 'INDIVIDUAL', 'timePeriod': 'REMAINING',
+                        'service': {'system': 'STC', 'value': '30'}},
+                       {'insuranceType': 'MEDICARE_PART_B', 'amount': '0',
+                        'coverageLevel': 'INDIVIDUAL', 'timePeriod': 'REMAINING',
+                        'service': {'system': 'STC', 'value': '30'}}],
+    }}]}
+    bound = {'status': 'matched', 'binding': 'synthetic', 'match_version': 2}
+    benefits = commercial.normalize_stedi_271(payload, '30', False, service_date='2026-12-03',
+                                               place_of_service='11')
+    benefits.update(identity=bound, original_medicare=True)
+    apply_part_b_met_deductible(payload, '2026-12-03', benefits)
+    assert benefits['deductible_remaining_cents'] == 0
+    monkeypatch.setattr(medicare_fees, 'estimate_rate', lambda *args, **kwargs: {
+        'id': 'medicare:synthetic:99204', 'code': '99204', 'modifier': '',
+        'allowed_cents': 18049, 'basis': 'medicare_fee_schedule',
+        'source_reference': 'Synthetic database row', 'effective_from': '2026-11-13'})
+    priced, issues = api._previsit_range('synthetic-clinic',
+        {'service_date': '2026-12-03', 'place_of_service': '11'},
+        {'rendering_provider': {'npi': '1234567890'}}, 'CMS',
+        [{'id': 'office', 'code': '99204', 'units': 1, 'modifiers': []}], benefits,
+        payload=payload, review={'selected_ids': ['office']})
+    assert not issues
+    line = priced['lines'][0]
+    assert line['benefits']['deductible_remaining_cents'] == 0
+    assert line['benefits']['deductible_applicability'] == 'ALREADY_MET'
+    assert priced['complete'] is True
+    assert line['calculation']['patient_cents'] == 3610
+
+
 def test_schema_defines_fee_table_without_seeding_amounts():
     cursor = MagicMock()
     initialize_insurance(cursor)

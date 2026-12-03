@@ -8,6 +8,7 @@ from decimal import Decimal
 from app.insurance.stedi_benefits.selection import select_benefit_rows
 from app.insurance.stedi_benefits.status import resolve_coverage_status
 from app.insurance.stedi_benefits.terms import select_cost_share_rows
+from app.insurance.stedi_benefits.uhc_office import zero_additional_office_limit
 
 from app.insurance.stedi_benefits.fields import (
     _deductible_message,
@@ -319,6 +320,8 @@ def normalize_stedi_271(payload: dict[str, Any], service_type_code: str, provide
         if str(row.get('code') or '').upper() not in {'F', 'Y'}:
             return False
         labels = notes([row.get('messages'), row.get('additionalInformation')])
+        if zero_additional_office_limit(payload, row, office=office, place_of_service=place_of_service, coinsurance=coinsurance):
+            return False
         # A plan-wide combined-tier remaining balance does not constrain a
         # selected in-network office copay when the plan gives a separate
         # in-network out-of-pocket balance. Keep it in reported_options.

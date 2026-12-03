@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from app.insurance.stedi_benefits.fields import _benefit_notes, _network_indicator, _procedure, _stedi_cents, _stedi_entries, oop_plan_association, coverage_kind
+from app.insurance.stedi_benefits.uhc_office import highest_tier_duplicate
 from app.insurance.stedi_payers import original_medicare_271
 
 
@@ -140,6 +141,8 @@ def select_cost_share_rows(entries: list[dict[str, Any]], payload: dict[str, Any
         # generic office term; conditional messages still remain distinct.
         if code in {'A', 'B'} and all(
                 not row.get('messages') or row['messages'] == ['SPECIALIST'] for row in selected):
+            nonfinancial.add('messages')
+        if code in {'A', 'B'} and highest_tier_duplicate(payload, selected):
             nonfinancial.add('messages')
         if code == 'G' and all(
                 [note.strip().upper() for note in _benefit_notes(row.get('messages'))]
