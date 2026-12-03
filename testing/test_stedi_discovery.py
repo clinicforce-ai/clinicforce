@@ -1451,9 +1451,9 @@ class RecoveryTest(IsolatedAsyncioTestCase):
         raw = {'subscriber': {'memberId': 'new-id'}}
         assert api._case_benefits(raw, context['inputs'], context['source'], case)['identity']['status'] == 'review'
         planned = {**context['inputs'], 'reason': 'Updated visit reason', 'lines': [{'code': '95907', 'units': 1}]}
-        assert any('identity' in reason for reason in api._case_benefits(raw, planned, context['source'], case)['review_reasons'])
+        assert api._case_benefits(raw, planned, context['source'], case)['identity']['status'] == 'review'
         changed = {**context['inputs'], 'service_date': '2099-01-01'}
-        assert any('identity' in reason for reason in api._case_benefits(raw, changed, context['source'], case)['review_reasons'])
+        assert api._case_benefits(raw, changed, context['source'], case)['identity']['status'] == 'review'
 
     async def test_multiple_active_policies_require_primacy_even_with_one_ecw_member_match(self):
         _, _, _, item = setup()

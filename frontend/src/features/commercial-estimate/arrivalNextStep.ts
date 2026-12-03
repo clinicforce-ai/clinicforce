@@ -125,8 +125,8 @@ export function nextStep(model: CommercialEstimateModel, result: PrevisitEstimat
     }
   if (result.identity && !patientBenefitsBound(result.identity))
     return {
-      title: 'Reconcile patient and policy',
-      hint: 'The payer details are not bound to this patient and policy. Recheck the member details with the payer before setting a collection amount.',
+      title: 'Check payer response',
+      hint: 'The payer response lacks enough patient or member details to set a collection amount. Recheck eligibility with the payer.',
     }
   if (
     result.collection_guidance?.basis === 'aetna_clinic_assumed_televisit' &&

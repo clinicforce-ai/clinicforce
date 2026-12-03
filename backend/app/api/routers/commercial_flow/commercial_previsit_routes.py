@@ -7,7 +7,7 @@ from app.api.routers import commercial_estimator as _api
 from app.api.routers.commercial_flow.commercial_previsit_reuse import (
     SAVED_RESPONSE_UNAVAILABLE, saved_benefits_for_review,
 )
-@_api.router.get('/cases/{case_id}/previsit', description='Read and reprice the saved insured visit from retained payer evidence and current clinic fees without a new eligibility request. A missing commercial insurer CPT fee uses a matching scoped BCBSTX Clinical Library fee as a labeled provisional calculation basis; when neither fee exists, the response names the CPT and insurer schedule needing an entry. A positive in-network individual deductible remaining defaults to applying to each CPT only when payer applicability is unstated; explicit exceptions and conditional benefits take precedence and the assumption is labeled. Collection remains subject to applicable payer benefits and billing protections.')
+@_api.router.get('/cases/{case_id}/previsit', description='Read and reprice the saved insured visit from retained payer evidence and current clinic fees without a new eligibility request. A missing commercial insurer CPT fee uses a matching scoped BCBSTX Clinical Library fee as a labeled provisional calculation basis; when neither fee exists, the response names the CPT and insurer schedule needing an entry. A positive in-network individual deductible remaining defaults to applying to each CPT only when payer applicability is unstated; explicit exceptions and conditional benefits take precedence and the assumption is labeled. For a complete Stedi response, the estimate uses the payer-returned patient, member, group and subscriber values without comparing them with eCW; a checksum-verified saved response can refresh a prior identity review. Collection remains subject to applicable payer benefits and billing protections.')
 async def saved_previsit(case_id: str, request: _api.Request) -> dict:
     """Read saved recovery without submitting or retrying a paid transaction.
 
@@ -74,8 +74,8 @@ async def saved_previsit(case_id: str, request: _api.Request) -> dict:
     status is separate. Active payer benefits and a conflict between active
     coverage and a service-specific restriction stay in insurance review,
     including older automatic cash saves, unless staff explicitly chose cash.
-    A differing eCW and payer member ID starts recovery on a fresh or
-    recalculated check; this saved read never submits a payer transaction. A BCBSTX AAA 62 next-month office rejection may show a $0 check-in hold until the visit month; it confirms no benefits or provider tier. Other missing
+    A complete Stedi response can refresh a prior identity review from its
+    checksum-verified protected 271; this saved read never submits a payer transaction. A BCBSTX AAA 62 next-month office rejection may show a $0 check-in hold until the visit month; it confirms no benefits or provider tier. Other missing
     collection inputs return guidance with a null
     amount, status action_required and basis missing_collection_inputs; the reason
     names the next staff action. For NMCT, amount_cents=0 for an unsupported charge; potential_office_collection can show a conditional sourced Stedi office copay with caps and exact identity, QMB or unpriced-service blockers. A supported diagnostic per-day copay without an

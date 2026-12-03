@@ -233,7 +233,7 @@ def refresh_saved_cigna_btx_identity(result: dict, case: dict) -> None:
             return
         fresh = _api._case_benefits(_api.json.loads(raw), inputs, source, case)
         matched = fresh.get('identity') or {}
-        if (matched.get('reconciliation_rule') != 'cigna_member_suffix'
+        if (matched.get('reconciliation_rule') != 'stedi_payer_response'
                 or not patient_plan_applies(fresh, matched, inputs['service_date'])
                 or fresh.get('source_errors')):
             return

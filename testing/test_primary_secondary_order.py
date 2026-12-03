@@ -162,7 +162,7 @@ def test_part_b_report_supports_zero_advance_with_three_policies_and_dependent()
     comparison = compare(raw, coverage)
     assert comparison['status'] == 'review'
     benefits = api._previsit_benefits(raw, coverage, DAY, ['98', '30'], source=source())
-    assert benefits['identity']['reconciliation_rule'] == 'payer_matched_patient'
+    assert benefits['identity']['reconciliation_rule'] == 'stedi_payer_response'
     assert patient_benefits_bound(benefits['identity'])
     assert benefits['medicare_part_b_secondary']['status'] == 'reported'
     assert primary_secondary_order(raw, coverage, source(), DAY) is None
