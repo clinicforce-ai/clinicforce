@@ -876,6 +876,43 @@ def test_estimate_route_requests_benefits_for_selected_rendering_clinician():
     asyncio.run(run())
 
 
+def test_medicare_route_uses_enrolled_billing_npi_for_every_inquiry():
+    async def run():
+        app = FastAPI()
+        app.include_router(staff.router)
+        context = {"id": "medicare-office", "status": "verified",
+                   "billing_npi": PROVIDER["npi"], "rendering_npi": "1720615453",
+                   "location_id": "office-1", "place_of_service": "11"}
+        payer = {"stediId": "CMS", "primaryPayerId": "CMS", "displayName": "Original Medicare"}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test",
+                                     headers={"Origin": "http://test"}) as client:
+            with patch.object(staff, "require_staff", AsyncMock(return_value={
+                    "practice_id": "clinic-1", "practice_name": "Example Clinic"})), \
+                 patch.object(staff_prebooking.clinic_store, "get_for_practice", return_value=PROVIDER), \
+                 patch.object(staff_prebooking.commercial_store, "list_networks", return_value=[context]), \
+                 patch.object(staff_prebooking, "_today", return_value="2026-11-17"), \
+                 patch.object(staff_prebooking.stedi_financial, "credentials", return_value="synthetic-key"), \
+                 patch.object(staff_prebooking.stedi_payers, "search_payer", AsyncMock(return_value=payer)), \
+                 patch.object(staff_prebooking.stedi_payers, "eligibility_enrolled", AsyncMock(return_value=True)) as enrolled, \
+                 patch.object(stedi.Client, "check", AsyncMock(side_effect=[
+                     {"outcome": "complete", "payload": response()},
+                     {"outcome": "complete", "payload": response(service="98")},
+                 ])) as check, \
+                 patch.object(staff_prebooking, "_estimate_from_payer", return_value={"issues": [], "lines": []}), \
+                 patch.dict(os.environ, {"STEDI_EXECUTION_MODE": "commercial_pilot",
+                                      "STEDI_LIVE_ELIGIBILITY_ENABLED": "true"}):
+                reply = await client.post("/api/staff/prebooking-estimate/check", json={
+                    **PERSON, "payer_id": "CMS", "reason": "Office consultation", "visit_type": "new",
+                    "network_context_id": context["id"],
+                    "selected_services": [{"code": "99204", "units": 1}]})
+        assert reply.status_code == 200, reply.text
+        enrolled.assert_awaited_once_with("CMS", context["billing_npi"], "synthetic-key")
+        assert check.await_count == 2
+        assert all(call.args[0]["provider"] == {"npi": context["billing_npi"]}
+                   for call in check.await_args_list)
+    asyncio.run(run())
+
+
 def test_estimate_route_fills_name_after_member_dob_only_payer_check():
     async def run():
         app = FastAPI()
