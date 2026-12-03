@@ -5,6 +5,11 @@ from app.api.routers import commercial_estimator as _api
 from app.insurance import botox_review
 
 
+def office_service_types(practice_id: str, source: dict) -> list[str]:
+    specialist = _api.provider_specialty.office_role((source.get('rendering_provider') or {}).get('roles', [])) == 'specialist'
+    return ['98', 'BQ', 'BY', '1'] if specialist else ['98', 'BY', '1']
+
+
 def cash_preview_selection(result: dict, available: dict) -> list[str] | None:
     """Confirm only the exact saved nerve-testing preview for a package-only review."""
     selected = result.get('selected_ids') or []

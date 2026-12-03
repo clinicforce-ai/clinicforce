@@ -92,7 +92,7 @@ def test_nmct_direct_cigna_ppo_office_uses_clinic_provider_attestation():
 
 def test_automatic_specialist_estimate_without_card_contract_or_ledger():
     result = finish(*example())
-    assert result['identity']['reconciliation_rule'] == 'cigna_member_suffix'
+    assert result['identity']['reconciliation_rule'] == 'stedi_payer_response'
     assert result['benefits']['active'] is True
     assert result['benefits']['network_source'] == 'payer_participation_message'
     assert result['collection_guidance']['amount_cents'] == 5500
@@ -107,14 +107,15 @@ def test_automatic_specialist_estimate_without_card_contract_or_ledger():
     assert result['collection_guidance']['amount_cents'] == 4000
 
 
-def test_mismatched_member_and_narrow_tmj_exclusion_stay_in_insurance_review():
+def test_stedi_member_and_narrow_tmj_exclusion_stay_in_insurance_review():
     payload, inputs, source = example()
     inputs['diagnoses'] = []
     inputs['member_id'] = 'STALE-MEMBER'
     result = finish(payload, inputs, source, payer='Cigna')
     assert result['benefits']['coverage_status_conflict'] is True
-    assert result['identity']['status'] == 'review'
-    assert identity.unresolved_policy_difference(result['identity']) is True
+    assert result['identity']['status'] == 'matched'
+    assert identity.unresolved_policy_difference(result['identity']) is False
+    assert result['collection_guidance']['amount_cents'] is None
 
     case = {'previsit_context': {'result': result, 'source': source, 'inputs': inputs,
                                 'context_token': result['context_token'], 'payer_id': '62308'},
@@ -255,7 +256,7 @@ def test_tpa_office_copay_with_long_cigna_member_suffix_and_distinct_admin_group
     payload['_administrator_route'] = '81040'
 
     result = finish(payload, inputs, source)
-    assert result['identity']['reconciliation_rule'] == 'cigna_member_suffix'
+    assert result['identity']['reconciliation_rule'] == 'stedi_payer_response'
     assert result['price_range']['lines'][0]['benefits']['copay_cents'] == 4000
     assert result['benefits']['deductible_remaining_cents'] == 150000
     assert result['collection_guidance']['amount_cents'] == 4000
@@ -614,7 +615,7 @@ def test_attribution_metadata_does_not_cancel_active_cigna_coverage():
     result = finish(payload, inputs, source)
     assert result['benefits']['active'] is True
     assert result['benefits']['coverage_status_conflict'] is False
-    assert result['identity']['reconciliation_rule'] == 'cigna_member_suffix'
+    assert result['identity']['reconciliation_rule'] == 'stedi_payer_response'
 
     payload['plans'][0]['benefits']['exclusions'][0]['messages'] = ['Office visits not covered']
     blocked = commercial.normalize_stedi_271(payload, '30', False, service_date=DAY)
@@ -750,7 +751,7 @@ def test_saved_uncoded_cigna_btx_rebinds_from_hash_verified_payer_response():
               'benefits': {'active': True, 'source_errors': []}}
     with patch.object(api.object_store, 'get_object_bytes', return_value=raw):
         refresh_saved_cigna_btx_identity(result, case)
-    assert result['identity']['reconciliation_rule'] == 'cigna_member_suffix'
+    assert result['identity']['reconciliation_rule'] == 'stedi_payer_response'
     assert result['benefits']['active'] is True
 
     unlinked = deepcopy(result)
@@ -759,7 +760,8 @@ def test_saved_uncoded_cigna_btx_rebinds_from_hash_verified_payer_response():
     with patch.object(api.object_store, 'get_object_bytes', return_value=raw):
         refresh_saved_cigna_btx_identity(unlinked, {**case, 'previsit_context': {
             'inputs': inputs, 'source': {**source, 'subscriber_evidence': {'patient_linked': False}}}})
-    assert unlinked['identity']['status'] == 'review'
+    assert unlinked['identity']['status'] == 'matched'
+    unlinked['identity'] = {'status': 'review'}
     with patch.object(api.object_store, 'get_object_bytes', return_value=b'changed'):
         refresh_saved_cigna_btx_identity(unlinked, case)
     assert unlinked['identity']['status'] == 'review'
@@ -859,7 +861,7 @@ def test_cigna_oap_memory_office_visit_shows_copay_without_cigna_rate():
     assert result['requirement_evidence']['authorization']['status'] == 'Not required'
 
 
-@pytest.mark.parametrize('change', ['tmj_diagnosis', 'jaw_diagnosis', 'tmj_reason', 'no_diagnoses', 'generic_diagnosis', 'generic_exclusion', 'explicit_cpt', 'missing_role', 'unknown_pos', 'dob'])
+@pytest.mark.parametrize('change', ['tmj_diagnosis', 'jaw_diagnosis', 'tmj_reason', 'no_diagnoses', 'generic_diagnosis', 'generic_exclusion', 'explicit_cpt', 'missing_role', 'unknown_pos'])
 def test_unresolved_or_applicable_restrictions_do_not_produce_a_copay(change):
     payload, inputs, source = example()
     exclusion = payload['plans'][0]['benefits']['nonCovered'][0]
@@ -872,9 +874,14 @@ def test_unresolved_or_applicable_restrictions_do_not_produce_a_copay(change):
     if change == 'explicit_cpt': exclusion['service'] = {'system': 'CPT', 'value': '99213'}
     if change == 'missing_role': source['rendering_provider']['roles'] = []
     if change == 'unknown_pos': inputs['place_of_service'] = None
-    if change == 'dob': payload['subscriber']['dateOfBirth'] = '1981-01-15'
     result = finish(payload, inputs, source)
     assert result['collection_guidance']['amount_cents'] is None
+
+
+def test_payer_birth_date_difference_does_not_block_stedi_copay():
+    payload, inputs, source = example()
+    payload['subscriber']['dateOfBirth'] = '1981-01-15'
+    assert finish(payload, inputs, source)['collection_guidance']['amount_cents'] == 5500
 
 
 @pytest.mark.parametrize('change', ['negated', 'contradictory', 'out_of_network', 'wrong_npi', 'no_provider', 'conditional', 'inactive', 'date'])
@@ -905,7 +912,7 @@ def test_combined_specialist_and_pcp_description_is_not_a_visit_limit():
     assert finish(payload, inputs, source)['collection_guidance']['amount_cents'] is None
 
 
-def test_dependent_suffix_needs_matching_patient_and_subscriber():
+def test_dependent_stedi_identity_uses_payer_subscriber_details():
     payload, inputs, source = example()
     payload['dependent'] = {'firstName': 'Alex', 'lastName': 'Example', 'dateOfBirth': '1980-01-15', 'relationToSubscriber': 'SPOUSE'}
     payload['subscriber'].update(firstName='Sam', dateOfBirth='1979-01-15')
@@ -913,6 +920,8 @@ def test_dependent_suffix_needs_matching_patient_and_subscriber():
     inputs['relationship'] = '01'
     assert finish(payload, inputs, source)['collection_guidance']['amount_cents'] == 5500
     payload['subscriber']['dateOfBirth'] = '1978-01-15'
+    assert finish(payload, inputs, source)['collection_guidance']['amount_cents'] == 5500
+    payload['dependent'].pop('lastName')
     assert finish(payload, inputs, source)['collection_guidance']['amount_cents'] is None
 
 

@@ -53,6 +53,10 @@ def finalize(result: dict, guidance: dict, review: dict | None, lines: list[dict
     if (type(guidance.get('amount_cents')) is int and guidance['amount_cents'] > 0
             and any((line.get('benefits') or {}).get(key) == 'family_fallback'
                     for line in lines for key in ('deductible_balance_scope', 'oop_balance_scope'))):
+        if any((line.get('benefits') or {}).get('deductible_default_source') == 'bcbstx_epo_no_copay_rule'
+               for line in lines):
+            guidance['reason'] += ' The payer-reported family remaining balance was used as a provisional limit; reconcile the claim and refund any excess.'
+            return guidance
         guidance.update(amount_cents=None, status='action_required', basis='missing_collection_inputs',
                         family_balance_confirmation_required=True,
                         reason='The family balance supports a planning calculation, but the member-specific remaining limit is unknown. Confirm individual limits with the payer before a positive check-in collection.',

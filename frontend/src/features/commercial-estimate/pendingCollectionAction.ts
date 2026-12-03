@@ -18,6 +18,6 @@ export function pendingCollectionActionFor(result: PrevisitEstimate): string {
     missingRatePrompt ||
     namedCollectionActionFor(result) ||
     blocker?.sentence ||
-    'Confirm the missing rate or benefit before collection'
+    'Review the listed estimate items before collection'
   )
 }

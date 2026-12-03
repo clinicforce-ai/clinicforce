@@ -4,6 +4,7 @@ from __future__ import annotations
 from app.api.routers import commercial_estimator as _api
 from app.api.routers.commercial_flow.commercial_previsit_finish import _payer_plan_pricing_source
 from app.api.routers.commercial_flow.commercial_previsit_rate_reference import refresh_saved_temporary_rates
+from app.api.routers.commercial_flow import commercial_previsit_epo
 from app.insurance import aetna_fees, blue_cross_proxy, bluecard_mri_planning, choice_plus_emg_proxy, cigna_clinic_quote, group_contract_support, identity as insurance_identity, payer_fees, published_plan_benefits, uhc_dsnp_office_proxy
 from app.insurance.identity import patient_plan_applies
 from app.insurance.stedi_benefits.normalize import ambiguous_combined_zero_oop
@@ -233,7 +234,7 @@ def refresh_saved_cigna_btx_identity(result: dict, case: dict) -> None:
             return
         fresh = _api._case_benefits(_api.json.loads(raw), inputs, source, case)
         matched = fresh.get('identity') or {}
-        if (matched.get('reconciliation_rule') != 'cigna_member_suffix'
+        if (matched.get('reconciliation_rule') != 'stedi_payer_response'
                 or not patient_plan_applies(fresh, matched, inputs['service_date'])
                 or fresh.get('source_errors')):
             return
@@ -427,11 +428,14 @@ def _reprice_saved_new_network(result: dict, case: dict, practice_id: str, payer
         # clinic pricing configuration is temporarily unavailable.
         return
     result['price_range'] = price
-    if (is_schedule_payer and (price.get('complete') or price.get('lines')
+    epo_reference = commercial_previsit_epo.refresh_saved_summary(benefits, price, issues)
+    if ((price.get('complete') and (not issues or epo_reference))
+            or is_schedule_payer and (price.get('complete') or price.get('lines')
             and all((line.get('rate_resolution') or {}).get('status') == 'RESOLVED'
                     for line in price['lines']))):
         result['issues'] = [issue for issue in result.get('issues') or []
-                            if not (str(issue).startswith('Clinic pricing:') or
+                            if not (str(issue).startswith(('Clinic pricing:', 'Please enter rate for CPT ')) or
+                                    issue == 'The clinic fee schedule is not matched to the exact payer product.' or
                                     'clinic contract or cpt rate changed' in str(issue).lower() or
                                     'single enabled clinic connection' in str(issue).lower())]
 
@@ -450,8 +454,9 @@ def refresh_saved_network_pricing(result: dict, case: dict, practice_id: str,
         'clinic_attested_phcs_roster'})
     payer_name = str((route_payer or {}).get('display_name') or result.get('payer') or '')
     is_schedule_payer = aetna_fees.is_aetna_payer(payer_name) or bool(payer_fees.schedule_for_result({**result, 'payer': payer_name}))
+    service_date = str(((case.get('previsit_context') or {}).get('inputs') or {}).get('service_date') or '')
     rate_needs_refresh = (benefits.get('network_status') == 'in_network'
-        and (case.get('previsit_context') or {}).get('source', {}).get('payer_plan_bound') is True
+        and patient_plan_applies(benefits, result.get('identity') or benefits.get('identity'), service_date)
         and any((line.get('rate_resolution') or {}).get('status') == 'RATE_UNAVAILABLE'
                 or line.get('allowed_basis') == 'bcbstx_rate_fallback'
                 for line in (result.get('price_range') or {}).get('lines') or []))
