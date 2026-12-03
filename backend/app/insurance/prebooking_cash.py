@@ -53,8 +53,28 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
                  or stedi_payers.original_medicare_route(payer)
                  or any(word in product for word in ("medicare", "medicaid", "dual eligible", "d-snp", "chip"))
                  or benefits.get("qmb_status") == "protected" or benefits.get("has_secondary"))
+    met_oop = (collection.get("amount_cents") is None
+               and (result.get("coverage") or {}).get("status") == "active_today"
+               and result.get("network_status") == "in_network"
+               and type(benefits.get("oop_remaining_cents")) is int
+               and benefits["oop_remaining_cents"] == 0)
+    office = (result.get("lines") or [None])[0] if len(result.get("lines") or []) == 1 else None
+    office_terms = (office or {}).get("benefits") or {}
+    office_only = (len(selected) == 1 and str(selected[0].get("code")) in _OFFICE_CODES
+                   and selected[0].get("units") == 1 and office
+                   and str(office.get("code")) == str(selected[0]["code"])
+                   and office.get("role") == "visit")
+    no_conflict = (not (office or {}).get("conditions")
+                   and office_terms.get("oop_remaining_cents") in (None, 0)
+                   and not any(any(word in str(issue).casefold() for word in
+                       ("out-of-pocket", "not covered", "noncovered", "excluded", "coverage conflict"))
+                       for issue in [*(result.get("issues") or []), *((office or {}).get("issues") or [])]))
+    if met_oop and office_only and no_conflict:
+        collection.update(amount_cents=0, basis="clinic_zero_oop_deferral", components=None,
+            reason="Collect $0 upfront for this in-network office visit: Stedi reports no remaining in-network out-of-pocket balance. The insured claim and final patient share remain unverified.")
     if (collection.get("amount_cents") is None and not protected and selected
             and network_participation.is_nmct_practice(practice_id)
+            and not met_oop
             and (result.get("coverage") or {}).get("status") != "inactive_today"):
         try:
             reference = quote(practice_id, service_date, selected)
