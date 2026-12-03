@@ -281,10 +281,10 @@ class PrebookingCollectionComponents(Model):
 
 
 class PrebookingCollection(Model):
-    """Arrival instruction: approved advance or NMCT $0 deferral; not final patient liability."""
+    """Arrival instruction: supported advance or NMCT $0 deferral; not final patient liability."""
 
-    amount_cents: int | None = Field(description="Dollars to collect on arrival in cents; NMCT uses zero under its bill-after-review policy when no approved positive amount is available")
-    basis: str = Field(description="Approved collection basis, clinic_deferred_prebooking for NMCT $0 deferral, or needs_review")
+    amount_cents: int | None = Field(description="Amount to collect on arrival in cents; NMCT uses zero under its bill-after-review policy when no supported positive advance is available")
+    basis: str = Field(description="Supported calculation or approved policy basis, clinic_deferred_prebooking for NMCT $0 deferral, or needs_review")
     reason: str = Field(description="Plain NMCT collection policy and, for a $0 deferral, the stated or labeled inferred reason for missing payer pricing")
     components: PrebookingCollectionComponents | None
 

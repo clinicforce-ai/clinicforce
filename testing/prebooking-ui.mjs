@@ -193,7 +193,7 @@ try {
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true)
   await page.getByLabel('Insurance company').fill('Unlisted Insurer')
   await page.getByText(/Stedi did not list an insurer matching this search/).waitFor()
-  assert.match(await page.getByText('Collect on arrival').locator('..').innerText(), /Pending/)
+  assert.match(await page.getByText('Collect on arrival').locator('..').innerText(), /\$0\.00/)
   await page.getByLabel('Insurance company').fill('PHCS')
   await page.getByText(/for an SBMA card, verify the covered service/).waitFor()
   multipleContexts = true

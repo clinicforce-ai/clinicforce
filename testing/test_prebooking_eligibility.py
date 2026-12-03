@@ -129,7 +129,7 @@ def test_prebooking_uses_verified_office_copay_when_rate_is_missing():
         no_rule = staff_prebooking._prospective_collection(network_participation.NMCT_PRACTICE_ID,
             "EXAMPLE", case["benefits"], comparison, case["price_range"], selected, None, False)
     assert no_rule["amount_cents"] is None
-    assert no_rule["reason"] == "NMCT has no approved check-in collection rule for this insurer."
+    assert "no approved policy" in no_rule["reason"]
 
     details = {**PERSON, "reason": "New patient office consultation", "visit_type": "new"}
     selected = prebooking.validate_services([{"code": "99203", "units": 1}], "new", details["reason"])
@@ -231,6 +231,31 @@ def test_raw_office_271_copay_reaches_arrival_collection_without_a_clinic_rate()
             details, context, PAYER, PROVIDER, payload, "2026-10-27", selected)
     assert "does not say whether the office visit is subject to the deductible" not in waived["collection"]["reason"]
 
+
+def test_prebooking_collects_priced_coinsurance_after_family_deductible_is_met_without_policy():
+    from test_visit_estimate import payload as medical_271
+
+    raw = medical_271()
+    raw['benefitsInformation'].append({**raw['benefitsInformation'][1],
+        'coverageLevelCode': 'FAM', 'benefitAmount': '0'})
+    benefits = commercial.normalize_stedi_271(raw, '98', True,
+        service_date='2026-10-27')
+    comparison = {'status': 'matched', 'binding': 'synthetic-member', 'match_version': 2}
+    benefits.update(identity=comparison, network_status='in_network',
+                    network_source='clinic_library_contract')
+    selected = prebooking.validate_services([{'code': '99204', 'units': 1}],
+        'new', 'Office consultation')
+    price = visit_estimate.price_lines(selected,
+        [{'code': '99204', 'allowed_cents': 10000, 'basis': 'clinic_contract',
+          'source_reference': 'synthetic-contract'}], benefits,
+        {'cost_share': 'payer_returned'}, payload=raw, service_date='2026-10-27')
+    assert price['patient_max_cents'] == 2000
+    with patch.object(staff_prebooking.commercial_store, 'list_connections', return_value=[]):
+        amount = staff_prebooking._prospective_collection(
+            network_participation.NMCT_PRACTICE_ID, 'EXAMPLE', benefits,
+            comparison, price, selected, {'decision': 'confirmed_participating'}, True)
+    assert amount['amount_cents'] == 2000
+    assert amount['basis'] == 'anticipated_services'
 
 def test_prebooking_pdf_pattern_gives_zero_arrival_and_names_missing_clinic_rates():
     from app.api.routers import commercial_estimator
@@ -843,6 +868,8 @@ def test_prospective_amount_requires_member_binding_and_verified_network(_connec
         assert result["allowed_total_cents"] == 10000
         assert result["plan_total_cents"] == 7500
         assert result["patient_max_cents"] == 2500
+        assert result["collection"]["amount_cents"] == 2500
+        assert result["collection"]["basis"] == "anticipated_services"
         assert result["lines"][0]["rate_source"] == "Synthetic signed rate"
         assert result["lines"][0]["benefits"]["copay_cents"] is None
         policy = {"mode": "collect_supported_advance", "approved_by": "synthetic-admin",

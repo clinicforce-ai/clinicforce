@@ -151,6 +151,16 @@ def price_lines(codes: list[dict], rates: list[dict], benefits: dict, rules: dic
         family_oop_already_caps_share = (applied.get('family_oop_zero_applies') is True
             and applied.get('family_oop_remaining_cents') == 0)
         if (not family_oop_already_caps_share
+                and applied.get('deductible_applies') is not False
+                and type(applied.get('deductible_remaining_cents')) is int
+                and applied['deductible_remaining_cents'] > 0
+                and applied.get('family_deductible_remaining_cents') == 0
+                and applied.get('family_deductible_id')):
+            applied['deductible_remaining_cents'] = 0
+            applied['deductible_id'] = applied['family_deductible_id']
+            applied['deductible_balance_scope'] = 'family_met'
+            applied['deductible_applicability'] = 'ALREADY_MET'
+        if (not family_oop_already_caps_share
                 and applied.get('deductible_remaining_cents') is None
                 and type(applied.get('family_deductible_remaining_cents')) is int
                 and applied.get('family_deductible_id')):

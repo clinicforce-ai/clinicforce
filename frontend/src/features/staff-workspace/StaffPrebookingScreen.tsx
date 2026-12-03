@@ -222,7 +222,7 @@ export default function StaffPrebookingScreen({
         (payerCheckUnavailable || optionsState === 'failed' || payerNotListed) && (
           <div className="prebooking-cost-card is-patient" role="status">
             <span>Collect on arrival</span>
-            <strong>Pending</strong>
+            <strong>$0.00</strong>
             <small>
               {payerNotListed ? payerLookupHint(insurer) : ''}
               {clinicFallbackReason}
