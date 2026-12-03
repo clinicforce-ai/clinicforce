@@ -9,7 +9,7 @@ from app.insurance import network_participation
 def current_nmct_scope(practice_id: str, inputs: dict, source: dict, benefits: dict,
                        evidence: dict, payer_name: str) -> bool:
     """Use the current clinic Library link only for the bound in-network visit."""
-    if (not re.search(r'blue cross blue shield\s*(?:tx|texas)|bcbstx', payer_name, re.I)
+    if (not re.search(r'\b(?:bcbs\s*(?:of\s*)?(?:tx|texas)|bcbstx|blue\s+cross(?:\s+and)?\s+blue\s+shield\s+(?:of\s+)?(?:tx|texas))\b', payer_name, re.I)
             or source.get('payer_plan_bound') is not True
             or not network_participation.verified_in_network(benefits)
             or not network_participation.is_nmct_practice(practice_id)
