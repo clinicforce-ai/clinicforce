@@ -286,6 +286,8 @@ def _finish_previsit(result: dict, case: dict, inputs: dict, source: dict, paylo
     result['arrival_collection'] = _api.visit_estimate.arrival_collection(result.get('price_range') or {}, result['benefits'], review)
     result['planning_estimate'] = (_api.visit_estimate.planning_estimate(result.get('price_range') or {}, result['benefits'], comparison)
                                    if result['arrival_collection']['amount_cents'] is None else None)
+    from app.insurance import medicare_biopsy_reference
+    result['medicare_biopsy_reference'] = medicare_biopsy_reference.quote(result)
     if len(connections) == 1:
         try:
             _, network, profile = _api._previsit_practice_path(session['practice_id'], {**inputs, 'payer_id': connections[0]['id']},
