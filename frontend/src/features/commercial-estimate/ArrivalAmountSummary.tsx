@@ -1,6 +1,7 @@
 import type { PrevisitEstimate } from '../../services/api/commercial-estimator'
 import type { CommercialEstimateModel } from './useCommercialEstimateModel'
 import { money } from './format'
+import { earlyArrival } from './EarlyArrival'
 import { nextStep } from './arrivalNextStep'
 import { bluecardMriArrival } from './bluecardMriArrival'
 import DsnpOfficeArrival from './DsnpOfficeArrival'
@@ -19,15 +20,10 @@ import { uhcLppoOfficeScenario } from './uhcLppoOfficeScenario'
 import UhcLppoOfficeArrival from './UhcLppoOfficeArrival'
 import { uhcNmOfficeReference } from './uhcNmOfficeReference'
 import UhcNmOfficeArrival from './UhcNmOfficeArrival'
-import ClinicZeroArrival from './ClinicZeroArrival'
-import { isClinicZeroArrival } from './isClinicZeroArrival'
 import ProvisionalOfficeArrival from './ProvisionalOfficeArrival'
 import { isProvisionalOfficeArrival } from './arrivalEvidence'
 import { BotoxCopayArrival } from './BotoxCopayAdvance'
-import InactivePolicyArrival from './InactivePolicyArrival'
 import OfficeOnlyArrival from './OfficeOnlyArrival'
-import AetnaAssumedArrival from './AetnaAssumedArrival'
-import { aetnaAssumedArrivalAmount } from './aetnaAssumedArrivalAmount'
 
 export default function ArrivalAmountSummary({
   model,
@@ -44,11 +40,8 @@ export default function ArrivalAmountSummary({
   referenceOnly?: boolean
   visibleAmount: boolean
 }) {
-  if (!model.previousEstimate && !model.calculating && aetnaAssumedArrivalAmount(result) != null)
-    return <AetnaAssumedArrival result={result} />
-  if (result.collection_guidance?.check_in_decision)
-    return <InactivePolicyArrival guidance={result.collection_guidance} />
-  if (isClinicZeroArrival(result, model)) return <ClinicZeroArrival result={result} />
+  const early = earlyArrival(result, model)
+  if (early) return early
   if (isProvisionalOfficeArrival(result, model)) return <ProvisionalOfficeArrival result={result} />
   if (model.supportedAmount && result.collection_guidance?.basis === 'injection_copay_advance')
     return <BotoxCopayArrival result={result} />
@@ -380,9 +373,10 @@ export default function ArrivalAmountSummary({
           {money(biopsyTarget!.reference_cents)} BCBS Texas reference for{' '}
           {biopsyTarget!.included_codes.includes('99213') ? 'CPT 99213 + CPT 11104' : 'CPT 11104'},
           capped by the reported out-of-pocket balance. This provisional target assumes the full
-          deductible applies because UHC did not return a deductible rule. Confirm payer order,
-          Medicare billing protection, and any prior payment before charging.{' '}
-          {biopsyOfficePending ? 'The follow-up share is not included. ' : ''}Pathology is excluded.
+          deductible applies because UHC did not return a deductible rule. Resolve the plans’
+          payment responsibilities, Medicare billing protection, and any prior payment before
+          charging. {biopsyOfficePending ? 'The follow-up share is not included. ' : ''}Pathology is
+          excluded.
         </p>
       ) : botoxPlanning ? (
         <p>

@@ -5,7 +5,7 @@ from datetime import date, datetime
 from zoneinfo import ZoneInfo
 import re
 
-from app.insurance.collection import stedi_office_copay
+from app.insurance.collection import multiple_policy_copay, stedi_office_copay
 from app.insurance import aetna_fees, cpt_rules
 from app.insurance.identity import patient_benefits_bound
 
@@ -38,6 +38,7 @@ def apply(result: dict, guidance: dict, review: dict | None = None) -> dict:
         if potential:
             pending['potential_office_collection'] = potential
         return pending
+    guidance = multiple_policy_copay.apply(result, guidance, review)
     amount = guidance.get('amount_cents')
     benefits = result.get('benefits') or {}
     coverage = benefits.get('coverage_evidence') or {}

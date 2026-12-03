@@ -7,6 +7,7 @@ import type {
   PrevisitIdentity,
   CommercialCardCheck,
   CptAuthorizationContext,
+  MedicareBiopsyReference,
 } from './commercial-common'
 import type {
   BotoxReview,
@@ -178,6 +179,7 @@ export type PrevisitEstimate = {
     explanation: string
     assumptions: string[]
   } | null
+  medicare_biopsy_reference?: MedicareBiopsyReference | null
   mapping_candidate?: {
     network: string
     products: string[]

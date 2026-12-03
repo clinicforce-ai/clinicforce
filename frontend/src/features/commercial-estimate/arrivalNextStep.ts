@@ -88,6 +88,18 @@ export function nextStep(model: CommercialEstimateModel, result: PrevisitEstimat
       hint: 'Run eligibility for this visit before setting a collection amount.',
     }
   if (
+    guidance &&
+    ['multiple_policy_payer_copay', 'multiple_policy_no_copay'].includes(
+      guidance.collection_rule?.mode || '',
+    ) &&
+    model.supportedAmount &&
+    result.encounter_summary?.collect_today_cents === guidance.amount_cents
+  )
+    return {
+      title: `Collect ${money(guidance.amount_cents!)} at check-in`,
+      hint: guidance.reason,
+    }
+  if (
     guidance?.collection_rule?.mode === 'original_medicare_uncoded_emg_deferral' &&
     guidance.amount_cents === 0 &&
     result.encounter_summary?.collect_today_cents === 0
@@ -106,12 +118,6 @@ export function nextStep(model: CommercialEstimateModel, result: PrevisitEstimat
           ? 'The booking does not identify the injection procedure; confirm the clinical plan before billing.'
           : 'The visit record does not identify one planned service; confirm the clinical plan before billing.',
     }
-  if (
-    (result.benefits.has_secondary ||
-      result.recovery?.reason_code === 'multiple_active_policies') &&
-    result.benefits.primary_secondary_order?.status !== 'verified'
-  )
-    return { title: 'Confirm payer order', hint: 'Resolve the active policies before collecting.' }
   if (result.benefits.source_errors?.length)
     return {
       title: 'Check payer response',

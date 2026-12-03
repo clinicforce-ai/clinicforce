@@ -445,6 +445,8 @@ def _previsit_result(case: dict, practice_id: str | None = None) -> dict:
     restore_saved_part_a_office_coverage(result, case)
     apply_assumed_met_deductible_plan(result, case)
     _api.cpt_rules.mark_saved_dbs_issue(result, case['previsit_context'].get('inputs') or {})
+    from app.insurance import medicare_biopsy_reference
+    result['medicare_biopsy_reference'] = medicare_biopsy_reference.quote(result)
     insurance_guidance = _api.collection_guidance.build(result, case.get('visit_review'))
     result['insurance_diagnosis'] = _api._insurance_diagnosis(case, result, insurance_guidance)
     pricing_unavailable = (result.get('payment_mode') != 'cash' and insurance_guidance.get('amount_cents') is None

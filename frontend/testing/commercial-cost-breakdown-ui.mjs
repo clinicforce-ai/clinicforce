@@ -11,6 +11,12 @@ try {
   const { default: ArrivalAmountSummary } = await server.ssrLoadModule(
     '/src/features/commercial-estimate/ArrivalAmountSummary.tsx',
   )
+  const { deriveCommercialEstimateView } = await server.ssrLoadModule(
+    '/src/features/commercial-estimate/deriveCommercialEstimateView.ts',
+  )
+  const { nextStep } = await server.ssrLoadModule(
+    '/src/features/commercial-estimate/arrivalNextStep.ts',
+  )
   const { default: TemporaryRateReference } = await server.ssrLoadModule(
     '/src/features/commercial-estimate/TemporaryRateReference.tsx',
   )
@@ -108,6 +114,76 @@ try {
     policyStatus: 'Active',
     supportedAmount: false,
   }
+  for (const amount of [4000, 0]) {
+    const multiplePolicies = {
+      payer: 'Example Payer', payment_mode: 'insurance', service_date: '2026-12-03',
+      eligibility_request_state: 'complete',
+      identity: { status: 'matched', binding: 'synthetic-member', match_version: 2 },
+      benefits: { active: true, has_secondary: true, service_date_matches: true,
+        network_status: 'in_network', network_source: 'clinic_library_contract' },
+      recovery: { reason_code: 'multiple_active_policies' },
+      selected_ids: ['office'],
+      codes: [{ id: 'office', code: '99213', units: 1 }],
+      price_range: { mode: 'services', complete: false,
+        lines: [{ id: 'office', code: '99213', units: 1, benefits: { active: true,
+          has_secondary: true, network_status: 'in_network' } }] },
+      collection_guidance: { amount_cents: amount, status: amount ? 'estimated' : 'zero_advance',
+        basis: amount ? 'payer_reported_copay' : 'claim_after_service',
+        services: [],
+        collection_rule: { mode: amount ? 'multiple_policy_payer_copay' : 'multiple_policy_no_copay' },
+        reason: 'Reconcile all claims and refund any excess.' },
+      encounter_summary: { collect_today_cents: amount },
+    }
+    const derived = deriveCommercialEstimateView({ result: multiplePolicies,
+      appointments: [], selectedVisit: '', busy: null, error: null,
+      readOnly: false, recovering: false })
+    assert.equal(derived.supportedAmount, true)
+    assert.equal(derived.amount, amount ? '$40.00' : '$0.00')
+    assert.equal(nextStep(derived, multiplePolicies).title,
+      amount ? 'Collect $40.00 at check-in' : 'Collect $0.00 at check-in')
+    const headline = renderToStaticMarkup(React.createElement(ArrivalAmountSummary, {
+      model: derived,
+      result: multiplePolicies, partialCopay: null, visibleAmount: false,
+    }))
+    assert(headline.includes(amount ? '$40.00' : '$0.00'), headline)
+    assert(!headline.includes('collection on hold'), headline)
+    assert(!headline.includes('Confirm payer order'))
+  }
+  const biopsyPreview = {
+    payer: 'Medicare', payment_mode: 'insurance', service_date: '2026-10-27',
+    reason: 'Synthetic four-lesion punch biopsy', eligibility_request_state: 'complete',
+    identity: { status: 'matched', binding: 'synthetic-member', match_version: 2 },
+    benefits: { active: true, original_medicare: true, has_secondary: true,
+      service_date_matches: true, deductible_remaining_cents: 0, coinsurance_percent: 20 },
+    selected_ids: ['em', 'base1', 'add1', 'base2', 'add2'],
+    codes: ['99214', '11104', '11105', '11104', '11105'].map((code, index) => ({
+      id: ['em', 'base1', 'add1', 'base2', 'add2'][index], code, units: 1,
+    })),
+    price_range: { mode: 'services', complete: false,
+      lines: ['99214', '11104', '11105', '11104', '11105'].map((code, index) => ({
+        id: ['em', 'base1', 'add1', 'base2', 'add2'][index], code, units: 1,
+        allowed_cents: null, benefits: {},
+      })) },
+    medicare_biopsy_reference: { basis: 'cms_q4_2026_houston_punch_biopsy',
+      source_url: 'https://www.cms.gov/medicare/payment/fee-schedules/physician/pfs-relative-value-files/rvu26d',
+      biopsy_allowed_cents: 30540, with_em_allowed_cents: 44281,
+      biopsy_share_cents: 6108, with_em_share_cents: 8856,
+      fee_99214_cents: 13741, fee_11104_cents: 12195, fee_11105_cents: 6115,
+      collectable: false },
+    collection_guidance: { amount_cents: 0, status: 'zero_advance', basis: 'claim_after_service', services: [],
+      collection_rule: { mode: 'multiple_policy_no_copay' }, reason: 'Submit both claims.' },
+    encounter_summary: { collect_today_cents: 0 },
+  }
+  const biopsyModel = deriveCommercialEstimateView({ result: biopsyPreview,
+    appointments: [], selectedVisit: '', busy: null, error: null,
+    readOnly: false, recovering: false })
+  const biopsyTable = renderToStaticMarkup(React.createElement(
+    CommercialCostBreakdown, { model: biopsyModel, result: biopsyPreview },
+  ))
+  assert(biopsyTable.includes('Estimated Medicare-side share before other coverage'))
+  assert(biopsyTable.includes('$61.08–$88.56 provisional'))
+  assert(biopsyTable.includes('Amount to collect at visit</th><td><span>$0.00'))
+  assert(!biopsyTable.includes('Confirm payer order'))
   const cardResult = {
     payer: 'phcs', service_date: '2026-10-30', reason: 'Transient cerebral ischemia',
     card_check: { status: 'matched', office_copay_cents: 4500, conflicts: [], differences: [] },
