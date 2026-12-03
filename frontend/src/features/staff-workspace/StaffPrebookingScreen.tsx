@@ -129,6 +129,16 @@ export default function StaffPrebookingScreen({
       setError('Enter the member ID from the insurance card to match a policy and estimate cost.')
       return
     }
+    if (Boolean(form.given_name.trim()) !== Boolean(form.family_name.trim())) {
+      setError(
+        'Enter both patient names or leave both blank to search by member ID and birth date.',
+      )
+      return
+    }
+    if (relationship === 'dependent' && (!form.given_name.trim() || !form.family_name.trim())) {
+      setError('Enter the dependent patient name before checking their policy.')
+      return
+    }
     if (
       relationship === 'dependent' &&
       (!form.member_id || !subscriber.given || !subscriber.family || !subscriber.birth)
@@ -161,20 +171,31 @@ export default function StaffPrebookingScreen({
       if (!plan) setSelected(included)
       setBusy('checking')
       estimateRequested = true
-      setResult(
-        await checkPrebookingEstimate({
-          ...form,
-          reason: reason.trim(),
-          visit_type: visitType,
-          service_date: serviceDate || null,
-          network_context_id: contextId || null,
-          relationship,
-          subscriber_given_name: subscriber.given,
-          subscriber_family_name: subscriber.family,
-          subscriber_birth_date: subscriber.birth || null,
-          selected_services: Object.entries(included).map(([code, units]) => ({ code, units })),
-        }),
-      )
+      const estimate = await checkPrebookingEstimate({
+        ...form,
+        reason: reason.trim(),
+        visit_type: visitType,
+        service_date: serviceDate || null,
+        network_context_id: contextId || null,
+        relationship,
+        subscriber_given_name: subscriber.given,
+        subscriber_family_name: subscriber.family,
+        subscriber_birth_date: subscriber.birth || null,
+        selected_services: Object.entries(included).map(([code, units]) => ({ code, units })),
+      })
+      setResult(estimate)
+      if (
+        !form.given_name.trim() &&
+        !form.family_name.trim() &&
+        estimate.patient_given_name &&
+        estimate.patient_family_name
+      ) {
+        setForm((current) => ({
+          ...current,
+          given_name: estimate.patient_given_name,
+          family_name: estimate.patient_family_name,
+        }))
+      }
     } catch (caught) {
       setPayerCheckUnavailable(
         estimateRequested &&
@@ -227,24 +248,30 @@ export default function StaffPrebookingScreen({
         <h2>Patient and insurance</h2>
         <div className="staff-two-columns">
           <label className="staff-field">
-            <span>Patient's first name *</span>
+            <span>Patient's first name {relationship === 'dependent' ? '*' : '(optional)'}</span>
             <input
               value={form.given_name}
-              required
+              required={relationship === 'dependent'}
               maxLength={100}
               disabled={Boolean(busy)}
               onChange={(event) => change('given_name', event.target.value)}
             />
           </label>
           <label className="staff-field">
-            <span>Patient's last name *</span>
+            <span>Patient's last name {relationship === 'dependent' ? '*' : '(optional)'}</span>
             <input
               value={form.family_name}
-              required
+              required={relationship === 'dependent'}
               maxLength={100}
               disabled={Boolean(busy)}
               onChange={(event) => change('family_name', event.target.value)}
             />
+            {relationship === 'self' && (
+              <small>
+                Member ID and birth date can fill the name when the insurer supports that search.
+                Some insurers require the full name.
+              </small>
+            )}
           </label>
           <label className="staff-field">
             <span>Patient's birth date *</span>

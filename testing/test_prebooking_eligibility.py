@@ -8,7 +8,7 @@ from fastapi import FastAPI, HTTPException
 
 from app.api.routers import staff
 from app.api.routers.staff_flow import staff_prebooking
-from app.api.schemas.staff import PrebookingEstimateResponse
+from app.api.schemas.staff import PrebookingEstimateRequest, PrebookingEstimateResponse
 from app.insurance import commercial, cpt_rules, network_participation, prebooking, prebooking_reason, prebooking_resolution, stedi, stedi_payers, visit_estimate
 
 
@@ -416,6 +416,34 @@ def test_request_uses_only_five_fields_and_omits_missing_member_id():
     assert "dependent" not in own
 
 
+def test_member_id_and_birth_date_can_fill_one_payer_returned_name():
+    details = {**PERSON, "given_name": "", "family_name": ""}
+    body = prebooking.request_body(details, PAYER, PROVIDER)
+    assert body["subscriber"] == {"dateOfBirth": details["birth_date"], "memberId": "MEM123"}
+    found = prebooking.fill_payer_name(response(), details)
+    assert (found["given_name"], found["family_name"]) == ("Pat", "Example")
+    assert prebooking.evaluate(response(), found, "2026-10-27")["status"] == "active_today"
+    assert prebooking.fill_payer_name({**response(), "subscriber": {
+        **response()["subscriber"], "memberId": "OTHER"}}, details) is details
+    assert prebooking.fill_payer_name({**response(), "subscriber": {
+        **response()["subscriber"], "dateOfBirth": "1981-01-01"}}, details) is details
+    ambiguous = {**response(), "dependent": {"name": {"person": {
+        "firstName": "Another", "lastName": "Example"}}, "dateOfBirth": "1980-01-01"}}
+    assert prebooking.fill_payer_name(ambiguous, details) is details
+    rejected = {**response(), "errors": [{"code": "73"}]}
+    assert prebooking.fill_payer_name(rejected, details) is details
+
+    request = {**details, "reason": "Office consultation", "visit_type": "new",
+               "selected_services": [{"code": "99204", "units": 1}]}
+    assert PrebookingEstimateRequest.model_validate(request).given_name == ""
+    try:
+        PrebookingEstimateRequest.model_validate({**request, "given_name": "Pat"})
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("A partial patient name must not be submitted")
+
+
 def test_estimate_request_uses_rendering_npi_without_an_organization_name():
     body = prebooking.request_body(PERSON, PAYER, {"npi": "1720615453"})
     assert body["provider"] == {"npi": "1720615453"}
@@ -790,6 +818,41 @@ def test_estimate_route_requests_benefits_for_selected_rendering_clinician():
                 assert all(call.args[0]["provider"] == {"npi": context["rendering_npi"]}
                            for call in check.await_args_list)
                 assert estimate.call_args.args[2] == context
+    asyncio.run(run())
+
+
+def test_estimate_route_fills_name_after_member_dob_only_payer_check():
+    async def run():
+        app = FastAPI()
+        app.include_router(staff.router)
+        body = {**PERSON, "given_name": "", "family_name": "",
+                "reason": "Office consultation", "visit_type": "new",
+                "selected_services": [{"code": "99204", "units": 1}]}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test",
+                                     headers={"Origin": "http://test"}) as client:
+            with patch.object(staff, "require_staff", AsyncMock(return_value={
+                    "practice_id": "clinic-1", "practice_name": "Example Clinic"})), \
+                 patch.object(staff_prebooking.clinic_store, "get_for_practice", return_value=PROVIDER), \
+                 patch.object(staff_prebooking.commercial_store, "list_networks", return_value=[]), \
+                 patch.object(staff_prebooking, "_today", return_value="2026-10-27"), \
+                 patch.object(staff_prebooking.stedi_financial, "credentials", return_value="synthetic-key"), \
+                 patch.object(staff_prebooking.stedi_payers, "search_payer", AsyncMock(return_value=PAYER)), \
+                 patch.object(stedi.Client, "check", AsyncMock(side_effect=[
+                     {"outcome": "complete", "payload": response()},
+                     {"outcome": "complete", "payload": response(service="98")},
+                 ])) as check, \
+                 patch.object(staff_prebooking, "_estimate_from_payer", return_value={
+                     "issues": [], "lines": []}) as estimate, \
+                 patch.dict(os.environ, {"STEDI_EXECUTION_MODE": "commercial_pilot",
+                                      "STEDI_LIVE_ELIGIBILITY_ENABLED": "true"}):
+                reply = await client.post("/api/staff/prebooking-estimate/check", json=body)
+                assert reply.status_code == 200, reply.text
+                assert reply.json()["patient_given_name"] == "Pat"
+                assert reply.json()["patient_family_name"] == "Example"
+                assert "name" not in check.await_args_list[0].args[0]["subscriber"]
+                assert check.await_args_list[1].args[0]["subscriber"]["name"]["person"] == {
+                    "firstName": "Pat", "lastName": "Example"}
+                assert estimate.call_args.args[1]["given_name"] == "Pat"
     asyncio.run(run())
 
 

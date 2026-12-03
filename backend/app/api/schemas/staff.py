@@ -158,6 +158,8 @@ class PrebookingSelectedService(Model):
 class PrebookingEstimateRequest(PrebookingEligibility, PrebookingPlanRequest):
     """Prospective planning scenario; no eCW encounter is implied."""
 
+    given_name: str = Field(default="", max_length=100, description="Optional for a self-policy inquiry using member ID and birth date; both names are required for a dependent or when the payer needs them")
+    family_name: str = Field(default="", max_length=100, description="Optional for a self-policy inquiry using member ID and birth date; both names are required for a dependent or when the payer needs them")
     member_id: str = Field(min_length=1, max_length=80, description="Required to match a member-bound plan before estimating cost")
     selected_services: list[PrebookingSelectedService] = Field(min_length=1, max_length=8)
     network_context_id: str | None = Field(default=None, max_length=100)
@@ -190,6 +192,10 @@ class PrebookingEstimateRequest(PrebookingEligibility, PrebookingPlanRequest):
 
     @model_validator(mode="after")
     def validate_scenario(self):
+        if bool(self.given_name.strip()) != bool(self.family_name.strip()):
+            raise ValueError("Enter both patient names or leave both blank for a member ID and birth-date inquiry")
+        if self.relationship == "dependent" and not (self.given_name.strip() and self.family_name.strip()):
+            raise ValueError("Enter the dependent patient name before checking their policy")
         if self.relationship == "dependent" and not (self.member_id and self.subscriber_given_name
                                                        and self.subscriber_family_name and self.subscriber_birth_date):
             raise ValueError("Enter the policyholder name, birth date and member ID for dependent coverage")
@@ -303,8 +309,8 @@ class PrebookingEstimateResponse(Model):
     checked_at: datetime
     checked_on: date
     check_ids: list[str]
-    patient_given_name: str = Field(description="Entered first name for this unsaved inquiry")
-    patient_family_name: str = Field(description="Entered last name for this unsaved inquiry")
+    patient_given_name: str = Field(description="Entered first name or payer-returned first name after exact member ID and birth-date binding")
+    patient_family_name: str = Field(description="Entered last name or payer-returned last name after exact member ID and birth-date binding")
     patient_birth_date: date = Field(description="Entered birth date for this unsaved inquiry")
     patient_address: PrebookingPatientAddress | None = Field(
         description="Patient address returned by the matched Stedi response; null if absent or identity is unverified")
