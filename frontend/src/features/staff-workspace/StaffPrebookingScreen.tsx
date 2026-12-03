@@ -4,7 +4,6 @@ import { ApiError } from '../../services/api/client'
 import StaffPrebookingResult from './StaffPrebookingResult'
 import StaffPrebookingPlan from './StaffPrebookingPlan'
 import StaffPrebookingOtherDetails from './StaffPrebookingOtherDetails'
-import PrebookingUnavailable from './PrebookingUnavailable'
 import { visitTypeHint } from './prebookingHints'
 import {
   checkPrebookingEstimate,
@@ -38,9 +37,8 @@ export default function StaffPrebookingScreen({
   const [contextId, setContextId] = useState('')
   const [busy, setBusy] = useState<'planning' | 'checking' | null>(null)
   const [error, setError] = useState('')
-  const [payerCheckUnavailable, setPayerCheckUnavailable] = useState(false)
   const [form, setForm] = useState<PrebookingDetails>(empty)
-  const [reason, setReason] = useState('')
+  const [reason, setReason] = useState('New patient evaluation')
   const [visitType, setVisitType] = useState<VisitType>('new')
   const [serviceDate, setServiceDate] = useState('')
   const [relationship, setRelationship] = useState<'self' | 'dependent'>('self')
@@ -49,8 +47,6 @@ export default function StaffPrebookingScreen({
   const [selected, setSelected] = useState<Record<string, number>>({})
   const [result, setResult] = useState<PrebookingEstimate | null>(null)
   const today = new Date().toLocaleDateString('en-CA')
-  const payerNotListed =
-    optionsState === 'ready' && payers.length === 0 && insurer.trim().length >= 2
   useEffect(() => {
     getPrebookingContexts()
       .then(({ contexts: choices }) => {
@@ -73,9 +69,6 @@ export default function StaffPrebookingScreen({
         .catch(() => {
           if (active) {
             setOptionsState('failed')
-            setError(
-              'ClinicForce did not receive the insurer list from Stedi. No insurer was checked.',
-            )
           }
         })
     }, 300)
@@ -93,14 +86,12 @@ export default function StaffPrebookingScreen({
     }))
     setResult(null)
     setError('')
-    setPayerCheckUnavailable(false)
   }
   function changeReason(value: string) {
     setReason(value)
     setPlan(null)
     setSelected({})
     setResult(null)
-    setPayerCheckUnavailable(false)
   }
   function toggle(code: string, group?: PrebookingPlan['groups'][number]) {
     setSelected((current) => {
@@ -116,20 +107,10 @@ export default function StaffPrebookingScreen({
       return next
     })
     setResult(null)
-    setPayerCheckUnavailable(false)
   }
   async function check(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (busy) return
-    setPayerCheckUnavailable(false)
-    if (!form.payer_id) {
-      setError('Choose the insurer from the search results.')
-      return
-    }
-    if (contexts.length > 1 && !contextId) {
-      setError('Choose the clinic provider and office where this visit would take place.')
-      return
-    }
     if (!form.member_id.trim()) {
       setError('Enter the member ID from the insurance card to match a policy and estimate cost.')
       return
@@ -154,7 +135,6 @@ export default function StaffPrebookingScreen({
     setBusy(plan ? 'checking' : 'planning')
     setResult(null)
     setError('')
-    let estimateRequested = false
     try {
       const planned = plan || (await planPrebookingServices(reason.trim(), visitType))
       if (!plan) setPlan(planned)
@@ -175,9 +155,9 @@ export default function StaffPrebookingScreen({
       }
       if (!plan) setSelected(included)
       setBusy('checking')
-      estimateRequested = true
       const estimate = await checkPrebookingEstimate({
         ...form,
+        insurer_text: insurer.trim(),
         reason: reason.trim(),
         visit_type: visitType,
         service_date: serviceDate || null,
@@ -202,13 +182,6 @@ export default function StaffPrebookingScreen({
         }))
       }
     } catch (caught) {
-      setPayerCheckUnavailable(
-        estimateRequested &&
-          (!(caught instanceof ApiError) ||
-            caught.status === 0 ||
-            caught.status === 408 ||
-            caught.status >= 500),
-      )
       setError(
         caught instanceof ApiError && [0, 408].includes(caught.status)
           ? 'The request may have reached Stedi. Check Stedi activity before sending another inquiry.'
@@ -240,14 +213,6 @@ export default function StaffPrebookingScreen({
         <p className="staff-alert staff-error" role="alert">
           {error}
         </p>
-      )}
-      {!result && (payerCheckUnavailable || optionsState === 'failed' || payerNotListed) && (
-        <PrebookingUnavailable
-          insurer={insurer}
-          error={error}
-          payerNotListed={payerNotListed}
-          optionsFailed={optionsState === 'failed'}
-        />
       )}
       <form className="staff-panel" onSubmit={(event) => void check(event)} autoComplete="off">
         <h2>Patient and insurance</h2>
@@ -291,11 +256,10 @@ export default function StaffPrebookingScreen({
             />
           </label>
           <div className="staff-field">
-            <label htmlFor="prebooking-insurer">Insurance company *</label>
+            <label htmlFor="prebooking-insurer">Insurance company (optional)</label>
             <input
               id="prebooking-insurer"
               value={insurer}
-              required
               maxLength={200}
               disabled={Boolean(busy)}
               aria-describedby="prebooking-insurer-help"
@@ -346,10 +310,10 @@ export default function StaffPrebookingScreen({
                 : optionsState === 'loading'
                   ? 'Searching insurance companies…'
                   : optionsState === 'ready' && !payers.length
-                    ? 'No matching insurer found.'
+                    ? 'No matching insurer found. The clinic can still quote a refundable deposit.'
                     : optionsState === 'failed'
-                      ? 'Search unavailable.'
-                      : 'Type at least two letters and choose the exact insurer.'}
+                      ? 'Search unavailable. The clinic can still quote a refundable deposit.'
+                      : 'Choose a Stedi insurer for a benefit check, or continue for a clinic deposit.'}
             </small>
             {/\b(?:phcs|multiplan)\b/i.test(insurer) && !/\bsbma\b/i.test(insurer) && (
               <small>
@@ -398,10 +362,9 @@ export default function StaffPrebookingScreen({
         </label>
         {contexts.length > 1 && (
           <label className="staff-field">
-            <span>Clinic provider and office *</span>
+            <span>Clinic provider and office (optional)</span>
             <select
               value={contextId}
-              required
               disabled={Boolean(busy)}
               onChange={(event) => {
                 setContextId(event.target.value)

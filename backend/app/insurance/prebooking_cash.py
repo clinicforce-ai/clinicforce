@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from app.insurance import practice_prices
-from app.insurance import insurance_product, network_participation, prebooking_resolution, stedi_payers
+from app.insurance import (insurance_product, network_participation, prebooking_reference_fees,
+                           prebooking_resolution, stedi_payers)
 
 
 _OFFICE_CODES = {str(code) for code in (*range(99202, 99206), *range(99212, 99216))}
@@ -48,16 +49,61 @@ def quote(practice_id: str, service_date: str, selected: list[dict]) -> dict | N
             "basis": "clinic_cash_schedule", "scope": "full_visit"}
 
 
+def deposit_quote(practice_id: str, service_date: str, selected: list[dict]) -> dict | None:
+    """Price every planned line as a refundable advance, never as insured liability."""
+    exact = quote(practice_id, service_date, selected)
+    if exact:
+        return {**exact, "lines": []}
+    if not network_participation.is_nmct_practice(practice_id):
+        return None
+    try:
+        fees = prebooking_reference_fees.current(
+            [row["code"] for row in selected] + ["99204"], service_date)
+    except Exception:
+        fees = {}
+    baseline = quote(practice_id, service_date, [{"id": "deposit:baseline",
+        "code": "99204", "units": 1, "modifiers": []}])
+    minimum = (baseline or {}).get("amount_cents") or (fees.get("99204") or {}).get("unit_cents")
+    if type(minimum) is not int or minimum <= 0:
+        return None
+    components = []
+    for line in selected:
+        individual = quote(practice_id, service_date, [line])
+        if individual:
+            amount = individual["amount_cents"]
+            basis, source = "clinic_cash_schedule", individual["source"]
+        elif fee := fees.get(line["code"]):
+            amount = fee["unit_cents"] * line["units"]
+            basis, source = fee["basis"], fee["source"]
+        else:
+            amount = minimum * line["units"]
+            basis, source = "clinic_minimum_deposit", (baseline or {}).get("source") or "Dated clinic fee benchmark"
+        components.append({"code": line["code"], "units": line["units"],
+                           "amount_cents": amount, "basis": basis, "source": source})
+    total = sum(row["amount_cents"] for row in components)
+    if not 0 < total <= 100_000_000:
+        return None
+    return {"amount_cents": total, "basis": "clinic_refundable_deposit_reference",
+            "source": "Dated clinic cash and fee schedules", "scope": "full_visit",
+            "lines": components}
+
+
 def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
              selected: list[dict]) -> dict:
     """Keep insured liability distinct from a refundable clinic advance."""
-    collection = result.get("collection") or {}
+    result = dict(result)
+    collection = dict(result.get("collection") or {})
+    result["collection"] = collection
+    unresolved_reason = str(collection.get("reason") or "").strip()
     benefits = result.get("benefits") or {}
     product = f"{payer.get('displayName') or ''} {result.get('plan_name') or ''}".casefold()
     protected = (result.get("deposit_protected") or result.get("original_medicare")
                  or stedi_payers.original_medicare_route(payer)
                  or any(word in product for word in ("medicare", "medicaid", "dual eligible", "d-snp", "chip"))
                  or benefits.get("qmb_status") == "protected" or benefits.get("has_secondary"))
+    if result.get("qmb_protected") or benefits.get("qmb_status") == "protected":
+        collection.update(amount_cents=0, basis="clinic_claim_deferral", components=None,
+            reason="Collect $0 upfront because the payer reports QMB protection; Medicare cost sharing cannot be collected from this patient.")
     met_oop = (collection.get("amount_cents") is None
                and (result.get("coverage") or {}).get("status") == "active_today"
                and result.get("network_status") == "in_network"
@@ -77,27 +123,28 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
     if met_oop and office_only and no_conflict:
         collection.update(amount_cents=0, basis="clinic_zero_oop_deferral", components=None,
             reason="Collect $0 upfront for this in-network office visit: Stedi reports no remaining in-network out-of-pocket balance. The insured claim and final patient share remain unverified.")
-    if (collection.get("amount_cents") is None and not protected and selected
-            and network_participation.is_nmct_practice(practice_id)
-            and not met_oop
-            and (result.get("coverage") or {}).get("status") != "inactive_today"):
+    if collection.get("amount_cents") is None and (protected or met_oop):
+        collection.update(amount_cents=0, basis="clinic_claim_deferral", components=None,
+            reason=("Collect $0 upfront under the clinic's public-program or other-payer protection rule. "
+                    if protected else "Collect $0 upfront because Stedi reports a met in-network out-of-pocket balance but the selected service terms conflict or are incomplete. ")
+                   + "This is an automatic collection policy, not a verified final patient share; reconcile after the claim.")
+    if collection.get("amount_cents") is None and selected:
         try:
-            reference = quote(practice_id, service_date, selected)
-            if reference is None:
-                office = [line for line in selected if str(line.get("code")) in _OFFICE_CODES]
-                if len(office) == 1:
-                    reference = quote(practice_id, service_date, office)
-                    if reference:
-                        reference["scope"] = "office_component"
+            reference = deposit_quote(practice_id, service_date, selected)
         except Exception:
             reference = None
-            result.setdefault("issues", []).append("The clinic cash schedule could not be read for a refundable deposit.")
         if reference is not None:
-            result["cash_reference"] = reference
+            if reference["basis"] == "clinic_cash_schedule":
+                result["cash_reference"] = {key: reference[key] for key in
+                    ("amount_cents", "basis", "source", "scope")}
+            result["deposit_lines"] = reference["lines"]
             collection.update(amount_cents=reference["amount_cents"],
                 basis="refundable_clinic_deposit", components=None,
-                reason=("Collect a refundable clinic deposit for the selected services" if reference["scope"] == "full_visit"
-                        else "Collect a refundable clinic deposit for the planned office visit; other planned services are not priced")
-                + f" using {reference['source']}. This is not the insured patient share. Apply it to the processed claim and refund any excess.")
+                reason=f"Collect a refundable clinic deposit for all selected services using {reference['source']}. This is not the insured patient share. Apply it to the processed claim and refund any excess. {unresolved_reason}".strip())
+        else:
+            collection.update(amount_cents=0, basis="clinic_price_unavailable_deferral", components=None,
+                reason=("Collect $0 upfront because no dated clinic cash or fee reference can price this planned visit. "
+                        "This is a clinic deferral, not a zero-cost insurance benefit; reconcile after the claim. "
+                        + unresolved_reason).strip())
     result["next_steps"] = prebooking_resolution.steps(result)
     return result

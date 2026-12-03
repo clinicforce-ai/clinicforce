@@ -53,7 +53,7 @@ def test_legacy_nmct_staff_practice_uses_registered_clinic_cash_schedule():
     current.assert_called_once_with("another-clinic", "2026-12-03")
 
 
-def test_refundable_deposit_uses_exact_office_component_when_emg_price_is_missing():
+def test_refundable_deposit_prices_all_selected_services_when_emg_cash_price_is_missing():
     config = {"id": "synthetic", "filename": "Synthetic clinic schedule",
               "effective_from": "2026-01-01", "rows": [
                   {"code": "99204", "cash_cents": 25000, "price_kind": "per_unit"}]}
@@ -64,13 +64,16 @@ def test_refundable_deposit_uses_exact_office_component_when_emg_price_is_missin
               "collection": {"amount_cents": None, "basis": "needs_review", "reason": "Missing allowance",
                              "components": None}, "benefits": {}, "issues": []}
     payer = {"stediId": "EXAMPLE", "displayName": "Example Commercial"}
-    with patch.object(prebooking_cash.practice_prices, "current", return_value=config):
+    with patch.object(prebooking_cash.practice_prices, "current", return_value=config), \
+         patch.object(prebooking_cash.prebooking_reference_fees, "current", return_value={
+             "95911": {"unit_cents": 22107, "basis": "medicare_fee_benchmark", "source": "Synthetic dated fee"},
+             "95886": {"unit_cents": 9997, "basis": "medicare_fee_benchmark", "source": "Synthetic dated fee"}}):
         answer = prebooking_cash.finalize(result, network_participation.NMCT_PRACTICE_ID, payer, "2026-11-18", selected)
-    assert answer["collection"]["amount_cents"] == 25000
+    assert answer["collection"]["amount_cents"] == 57104
     assert answer["collection"]["basis"] == "refundable_clinic_deposit"
-    assert answer["cash_reference"]["scope"] == "office_component"
-    assert "other planned services" in answer["collection"]["reason"]
-    assert answer["next_steps"]
+    assert [row["amount_cents"] for row in answer["deposit_lines"]] == [25000, 22107, 9997]
+    assert answer.get("cash_reference") is None
+    assert answer["next_steps"] == []
 
 
 def test_refundable_deposit_preserves_supported_zero_and_medicare_protection():
@@ -85,15 +88,15 @@ def test_refundable_deposit_preserves_supported_zero_and_medicare_protection():
         assert prebooking_cash.finalize({**base, "collection": {"amount_cents": 0}},
             network_participation.NMCT_PRACTICE_ID, payer, "2026-11-18", selected)["collection"]["amount_cents"] == 0
         assert prebooking_cash.finalize({**base, "original_medicare": True},
-            network_participation.NMCT_PRACTICE_ID, payer, "2026-11-18", selected)["collection"]["amount_cents"] is None
+            network_participation.NMCT_PRACTICE_ID, payer, "2026-11-18", selected)["collection"]["amount_cents"] == 0
         assert prebooking_cash.finalize({**base, "benefits": {"qmb_status": "protected"}},
-            network_participation.NMCT_PRACTICE_ID, payer, "2026-11-18", selected)["collection"]["amount_cents"] is None
+            network_participation.NMCT_PRACTICE_ID, payer, "2026-11-18", selected)["collection"]["amount_cents"] == 0
         assert prebooking_cash.finalize({**base, "deposit_protected": True},
-            network_participation.NMCT_PRACTICE_ID, payer, "2026-11-18", selected)["collection"]["amount_cents"] is None
+            network_participation.NMCT_PRACTICE_ID, payer, "2026-11-18", selected)["collection"]["amount_cents"] == 0
         assert prebooking_cash.finalize({**base, "coverage": {"status": "inactive_today"}},
-            network_participation.NMCT_PRACTICE_ID, payer, "2026-11-18", selected)["collection"]["amount_cents"] is None
+            network_participation.NMCT_PRACTICE_ID, payer, "2026-11-18", selected)["collection"]["amount_cents"] == 25000
         assert prebooking_cash.finalize(dict(base), "another-clinic", payer,
-            "2026-11-18", selected)["collection"]["amount_cents"] is None
+            "2026-11-18", selected)["collection"]["amount_cents"] == 25000
 
 
 def test_met_in_network_oop_prevents_generic_cash_deposit():
@@ -680,10 +683,55 @@ def test_prebooking_unsupported_stedi_payer_returns_refundable_deposit_without_2
         assert result["collection"]["amount_cents"] == 25000
         assert result["collection"]["basis"] == "refundable_clinic_deposit"
         assert result["check_ids"] == []
-        assert result["next_steps"]
+        assert result["next_steps"] == []
         check.assert_not_awaited()
         PrebookingEstimateResponse.model_validate(result)
     asyncio.run(run())
+
+
+def test_member_and_birth_date_only_still_return_a_numeric_unsaved_arrival_deposit():
+    async def run():
+        app = FastAPI()
+        app.include_router(staff.router)
+        schedule = {"id": "synthetic", "filename": "Synthetic clinic schedule",
+                    "effective_from": "2026-01-01", "rows": [
+                        {"code": "99204", "cash_cents": 25000, "price_kind": "per_unit"}]}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test",
+                                     headers={"Origin": "http://test"}) as client:
+            with patch.object(staff, "require_staff", AsyncMock(return_value={
+                    "practice_id": network_participation.NMCT_PRACTICE_ID,
+                    "practice_name": "Example Clinic"})), \
+                 patch.object(staff_prebooking.clinic_store, "get_for_practice", return_value=PROVIDER), \
+                 patch.object(staff_prebooking.commercial_store, "list_networks", return_value=[]), \
+                 patch.object(staff_prebooking, "_today", return_value="2026-11-18"), \
+                 patch.object(prebooking_cash.practice_prices, "current", return_value=schedule), \
+                 patch.object(stedi.Client, "check", AsyncMock()) as check, \
+                 patch.dict(os.environ, {"STEDI_EXECUTION_MODE": "off"}):
+                reply = await client.post("/api/staff/prebooking-estimate/check", json={
+                    "birth_date": "1980-01-01", "member_id": "MEM123",
+                    "reason": "New patient evaluation", "visit_type": "new",
+                    "selected_services": [{"code": "99204", "units": 1}]})
+        assert reply.status_code == 200, reply.text
+        result = reply.json()
+        assert result["collection"]["amount_cents"] == 25000
+        assert result["collection"]["basis"] == "refundable_clinic_deposit"
+        assert result["coverage"]["status"] == "needs_review"
+        assert result["check_ids"] == []
+        assert reply.headers["cache-control"] == "no-store"
+        check.assert_not_awaited()
+        PrebookingEstimateResponse.model_validate(result)
+    asyncio.run(run())
+
+
+def test_medicare_qmb_protection_overrides_a_positive_unverified_collection():
+    answer = prebooking_cash.finalize({
+        "coverage": {"status": "active_today"}, "benefits": {}, "qmb_protected": True,
+        "collection": {"amount_cents": 4000, "basis": "anticipated_services", "reason": "Synthetic share"}},
+        network_participation.NMCT_PRACTICE_ID,
+        {"stediId": "CMS", "displayName": "Original Medicare"}, "2026-11-18",
+        [{"id": "office", "code": "99204", "units": 1}])
+    assert answer["collection"]["amount_cents"] == 0
+    assert answer["collection"]["basis"] == "clinic_claim_deferral"
 
 
 def test_prebooking_active_out_of_network_emg_uses_office_component_deposit():
@@ -727,9 +775,10 @@ def test_prebooking_active_out_of_network_emg_uses_office_component_deposit():
         assert reply.status_code == 200, reply.text
         result = reply.json()
         assert result["coverage"]["status"] == "active_today", result["coverage"]
-        assert result["collection"]["amount_cents"] == 25000
+        assert result["collection"]["amount_cents"] == 75000
         assert result["collection"]["basis"] == "refundable_clinic_deposit"
-        assert result["cash_reference"]["scope"] == "office_component"
+        assert result.get("cash_reference") is None
+        assert len(result["deposit_lines"]) == 3
         assert result["patient_max_cents"] is None
         PrebookingEstimateResponse.model_validate(result)
     asyncio.run(run())
@@ -1030,8 +1079,9 @@ def test_medicare_prebooking_stops_before_payer_when_hets_enrollment_missing():
                     "payer_id": "CMS", "reason": "Office consultation", "visit_type": "new",
                     "network_context_id": context["id"],
                     "selected_services": [{"code": "99204", "units": 1}]})
-        assert result.status_code == 503
-        assert "CMS HETS enrollment" in result.json()["detail"]
+        assert result.status_code == 200
+        assert "CMS HETS enrollment" in result.json()["coverage"]["message"]
+        assert result.json()["collection"]["amount_cents"] == 0
         enrolled.assert_awaited_once_with("CMS", context["billing_npi"], "synthetic-key")
         check.assert_not_called()
     asyncio.run(run())
@@ -1115,10 +1165,9 @@ def test_estimate_route_checks_identity_and_services_before_pricing():
                 assert result.json()["patient_birth_date"] == "1980-01-01"
                 assert result.json()["patient_address"]["line1"] == "100 Example Ave"
                 assert result.json()["patient_max_cents"] is None
-                assert result.json()["collection"]["amount_cents"] is None
+                assert result.json()["collection"]["amount_cents"] == 0
                 assert result.json()["network_status"] == "unknown"
-                assert any("provider" in step["value_to_check"].lower() or "NPI" in step["value_to_check"]
-                           for step in result.json()["next_steps"])
+                assert result.json()["next_steps"] == []
                 assert any("Likely explanation (AI inference)" in issue for issue in result.json()["issues"])
                 assert "Likely explanation (AI inference)" in result.json()["collection"]["reason"]
                 assert infer.call_args.args[0] == "missing_benefits"
@@ -1296,8 +1345,8 @@ def test_unknown_payer_rejection_includes_code_and_labeled_ai_hypothesis():
         assert result["coverage"]["status"] == "payer_rejected"
         assert "Insurer rejection code 99" in result["coverage"]["message"]
         assert "Likely explanation (AI inference)" in result["coverage"]["message"]
-        assert result["collection"]["amount_cents"] is None
-        assert result["next_steps"][0]["value_to_check"].startswith("Active medical coverage")
+        assert result["collection"]["amount_cents"] == 0
+        assert result["next_steps"] == []
         assert "Likely explanation (AI inference)" in result["collection"]["reason"]
         assert result["patient_max_cents"] is None
         assert infer.call_args.args[1]["error_codes"] == ["99"]
@@ -1644,7 +1693,7 @@ def test_uncertain_service_response_stops_further_inquiries_and_withholds_amount
                 assert check.await_count == 2
                 assert result.json()["check_ids"] == ["ec_synthetic-123", "ec_synthetic-uncertain"]
                 assert result.json()["patient_max_cents"] is None
-                assert result.json()["collection"]["amount_cents"] is None
+                assert result.json()["collection"]["amount_cents"] == 0
                 assert result.json()["lines"][0]["patient_cents"] is None
                 assert result.json()["lines"][0]["allowed_cents"] is None
                 assert result.json()["estimate_status"] == "needs_review"

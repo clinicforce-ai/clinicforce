@@ -4,8 +4,7 @@ from __future__ import annotations
 
 
 def steps(result: dict) -> list[dict[str, str]]:
-    if ((result.get('collection') or {}).get('amount_cents') is not None
-            and (result.get('collection') or {}).get('basis') != 'refundable_clinic_deposit'):
+    if (result.get('collection') or {}).get('amount_cents') is not None:
         return []
 
     coverage = (result.get('coverage') or {}).get('status')
