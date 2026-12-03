@@ -531,6 +531,33 @@ def test_prebooking_plan_type_requires_one_active_medical_type():
     assert prebooking.plan_type(payload) is None
 
 
+def test_medical_program_in_stedi_status_blocks_generic_cash_deposit():
+    from app.api.routers import commercial_estimator
+
+    payload = response()
+    payload["plans"][0]["name"] = "Humana Honor"
+    payload["plans"][0]["benefits"]["statuses"][0]["insuranceType"] = (
+        "HEALTH_MAINTENANCE_ORGANIZATION_HMO_MEDICARE_RISK")
+    context = {"billing_npi": PROVIDER["npi"], "rendering_npi": PROVIDER["npi"],
+               "location_id": "office-1", "place_of_service": "11"}
+    details = {**PERSON, "reason": "New office visit", "visit_type": "new"}
+    selected = prebooking.validate_services([{"code": "99204", "units": 1}], "new", details["reason"])
+    with patch.object(commercial_estimator, "_attach_previsit_pricing", return_value=None):
+        result = staff_prebooking._estimate_from_payer(network_participation.NMCT_PRACTICE_ID,
+            details, context, {"stediId": "SYNTHETIC", "displayName": "Humana"},
+            PROVIDER, payload, "2026-11-18", selected)
+    assert result["deposit_protected"] is True
+    assert prebooking_cash.public_program_reported(
+        {"plans": [{"name": "UHC Dual Special Needs PPO"}]},
+        {"names": ["UHC Dual Special Needs PPO"]})
+    assert prebooking_cash.public_program_reported(
+        {"benefitsInformation": [{"code": "1", "insuranceType": "MEDICARE_RISK"}]},
+        {"names": []})
+    assert not prebooking_cash.public_program_reported(
+        {"plans": [{"name": "Example Commercial PPO"}]},
+        {"names": ["Example Commercial PPO"]})
+
+
 def test_payer_suggestions_keep_stedi_ranked_medical_matches():
     def respond(request):
         assert request.url.params["query"] == "Example Health"

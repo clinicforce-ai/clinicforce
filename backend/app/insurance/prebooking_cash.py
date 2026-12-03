@@ -3,10 +3,24 @@
 from __future__ import annotations
 
 from app.insurance import practice_prices
-from app.insurance import network_participation, prebooking_resolution, stedi_payers
+from app.insurance import insurance_product, network_participation, prebooking_resolution, stedi_payers
 
 
 _OFFICE_CODES = {str(code) for code in (*range(99202, 99206), *range(99212, 99216))}
+
+
+def public_program_reported(payload: dict, product: dict) -> bool:
+    """Detect Medicare/Medicaid medical statuses even under a commercial payer brand."""
+    names = product.get("names") or []
+    family = insurance_product.classify(names, payer_id=str(payload.get("payerId") or ""))
+    statuses = [row for row in payload.get("benefitsInformation") or [] if isinstance(row, dict)]
+    statuses += [row for plan in payload.get("plans") or [] if isinstance(plan, dict)
+                 and isinstance(plan.get("benefits"), dict)
+                 for row in plan["benefits"].get("statuses") or [] if isinstance(row, dict)]
+    return (family.startswith(("medicare_", "original_medicare")) or family == "medicaid"
+            or bool(product.get("medicare_ppo_evidence") or product.get("medicare_hmo_evidence"))
+            or any(any(word in str(row.get("insuranceType") or row.get("insuranceTypeCode") or "").upper()
+                       for word in ("MEDICARE", "MEDICAID", "CHIP")) for row in statuses))
 
 
 def quote(practice_id: str, service_date: str, selected: list[dict]) -> dict | None:
