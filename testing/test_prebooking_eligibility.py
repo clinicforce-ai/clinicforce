@@ -36,6 +36,23 @@ def test_prebooking_cash_reference_uses_exact_active_price_only():
     assert emg is None
 
 
+def test_legacy_nmct_staff_practice_uses_registered_clinic_cash_schedule():
+    config = {"id": "synthetic", "filename": "Synthetic clinic schedule",
+              "effective_from": "2026-01-01", "rows": [
+                  {"code": "99204", "cash_cents": 25000, "price_kind": "per_unit"}]}
+    with patch.object(prebooking_cash.practice_prices, "current", side_effect=[None, config]) as current:
+        answer = prebooking_cash.quote(network_participation.NMCT_PRACTICE_ID,
+            "2026-12-03", [{"id": "office", "code": "99204", "units": 1}])
+    assert answer["amount_cents"] == 25000
+    assert [call.args[0] for call in current.call_args_list] == [
+        network_participation.NMCT_PRACTICE_ID,
+        network_participation.NMCT_REGISTERED_PRACTICE_ID]
+    with patch.object(prebooking_cash.practice_prices, "current", return_value=None) as current:
+        assert prebooking_cash.quote("another-clinic", "2026-12-03", [
+            {"id": "office", "code": "99204", "units": 1}]) is None
+    current.assert_called_once_with("another-clinic", "2026-12-03")
+
+
 def test_refundable_deposit_uses_exact_office_component_when_emg_price_is_missing():
     config = {"id": "synthetic", "filename": "Synthetic clinic schedule",
               "effective_from": "2026-01-01", "rows": [

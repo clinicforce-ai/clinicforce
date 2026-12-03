@@ -28,6 +28,11 @@ def quote(practice_id: str, service_date: str, selected: list[dict]) -> dict | N
     if not selected:
         return None
     config = practice_prices.current(practice_id, service_date)
+    if config is None and network_participation.is_nmct_practice(practice_id):
+        alias = (network_participation.NMCT_REGISTERED_PRACTICE_ID
+                 if practice_id == network_participation.NMCT_PRACTICE_ID
+                 else network_participation.NMCT_PRACTICE_ID)
+        config = practice_prices.current(alias, service_date)
     if not config:
         return None
     result = {"available_codes": [], "price_range": {"mode": "services", "service_issues": [],
