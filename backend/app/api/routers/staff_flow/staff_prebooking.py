@@ -22,6 +22,9 @@ from app.insurance import (collection_guidance, commercial, commercial_store, cp
                            network_participation, prebooking, prebooking_reason, prebooking_resolution,
                            stedi, stedi_financial,
                            stedi_payers, visit_estimate)
+from app.insurance.stedi_benefits.payer_order import (reported_medicare_part_b_secondary,
+                                                     reported_secondary_payer)
+from app.api.routers.commercial_flow.commercial_previsit_medicare import apply_part_b_met_deductible
 
 
 router = _staff.router
@@ -199,6 +202,17 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
         visit_context={"reason": details["reason"]})
     benefits["identity"] = comparison
     benefits["benefit_source"] = "Stedi"
+    original_medicare = stedi_payers.original_medicare_271(payload)
+    part_b_active = original_medicare and stedi_payers.active_part_b_271(payload, service_date)
+    benefits["original_medicare"] = original_medicare
+    if original_medicare and identity.patient_benefits_bound(comparison):
+        apply_part_b_met_deductible(payload, service_date, benefits)
+        if secondary := reported_secondary_payer(payload, service_date):
+            benefits["reported_secondary_payer"] = secondary
+            benefits["has_secondary"] = True
+        if part_b_secondary := reported_medicare_part_b_secondary(payload, service_date):
+            benefits["medicare_part_b_secondary"] = part_b_secondary
+            benefits["has_secondary"] = True
     if ((not context or context["rendering_npi"] != provider["npi"])
             and benefits.get("network_source") == "payer_participation_message"):
         benefits["network_status"] = "unknown"
@@ -254,13 +268,31 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
                   and totals[0] == sum(row["allowed_cents"] for row in priced_rows.values())
                   and totals[2] == sum(row["calculation"]["plan_cents"] for row in priced_rows.values())
                   and totals[4] == sum(row["calculation"]["patient_cents"] for row in priced_rows.values()))
-    contract_ready = (benefits.get("active") is True and identity.patient_benefits_bound(comparison)
+    contract_ready = (not original_medicare and benefits.get("active") is True
+             and identity.patient_benefits_bound(comparison)
              and network_participation.is_nmct_practice(practice_id)
              and verified and network == "in_network" and bool(plan)
              and contract_rates and all(type(row.get("allowed_cents")) is int
                                         and row["allowed_cents"] >= 0 for row in priced_rows.values()))
-    ready = contract_ready and reconciled and price.get("complete") is True
-    allowed_total = sum(row["allowed_cents"] for row in priced_rows.values()) if contract_ready else None
+    medicare_ready = (part_b_active
+             and bool(context) and benefits.get("active") is True
+             and identity.patient_benefits_bound(comparison)
+             and network_participation.is_nmct_practice(practice_id)
+             and benefits.get("service_date_matches") is not False
+             and not benefits.get("has_secondary") and not benefits.get("reported_secondary_payer")
+             and not benefits.get("medicare_part_b_secondary")
+             and not any(benefits.get(key) for key in ("source_errors", "coverage_status_conflict",
+                                                    "coverage_dates_invalid", "historical_only"))
+             and len(lines) == 1 and lines[0]["units"] == 1
+             and visit_estimate.clinical_group(lines[0]["code"]) == "visit"
+             and len(priced_rows) == 1 and all(
+                 row.get("allowed_basis") == "medicare_fee_schedule"
+                 and (row.get("rate_resolution") or {}).get("status") == "RESOLVED"
+                 and type(row.get("allowed_cents")) is int and row["allowed_cents"] > 0
+                 for row in priced_rows.values()))
+    price_ready = contract_ready or medicare_ready
+    ready = price_ready and reconciled and price.get("complete") is True
+    allowed_total = sum(row["allowed_cents"] for row in priced_rows.values()) if price_ready else None
     collection = _prospective_collection(practice_id, payer["stediId"], benefits, comparison,
                                          price, lines, result.get("network_evidence"), ready)
     collection_gap = collection["reason"] if collection["amount_cents"] is None else ""
@@ -272,35 +304,39 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
         priced_lines.append({"code": selected["code"], "units": selected["units"],
                              "role": visit_estimate.clinical_group(selected["code"]),
                              "service_type": visit_estimate.service_type(selected["code"], {}),
-                             "allowed_cents": row.get("allowed_cents") if contract_ready else None,
+                             "allowed_cents": row.get("allowed_cents") if price_ready else None,
                              "patient_cents": (row.get("calculation") or {}).get("patient_cents") if ready else None,
-                             "rate_source": row.get("rate_source") if contract_ready else None,
+                             "rate_source": row.get("rate_source") if price_ready else None,
                              "benefits": _terms(row.get("benefits") or {}),
                              "issues": row.get("issues") or [], "conditions": row.get("conditions") or []})
     blockers = []
     if not identity.patient_benefits_bound(comparison):
         blockers.append("Benefits did not match the entered member and patient. Check the card details and dependent selection before estimating collection.")
-    if not plan:
+    if not plan and not original_medicare:
         blockers.append("The insurer did not identify one plan product for this person.")
-    if identity.patient_benefits_bound(comparison) and not verified and network == "unknown":
+    if not original_medicare and identity.patient_benefits_bound(comparison) and not verified and network == "unknown":
         if office_note := prebooking_reason.out_of_network_office_rows(price):
             blockers.append(office_note)
-    if context and not verified and identity.patient_benefits_bound(comparison):
+    if context and not verified and not original_medicare and identity.patient_benefits_bound(comparison):
         blockers.append("The payer response did not identify whether the requested NMCT provider is in network for this plan; no in-network clinic price was used.")
     elif not context:
         blockers.append("ClinicForce has no selected NMCT provider and office location for its contract-rate lookup.")
-    if not network_participation.is_nmct_practice(practice_id):
+    if original_medicare:
+        if not medicare_ready:
+            blockers.append("The Original Medicare Part B office estimate needs a current CMS benefit, one matching clinic Medicare fee, and no other payer or billing protection conflict.")
+    elif not network_participation.is_nmct_practice(practice_id):
         blockers.append("Priced prebooking estimates currently support NMCT contracted plans only.")
     elif network != "in_network":
         blockers.append("This plan did not return an in-network result for NMCT, so its in-network clinic rates were not used.")
     elif not contract_rates:
         blockers.append("ClinicForce has no exact NMCT contract rate for every selected CPT on this plan, provider, office and date. The eligibility reply does not include the clinic's contracted rates.")
-    elif not priced_lines_complete:
-        blockers.append("The insurer did not return enough applicable benefit terms to calculate the patient share.")
-    elif not reconciled:
-        blockers.append("ClinicForce's selected service amounts did not add up to the visit total, so no patient share was shown.")
-    elif price.get("complete") is not True:
-        blockers.append("ClinicForce did not complete the selected service price calculation, so no patient share was shown.")
+    if price_ready:
+        if not priced_lines_complete:
+            blockers.append("The insurer did not return enough applicable benefit terms to calculate the patient share.")
+        elif not reconciled:
+            blockers.append("ClinicForce's selected service amounts did not add up to the visit total, so no patient share was shown.")
+        elif price.get("complete") is not True:
+            blockers.append("ClinicForce did not complete the selected service price calculation, so no patient share was shown.")
     issues = list(dict.fromkeys([*blockers, *result["issues"], *(price.get("service_issues") or []),
         *(reason for row in priced_lines for reason in row["issues"])]))
     if collection["amount_cents"] is None and not issues:
@@ -320,7 +356,8 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
             if displayed_terms.get(key) is None and value is not None:
                 displayed_terms[key] = value
     return {"network_status": network if verified else "unknown",
-            "network_evidence": result.get("network_evidence"), "plan_name": plan or None, "plan_type": prebooking.plan_type(payload) if identity.patient_benefits_bound(comparison) else None,
+            "original_medicare": original_medicare,
+            "network_evidence": result.get("network_evidence"), "plan_name": plan or ("Original Medicare Part B" if part_b_active else "Original Medicare (Part B status unconfirmed)" if original_medicare else None), "plan_type": prebooking.plan_type(payload) if identity.patient_benefits_bound(comparison) else None,
             "benefits": displayed_terms, "lines": priced_lines,
             "allowed_total_cents": allowed_total,
             "plan_total_cents": totals[2] if ready else None,
@@ -331,7 +368,7 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
             "issues": issues[:20]}
 
 
-@router.post("/prebooking-estimate/check", response_model=PrebookingEstimateResponse, description="Run an unsaved Stedi 270/271 check for an office-visit planning scenario and optional selected services. Member ID is required. The selected clinic rendering NPI is sent as the requesting provider without an organization name, allowing Stedi to resolve the name from NPPES. Payer AAA rejection codes return payer_rejected with the card field to correct, before identity matching or pricing. A payer-returned dependent can bind to the entered patient without eCW when the dependent name, birth date and full member ID match; the returned subscriber and relationship then supply the pricing identity. An active member-bound out-of-state Blue plan can use NMCT's signed Texas BlueCard agreement, exact provider/location scope and local contracted rates when the home payer has no clinic estimator connection. A signed, scoped NMCT Blue agreement can map a member-bound generic PPO medical label to the clinic plan for contract rate lookup; a specific payer product still needs its own mapping. NMCT's dated database product roster can establish clinic-attested in-network participation when the identified active member product, insurer, selected provider and office match; a contrary provider-specific statement or scoped exclusion remains a conflict. An exact same-name verified provider network can select its existing rate profile; the roster itself does not supply a CPT rate or positive collection amount. A hash-verified signed group agreement can stand in for a missing direct profile document link only when its provider, network, plan, location and date exactly match the rate scope. STC 98 office terms are shown when STC 30 reports coverage but no financial terms. Out-of-network office cost-sharing rows are named when provider participation is unverified, but the rows do not establish that provider tier. Return coverage, the active general-medical payer-reported PPO/HMO/EPO/POS plan type when unambiguous, payer terms and the matched patient address when available; plan type never proves provider participation; report member network unknown and prioritize card correction when the payer response does not bind the entered member and patient; provide the NMCT contract-allowed visit cost and per-service rate sources when member, plan, provider, service and in-network contract rates match. Estimated patient and plan shares require complete benefit calculations and reconciled totals; they remain null if unknown. A positive prospective collection amount can use a complete, reconciled, member-bound in-network clinic-contract calculation without a separate payer policy record. An approved payer policy still controls its configured route; one uniquely sourced, patient-bound, in-network specialist office copay can be used without a full contract rate or payer-specific policy record when the strict NMCT office-benefit rule and independent summary pass. When no supported collection amount is available, collection.amount_cents is null and next_steps identifies why, the next action, and the exact benefit, provider-network and CPT-price values needed. A rejected or failed payer check never becomes a $0 charge instruction. The no-store response repeats entered patient identity. Unknown visit-price and liability values are null. Rejections and missing or conflicting payer terms include a specific reason or a labeled AI inference from deidentified response signals, including whether relevant cost-sharing rows were present. Future-date checks can be unsupported by a payer and never fall back silently to today. No patient, case or appointment is created; recheck after booking.")
+@router.post("/prebooking-estimate/check", response_model=PrebookingEstimateResponse, description="Run an unsaved Stedi 270/271 check for an office-visit planning scenario and optional selected services. Member ID is required. The selected clinic rendering NPI is sent as the requesting provider without an organization name, allowing Stedi to resolve the name from NPPES. Payer AAA rejection codes return payer_rejected with the card field to correct, before identity matching or pricing. A payer-returned dependent can bind to the entered patient without eCW when the dependent name, birth date and full member ID match; the returned subscriber and relationship then supply the pricing identity. An active member-bound out-of-state Blue plan can use NMCT's signed Texas BlueCard agreement, exact provider/location scope and local contracted rates when the home payer has no clinic estimator connection. A signed, scoped NMCT Blue agreement can map a member-bound generic PPO medical label to the clinic plan for contract rate lookup; a specific payer product still needs its own mapping. NMCT's dated database product roster can establish clinic-attested in-network participation when the identified active member product, insurer, selected provider and office match; a contrary provider-specific statement or scoped exclusion remains a conflict. An exact same-name verified provider network can select its existing rate profile; the roster itself does not supply a CPT rate or positive collection amount. A hash-verified signed group agreement can stand in for a missing direct profile document link only when its provider, network, plan, location and date exactly match the rate scope. STC 98 office terms are shown when STC 30 reports coverage but no financial terms. Out-of-network office cost-sharing rows are named when provider participation is unverified, but the rows do not establish that provider tier. Return coverage, the active general-medical payer-reported PPO/HMO/EPO/POS plan type when unambiguous, payer terms and the matched patient address when available; plan type never proves provider participation; report member network unknown and prioritize card correction when the payer response does not bind the entered member and patient; provide the NMCT contract-allowed visit cost and per-service rate sources when member, plan, provider, service and in-network contract rates match. Estimated patient and plan shares require complete benefit calculations and reconciled totals; they remain null if unknown. A positive prospective collection amount can use a complete, reconciled, member-bound in-network clinic-contract calculation without a separate payer policy record. A current CMS Part B office response can instead use a dated approved Medicare fee for one selected E/M CPT, explicit Part B coverage, matched identity, complete 20% coinsurance and met deductible evidence, with no secondary payer or conflicting member protection; Part A-only status does not authorize collection. An approved payer policy still controls its configured route; one uniquely sourced, patient-bound, in-network specialist office copay can be used without a full contract rate or payer-specific policy record when the strict NMCT office-benefit rule and independent summary pass. When no supported collection amount is available, collection.amount_cents is null and next_steps identifies why, the next action, and the exact benefit, provider-network and CPT-price values needed. A rejected or failed payer check never becomes a $0 charge instruction. The no-store response repeats entered patient identity. Unknown visit-price and liability values are null. Rejections and missing or conflicting payer terms include a specific reason or a labeled AI inference from deidentified response signals, including whether relevant cost-sharing rows were present. Future-date checks can be unsupported by a payer and never fall back silently to today. No patient, case or appointment is created; recheck after booking.")
 async def prebooking_estimate_check(value: PrebookingEstimateRequest, request: Request):
     staff = await _staff.require_staff(request)
     if (os.getenv("STEDI_EXECUTION_MODE", "off") != "commercial_pilot"

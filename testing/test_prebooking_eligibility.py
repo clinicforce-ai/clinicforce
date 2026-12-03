@@ -1030,6 +1030,129 @@ def test_prospective_amount_requires_member_binding_and_verified_network(_connec
         assert unresolved["lines"][0]["patient_cents"] is None
 
 
+def test_original_medicare_part_b_prebooking_uses_verified_fee_and_blocks_secondary():
+    from app.api.routers import commercial_estimator
+
+    details = {**PERSON, "reason": "Planned office consultation", "visit_type": "new"}
+    lines = prebooking.validate_services([{"code": "99204", "units": 1}], "new", details["reason"])
+    context = {"billing_npi": PROVIDER["npi"], "rendering_npi": PROVIDER["npi"],
+               "location_id": "office-1", "place_of_service": "11"}
+    payload = {**response(), "payerId": "CMS"}
+    payload["plans"][0]["benefits"]["statuses"][0]["insuranceType"] = "MEDICARE_PART_B"
+    payer = {"stediId": "CMS", "displayName": "Original Medicare"}
+
+    def normalized(*args, **kwargs):
+        return {"active": True, "service_date_matches": True,
+                "has_secondary": False, "network_status": "unknown",
+                "coverage_level": "individual", "deductible_remaining_cents": 0,
+                "coinsurance_percent": "20", "copay_cents": None,
+                "referral_signal": "not_required", "authorization_signal": "not_required",
+                "review_reasons": [], "requires_review": False}
+
+    def priced(result, practice_id, inputs, source, payer_id, benefits, **kwargs):
+        assert benefits["original_medicare"] is True
+        result["price_range"] = {"complete": True, "conditional": False, "mode": "services",
+            "allowed_min_cents": 10000, "allowed_max_cents": 10000,
+            "plan_min_cents": 8000, "plan_max_cents": 8000,
+            "patient_min_cents": 2000, "patient_max_cents": 2000,
+            "lines": [{"id": lines[0]["id"], "code": "99204", "units": 1,
+                       "allowed_cents": 10000, "allowed_basis": "medicare_fee_schedule",
+                       "rate_source": "Synthetic approved Medicare fee",
+                       "rate_resolution": {"status": "RESOLVED"},
+                       "calculation": {"patient_cents": 2000, "plan_cents": 8000,
+                                       "copay_cents": 0, "deductible_cents": 0,
+                                       "coinsurance_cents": 2000, "coinsurance_base_cents": 10000,
+                                       "coinsurance_percent": "20", "oop_adjustment_cents": 0,
+                                       "allowed_cap_adjustment_cents": 0},
+                       "benefits": benefits, "issues": [], "conditions": []}]}
+
+    with patch.object(staff_prebooking.commercial, "normalize_stedi_271", side_effect=normalized), \
+         patch.object(commercial_estimator, "_attach_previsit_pricing", side_effect=priced), \
+         patch.object(staff_prebooking.commercial_store, "list_connections", return_value=[]), \
+         patch.object(staff_prebooking, "apply_part_b_met_deductible"), \
+         patch.object(staff_prebooking, "reported_secondary_payer", return_value=None):
+        result = staff_prebooking._estimate_from_payer(network_participation.NMCT_PRACTICE_ID,
+            details, context, payer, PROVIDER, payload, "2026-11-23", lines)
+        assert result["original_medicare"] is True
+        assert result["estimate_status"] == "priced"
+        assert result["allowed_total_cents"] == 10000
+        assert result["patient_max_cents"] == 2000
+        assert result["collection"]["amount_cents"] == 2000
+        assert result["collection"]["basis"] == "anticipated_services"
+        assert result["network_status"] == "unknown"
+        assert result["plan_name"] == "Original Medicare Part B"
+        assert not any("in-network" in issue for issue in result["issues"])
+
+        part_a_only = {**payload, "plans": [{"benefits": {"statuses": [
+            {**payload["plans"][0]["benefits"]["statuses"][0], "insuranceType": "MEDICARE_PART_A"}]}}]}
+        excluded = staff_prebooking._estimate_from_payer(network_participation.NMCT_PRACTICE_ID,
+            details, context, payer, PROVIDER, part_a_only, "2026-11-23", lines)
+        assert excluded["collection"]["amount_cents"] is None
+        assert excluded["estimate_status"] == "needs_review"
+
+        with patch.object(staff_prebooking, "reported_secondary_payer", return_value={
+                "status": "reported", "payer": "Example Supplement"}):
+            secondary = staff_prebooking._estimate_from_payer(network_participation.NMCT_PRACTICE_ID,
+                details, context, payer, PROVIDER, payload, "2026-11-23", lines)
+            assert secondary["collection"]["amount_cents"] is None
+            assert secondary["estimate_status"] == "needs_review"
+
+
+def test_part_b_status_must_cover_the_checked_date():
+    status = {"status": "ACTIVE_COVERAGE", "insuranceType": "MEDICARE_PART_B",
+              "service": {"system": "STC", "value": "30"},
+              "dates": {"plan": {"start": "2026-01-01", "end": "2026-12-31"}}}
+    payload = {"payerId": "CMS", "plans": [{"benefits": {"statuses": [status]}}]}
+    assert stedi_payers.active_part_b_271(payload, "2026-11-23")
+    assert not stedi_payers.active_part_b_271(payload, "2027-01-01")
+    assert not stedi_payers.active_part_b_271({"payerId": "CMS", "plans": [{"benefits": {
+        "statuses": [{**status, "insuranceType": "MEDICARE_PART_A"}]}}]}, "2026-11-23")
+    assert not stedi_payers.active_part_b_271({"payerId": "CMS", "plans": [{"benefits": {
+        "statuses": [status, {**status, "status": "INACTIVE"}]}}]}, "2026-11-23")
+
+
+def test_original_medicare_prebooking_real_normalizer_and_fee_engine():
+    from app.api.routers.commercial_flow import commercial_previsit_pricing as pricing
+    from app.insurance import medicare_fees
+
+    details = {**PERSON, "payer_id": "CMS", "member_id": "SYNTHETIC",
+               "reason": "Office consultation", "visit_type": "new"}
+    service = {"system": "STC", "value": "30"}
+    payload = {"payerId": "CMS", "subscriber": {"memberId": "SYNTHETIC",
+        "name": {"person": {"firstName": "Pat", "lastName": "Example"}},
+        "dateOfBirth": "1980-01-01"}, "plans": [{"name": "Original Medicare Part B",
+        "benefits": {"statuses": [{"status": "ACTIVE_COVERAGE",
+            "insuranceType": "MEDICARE_PART_B", "service": service}],
+            "deductible": [{"amount": "0", "insuranceType": "MEDICARE_PART_B",
+                "coverageLevel": "INDIVIDUAL", "timePeriod": "REMAINING", "service": service}],
+            "coInsurance": [{"percent": "0.2", "insuranceType": "MEDICARE_PART_B",
+                "coverageLevel": "INDIVIDUAL", "timePeriod": "VISIT", "service": service}]}}]}
+    context = {"billing_npi": PROVIDER["npi"], "rendering_npi": PROVIDER["npi"],
+               "location_id": "office-1", "place_of_service": "11"}
+    lines = prebooking.validate_services([{"code": "99204", "units": 1}], "new", details["reason"])
+
+    def fee(code, modifiers, units, **scope):
+        assert (code, modifiers, units) == ("99204", [], 1)
+        return {"id": "synthetic-medicare-fee", "code": code, "modifier": "",
+                "allowed_cents": 10000, "basis": "medicare_fee_schedule",
+                "source_reference": "Synthetic approved fee", "effective_from": "2026-11-01", **scope}
+
+    with patch.object(staff_prebooking.commercial_store, "list_connections", return_value=[]), \
+         patch.object(pricing._api.staff_store, "list_library", return_value=[]), \
+         patch.object(pricing._api.network_participation, "nmct_library_contract", return_value=None), \
+         patch.object(pricing.library_network_exclusions, "applicable_exclusion", return_value=None), \
+         patch.object(pricing, "apply_nmct_product_attestation", return_value=False), \
+         patch.object(medicare_fees, "estimate_rate", side_effect=fee):
+        result = staff_prebooking._estimate_from_payer(network_participation.NMCT_PRACTICE_ID,
+            details, context, {"stediId": "CMS", "displayName": "Original Medicare"},
+            PROVIDER, payload, "2026-11-23", lines)
+    assert result["estimate_status"] == "priced"
+    assert result["collection"]["amount_cents"] == 2000
+    assert result["allowed_total_cents"] == 10000
+    assert result["patient_max_cents"] == 2000
+    assert result["issues"] == []
+
+
 def test_uncertain_service_response_stops_further_inquiries_and_withholds_amount():
     async def search(name, ids, key, *, candidates=None):
         return PAYER

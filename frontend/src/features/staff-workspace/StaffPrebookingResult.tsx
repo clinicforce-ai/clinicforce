@@ -92,8 +92,9 @@ export default function StaffPrebookingResult({
           Math.max(0, ((result.patient_max_cents ?? 0) / result.allowed_total_cents!) * 100),
         )
       : 0
-  const networkLabel =
-    result.network_status === 'in_network'
+  const networkLabel = result.original_medicare
+    ? 'Original Medicare (CMS)'
+    : result.network_status === 'in_network'
       ? 'In network'
       : result.network_status === 'out_of_network'
         ? 'Out of network'
@@ -162,7 +163,7 @@ export default function StaffPrebookingResult({
           {result.plan_type && <small>Reported for this member’s active medical plan.</small>}
         </div>
         <div>
-          <span>NMCT network</span>
+          <span>{result.original_medicare ? 'Coverage route' : 'NMCT network'}</span>
           <strong>{networkLabel}</strong>
           {networkSource && <small>Source: {networkSource}</small>}
           {result.coverage.status === 'payer_rejected' && (
@@ -170,7 +171,7 @@ export default function StaffPrebookingResult({
               The insurer must complete eligibility before this plan's network can be checked.
             </small>
           )}
-          {result.coverage.status === 'active_today' && (
+          {result.coverage.status === 'active_today' && !result.original_medicare && (
             <small>
               {result.network_status === 'unknown' &&
               result.issues[0]?.startsWith('Benefits did not match')

@@ -88,6 +88,7 @@ export type PrebookingEstimate = {
     country: string | null
   } | null
   network_status: 'in_network' | 'out_of_network' | 'unknown'
+  original_medicare?: boolean
   network_evidence: {
     reason?: string
     reason_code?: string

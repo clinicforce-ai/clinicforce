@@ -9,6 +9,7 @@ def steps(result: dict) -> list[dict[str, str]]:
 
     coverage = (result.get('coverage') or {}).get('status')
     network = result.get('network_status')
+    medicare = result.get('original_medicare') is True
     lines = result.get('lines') or []
     codes = ', '.join(dict.fromkeys(str(line.get('code')) for line in lines if line.get('code')))
     categories = ', '.join(dict.fromkeys(str(line.get('service_type')) for line in lines
@@ -30,11 +31,15 @@ def steps(result: dict) -> list[dict[str, str]]:
         add('The returned benefits are not bound to the person and member entered.',
             'Compare the Stedi subscriber and dependent with the insurance card before using any benefit balances.',
             'Exact member ID, patient name and birth date, subscriber relationship, and returned plan.')
-    if not result.get('plan_name'):
+    if not result.get('plan_name') and not medicare:
         add('The payer did not identify one medical plan product for this member.',
             'Check the Stedi plan detail or the payer portal and map the exact product to the clinic contract.',
             'Plan or network product name, group number, and effective dates.')
-    if network == 'unknown':
+    if medicare:
+        add('Original Medicare Part B office pricing needs the dated CMS benefit and a clinic-approved Medicare fee for the selected CPT.',
+            'Confirm CMS HETS enrollment for the selected provider, review the Part B benefit and clinic fee schedule, and check for QMB or other coverage before collecting.',
+            'Part B active status, remaining Part B deductible, 20% coinsurance, QMB status, other payer or supplement, and dated Medicare allowed fee for CPT ' + (codes or 'the selected office visit') + '.')
+    elif network == 'unknown':
         add('A benefit row marked in network does not confirm this clinician participates in the member plan.',
             'Check provider participation for the selected NMCT clinician and office against this exact member product.',
             'Rendering NPI, billing TIN, office location/POS 11, plan product, and in-network or out-of-network tier.')
@@ -45,7 +50,7 @@ def steps(result: dict) -> list[dict[str, str]]:
             (f' ({codes})' if codes else '') + '; any balance-billing limit.')
 
     unpriced = [str(line.get('code')) for line in lines if line.get('code') and line.get('allowed_cents') is None]
-    if unpriced and network == 'in_network':
+    if unpriced and network == 'in_network' and not medicare:
         add('Eligibility confirms benefits but does not supply the clinic allowed price for every planned CPT.',
             'Match the active clinic contract fee or obtain a payer patient cost estimate for the exact plan, provider, office and visit date.',
             'Allowed amount for CPT ' + ', '.join(dict.fromkeys(unpriced)) +

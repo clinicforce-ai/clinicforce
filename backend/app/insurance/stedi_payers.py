@@ -43,6 +43,33 @@ def original_medicare_271(payload: dict | None) -> bool:
                for row in benefits.get('statuses') or [] if isinstance(row, dict))
 
 
+def active_part_b_271(payload: dict | None, service_date: str) -> bool:
+    """Require an explicit current Part B medical status before pricing an office visit."""
+    from app.insurance.stedi_benefits.fields import _stedi_entries
+
+    def current(row: dict) -> bool:
+        for key in ('eligibility', 'plan', 'benefit'):
+            period = (row.get('dates') or {}).get(key)
+            if not isinstance(period, dict):
+                continue
+            if period.get('start') and str(period['start'])[:10] > service_date:
+                return False
+            if period.get('end') and str(period['end'])[:10] < service_date:
+                return False
+        return True
+
+    statuses = [row for row in _stedi_entries(payload or {})
+                if row.get('code') in {'status', '1', '6'}]
+    part_b = [row for row in statuses
+              if str(row.get('insuranceType') or row.get('insuranceTypeCode') or '').upper()
+                  in {'MEDICARE_PART_B', 'MB'}
+              and '30' in [str(code) for code in row.get('serviceTypeCodes') or []]
+              and current(row)]
+    return bool(part_b) and all(
+        row.get('status') in {None, 'ACTIVE_COVERAGE'} and row.get('code') != '6'
+        for row in part_b)
+
+
 def original_medicare_record(name: str, plan: str) -> bool:
     """Recognize the explicit eCW Part B record without using patient age."""
     return plan == 'MB' and bool(re.fullmatch(r'Medicare(?: of)? (?:Texas|TX)(?: Part B)?', name, re.I))
