@@ -47,6 +47,7 @@ export type PrebookingPlan = {
 }
 
 export type PrebookingEstimateDetails = PrebookingDetails & {
+  insurer_text: string
   reason: string
   visit_type: 'new' | 'established' | 'unknown'
   service_date: string | null
@@ -90,6 +91,7 @@ export type PrebookingEstimate = {
   } | null
   network_status: 'in_network' | 'out_of_network' | 'unknown'
   original_medicare?: boolean
+  qmb_protected?: boolean
   deposit_protected?: boolean
   network_evidence: {
     reason?: string
@@ -135,6 +137,17 @@ export type PrebookingEstimate = {
     basis: 'clinic_cash_schedule'
     scope: 'full_visit' | 'office_component'
   } | null
+  deposit_lines?: Array<{
+    code: string
+    units: number
+    amount_cents: number
+    basis:
+      | 'clinic_cash_schedule'
+      | 'medicare_fee_benchmark'
+      | 'payer_fee_benchmark'
+      | 'clinic_minimum_deposit'
+    source: string
+  }>
   stedi_eligibility_support?: 'NOT_SUPPORTED' | null
   estimate_status: 'priced' | 'conditional' | 'needs_review'
   issues: string[]

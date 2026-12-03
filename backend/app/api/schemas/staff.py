@@ -159,6 +159,8 @@ class PrebookingSelectedService(Model):
 class PrebookingEstimateRequest(PrebookingEligibility, PrebookingPlanRequest):
     """Prospective planning scenario; no eCW encounter is implied."""
 
+    payer_id: str = Field(default="", max_length=100, description="Selected Stedi payer ID when known; an unlisted administrator can still receive a clinic deposit quote")
+    insurer_text: str = Field(default="", max_length=200, description="Insurance administrator printed on the card; used for exact payer matching and labeled clinic deposit fallback")
     given_name: str = Field(default="", max_length=100, description="Optional for a self-policy inquiry using member ID and birth date; both names are required for a dependent or when the payer needs them")
     family_name: str = Field(default="", max_length=100, description="Optional for a self-policy inquiry using member ID and birth date; both names are required for a dependent or when the payer needs them")
     member_id: str = Field(min_length=1, max_length=80, description="Required to match a member-bound plan before estimating cost")
@@ -289,11 +291,11 @@ class PrebookingCollectionComponents(Model):
 
 
 class PrebookingCollection(Model):
-    """Supported arrival amount, or an unresolved amount with a reason."""
+    """Automatic insured share or separately labeled clinic collection policy."""
 
-    amount_cents: int | None = Field(description="Supported amount to collect on arrival in cents; null when coverage or pricing is unresolved. Zero requires an explicit supported zero decision.")
-    basis: str = Field(description="Supported calculation or approved policy basis, or needs_review when the amount is unknown")
-    reason: str = Field(description="Why the collection amount is supported or what evidence is still missing")
+    amount_cents: int = Field(ge=0, description="Nonnegative automatic amount to collect on arrival in cents: insured share, refundable clinic deposit, or explicit clinic $0 deferral.")
+    basis: str = Field(description="Insured calculation, refundable clinic deposit, or explicit clinic deferral basis")
+    reason: str = Field(description="Collection policy and any remaining insurer benefit or pricing uncertainty")
     components: PrebookingCollectionComponents | None
 
 
@@ -310,8 +312,16 @@ class PrebookingCashReference(Model):
     scope: Literal["full_visit", "office_component"] = Field(description="Whether the exact cash price covers all selected services or only the selected office visit")
 
 
+class PrebookingDepositLine(Model):
+    code: str
+    units: int
+    amount_cents: int = Field(ge=0)
+    basis: Literal["clinic_cash_schedule", "medicare_fee_benchmark", "payer_fee_benchmark", "clinic_minimum_deposit"]
+    source: str
+
+
 class PrebookingEstimateResponse(Model):
-    """Unknown visit price and arrival amount stay null with actionable next steps."""
+    """An unsaved estimate with an automatic numeric arrival collection policy."""
 
     coverage: PrebookingEstimateCoverage
     payer: str
@@ -325,6 +335,7 @@ class PrebookingEstimateResponse(Model):
         description="Patient address returned by the matched Stedi response; null if absent or identity is unverified")
     network_status: Literal["in_network", "out_of_network", "unknown"]
     original_medicare: bool = Field(default=False, description="The payer response identifies a CMS Original Medicare route; a separately verified current Part B status is required for office pricing, and commercial network participation does not apply")
+    qmb_protected: bool = Field(default=False, description="Payer evidence identified QMB billing protection; the arrival collection policy is $0")
     deposit_protected: bool = Field(default=False, description="The returned payer evidence identifies a QMB billing protection or another payer that blocks the generic refundable clinic deposit")
     network_evidence: dict[str, Any] | None
     plan_name: str | None
@@ -337,11 +348,12 @@ class PrebookingEstimateResponse(Model):
     patient_max_cents: int | None
     collection: PrebookingCollection
     cash_reference: PrebookingCashReference | None = Field(default=None, description="Exact dated clinic cash price supporting a separately labeled refundable deposit when insured liability is unknown")
+    deposit_lines: list[PrebookingDepositLine] = Field(default_factory=list, description="Clinic cash or dated fee references used only to set a refundable deposit, never an insurer allowed amount")
     stedi_eligibility_support: Literal["NOT_SUPPORTED"] | None = Field(default=None, description="Stedi directory confirms this payer has no live eligibility route; no patient 270 was submitted")
     estimate_status: Literal["priced", "conditional", "needs_review"]
     issues: list[str]
     next_steps: list[PrebookingNextStep] = Field(default_factory=list,
-        description="Ordered reasons, actions and exact values needed to resolve an unknown arrival amount; empty when supported")
+        description="Ordered reasons, actions and exact values needed to resolve an unknown insured share; empty when the numeric arrival policy is set")
 
 
 class IntakeSearch(Model):

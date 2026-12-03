@@ -1,4 +1,4 @@
-"""Unsaved result when Stedi has no medical eligibility route for a payer."""
+"""Unsaved numeric clinic collection policy when a payer check is unavailable."""
 
 from __future__ import annotations
 
@@ -8,12 +8,13 @@ from app.insurance import prebooking_cash
 
 
 def result(practice_id: str, details: dict, payer: dict, service_date: str,
-           selected: list[dict]) -> dict:
-    message = ("Stedi does not support real-time eligibility for this insurer. "
-               "Coverage, this member's benefits and the insured arrival amount are unverified.")
+           selected: list[dict], reason: str | None = None,
+           eligibility_support: str | None = "NOT_SUPPORTED") -> dict:
+    message = reason or ("Stedi does not support real-time eligibility for this insurer. "
+                         "Coverage, this member's benefits and the insured arrival amount are unverified.")
     issues = [message]
     collection = {"amount_cents": None, "basis": "needs_review", "components": None,
-                  "reason": "No insured collection amount was calculated because this payer has no Stedi eligibility route."}
+                  "reason": "No insurer-verified patient share was calculated. " + message}
     answer = {"coverage": {"status": "needs_review", "message": message,
                            "coverage_start": None, "coverage_end": None},
               "payer": payer["displayName"], "checked_at": datetime.now(timezone.utc).isoformat(),
@@ -27,5 +28,5 @@ def result(practice_id: str, details: dict, payer: dict, service_date: str,
               "patient_min_cents": None, "patient_max_cents": None,
               "estimate_status": "needs_review", "collection": collection,
               "cash_reference": None, "issues": issues,
-              "stedi_eligibility_support": "NOT_SUPPORTED"}
+              "stedi_eligibility_support": eligibility_support}
     return prebooking_cash.finalize(answer, practice_id, payer, service_date, selected)

@@ -192,6 +192,23 @@ export default function StaffPrebookingResult({
         <strong>{money(result.collection.amount_cents)}</strong>
         <small>{result.collection.reason}</small>
       </div>
+      {result.collection.basis === 'refundable_clinic_deposit' &&
+        (result.deposit_lines?.length ?? 0) > 0 && (
+          <div className="prebooking-cost-card" role="note">
+            <span>Clinic deposit references for planned services</span>
+            <ul>
+              {result.deposit_lines?.map((line) => (
+                <li key={line.code}>
+                  CPT {line.code} × {line.units}: {money(line.amount_cents)} · {line.source}
+                  {line.basis !== 'clinic_cash_schedule' ? ' (fee benchmark)' : ''}
+                </li>
+              ))}
+            </ul>
+            <small>
+              These references set a refundable advance, not the insurer’s allowed amounts.
+            </small>
+          </div>
+        )}
       {result.cash_reference && result.collection.basis !== 'refundable_clinic_deposit' && (
         <div className="prebooking-cost-card" role="note">
           <span>Clinic direct-pay price reference</span>
