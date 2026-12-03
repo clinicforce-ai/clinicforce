@@ -268,7 +268,7 @@ def test_prebooking_collects_priced_coinsurance_after_family_deductible_is_met_w
     raw['benefitsInformation'].append({**raw['benefitsInformation'][1],
         'coverageLevelCode': 'FAM', 'benefitAmount': '0'})
     benefits = commercial.normalize_stedi_271(raw, '98', True,
-        service_date='2026-10-27')
+        service_date='2026-11-17')
     comparison = {'status': 'matched', 'binding': 'synthetic-member', 'match_version': 2}
     benefits.update(identity=comparison, network_status='in_network',
                     network_source='clinic_library_contract')
@@ -277,7 +277,7 @@ def test_prebooking_collects_priced_coinsurance_after_family_deductible_is_met_w
     price = visit_estimate.price_lines(selected,
         [{'code': '99204', 'allowed_cents': 10000, 'basis': 'clinic_contract',
           'source_reference': 'synthetic-contract'}], benefits,
-        {'cost_share': 'payer_returned'}, payload=raw, service_date='2026-10-27')
+        {'cost_share': 'payer_returned'}, payload=raw, service_date='2026-11-17')
     assert price['patient_max_cents'] == 2000
     with patch.object(staff_prebooking.commercial_store, 'list_connections', return_value=[]):
         amount = staff_prebooking._prospective_collection(
@@ -285,6 +285,56 @@ def test_prebooking_collects_priced_coinsurance_after_family_deductible_is_met_w
             comparison, price, selected, {'decision': 'confirmed_participating'}, True)
     assert amount['amount_cents'] == 2000
     assert amount['basis'] == 'anticipated_services'
+
+    # The approved UHC 99204 fee follows the same family-deductible and
+    # coinsurance path before any eCW patient or appointment exists.
+    import sqlite3
+    from pathlib import Path
+    imported = sqlite3.connect(':memory:')
+    imported.executescript((Path(__file__).resolve().parents[1] /
+        'scripts/sql/2026-11-13-payer-fee-schedules.sql').read_text())
+    allowed = imported.execute("SELECT allowed_cents FROM payer_fee_schedule WHERE payer_key='uhc' "
+        "AND category='commercial' AND code='99204'").fetchone()[0]
+    fee_price = visit_estimate.price_lines(selected,
+        [{'code': '99204', 'allowed_cents': allowed, 'basis': 'payer_fee_schedule',
+          'source_reference': 'synthetic-import'}], benefits,
+        {'cost_share': 'payer_returned'}, payload=raw, service_date='2026-11-17')
+    assert fee_price['patient_max_cents'] == 3008
+    with patch.object(staff_prebooking.commercial_store, 'list_connections', return_value=[]):
+        fee_amount = staff_prebooking._prospective_collection(
+            network_participation.NMCT_PRACTICE_ID, 'EXAMPLE', benefits,
+            comparison, fee_price, selected, {'decision': 'confirmed_participating'}, True)
+    assert fee_amount['amount_cents'] == 3008
+
+
+def test_prebooking_binds_unique_uhc_choice_plus_product_from_member_network():
+    from app.api.routers import commercial_estimator
+
+    payload = response()
+    payload['subscriber']['additionalInformation'] = {
+        'group': {'number': 'SYNTHETIC', 'name': 'Synthetic employer benefit plan'},
+        'planNetwork': {'name': 'UNITEDHEALTHCARE CHOICE PLUS'}}
+    details = {**PERSON, 'reason': 'Office consultation', 'visit_type': 'new'}
+    context = {'billing_npi': PROVIDER['npi'], 'rendering_npi': PROVIDER['npi'],
+               'location_id': 'office-1', 'place_of_service': '11'}
+    payer = {**PAYER, 'displayName': 'UnitedHealthcare'}
+    lines = prebooking.validate_services([{'code': '99204', 'units': 1}], 'new', details['reason'])
+    sources = []
+
+    def capture(result, practice_id, inputs, source, payer_id, benefits, **kwargs):
+        sources.append(source)
+        result['price_range'] = {}
+
+    with patch.object(commercial_estimator, '_attach_previsit_pricing', side_effect=capture):
+        staff_prebooking._estimate_from_payer(network_participation.NMCT_PRACTICE_ID,
+            details, context, payer, PROVIDER, payload, '2026-11-17', lines)
+        payload['subscriber']['additionalInformation']['group']['name'] = 'Synthetic Medicare plan'
+        staff_prebooking._estimate_from_payer(network_participation.NMCT_PRACTICE_ID,
+            details, context, payer, PROVIDER, payload, '2026-11-17', lines)
+    assert sources[0]['plan'] == 'UnitedHealthcare Choice Plus'
+    assert sources[0]['payer_plan_bound'] is True
+    assert sources[1]['plan'] == ''
+    assert sources[1]['payer_plan_bound'] is False
 
 def test_prebooking_pdf_pattern_gives_zero_arrival_and_names_missing_clinic_rates():
     from app.api.routers import commercial_estimator
@@ -315,7 +365,7 @@ def test_prebooking_pdf_pattern_gives_zero_arrival_and_names_missing_clinic_rate
     assert result["collection"]["basis"] == "needs_review"
     assert result["patient_max_cents"] is None
     assert result["allowed_total_cents"] is None
-    assert any("no exact NMCT contract rate" in issue for issue in result["issues"])
+    assert any("no matching NMCT contract or approved payer fee" in issue for issue in result["issues"])
 
 
 def test_out_of_network_office_pdf_pattern_names_returned_deductible():
@@ -967,6 +1017,18 @@ def test_prospective_amount_requires_member_binding_and_verified_network(_connec
         assert result["collection"]["basis"] == "anticipated_services"
         assert result["lines"][0]["rate_source"] == "Synthetic signed rate"
         assert result["lines"][0]["benefits"]["copay_cents"] is None
+        def approved_fee(result, practice_id, inputs, source, payer_id, benefits, **kwargs):
+            priced(result, practice_id, inputs, source, payer_id, benefits, **kwargs)
+            result["price_range"]["lines"][0]["allowed_basis"] = "payer_fee_schedule"
+            result["price_range"]["lines"][0]["rate_source"] = "Approved payer fee schedule"
+
+        with patch.object(commercial_estimator, "_attach_previsit_pricing", side_effect=approved_fee):
+            fee_estimate = staff_prebooking._estimate_from_payer(
+                network_participation.NMCT_PRACTICE_ID, details, context, PAYER,
+                PROVIDER, payload, "2026-10-27", lines)
+        assert fee_estimate["estimate_status"] == "priced"
+        assert fee_estimate["collection"]["amount_cents"] == 2500
+        assert fee_estimate["lines"][0]["rate_source"] == "Approved payer fee schedule"
         policy = {"mode": "collect_supported_advance", "approved_by": "synthetic-admin",
                   "approved_at": "2026-01-01T00:00:00Z", "reference": "synthetic-policy"}
         with patch.object(staff_prebooking.commercial_store, "list_connections", return_value=[
