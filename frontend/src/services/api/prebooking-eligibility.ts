@@ -128,6 +128,7 @@ export type PrebookingEstimate = {
   }
   estimate_status: 'priced' | 'conditional' | 'needs_review'
   issues: string[]
+  next_steps?: Array<{ why: string; action: string; value_to_check: string }>
 }
 
 export const getPrebookingContexts = () =>

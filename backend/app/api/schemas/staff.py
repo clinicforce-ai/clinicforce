@@ -281,16 +281,22 @@ class PrebookingCollectionComponents(Model):
 
 
 class PrebookingCollection(Model):
-    """Arrival instruction: supported advance or NMCT $0 deferral; not final patient liability."""
+    """Supported arrival amount, or an unresolved amount with a reason."""
 
-    amount_cents: int | None = Field(description="Amount to collect on arrival in cents; NMCT uses zero under its bill-after-review policy when no supported positive advance is available")
-    basis: str = Field(description="Supported calculation or approved policy basis, clinic_deferred_prebooking for NMCT $0 deferral, or needs_review")
-    reason: str = Field(description="Plain NMCT collection policy and, for a $0 deferral, the stated or labeled inferred reason for missing payer pricing")
+    amount_cents: int | None = Field(description="Supported amount to collect on arrival in cents; null when coverage or pricing is unresolved. Zero requires an explicit supported zero decision.")
+    basis: str = Field(description="Supported calculation or approved policy basis, or needs_review when the amount is unknown")
+    reason: str = Field(description="Why the collection amount is supported or what evidence is still missing")
     components: PrebookingCollectionComponents | None
 
 
+class PrebookingNextStep(Model):
+    why: str
+    action: str
+    value_to_check: str
+
+
 class PrebookingEstimateResponse(Model):
-    """Unknown visit price and patient liability stay null; NMCT may collect $0 by clinic policy."""
+    """Unknown visit price and arrival amount stay null with actionable next steps."""
 
     coverage: PrebookingEstimateCoverage
     payer: str
@@ -315,6 +321,8 @@ class PrebookingEstimateResponse(Model):
     collection: PrebookingCollection
     estimate_status: Literal["priced", "conditional", "needs_review"]
     issues: list[str]
+    next_steps: list[PrebookingNextStep] = Field(default_factory=list,
+        description="Ordered reasons, actions and exact values needed to resolve an unknown arrival amount; empty when supported")
 
 
 class IntakeSearch(Model):

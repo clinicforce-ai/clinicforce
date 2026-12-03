@@ -9,13 +9,37 @@ from fastapi import FastAPI, HTTPException
 from app.api.routers import staff
 from app.api.routers.staff_flow import staff_prebooking
 from app.api.schemas.staff import PrebookingEstimateResponse
-from app.insurance import commercial, cpt_rules, network_participation, prebooking, prebooking_reason, stedi, stedi_payers, visit_estimate
+from app.insurance import commercial, cpt_rules, network_participation, prebooking, prebooking_reason, prebooking_resolution, stedi, stedi_payers, visit_estimate
 
 
 PAYER = {"stediId": "EXAMPLE", "displayName": "Example Health", "transactionSupport": {"eligibilityCheck": "SUPPORTED"}}
 PROVIDER = {"npi": "1234567893", "name": "Example Clinic"}
 PERSON = {"payer_id": "EXAMPLE", "given_name": "Pat", "family_name": "Example",
           "birth_date": "1980-01-01", "member_id": "MEM123"}
+
+
+def test_prebooking_unknown_amount_names_exact_values_to_resolve():
+    base = {"coverage": {"status": "active_today"}, "collection": {"amount_cents": None},
+            "plan_name": "Example PPO", "network_status": "in_network", "issues": [],
+            "lines": [{"code": "99204", "service_type": "98", "allowed_cents": None,
+                       "patient_cents": None}]}
+    steps = prebooking_resolution.steps(base)
+    assert any("CPT 99204" in step["value_to_check"] and "Allowed amount" in step["value_to_check"]
+               for step in steps)
+    assert any("deductible remaining" in step["value_to_check"]
+               and "out-of-pocket remaining" in step["value_to_check"] for step in steps)
+
+    outside = {**base, "network_status": "out_of_network", "lines": [
+        {"code": code, "service_type": "73", "allowed_cents": None, "patient_cents": None}
+        for code in ("95911", "95886")]}
+    steps = prebooking_resolution.steps(outside)
+    assert any("out-of-network" in step["why"] and "95911, 95886" in step["value_to_check"]
+               for step in steps)
+    assert not any("clinic contract fee" in step["action"] for step in steps)
+
+    rejected = {**base, "coverage": {"status": "payer_rejected"}}
+    assert "Active medical coverage" in prebooking_resolution.steps(rejected)[0]["value_to_check"]
+    assert prebooking_resolution.steps({**base, "collection": {"amount_cents": 0}}) == []
 
 
 def test_ai_reason_uses_only_structured_evidence_and_labels_inference():
@@ -191,6 +215,11 @@ def test_raw_office_271_copay_reaches_arrival_collection_without_a_clinic_rate()
             {"decision": "confirmed_participating", "source": "clinic_library_contract"}, False)
     assert amount["amount_cents"] == 1500
     assert amount["basis"] == "office_copay"
+    with patch.object(staff_prebooking.commercial_store, "list_connections", return_value=[]):
+        automatic = staff_prebooking._prospective_collection(network_participation.NMCT_PRACTICE_ID,
+            "EXAMPLE", benefits, comparison, price, selected,
+            {"decision": "confirmed_participating", "source": "clinic_library_contract"}, False)
+    assert automatic["amount_cents"] == 1500
 
     del rows["coPayment"]
     without_copay = visit_estimate.price_lines(selected, [], benefits,
@@ -202,7 +231,7 @@ def test_raw_office_271_copay_reaches_arrival_collection_without_a_clinic_rate()
             "EXAMPLE", benefits, comparison, without_copay, selected,
             {"decision": "confirmed_participating", "source": "clinic_library_contract"}, False)
     assert no_amount["amount_cents"] is None
-    assert staff_prebooking._deferred_collection(network_participation.NMCT_PRACTICE_ID)["amount_cents"] == 0
+    assert staff_prebooking._unresolved_collection()["amount_cents"] is None
 
     from app.api.routers import commercial_estimator
 
@@ -221,7 +250,7 @@ def test_raw_office_271_copay_reaches_arrival_collection_without_a_clinic_rate()
          patch.object(staff_prebooking.commercial_store, "list_connections", return_value=[]):
         quote = staff_prebooking._estimate_from_payer(network_participation.NMCT_PRACTICE_ID,
             details, context, PAYER, PROVIDER, payload, "2026-10-27", selected)
-    assert quote["collection"]["amount_cents"] == 0
+    assert quote["collection"]["amount_cents"] is None
     assert "does not say whether the office visit is subject to the deductible" in quote["collection"]["reason"]
 
     rows["deductible"] = [{**office, "amount": "0", "timePeriod": "CALENDAR_YEAR"}]
@@ -282,8 +311,8 @@ def test_prebooking_pdf_pattern_gives_zero_arrival_and_names_missing_clinic_rate
          patch.object(staff_prebooking.commercial_store, "list_connections", return_value=[]):
         result = staff_prebooking._estimate_from_payer(network_participation.NMCT_PRACTICE_ID,
             details, context, PAYER, PROVIDER, payload, "2026-10-27", lines)
-    assert result["collection"]["amount_cents"] == 0
-    assert result["collection"]["basis"] == "clinic_deferred_prebooking"
+    assert result["collection"]["amount_cents"] is None
+    assert result["collection"]["basis"] == "needs_review"
     assert result["patient_max_cents"] is None
     assert result["allowed_total_cents"] is None
     assert any("no exact NMCT contract rate" in issue for issue in result["issues"])
@@ -321,7 +350,7 @@ def test_out_of_network_office_pdf_pattern_names_returned_deductible():
          patch.object(staff_prebooking.commercial_store, "list_connections", return_value=[]):
         quote = staff_prebooking._estimate_from_payer(network_participation.NMCT_PRACTICE_ID,
             details, context, PAYER, PROVIDER, payload, "2026-11-18", selected)
-    assert quote["collection"]["amount_cents"] == 0
+    assert quote["collection"]["amount_cents"] is None
     assert quote["plan_type"] == "PPO"
     assert quote["network_status"] == "unknown"
     assert "out-of-network office cost-sharing rows" in quote["issues"][0]
@@ -718,8 +747,10 @@ def test_estimate_route_checks_identity_and_services_before_pricing():
                 assert result.json()["patient_birth_date"] == "1980-01-01"
                 assert result.json()["patient_address"]["line1"] == "100 Example Ave"
                 assert result.json()["patient_max_cents"] is None
-                assert result.json()["collection"]["amount_cents"] == 0
+                assert result.json()["collection"]["amount_cents"] is None
                 assert result.json()["network_status"] == "unknown"
+                assert any("provider" in step["value_to_check"].lower() or "NPI" in step["value_to_check"]
+                           for step in result.json()["next_steps"])
                 assert any("Likely explanation (AI inference)" in issue for issue in result.json()["issues"])
                 assert "Likely explanation (AI inference)" in result.json()["collection"]["reason"]
                 assert infer.call_args.args[0] == "missing_benefits"
@@ -825,7 +856,8 @@ def test_unknown_payer_rejection_includes_code_and_labeled_ai_hypothesis():
         assert result["coverage"]["status"] == "payer_rejected"
         assert "Insurer rejection code 99" in result["coverage"]["message"]
         assert "Likely explanation (AI inference)" in result["coverage"]["message"]
-        assert result["collection"]["amount_cents"] == 0
+        assert result["collection"]["amount_cents"] is None
+        assert result["next_steps"][0]["value_to_check"].startswith("Active medical coverage")
         assert "Likely explanation (AI inference)" in result["collection"]["reason"]
         assert result["patient_max_cents"] is None
         assert infer.call_args.args[1]["error_codes"] == ["99"]
@@ -893,9 +925,9 @@ def test_prospective_amount_requires_member_binding_and_verified_network(_connec
             payer_dependent["dependent"]["dateOfBirth"] = "1981-01-01"
             mismatch = staff_prebooking._estimate_from_payer(network_participation.NMCT_PRACTICE_ID,
                 details, context, PAYER, PROVIDER, payer_dependent, "2026-10-27", lines)
-            assert mismatch["collection"]["amount_cents"] == 0
+            assert mismatch["collection"]["amount_cents"] is None
             assert mismatch["patient_max_cents"] is None
-            assert mismatch["collection"]["basis"] == "clinic_deferred_prebooking"
+            assert mismatch["collection"]["basis"] == "needs_review"
         with patch.object(staff_prebooking.commercial_store, "list_connections", return_value=[]):
             no_policy = staff_prebooking._estimate_from_payer("clinic-1", details, context, PAYER,
                 PROVIDER, payload, "2026-10-27", lines)

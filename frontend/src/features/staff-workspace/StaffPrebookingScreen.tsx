@@ -3,8 +3,8 @@ import { ArrowLeft } from 'lucide-react'
 import { ApiError } from '../../services/api/client'
 import StaffPrebookingResult from './StaffPrebookingResult'
 import StaffPrebookingPlan from './StaffPrebookingPlan'
-import { payerLookupHint, visitTypeHint } from './prebookingHints'
-import { clinicFallbackReason } from '../commercial-estimate/isClinicZeroArrival'
+import PrebookingUnavailable from './PrebookingUnavailable'
+import { visitTypeHint } from './prebookingHints'
 import {
   checkPrebookingEstimate,
   getPrebookingContexts,
@@ -26,7 +26,6 @@ const empty: PrebookingDetails = {
 }
 export default function StaffPrebookingScreen({
   onBack,
-  practiceId,
 }: {
   onBack: () => void
   practiceId: string
@@ -49,7 +48,6 @@ export default function StaffPrebookingScreen({
   const [selected, setSelected] = useState<Record<string, number>>({})
   const [result, setResult] = useState<PrebookingEstimate | null>(null)
   const today = new Date().toLocaleDateString('en-CA')
-  const nmct = ['primary', 'f378bc13-af1d-4ea5-bfbd-8cd102e42ddc'].includes(practiceId)
   const payerNotListed =
     optionsState === 'ready' && payers.length === 0 && insurer.trim().length >= 2
   useEffect(() => {
@@ -217,18 +215,14 @@ export default function StaffPrebookingScreen({
           {error}
         </p>
       )}
-      {nmct &&
-        !result &&
-        (payerCheckUnavailable || optionsState === 'failed' || payerNotListed) && (
-          <div className="prebooking-cost-card is-patient" role="status">
-            <span>Collect on arrival</span>
-            <strong>$0.00</strong>
-            <small>
-              {payerNotListed ? payerLookupHint(insurer) : ''}
-              {clinicFallbackReason}
-            </small>
-          </div>
-        )}
+      {!result && (payerCheckUnavailable || optionsState === 'failed' || payerNotListed) && (
+        <PrebookingUnavailable
+          insurer={insurer}
+          error={error}
+          payerNotListed={payerNotListed}
+          optionsFailed={optionsState === 'failed'}
+        />
+      )}
       <form className="staff-panel" onSubmit={(event) => void check(event)} autoComplete="off">
         <h2>Patient and insurance</h2>
         <div className="staff-two-columns">

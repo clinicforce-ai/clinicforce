@@ -108,23 +108,14 @@ export default function StaffPrebookingResult({
         : result.coverage.status === 'payer_rejected'
           ? 'Insurer rejected inquiry'
           : 'Insurer gave no coverage answer'
-  const resultLabel = priced
-    ? result.estimate_status === 'conditional'
-      ? 'Conditional estimate'
-      : 'Estimate ready'
-    : result.collection.amount_cents != null
-      ? result.collection.basis === 'clinic_deferred_prebooking'
-        ? 'Arrival policy: $0'
+  const resultLabel =
+    result.collection.amount_cents == null
+      ? 'Collection amount not calculated'
+      : priced
+        ? result.estimate_status === 'conditional'
+          ? 'Conditional estimate'
+          : 'Estimate ready'
         : 'Arrival amount ready'
-      : allowedCostAvailable
-        ? 'Visit cost available'
-        : result.coverage.status === 'inactive_today'
-          ? 'Coverage inactive'
-          : result.coverage.status === 'payer_rejected'
-            ? 'Correct insurance details'
-            : result.coverage.status === 'needs_review'
-              ? 'No coverage answer'
-              : 'Visit cost not calculated'
   const networkSource =
     result.network_status === 'unknown'
       ? null
@@ -193,12 +184,23 @@ export default function StaffPrebookingResult({
           )}
         </div>
       </div>
-      {result.collection.amount_cents != null && (
-        <div className="prebooking-cost-card is-patient">
-          <span>Collect on arrival</span>
-          <strong>{money(result.collection.amount_cents)}</strong>
-          <small>{result.collection.reason}</small>
-        </div>
+      <div className="prebooking-cost-card is-patient">
+        <span>Collect on arrival</span>
+        <strong>{money(result.collection.amount_cents)}</strong>
+        <small>{result.collection.reason}</small>
+      </div>
+      {result.collection.amount_cents == null && (result.next_steps?.length ?? 0) > 0 && (
+        <section className="prebooking-review" aria-label="Steps to calculate collection">
+          <h3>What is needed to calculate the amount</h3>
+          <ol>
+            {result.next_steps?.map((step, index) => (
+              <li key={index}>
+                <strong>Why:</strong> {step.why} <strong>Do:</strong> {step.action}{' '}
+                <strong>Check:</strong> {step.value_to_check}
+              </li>
+            ))}
+          </ol>
+        </section>
       )}
       {allowedCostAvailable ? (
         <div className="prebooking-cost-grid">

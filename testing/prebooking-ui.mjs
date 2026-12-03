@@ -71,8 +71,9 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
           rate_source: 'Synthetic EMG rate', benefits: { coinsurance_percent: '25' }, issues: [], conditions: [] }] : [])],
       allowed_total_cents: addedEmg ? 30000 : 10000, plan_total_cents: partial ? null : addedEmg ? 22500 : 7500,
       patient_min_cents: partial ? null : addedEmg ? 7500 : 2500, patient_max_cents: partial ? null : addedEmg ? 7500 : 2500,
-      collection: { amount_cents: partial ? 0 : addedEmg ? 7500 : 2500, basis: partial ? 'clinic_deferred_prebooking' : 'anticipated_services', reason: partial ? 'NMCT collects $0 at arrival; bill after claim review.' : 'Synthetic approved advance.', components: null },
-      estimate_status: partial ? 'needs_review' : 'priced', issues: partial ? ['The insurer did not return enough applicable benefit terms to calculate the patient share.', 'Confirm the remaining individual deductible that applies to this visit.'] : [] }
+      collection: { amount_cents: partial ? null : addedEmg ? 7500 : 2500, basis: partial ? 'needs_review' : 'anticipated_services', reason: partial ? 'The amount to collect has not been calculated.' : 'Synthetic approved advance.', components: null },
+      estimate_status: partial ? 'needs_review' : 'priced', issues: partial ? ['The insurer did not return enough applicable benefit terms to calculate the patient share.', 'Confirm the remaining individual deductible that applies to this visit.'] : [],
+      next_steps: partial ? [{ why: 'The office benefit is incomplete.', action: 'Review the Stedi office rows.', value_to_check: 'Remaining individual deductible and out-of-pocket balance.' }] : [] }
       : { coverage: { status: 'payer_rejected', message: unexplained ? 'Insurer rejection code 99. Likely explanation (AI inference): the payer could not match the submitted policy.' : 'The insurer rejected the birth date. Check the subscriber birth date on the policy.', coverage_start: null, coverage_end: null },
       payer: 'Example Health', checked_at: '2026-10-29T12:00:00Z', checked_on: '2026-10-29', check_ids: ['ec_synthetic'],
       patient_given_name: 'Pat', patient_family_name: 'Example', patient_birth_date: '1980-01-01',
@@ -81,8 +82,9 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
       lines: [],
       allowed_total_cents: null, plan_total_cents: null,
       patient_min_cents: null, patient_max_cents: null,
-      collection: { amount_cents: 0, basis: 'clinic_deferred_prebooking', reason: unexplained ? 'NMCT collects $0 at arrival; bill after claim review. Likely explanation (AI inference): the payer could not match the submitted policy.' : 'NMCT collects $0 at arrival; bill after claim review.', components: null },
-      estimate_status: 'needs_review', issues: [unexplained ? 'Likely explanation (AI inference): the payer could not match the submitted policy.' : 'The insurer rejected the birth date.'] }
+      collection: { amount_cents: null, basis: 'needs_review', reason: unexplained ? 'The amount to collect has not been calculated. Likely explanation (AI inference): the payer could not match the submitted policy.' : 'The amount to collect has not been calculated.', components: null },
+      estimate_status: 'needs_review', issues: [unexplained ? 'Likely explanation (AI inference): the payer could not match the submitted policy.' : 'The insurer rejected the birth date.'],
+      next_steps: [{ why: 'Coverage is not confirmed.', action: 'Check the exact member details in Stedi.', value_to_check: 'Active coverage for the planned office visit.' }] }
   } else if (url.pathname === '/api/staff/intakes/search') {
     body = { intakes: [], has_more: false }
   } else {
@@ -114,13 +116,14 @@ try {
   await page.getByLabel('Member ID from insurance card').focus()
   assert.equal(await page.getByLabel('Member ID from insurance card').evaluate((input) => document.activeElement === input), true)
   await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
-  await page.getByText('Arrival policy: $0').waitFor()
+  await page.getByText('Collection amount not calculated').waitFor()
   assert.equal(plans, 1)
   assert.equal(checks, 1)
   assert.match(await page.locator('.prebooking-status-row').innerText(), /rejected the birth date/)
   assert.match(await page.locator('.prebooking-status-row').innerText(), /Cannot check member network/)
   assert.match(await page.locator('.prebooking-unavailable').innerText(), /Total insured visit cost not calculated/)
-  assert.match(await page.getByText('Collect on arrival').locator('..').innerText(), /\$0\.00/)
+  assert.match(await page.getByText('Collect on arrival').locator('..').innerText(), /Not calculated/)
+  assert.match(await page.getByLabel('Steps to calculate collection').innerText(), /Active coverage for the planned office visit/)
   assert.equal(await page.getByText('Needs review').count(), 0)
   assert.equal(await page.getByLabel('Add a clinician-confirmed CPT/HCPCS code').count(), 0)
   assert.equal(await page.getByText('Why other services were not included').count(), 0)
@@ -155,15 +158,15 @@ try {
   partial = true
   await page.getByLabel('Member ID from insurance card').fill('SYNTHETIC3')
   await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
-  await page.getByText('Arrival policy: $0').waitFor()
+  await page.getByText('Collection amount not calculated').waitFor()
   assert.match(await page.locator('.prebooking-cost-grid').innerText(), /\$100\.00/)
   assert.match(await page.locator('.prebooking-cost-grid').innerText(), /Not calculated/)
   assert.match(await page.locator('.prebooking-unavailable').innerText(), /Estimated patient share not calculated/)
-  assert.match(await page.getByText('Collect on arrival').locator('..').innerText(), /\$0\.00/)
+  assert.match(await page.getByText('Collect on arrival').locator('..').innerText(), /Not calculated/)
   assert.equal(await page.locator('.prebooking-share').count(), 0)
   assert.match(await page.locator('.prebooking-service-row').innerText(), /Synthetic signed rate/)
   assert.match(await page.locator('.prebooking-benefit-section').innerText(), /No confirmed amount for this visit/)
-  assert.match(await page.locator('.prebooking-review').innerText(), /No remaining individual deductible was matched to this visit/)
+  assert.match(await page.locator('.prebooking-review').last().innerText(), /No remaining individual deductible was matched to this visit/)
   assert.equal(await page.getByText('Confirm the remaining individual deductible that applies to this visit.').count(), 0)
   partial = false
   copayOnly = true
@@ -192,10 +195,10 @@ try {
   await page.setViewportSize({ width: 390, height: 844 })
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true)
   await page.getByLabel('Insurance company').fill('Unlisted Insurer')
-  await page.getByText(/Stedi did not list an insurer matching this search/).waitFor()
-  assert.match(await page.getByText('Collect on arrival').locator('..').innerText(), /\$0\.00/)
+  await page.getByText(/Stedi has no matching eligibility route for this search/).waitFor()
+  assert.match(await page.getByText('Collect on arrival').locator('..').innerText(), /Not calculated/)
   await page.getByLabel('Insurance company').fill('PHCS')
-  await page.getByText(/for an SBMA card, verify the covered service/).waitFor()
+  await page.getByText(/Use the exact member ID on the card in the SBMA provider portal/).waitFor()
   multipleContexts = true
   newOfficeCode = '99204'
   await page.reload()
