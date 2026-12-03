@@ -311,9 +311,15 @@ def test_saved_visit_reprices_after_a_fee_is_added(monkeypatch, basis, status):
     assert not calls
 
 
-@pytest.mark.parametrize(('linked', 'expected'), [(True, True), (False, False)])
+@pytest.mark.parametrize(('payer_name', 'linked', 'expected'), [
+    ('Blue Cross Blue Shield Tx', True, True),
+    ('Blue Cross and Blue Shield of Texas', True, True),
+    ('BCBS of Texas', True, True),
+    ('Aetna', True, False),
+    ('Blue Cross and Blue Shield of Texas', False, False),
+])
 def test_bcbstx_epo_rule_uses_current_library_contract_when_provider_rate_record_is_missing(
-        monkeypatch, linked, expected):
+        monkeypatch, payer_name, linked, expected):
     from app.api.routers.commercial_flow import commercial_previsit_pricing as pricing
     from app.api.routers.commercial_flow import commercial_previsit_rate_fallback as fallback
     from fastapi import HTTPException
@@ -336,7 +342,7 @@ def test_bcbstx_epo_rule_uses_current_library_contract_when_provider_rate_record
         {'network_status': 'in_network', 'network_source': 'clinic_library_contract'},
         network_evidence={'decision': 'confirmed_participating',
                           'document_id': 'synthetic-contract'},
-        payer_name='Blue Cross Blue Shield Tx')
+        payer_name=payer_name)
     assert bool(captured[0].get('bcbstx_epo_office')) is expected
 
 
