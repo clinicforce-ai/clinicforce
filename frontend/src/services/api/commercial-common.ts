@@ -1,5 +1,18 @@
 export type CommercialAppointment = { id: string; start: string; status: string; reason: string }
 
+export type MedicareBiopsyReference = {
+  basis: 'cms_q4_2026_houston_punch_biopsy'
+  source_url: string
+  biopsy_allowed_cents: number
+  with_em_allowed_cents: number
+  biopsy_share_cents: number
+  with_em_share_cents: number
+  fee_99214_cents: number
+  fee_11104_cents: number
+  fee_11105_cents: number
+  collectable: false
+}
+
 export type CptAuthorizationContext = {
   state?: string
   pos?: string

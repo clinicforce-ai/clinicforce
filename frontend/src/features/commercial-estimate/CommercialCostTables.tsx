@@ -268,6 +268,22 @@ export default function CommercialCostTables({
       : visibleRows
   const potential = result.collection_guidance?.potential_office_collection
   const costRows = [...finalRows]
+  const biopsy = !cash && !model.previousEstimate ? result.medicare_biopsy_reference : null
+  if (biopsy) {
+    const shareIndex = costRows.findIndex((row) => row.label === 'Estimated patient share')
+    if (shareIndex >= 0)
+      costRows[shareIndex] = {
+        label: 'Estimated Medicare-side share before other coverage',
+        value: `${money(biopsy.biopsy_share_cents)}–${money(biopsy.with_em_share_cents)} provisional`,
+        detail: `Four distinct punch biopsies: 11104 × 1 plus 11105 × 3 = ${money(biopsy.biopsy_allowed_cents)} CMS fee reference, with 20% Part B share ${money(biopsy.biopsy_share_cents)}. If a significant, separately documented office evaluation is payable, add 99214 ${money(biopsy.fee_99214_cents)}; the combined Medicare-side share is ${money(biopsy.with_em_share_cents)}. Other coverage and claim processing determine the final patient balance.`,
+      }
+    const totalIndex = costRows.findIndex((row) => row.label === 'Total payer allowed')
+    costRows.splice(totalIndex < 0 ? costRows.length : totalIndex + 1, 0, {
+      label: 'CMS October 2026 Houston fee reference',
+      value: `11104 ${money(biopsy.fee_11104_cents)} · 11105 ${money(biopsy.fee_11105_cents)} · 99214 ${money(biopsy.fee_99214_cents)}`,
+      detail: `POS 11 nonfacility physician reference. Four distinct lesions use one base punch biopsy and three add-on units for planning; the scheduled duplicate 11104 lines are not assumed independently payable. Source: ${biopsy.source_url}`,
+    })
+  }
   const medicareInjection =
     result.collection_guidance?.collection_rule?.mode === 'original_medicare_injection_deferral' &&
     result.benefits?.original_medicare === true &&
@@ -327,6 +343,7 @@ export default function CommercialCostTables({
             !!lppo ||
             !!nmOffice ||
             !!planning ||
+            !!biopsy ||
             result.collection_guidance?.collection_rule?.mode ===
               'original_medicare_injection_deferral' ||
             result.collection_guidance?.basis === 'published_uhc_tx_qmb_office') &&

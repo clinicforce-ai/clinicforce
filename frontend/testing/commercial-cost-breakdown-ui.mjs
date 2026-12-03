@@ -149,6 +149,41 @@ try {
     assert(!headline.includes('collection on hold'), headline)
     assert(!headline.includes('Confirm payer order'))
   }
+  const biopsyPreview = {
+    payer: 'Medicare', payment_mode: 'insurance', service_date: '2026-10-27',
+    reason: 'Synthetic four-lesion punch biopsy', eligibility_request_state: 'complete',
+    identity: { status: 'matched', binding: 'synthetic-member', match_version: 2 },
+    benefits: { active: true, original_medicare: true, has_secondary: true,
+      service_date_matches: true, deductible_remaining_cents: 0, coinsurance_percent: 20 },
+    selected_ids: ['em', 'base1', 'add1', 'base2', 'add2'],
+    codes: ['99214', '11104', '11105', '11104', '11105'].map((code, index) => ({
+      id: ['em', 'base1', 'add1', 'base2', 'add2'][index], code, units: 1,
+    })),
+    price_range: { mode: 'services', complete: false,
+      lines: ['99214', '11104', '11105', '11104', '11105'].map((code, index) => ({
+        id: ['em', 'base1', 'add1', 'base2', 'add2'][index], code, units: 1,
+        allowed_cents: null, benefits: {},
+      })) },
+    medicare_biopsy_reference: { basis: 'cms_q4_2026_houston_punch_biopsy',
+      source_url: 'https://www.cms.gov/medicare/payment/fee-schedules/physician/pfs-relative-value-files/rvu26d',
+      biopsy_allowed_cents: 30540, with_em_allowed_cents: 44281,
+      biopsy_share_cents: 6108, with_em_share_cents: 8856,
+      fee_99214_cents: 13741, fee_11104_cents: 12195, fee_11105_cents: 6115,
+      collectable: false },
+    collection_guidance: { amount_cents: 0, status: 'zero_advance', basis: 'claim_after_service', services: [],
+      collection_rule: { mode: 'multiple_policy_no_copay' }, reason: 'Submit both claims.' },
+    encounter_summary: { collect_today_cents: 0 },
+  }
+  const biopsyModel = deriveCommercialEstimateView({ result: biopsyPreview,
+    appointments: [], selectedVisit: '', busy: null, error: null,
+    readOnly: false, recovering: false })
+  const biopsyTable = renderToStaticMarkup(React.createElement(
+    CommercialCostBreakdown, { model: biopsyModel, result: biopsyPreview },
+  ))
+  assert(biopsyTable.includes('Estimated Medicare-side share before other coverage'))
+  assert(biopsyTable.includes('$61.08–$88.56 provisional'))
+  assert(biopsyTable.includes('Amount to collect at visit</th><td><span>$0.00'))
+  assert(!biopsyTable.includes('Confirm payer order'))
   const cardResult = {
     payer: 'phcs', service_date: '2026-10-30', reason: 'Transient cerebral ischemia',
     card_check: { status: 'matched', office_copay_cents: 4500, conflicts: [], differences: [] },
