@@ -8,7 +8,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import HTTPException
 
-from app.insurance import commercial_store
+from app.core import clinic_store
+from app.insurance import commercial_store, cpt_suggester, prebooking
 
 
 def today() -> str:
@@ -16,6 +17,28 @@ def today() -> str:
         return datetime.now(ZoneInfo(os.getenv("COMMERCIAL_PRACTICE_TIMEZONE", "America/New_York"))).date().isoformat()
     except ZoneInfoNotFoundError:
         raise HTTPException(503, "The clinic timezone is not configured correctly.") from None
+
+
+def configuration(practice_id: str, practice_name: str) -> tuple[dict, list[dict]] | None:
+    """Load optional pricing context without blocking a separate clinic deposit."""
+    try:
+        clinic = clinic_store.get_for_practice(practice_id, practice_name)
+        contexts = commercial_store.list_networks(practice_id)
+    except Exception:
+        return None
+    if not isinstance(clinic, dict) or not isinstance(contexts, list):
+        return None
+    return clinic, contexts
+
+
+def plan(reason: str, visit_type: str) -> dict:
+    """Keep the office baseline available when optional AI ideas fail."""
+    try:
+        suggestions = cpt_suggester.suggest_preliminary_cpt_codes(
+            reason + f"\nPatient visit status: {visit_type}.", prospective=True)
+    except Exception:
+        suggestions = {"groups": [], "notes": ["Optional service suggestions are unavailable; confirm any additional planned procedures."]}
+    return prebooking.plan(reason, visit_type, suggestions)
 
 
 def contexts(practice_id: str) -> list[dict]:

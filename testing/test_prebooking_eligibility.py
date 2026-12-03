@@ -723,6 +723,95 @@ def test_member_and_birth_date_only_still_return_a_numeric_unsaved_arrival_depos
     asyncio.run(run())
 
 
+def test_prebooking_clinic_lookup_failure_still_returns_numeric_deposit():
+    async def run():
+        app = FastAPI()
+        app.include_router(staff.router)
+        schedule = {"id": "synthetic", "filename": "Synthetic clinic schedule",
+                    "effective_from": "2026-01-01", "rows": [
+                        {"code": "99204", "cash_cents": 25000, "price_kind": "per_unit"}]}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
+                                     base_url="http://test", headers={"Origin": "http://test"}) as client:
+            with patch.object(staff, "require_staff", AsyncMock(return_value={
+                    "practice_id": network_participation.NMCT_PRACTICE_ID,
+                    "practice_name": "Example Clinic"})), \
+                 patch.object(staff_prebooking.clinic_store, "get_for_practice", side_effect=RuntimeError("store down")), \
+                 patch.object(staff_prebooking.commercial_store, "list_networks", return_value=[]), \
+                 patch.object(staff_prebooking, "_today", return_value="2026-11-18"), \
+                 patch.object(prebooking_cash.practice_prices, "current", return_value=schedule), \
+                 patch.dict(os.environ, {"STEDI_EXECUTION_MODE": "off"}):
+                reply = await client.post("/api/staff/prebooking-estimate/check", json={
+                    "birth_date": "1980-01-01", "member_id": "MEM123",
+                    "reason": "New patient evaluation", "visit_type": "new",
+                    "selected_services": [{"code": "99204", "units": 1}]})
+        assert reply.status_code == 200, reply.text
+        assert reply.json()["collection"]["amount_cents"] == 25000
+        PrebookingEstimateResponse.model_validate(reply.json())
+    asyncio.run(run())
+
+
+def test_prebooking_credential_lookup_failure_still_returns_numeric_deposit():
+    async def run():
+        app = FastAPI()
+        app.include_router(staff.router)
+        schedule = {"id": "synthetic", "filename": "Synthetic clinic schedule",
+                    "effective_from": "2026-01-01", "rows": [
+                        {"code": "99204", "cash_cents": 25000, "price_kind": "per_unit"}]}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
+                                     base_url="http://test", headers={"Origin": "http://test"}) as client:
+            with patch.object(staff, "require_staff", AsyncMock(return_value={
+                    "practice_id": network_participation.NMCT_PRACTICE_ID,
+                    "practice_name": "Example Clinic"})), \
+                 patch.object(staff_prebooking.clinic_store, "get_for_practice", return_value=PROVIDER), \
+                 patch.object(staff_prebooking.commercial_store, "list_networks", return_value=[]), \
+                 patch.object(staff_prebooking, "_today", return_value="2026-11-18"), \
+                 patch.object(staff_prebooking.stedi_financial, "credentials", side_effect=RuntimeError("secret down")), \
+                 patch.object(prebooking_cash.practice_prices, "current", return_value=schedule), \
+                 patch.dict(os.environ, {"STEDI_EXECUTION_MODE": "commercial_pilot",
+                                        "STEDI_LIVE_ELIGIBILITY_ENABLED": "true"}):
+                reply = await client.post("/api/staff/prebooking-estimate/check", json={
+                    "birth_date": "1980-01-01", "member_id": "MEM123",
+                    "reason": "New patient evaluation", "visit_type": "new",
+                    "selected_services": [{"code": "99204", "units": 1}]})
+        assert reply.status_code == 200, reply.text
+        assert reply.json()["collection"]["amount_cents"] == 25000
+        PrebookingEstimateResponse.model_validate(reply.json())
+    asyncio.run(run())
+
+
+def test_invalid_insured_amount_uses_refundable_deposit():
+    schedule = {"id": "synthetic", "filename": "Synthetic clinic schedule",
+                "effective_from": "2026-01-01", "rows": [
+                    {"code": "99204", "cash_cents": 25000, "price_kind": "per_unit"}]}
+    with patch.object(prebooking_cash.practice_prices, "current", return_value=schedule):
+        answer = prebooking_cash.finalize({
+            "coverage": {"status": "active_today"}, "collection": {
+                "amount_cents": -1, "basis": "anticipated_services", "reason": "bad calculator"}},
+            network_participation.NMCT_PRACTICE_ID, PAYER, "2026-11-18",
+            [{"id": "office", "code": "99204", "units": 1}])
+    assert answer["collection"]["amount_cents"] == 25000
+    assert answer["collection"]["basis"] == "refundable_clinic_deposit"
+
+
+def test_prebooking_planner_failure_keeps_office_baseline():
+    async def run():
+        app = FastAPI()
+        app.include_router(staff.router)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
+                                     base_url="http://test", headers={"Origin": "http://test"}) as client:
+            with patch.object(staff, "require_staff", AsyncMock(return_value={
+                    "practice_id": network_participation.NMCT_PRACTICE_ID,
+                    "practice_name": "Example Clinic"})), \
+                 patch.object(staff_prebooking.cpt_suggester, "suggest_preliminary_cpt_codes",
+                              side_effect=RuntimeError("AI unavailable")):
+                reply = await client.post("/api/staff/prebooking-estimate/plan", json={
+                    "reason": "New patient evaluation", "visit_type": "new"})
+        assert reply.status_code == 200, reply.text
+        office = reply.json()["groups"][0]
+        assert [row["code"] for row in office["codes"] if row["selected_by_default"]] == ["99204"]
+    asyncio.run(run())
+
+
 def test_medicare_qmb_protection_overrides_a_positive_unverified_collection():
     answer = prebooking_cash.finalize({
         "coverage": {"status": "active_today"}, "benefits": {}, "qmb_protected": True,
