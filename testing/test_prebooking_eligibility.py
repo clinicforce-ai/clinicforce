@@ -79,6 +79,35 @@ def test_refundable_deposit_preserves_supported_zero_and_medicare_protection():
             "2026-11-18", selected)["collection"]["amount_cents"] is None
 
 
+def test_met_in_network_oop_prevents_generic_cash_deposit():
+    config = {"id": "synthetic", "filename": "Synthetic clinic schedule",
+              "effective_from": "2026-01-01", "rows": [
+                  {"code": "99204", "cash_cents": 25000, "price_kind": "per_unit"}]}
+    result = {"coverage": {"status": "active_today"}, "network_status": "in_network",
+              "benefits": {"oop_remaining_cents": 0}, "issues": [],
+              "lines": [{"code": "99204", "role": "visit", "benefits": {}, "conditions": [], "issues": []}],
+              "collection": {"amount_cents": None, "basis": "needs_review",
+                             "reason": "Missing CPT allowance", "components": None}}
+    payer = {"stediId": "EXAMPLE", "displayName": "Example Commercial"}
+    selected = [{"id": "office", "code": "99204", "units": 1}]
+    with patch.object(prebooking_cash.practice_prices, "current", return_value=config):
+        answer = prebooking_cash.finalize(result, network_participation.NMCT_PRACTICE_ID,
+            payer, "2026-11-18", selected)
+    assert answer["collection"]["amount_cents"] == 0
+    assert answer["collection"]["basis"] == "clinic_zero_oop_deferral"
+    assert answer.get("cash_reference") is None
+    for changes in ({"network_status": "unknown"},
+                    {"benefits": {"oop_remaining_cents": 1000}},
+                    {"issues": ["Conflicting out-of-pocket rows"]},
+                    {"lines": [{"code": "99204", "role": "visit",
+                                "benefits": {"oop_remaining_cents": 1000}}]}):
+        with patch.object(prebooking_cash.practice_prices, "current", return_value=config):
+            other = prebooking_cash.finalize({**result, **changes,
+                "collection": {"amount_cents": None}}, network_participation.NMCT_PRACTICE_ID,
+                payer, "2026-11-18", selected)
+        assert other["collection"].get("basis") != "clinic_zero_oop_deferral"
+
+
 def test_prebooking_unknown_amount_names_exact_values_to_resolve():
     base = {"coverage": {"status": "active_today"}, "collection": {"amount_cents": None},
             "plan_name": "Example PPO", "network_status": "in_network", "issues": [],
