@@ -43,6 +43,35 @@ def original_medicare_271(payload: dict | None) -> bool:
                for row in benefits.get('statuses') or [] if isinstance(row, dict))
 
 
+def active_part_b_271(payload: dict | None, service_date: str) -> bool:
+    """Require an explicit current Part B medical status before pricing an office visit."""
+    from app.insurance.stedi_benefits.fields import _dates_apply, _stedi_entries
+
+    def current(row: dict) -> bool:
+        index = row.get('plan_index')
+        plans = (payload or {}).get('plans') or []
+        plan = plans[index] if type(index) is int and 0 <= index < len(plans) else {}
+        person = (payload or {}).get('dependent') or (payload or {}).get('subscriber') or {}
+        bounds = (person.get('dates') or {}, (payload or {}).get('planDateInformation') or {},
+                  plan.get('planDateInformation') or {}, plan.get('dates') or {},
+                  row.get('benefitsDateInformation') or {}, row.get('dates') or {})
+        try:
+            return all(_dates_apply(bound, service_date) for bound in bounds)
+        except (TypeError, ValueError):
+            return False
+
+    statuses = [row for row in _stedi_entries(payload or {})
+                if row.get('code') in {'status', '1', '6'}]
+    part_b = [row for row in statuses
+              if str(row.get('insuranceType') or row.get('insuranceTypeCode') or '').upper()
+                  in {'MEDICARE_PART_B', 'MB'}
+              and '30' in [str(code) for code in row.get('serviceTypeCodes') or []]
+              and current(row)]
+    return bool(part_b) and all(
+        row.get('status') in {None, 'ACTIVE', 'ACTIVE_COVERAGE'} and row.get('code') != '6'
+        for row in part_b)
+
+
 def original_medicare_record(name: str, plan: str) -> bool:
     """Recognize the explicit eCW Part B record without using patient age."""
     return plan == 'MB' and bool(re.fullmatch(r'Medicare(?: of)? (?:Texas|TX)(?: Part B)?', name, re.I))
@@ -62,7 +91,7 @@ def enrollment_required(payer: dict | None) -> bool:
 
 def enrollment_error(payer: dict | None) -> str:
     if original_medicare_route(payer):
-        return 'Original Medicare Part A/B eligibility requires CMS HETS enrollment for the clinic provider NPI through Stedi. The clinic administrator must complete the provider attestation before checking coverage.'
+        return 'Original Medicare Part A/B eligibility requires CMS HETS enrollment for the clinic billing NPI through Stedi. The clinic administrator must complete the provider attestation before checking coverage.'
     return 'This insurer requires a live clinic enrollment before coverage can be checked.'
 
 
@@ -118,7 +147,7 @@ def select_payer(items: list[dict[str, Any]], name: str, identifiers: list[str])
 
 
 async def payer_suggestions(query: str, api_key: str, *, transport: httpx.AsyncBaseTransport | None = None) -> list[dict]:
-    """Return Stedi-ranked medical eligibility payers for a staff choice."""
+    """Return medical payers, marking any without a Stedi eligibility route."""
     async with httpx.AsyncClient(timeout=httpx.Timeout(10, connect=5), transport=transport) as client:
         response = await client.get(SEARCH_URL, params={"query": query[:200], "pageSize": 100},
                                     headers={"Authorization": api_key})
@@ -134,15 +163,34 @@ async def payer_suggestions(query: str, api_key: str, *, transport: httpx.AsyncB
         support = payer.get("transactionSupport")
         types = payer.get("coverageTypes")
         payer_id, name = payer.get("stediId"), payer.get("displayName")
-        if (not isinstance(support, dict) or support.get("eligibilityCheck") not in {"SUPPORTED", "ENROLLMENT_REQUIRED"}
+        if (not isinstance(support, dict) or support.get("eligibilityCheck") not in {"SUPPORTED", "ENROLLMENT_REQUIRED", "NOT_SUPPORTED"}
                 or types and (not isinstance(types, list) or "medical" not in types)
                 or not isinstance(payer_id, str) or not payer_id
                 or not isinstance(name, str) or not name):
             continue
-        suggestions.setdefault(payer_id, {"id": payer_id, "name": name})
-        if len(suggestions) == 10:
-            break
-    return list(suggestions.values())
+        option = {"id": payer_id, "name": name}
+        if support["eligibilityCheck"] == "NOT_SUPPORTED":
+            option["eligibility_support"] = "NOT_SUPPORTED"
+        suggestions.setdefault(payer_id, option)
+    return sorted(suggestions.values(), key=lambda row: row.get("eligibility_support") == "NOT_SUPPORTED")[:10]
+
+
+async def unsupported_payer(payer_id: str, api_key: str,
+                            *, transport: httpx.AsyncBaseTransport | None = None) -> dict | None:
+    """Verify one exact unsupported medical payer without sending a patient inquiry."""
+    async with httpx.AsyncClient(timeout=httpx.Timeout(10, connect=5), transport=transport) as client:
+        response = await client.get(SEARCH_URL, params={"query": payer_id[:200], "pageSize": 100},
+                                    headers={"Authorization": api_key})
+        response.raise_for_status()
+        payload = response.json()
+    if not isinstance(payload, dict) or not isinstance(payload.get("items"), list):
+        raise ValueError("Invalid payer search response")
+    matches = [row["payer"] for row in payload.get("items", []) if isinstance(row, dict)
+               and isinstance(row.get("payer"), dict)
+               and row["payer"].get("stediId") == payer_id
+               and (row["payer"].get("transactionSupport") or {}).get("eligibilityCheck") == "NOT_SUPPORTED"
+               and (not row["payer"].get("coverageTypes") or "medical" in row["payer"]["coverageTypes"])]
+    return matches[0] if matches and all(row == matches[0] for row in matches) else None
 
 
 async def search_payer(name: str, identifiers: list[str], api_key: str,

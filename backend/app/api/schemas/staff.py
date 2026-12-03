@@ -118,6 +118,7 @@ class PrebookingEligibility(Model):
 class PrebookingPayerOption(Model):
     id: str
     name: str
+    eligibility_support: Literal["NOT_SUPPORTED"] | None = Field(default=None, description="When present, Stedi cannot check this payer's eligibility; selecting it can show only clinic pricing until an electronic benefit route exists")
 
 
 class PrebookingOptions(Model):
@@ -158,8 +159,11 @@ class PrebookingSelectedService(Model):
 class PrebookingEstimateRequest(PrebookingEligibility, PrebookingPlanRequest):
     """Prospective planning scenario; no eCW encounter is implied."""
 
+    given_name: str = Field(default="", max_length=100, description="Optional for a self-policy inquiry using member ID and birth date; both names are required for a dependent or when the payer needs them")
+    family_name: str = Field(default="", max_length=100, description="Optional for a self-policy inquiry using member ID and birth date; both names are required for a dependent or when the payer needs them")
     member_id: str = Field(min_length=1, max_length=80, description="Required to match a member-bound plan before estimating cost")
     selected_services: list[PrebookingSelectedService] = Field(min_length=1, max_length=8)
+    payer_eligibility_support: Literal["NOT_SUPPORTED"] | None = Field(default=None, description="Stedi directory option marker; the server verifies an unsupported route before skipping a 270")
     network_context_id: str | None = Field(default=None, max_length=100)
     service_date: date | None = Field(default=None, description="Tentative date; defaults to today")
     relationship: Literal["self", "dependent"] = "self"
@@ -190,6 +194,10 @@ class PrebookingEstimateRequest(PrebookingEligibility, PrebookingPlanRequest):
 
     @model_validator(mode="after")
     def validate_scenario(self):
+        if bool(self.given_name.strip()) != bool(self.family_name.strip()):
+            raise ValueError("Enter both patient names or leave both blank for a member ID and birth-date inquiry")
+        if self.relationship == "dependent" and not (self.given_name.strip() and self.family_name.strip()):
+            raise ValueError("Enter the dependent patient name before checking their policy")
         if self.relationship == "dependent" and not (self.member_id and self.subscriber_given_name
                                                        and self.subscriber_family_name and self.subscriber_birth_date):
             raise ValueError("Enter the policyholder name, birth date and member ID for dependent coverage")
@@ -255,7 +263,7 @@ class PrebookingEstimateLine(Model):
     service_type: str | None
     allowed_cents: int | None
     patient_cents: int | None
-    rate_source: str | None = Field(description="Matched NMCT contract-rate source for this selected service; available even when patient cost sharing is unknown")
+    rate_source: str | None = Field(description="Matched NMCT contract or dated Medicare fee source for this selected service; available even when patient cost sharing is unknown")
     benefits: PrebookingEstimateTerms
     issues: list[str]
     conditions: list[str]
@@ -281,40 +289,59 @@ class PrebookingCollectionComponents(Model):
 
 
 class PrebookingCollection(Model):
-    """Arrival instruction: approved advance or NMCT $0 deferral; not final patient liability."""
+    """Supported arrival amount, or an unresolved amount with a reason."""
 
-    amount_cents: int | None = Field(description="Dollars to collect on arrival in cents; NMCT uses zero under its bill-after-review policy when no approved positive amount is available")
-    basis: str = Field(description="Approved collection basis, clinic_deferred_prebooking for NMCT $0 deferral, or needs_review")
-    reason: str = Field(description="Plain NMCT collection policy and, for a $0 deferral, the stated or labeled inferred reason for missing payer pricing")
+    amount_cents: int | None = Field(description="Supported amount to collect on arrival in cents; null when coverage or pricing is unresolved. Zero requires an explicit supported zero decision.")
+    basis: str = Field(description="Supported calculation or approved policy basis, or needs_review when the amount is unknown")
+    reason: str = Field(description="Why the collection amount is supported or what evidence is still missing")
     components: PrebookingCollectionComponents | None
 
 
+class PrebookingNextStep(Model):
+    why: str
+    action: str
+    value_to_check: str
+
+
+class PrebookingCashReference(Model):
+    amount_cents: int = Field(ge=0, description="Exact active clinic cash schedule price for the stated scope; not a verified insured patient share")
+    source: str
+    basis: Literal["clinic_cash_schedule"]
+    scope: Literal["full_visit", "office_component"] = Field(description="Whether the exact cash price covers all selected services or only the selected office visit")
+
+
 class PrebookingEstimateResponse(Model):
-    """Unknown visit price and patient liability stay null; NMCT may collect $0 by clinic policy."""
+    """Unknown visit price and arrival amount stay null with actionable next steps."""
 
     coverage: PrebookingEstimateCoverage
     payer: str
     checked_at: datetime
     checked_on: date
     check_ids: list[str]
-    patient_given_name: str = Field(description="Entered first name for this unsaved inquiry")
-    patient_family_name: str = Field(description="Entered last name for this unsaved inquiry")
+    patient_given_name: str = Field(description="Entered first name or payer-returned first name after exact member ID and birth-date binding")
+    patient_family_name: str = Field(description="Entered last name or payer-returned last name after exact member ID and birth-date binding")
     patient_birth_date: date = Field(description="Entered birth date for this unsaved inquiry")
     patient_address: PrebookingPatientAddress | None = Field(
         description="Patient address returned by the matched Stedi response; null if absent or identity is unverified")
     network_status: Literal["in_network", "out_of_network", "unknown"]
+    original_medicare: bool = Field(default=False, description="The payer response identifies a CMS Original Medicare route; a separately verified current Part B status is required for office pricing, and commercial network participation does not apply")
+    deposit_protected: bool = Field(default=False, description="The returned payer evidence identifies a QMB billing protection or another payer that blocks the generic refundable clinic deposit")
     network_evidence: dict[str, Any] | None
     plan_name: str | None
     plan_type: Literal["PPO", "HMO", "EPO", "POS"] | None = Field(description="Plan type reported on the active general-medical payer status; null if absent or conflicting, and never evidence of this provider's network participation")
     benefits: PrebookingEstimateTerms | None
     lines: list[PrebookingEstimateLine]
-    allowed_total_cents: int | None = Field(description="Total matched contract-allowed cost for selected services; can be known while patient and plan shares remain null")
+    allowed_total_cents: int | None = Field(description="Total matched clinic contract or Original Medicare fee-schedule cost for selected services; can be known while patient and plan shares remain null")
     plan_total_cents: int | None = Field(description="Estimated insurer share of the allowed total; null unless the complete visit is priced")
     patient_min_cents: int | None
     patient_max_cents: int | None
     collection: PrebookingCollection
+    cash_reference: PrebookingCashReference | None = Field(default=None, description="Exact dated clinic cash price supporting a separately labeled refundable deposit when insured liability is unknown")
+    stedi_eligibility_support: Literal["NOT_SUPPORTED"] | None = Field(default=None, description="Stedi directory confirms this payer has no live eligibility route; no patient 270 was submitted")
     estimate_status: Literal["priced", "conditional", "needs_review"]
     issues: list[str]
+    next_steps: list[PrebookingNextStep] = Field(default_factory=list,
+        description="Ordered reasons, actions and exact values needed to resolve an unknown arrival amount; empty when supported")
 
 
 class IntakeSearch(Model):

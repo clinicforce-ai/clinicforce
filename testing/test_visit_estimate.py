@@ -145,6 +145,22 @@ def test_family_remaining_balances_fill_missing_individual_calculation_without_r
     assert individual.get('oop_balance_scope') != 'family_fallback'
 
 
+def test_met_family_deductible_prevents_charging_positive_individual_balance():
+    raw = payload()
+    raw['benefitsInformation'].append({**raw['benefitsInformation'][1],
+        'coverageLevelCode': 'FAM', 'benefitAmount': '0'})
+    benefits = commercial.normalize_stedi_271(raw, '98', True, service_date=DAY)
+    priced = visit_estimate.price_lines([{'id': 'visit', 'code': '99204', 'units': 1}],
+        [{'code': '99204', 'allowed_cents': 10000,
+          'source_reference': 'synthetic-contract'}], benefits,
+        {'cost_share': 'payer_returned'}, payload=raw, service_date=DAY)
+    assert benefits['deductible_remaining_cents'] == 5000
+    assert benefits['family_deductible_remaining_cents'] == 0
+    assert priced['complete']
+    assert priced['patient_max_cents'] == 2000
+    assert priced['lines'][0]['benefits']['deductible_balance_scope'] == 'family_met'
+
+
 def test_conflicting_family_remaining_rows_do_not_fill_member_balance():
     raw = payload()
     rows = raw['benefitsInformation']

@@ -1,7 +1,7 @@
 export function payerLookupHint(insurer: string): string {
   return /\b(phcs|multiplan|sbma)\b/i.test(insurer)
-    ? 'PHCS/MultiPlan is a provider network. Check the card for its benefit administrator; for an SBMA card, verify the covered service and copay with SBMA using the provider contact on the card. Stedi did not list a matching eligibility route. '
-    : 'Stedi did not list an insurer matching this search, so no payer benefit amount was obtained. '
+    ? 'PHCS/MultiPlan is the provider network, while SBMA administers the benefits. Stedi has no matching eligibility route for this search. Use the exact member ID on the card in the SBMA provider portal or provider eligibility line; check that the planned office visit or EMG is one of this member’s covered services, the $25 specialist copay applies, and the selected NMCT clinician participates in this PHCS product.'
+    : 'Stedi has no matching eligibility route for this search. Check the exact benefit administrator and member ID on the card, then use that administrator’s eligibility portal or a supported Availity payer route. Confirm service-date coverage, the planned CPT benefit, provider network tier, copay or coinsurance, deductible and out-of-pocket remaining, and the applicable clinic or payer allowed amount.'
 }
 
 export function visitTypeHint(visitType: string): string {

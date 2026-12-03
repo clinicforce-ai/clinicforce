@@ -3,8 +3,9 @@ import { ArrowLeft } from 'lucide-react'
 import { ApiError } from '../../services/api/client'
 import StaffPrebookingResult from './StaffPrebookingResult'
 import StaffPrebookingPlan from './StaffPrebookingPlan'
-import { payerLookupHint, visitTypeHint } from './prebookingHints'
-import { clinicFallbackReason } from '../commercial-estimate/isClinicZeroArrival'
+import StaffPrebookingOtherDetails from './StaffPrebookingOtherDetails'
+import PrebookingUnavailable from './PrebookingUnavailable'
+import { visitTypeHint } from './prebookingHints'
 import {
   checkPrebookingEstimate,
   getPrebookingContexts,
@@ -26,7 +27,6 @@ const empty: PrebookingDetails = {
 }
 export default function StaffPrebookingScreen({
   onBack,
-  practiceId,
 }: {
   onBack: () => void
   practiceId: string
@@ -49,7 +49,6 @@ export default function StaffPrebookingScreen({
   const [selected, setSelected] = useState<Record<string, number>>({})
   const [result, setResult] = useState<PrebookingEstimate | null>(null)
   const today = new Date().toLocaleDateString('en-CA')
-  const nmct = ['primary', 'f378bc13-af1d-4ea5-bfbd-8cd102e42ddc'].includes(practiceId)
   const payerNotListed =
     optionsState === 'ready' && payers.length === 0 && insurer.trim().length >= 2
   useEffect(() => {
@@ -87,7 +86,11 @@ export default function StaffPrebookingScreen({
   }, [insurer, form.payer_id])
 
   function change(key: keyof PrebookingDetails, value: string) {
-    setForm((current) => ({ ...current, [key]: value }))
+    setForm((current) => ({
+      ...current,
+      [key]: value,
+      ...(key === 'payer_id' && !value ? { payer_eligibility_support: null } : {}),
+    }))
     setResult(null)
     setError('')
     setPayerCheckUnavailable(false)
@@ -131,6 +134,16 @@ export default function StaffPrebookingScreen({
       setError('Enter the member ID from the insurance card to match a policy and estimate cost.')
       return
     }
+    if (Boolean(form.given_name.trim()) !== Boolean(form.family_name.trim())) {
+      setError(
+        'Enter both patient names or leave both blank to search by member ID and birth date.',
+      )
+      return
+    }
+    if (relationship === 'dependent' && (!form.given_name.trim() || !form.family_name.trim())) {
+      setError('Enter the dependent patient name before checking their policy.')
+      return
+    }
     if (
       relationship === 'dependent' &&
       (!form.member_id || !subscriber.given || !subscriber.family || !subscriber.birth)
@@ -163,20 +176,31 @@ export default function StaffPrebookingScreen({
       if (!plan) setSelected(included)
       setBusy('checking')
       estimateRequested = true
-      setResult(
-        await checkPrebookingEstimate({
-          ...form,
-          reason: reason.trim(),
-          visit_type: visitType,
-          service_date: serviceDate || null,
-          network_context_id: contextId || null,
-          relationship,
-          subscriber_given_name: subscriber.given,
-          subscriber_family_name: subscriber.family,
-          subscriber_birth_date: subscriber.birth || null,
-          selected_services: Object.entries(included).map(([code, units]) => ({ code, units })),
-        }),
-      )
+      const estimate = await checkPrebookingEstimate({
+        ...form,
+        reason: reason.trim(),
+        visit_type: visitType,
+        service_date: serviceDate || null,
+        network_context_id: contextId || null,
+        relationship,
+        subscriber_given_name: subscriber.given,
+        subscriber_family_name: subscriber.family,
+        subscriber_birth_date: subscriber.birth || null,
+        selected_services: Object.entries(included).map(([code, units]) => ({ code, units })),
+      })
+      setResult(estimate)
+      if (
+        !form.given_name.trim() &&
+        !form.family_name.trim() &&
+        estimate.patient_given_name &&
+        estimate.patient_family_name
+      ) {
+        setForm((current) => ({
+          ...current,
+          given_name: estimate.patient_given_name,
+          family_name: estimate.patient_family_name,
+        }))
+      }
     } catch (caught) {
       setPayerCheckUnavailable(
         estimateRequested &&
@@ -217,40 +241,42 @@ export default function StaffPrebookingScreen({
           {error}
         </p>
       )}
-      {nmct &&
-        !result &&
-        (payerCheckUnavailable || optionsState === 'failed' || payerNotListed) && (
-          <div className="prebooking-cost-card is-patient" role="status">
-            <span>Collect on arrival</span>
-            <strong>Pending</strong>
-            <small>
-              {payerNotListed ? payerLookupHint(insurer) : ''}
-              {clinicFallbackReason}
-            </small>
-          </div>
-        )}
+      {!result && (payerCheckUnavailable || optionsState === 'failed' || payerNotListed) && (
+        <PrebookingUnavailable
+          insurer={insurer}
+          error={error}
+          payerNotListed={payerNotListed}
+          optionsFailed={optionsState === 'failed'}
+        />
+      )}
       <form className="staff-panel" onSubmit={(event) => void check(event)} autoComplete="off">
         <h2>Patient and insurance</h2>
         <div className="staff-two-columns">
           <label className="staff-field">
-            <span>Patient's first name *</span>
+            <span>Patient's first name {relationship === 'dependent' ? '*' : '(optional)'}</span>
             <input
               value={form.given_name}
-              required
+              required={relationship === 'dependent'}
               maxLength={100}
               disabled={Boolean(busy)}
               onChange={(event) => change('given_name', event.target.value)}
             />
           </label>
           <label className="staff-field">
-            <span>Patient's last name *</span>
+            <span>Patient's last name {relationship === 'dependent' ? '*' : '(optional)'}</span>
             <input
               value={form.family_name}
-              required
+              required={relationship === 'dependent'}
               maxLength={100}
               disabled={Boolean(busy)}
               onChange={(event) => change('family_name', event.target.value)}
             />
+            {relationship === 'self' && (
+              <small>
+                Member ID and birth date can fill the name when the insurer supports that search.
+                Some insurers require the full name.
+              </small>
+            )}
           </label>
           <label className="staff-field">
             <span>Patient's birth date *</span>
@@ -300,9 +326,16 @@ export default function StaffPrebookingScreen({
                       setPayers([])
                       setOptionsState('idle')
                       change('payer_id', payer.id)
+                      setForm((current) => ({
+                        ...current,
+                        payer_eligibility_support: payer.eligibility_support ?? null,
+                      }))
                     }}
                   >
                     {payer.name} ({payer.id})
+                    {payer.eligibility_support === 'NOT_SUPPORTED'
+                      ? ' · Stedi eligibility unavailable'
+                      : ''}
                   </button>
                 ))}
               </div>
@@ -318,6 +351,12 @@ export default function StaffPrebookingScreen({
                       ? 'Search unavailable.'
                       : 'Type at least two letters and choose the exact insurer.'}
             </small>
+            {/\b(?:phcs|multiplan)\b/i.test(insurer) && !/\bsbma\b/i.test(insurer) && (
+              <small>
+                PHCS and MultiPlan name a provider network. Search for the benefits administrator
+                printed on the card, such as SBMA.
+              </small>
+            )}
           </div>
           <label className="staff-field">
             <span>Member ID from insurance card *</span>
@@ -382,84 +421,25 @@ export default function StaffPrebookingScreen({
             </small>
           </label>
         )}
-        <details className="prebooking-more-options">
-          <summary>Other details: dependent and visit date</summary>
-          <div className="staff-two-columns">
-            <label className="staff-field">
-              <span>Insurance belongs to</span>
-              <select
-                value={relationship}
-                disabled={Boolean(busy)}
-                onChange={(event) => {
-                  setRelationship(event.target.value as 'self' | 'dependent')
-                  setResult(null)
-                }}
-              >
-                <option value="self">Patient</option>
-                <option value="dependent">Someone else (dependent)</option>
-              </select>
-            </label>
-            {relationship === 'dependent' && (
-              <>
-                <label className="staff-field">
-                  <span>Policyholder's first name *</span>
-                  <input
-                    value={subscriber.given}
-                    required
-                    maxLength={100}
-                    disabled={Boolean(busy)}
-                    onChange={(event) => {
-                      setSubscriber({ ...subscriber, given: event.target.value })
-                      setResult(null)
-                    }}
-                  />
-                </label>
-                <label className="staff-field">
-                  <span>Policyholder's last name *</span>
-                  <input
-                    value={subscriber.family}
-                    required
-                    maxLength={100}
-                    disabled={Boolean(busy)}
-                    onChange={(event) => {
-                      setSubscriber({ ...subscriber, family: event.target.value })
-                      setResult(null)
-                    }}
-                  />
-                </label>
-                <label className="staff-field">
-                  <span>Policyholder's birth date *</span>
-                  <input
-                    type="date"
-                    value={subscriber.birth}
-                    required
-                    min="1850-01-01"
-                    max={today}
-                    disabled={Boolean(busy)}
-                    onChange={(event) => {
-                      setSubscriber({ ...subscriber, birth: event.target.value })
-                      setResult(null)
-                    }}
-                  />
-                </label>
-              </>
-            )}
-            <label className="staff-field">
-              <span>Possible service date</span>
-              <input
-                type="date"
-                value={serviceDate}
-                min={today}
-                disabled={Boolean(busy)}
-                onChange={(event) => {
-                  setServiceDate(event.target.value)
-                  setResult(null)
-                }}
-              />
-              <small>Blank checks today. Some payers reject future dates.</small>
-            </label>
-          </div>
-        </details>
+        <StaffPrebookingOtherDetails
+          relationship={relationship}
+          subscriber={subscriber}
+          serviceDate={serviceDate}
+          busy={Boolean(busy)}
+          today={today}
+          onRelationshipChange={(value) => {
+            setRelationship(value)
+            setResult(null)
+          }}
+          onSubscriberChange={(key, value) => {
+            setSubscriber((current) => ({ ...current, [key]: value }))
+            setResult(null)
+          }}
+          onServiceDateChange={(value) => {
+            setServiceDate(value)
+            setResult(null)
+          }}
+        />
         {contexts.length === 1 && (
           <p className="staff-small staff-muted">
             {`Clinic provider and office used for pricing: ${contexts[0]?.label || 'None selected'}.`}

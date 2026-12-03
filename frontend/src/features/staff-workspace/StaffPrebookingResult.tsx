@@ -92,8 +92,9 @@ export default function StaffPrebookingResult({
           Math.max(0, ((result.patient_max_cents ?? 0) / result.allowed_total_cents!) * 100),
         )
       : 0
-  const networkLabel =
-    result.network_status === 'in_network'
+  const networkLabel = result.original_medicare
+    ? 'Original Medicare (CMS)'
+    : result.network_status === 'in_network'
       ? 'In network'
       : result.network_status === 'out_of_network'
         ? 'Out of network'
@@ -108,23 +109,16 @@ export default function StaffPrebookingResult({
         : result.coverage.status === 'payer_rejected'
           ? 'Insurer rejected inquiry'
           : 'Insurer gave no coverage answer'
-  const resultLabel = priced
-    ? result.estimate_status === 'conditional'
-      ? 'Conditional estimate'
-      : 'Estimate ready'
-    : result.collection.amount_cents != null
-      ? result.collection.basis === 'clinic_deferred_prebooking'
-        ? 'Arrival policy: $0'
-        : 'Arrival amount ready'
-      : allowedCostAvailable
-        ? 'Visit cost available'
-        : result.coverage.status === 'inactive_today'
-          ? 'Coverage inactive'
-          : result.coverage.status === 'payer_rejected'
-            ? 'Correct insurance details'
-            : result.coverage.status === 'needs_review'
-              ? 'No coverage answer'
-              : 'Visit cost not calculated'
+  const resultLabel =
+    result.collection.amount_cents == null
+      ? 'Collection amount not calculated'
+      : result.collection.basis === 'refundable_clinic_deposit'
+        ? 'Refundable clinic deposit'
+        : priced
+          ? result.estimate_status === 'conditional'
+            ? 'Conditional estimate'
+            : 'Estimate ready'
+          : 'Arrival amount ready'
   const networkSource =
     result.network_status === 'unknown'
       ? null
@@ -171,7 +165,7 @@ export default function StaffPrebookingResult({
           {result.plan_type && <small>Reported for this member’s active medical plan.</small>}
         </div>
         <div>
-          <span>NMCT network</span>
+          <span>{result.original_medicare ? 'Coverage route' : 'NMCT network'}</span>
           <strong>{networkLabel}</strong>
           {networkSource && <small>Source: {networkSource}</small>}
           {result.coverage.status === 'payer_rejected' && (
@@ -179,7 +173,7 @@ export default function StaffPrebookingResult({
               The insurer must complete eligibility before this plan's network can be checked.
             </small>
           )}
-          {result.coverage.status === 'active_today' && (
+          {result.coverage.status === 'active_today' && !result.original_medicare && (
             <small>
               {result.network_status === 'unknown' &&
               result.issues[0]?.startsWith('Benefits did not match')
@@ -193,12 +187,36 @@ export default function StaffPrebookingResult({
           )}
         </div>
       </div>
-      {result.collection.amount_cents != null && (
-        <div className="prebooking-cost-card is-patient">
-          <span>Collect on arrival</span>
-          <strong>{money(result.collection.amount_cents)}</strong>
-          <small>{result.collection.reason}</small>
+      <div className="prebooking-cost-card is-patient">
+        <span>Collect on arrival</span>
+        <strong>{money(result.collection.amount_cents)}</strong>
+        <small>{result.collection.reason}</small>
+      </div>
+      {result.cash_reference && result.collection.basis !== 'refundable_clinic_deposit' && (
+        <div className="prebooking-cost-card" role="note">
+          <span>Clinic direct-pay price reference</span>
+          <strong>{money(result.cash_reference.amount_cents)}</strong>
+          <small>
+            {result.cash_reference.source}. This is not an insurer-verified patient share.
+          </small>
         </div>
+      )}
+      {(result.next_steps?.length ?? 0) > 0 && (
+        <section className="prebooking-review" aria-label="Steps to calculate collection">
+          <h3>
+            {result.collection.basis === 'refundable_clinic_deposit'
+              ? 'What remains unverified for insurance'
+              : 'What is needed to calculate the amount'}
+          </h3>
+          <ol>
+            {result.next_steps?.map((step, index) => (
+              <li key={index}>
+                <strong>Why:</strong> {step.why} <strong>Do:</strong> {step.action}{' '}
+                <strong>Check:</strong> {step.value_to_check}
+              </li>
+            ))}
+          </ol>
+        </section>
       )}
       {allowedCostAvailable ? (
         <div className="prebooking-cost-grid">

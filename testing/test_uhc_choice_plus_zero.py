@@ -71,6 +71,45 @@ def test_choice_plus_office_by_copay_and_met_family_cap_give_zero_check_in():
     assert 'Collect $0' in amount_explanation.build(result, guidance)['sentence']
 
 
+def test_choice_plus_same_in_network_share_with_tier_annotation_is_unambiguous():
+    """UHC's highest-benefit annotation does not change an identical 20% BY row."""
+    raw = {'payerId': 'KMQTZ', 'plans': [{'benefits': {
+        'statuses': [row(stc='30', status='ACTIVE_COVERAGE'),
+                     row(stc='BY', status='ACTIVE_COVERAGE')],
+        'coPayment': [row('0', stc='BY', period='VISIT')],
+        'coInsurance': [row(stc='BY', percent='.2', period='VISIT'),
+                        row(stc='BY', percent='.2', period='VISIT', messages=['HIGHEST BENEFIT']),
+                        row(stc='BY', percent='.5', period='VISIT', network='OUT_OF_NETWORK')],
+        'deductible': [row('0', stc='30', level='FAMILY', period='REMAINING'),
+                       row('1000', stc='30', period='REMAINING')],
+        'outOfPocket': [row('1000', stc='30', period='REMAINING')],
+        'limitations': [row('0', stc='BY', period='VISIT'),
+                        row('0', stc='BY', period='VISIT', messages=['HIGHEST BENEFIT']),
+                        row('0', stc='BY', period='VISIT',
+                            messages=['ADDITIONAL COVERED PER OCCURRENCE'])],
+    }}]}
+    benefits = commercial.normalize_stedi_271(raw, '98', True, office_visit=True,
+        procedure_code='99204', service_date='2026-12-03', place_of_service='11',
+        office_service_types=['98', 'BY', '1'])
+    assert benefits['coinsurance_percent'] == '20.0'
+    assert benefits['family_deductible_remaining_cents'] == 0
+    assert benefits['oop_remaining_cents'] == 100000
+    assert not any('different coinsurance rows' in reason or 'benefit limits' in reason
+                   for reason in benefits['review_reasons'])
+    raw['plans'][0]['benefits']['coInsurance'][1]['percent'] = '.3'
+    changed_share = commercial.normalize_stedi_271(raw, '98', True, office_visit=True,
+        procedure_code='99204', service_date='2026-12-03', place_of_service='11',
+        office_service_types=['98', 'BY', '1'])
+    assert changed_share['coinsurance_percent'] is None
+    assert any('different coinsurance rows' in reason for reason in changed_share['review_reasons'])
+    raw['plans'][0]['benefits']['coInsurance'][1]['percent'] = '.2'
+    raw['plans'][0]['benefits']['limitations'][2]['amount'] = '20'
+    capped = commercial.normalize_stedi_271(raw, '98', True, office_visit=True,
+        procedure_code='99204', service_date='2026-12-03', place_of_service='11',
+        office_service_types=['98', 'BY', '1'])
+    assert any('benefit limits' in reason for reason in capped['review_reasons'])
+
+
 def test_prior_day_stedi_check_does_not_block_same_visit_benefits():
     result = estimate()
     result['checked_at'] = '2026-11-11T15:00:00Z'

@@ -11,12 +11,13 @@ def request_body(details: dict, payer: dict, provider: dict, *, service_type: st
     subscriber_first = details.get("subscriber_given_name") if details.get("relationship") == "dependent" else details["given_name"]
     subscriber_last = details.get("subscriber_family_name") if details.get("relationship") == "dependent" else details["family_name"]
     subscriber_birth = details.get("subscriber_birth_date") if details.get("relationship") == "dependent" else details["birth_date"]
+    subscriber = {"dateOfBirth": subscriber_birth}
+    if subscriber_first and subscriber_last:
+        subscriber["name"] = {"person": {"firstName": subscriber_first, "lastName": subscriber_last}}
     body = {
         "payerId": payer["stediId"],
         "provider": {"npi": provider["npi"]},
-        "subscriber": {"name": {"person": {"firstName": subscriber_first,
-                                             "lastName": subscriber_last}},
-                       "dateOfBirth": subscriber_birth},
+        "subscriber": subscriber,
         "encounter": {"services": [{"system": "STC", "value": service_type}]},
     }
     if provider.get("name"):
@@ -54,6 +55,39 @@ def _person_matches(returned: dict, first: str, last: str, birth_date: str) -> b
     return (identity.normalized(person.get("firstName")) == identity.normalized(first)
             and identity.normalized(person.get("lastName")) == identity.normalized(last)
             and identity.birth_date(person.get("dateOfBirth")) == birth_date)
+
+
+def fill_payer_name(payload: dict, details: dict) -> dict:
+    """Use a unique payer-returned name only after exact member ID and DOB matching."""
+    if (details.get("given_name") or details.get("family_name")
+            or details.get("relationship") == "dependent"
+            or str(payload.get("status") or "").upper() in {"ERROR", "FAILED", "REJECTED"}
+            or commercial.eligibility_errors(payload)):
+        return details
+    subscriber = payload.get("subscriber") if isinstance(payload.get("subscriber"), dict) else {}
+    if not (identity.normalized(details.get("member_id"))
+            and identity.normalized(subscriber.get("memberId")) == identity.normalized(details["member_id"])):
+        return details
+    dependents = payload.get("dependents") if isinstance(payload.get("dependents"), list) else []
+    people = [subscriber, payload.get("dependent"), *dependents]
+    matching = []
+    for person in people:
+        if not isinstance(person, dict) or identity.birth_date(person.get("dateOfBirth")) != details["birth_date"]:
+            continue
+        if (person.get("memberId") and identity.normalized(person["memberId"])
+                != identity.normalized(details["member_id"])):
+            continue
+        matching.append(person)
+    if len(matching) != 1:
+        return details
+    person = matching[0]
+    returned = commercial.payer_person(person)
+    first, last = returned.get("firstName"), returned.get("lastName")
+    if (isinstance(first, str) and isinstance(last, str) and 0 < len(first.strip()) <= 100
+            and 0 < len(last.strip()) <= 100
+            and not any(ord(char) < 32 for char in first + last)):
+        return {**details, "given_name": first.strip(), "family_name": last.strip()}
+    return details
 
 
 def matches_identity(payload: dict, details: dict) -> bool:
