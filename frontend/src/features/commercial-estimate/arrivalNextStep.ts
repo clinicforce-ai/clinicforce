@@ -213,12 +213,8 @@ export function nextStep(model: CommercialEstimateModel, result: PrevisitEstimat
           ? result.collection_guidance.reason
           : result.fee_proxy_estimate.message,
     }
-  if (lines.some((line) => line.rate_resolution?.status !== 'RESOLVED'))
-    return {
-      title: 'Confirm missing rate or benefit',
-      hint:
-        result.collection_guidance?.reason ||
-        'The current evidence does not establish an amount to collect.',
-    }
-  return { title: 'Review estimate', hint: 'See the missing item in the table below.' }
+  return {
+    title: 'Review estimate',
+    hint: result.collection_guidance?.reason || 'See the missing item in the table below.',
+  }
 }

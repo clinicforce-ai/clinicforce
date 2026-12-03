@@ -160,6 +160,126 @@ def test_conflicting_family_remaining_rows_do_not_fill_member_balance():
     assert priced_visit['lines'][0]['benefits'].get('oop_balance_scope') != 'family_fallback'
 
 
+def test_bcbstx_epo_specialist_uses_deductible_then_coinsurance_only_without_copay():
+    raw = payload()
+    raw['payerId'] = 'QDTRP'
+    base = {'coverageLevelCode': 'IND', 'inPlanNetworkIndicatorCode': 'Y',
+            'serviceTypeCodes': ['98']}
+    raw['benefitsInformation'][1]['benefitAmount'] = '1000'
+    raw['benefitsInformation'][2]['benefitAmount'] = '784.17'
+    raw['plans'] = [{'name': 'BC PPO INCENTIVE', 'benefits': {'coInsurance': [
+        {'coverageLevel': 'INDIVIDUAL', 'network': {'indicator': 'Y'},
+         'service': {'system': 'STC', 'value': '98'}, 'benefitPercent': percent,
+         'messages': notes}
+        for percent, notes in [('.15', ['SPECIALIST', 'EPO NETWORK']),
+                               ('.25', ['SPECIALIST', 'PAR NETWORK']),
+                               ('0', ['EPO NETWORK', 'PAR NETWORK'])]]}}]
+    raw['benefitsInformation'][3:] = [
+        {**base, 'code': 'B', 'benefitAmount': '20', 'messages': ['PRIMARY CARE']},
+        {**base, 'code': 'C', 'benefitAmount': '0', 'messages': ['PRIMARY CARE']},
+    ]
+    terms = commercial.normalize_stedi_271(raw, '98', True, service_date=DAY,
+        office_service_types=['98', 'BQ', 'BY', '1'], place_of_service='11',
+        provider_specialties=['Neurology'])
+    rates = [{'code': '99203', 'allowed_cents': 10117, 'basis': 'clinic_contract',
+              'source_reference': 'synthetic-contract'}]
+    rules = {'cost_share': 'payer_returned', 'bcbstx_epo_office': True,
+             'office_service_types': ['98', 'BQ', 'BY', '1'], 'place_of_service': '11',
+             'provider_specialties': ['Neurology']}
+
+    def estimate(remaining: str, *, copay: bool = False, epo: bool = True, verified: bool = True):
+        case = deepcopy(raw)
+        case['benefitsInformation'][1]['benefitAmount'] = remaining
+        if copay:
+            case['benefitsInformation'].append({**base, 'code': 'B', 'benefitAmount': '40',
+                                                'messages': ['SPECIALIST']})
+        if not epo:
+            case['plans'][0]['benefits']['coInsurance'] = [row for row in case['plans'][0]['benefits']['coInsurance']
+                if row.get('messages') != ['SPECIALIST', 'EPO NETWORK']]
+        return visit_estimate.price_lines([{'id': 'office', 'code': '99203', 'units': 1}], rates,
+            {**terms, 'network_status': 'in_network' if verified else 'unknown'},
+            {**rules, 'bcbstx_epo_office': verified}, payload=case, service_date=DAY)
+
+    full = estimate('1000')
+    assert full['complete'] and full['patient_min_cents'] == 10117
+    assert full['lines'][0]['calculation']['coinsurance_percent'] == '15.00'
+    assert full['lines'][0]['calculation']['coinsurance_base_cents'] == 0
+    identity = {'status': 'matched', 'binding': 'synthetic-member', 'match_version': 2}
+    guidance = collection_guidance.build({
+        'payer': 'Blue Cross Blue Shield Tx', 'service_date': DAY,
+        'checked_at': DAY + 'T12:00:00Z', 'appointment_context': {'place_of_service': '11'},
+        'payment_mode': 'insurance', 'benefits': {**terms, 'identity': identity,
+            'network_source': 'clinic_library_contract'}, 'identity': identity,
+        'price_range': full, 'codes': [{'id': 'office', 'code': '99203', 'units': 1}],
+        'collection_policy': ADVANCE_POLICY, 'service_selection_status': 'approved'})
+    assert guidance['amount_cents'] == 10117
+    partial = estimate('50')
+    assert partial['complete'] and partial['patient_min_cents'] == 5768
+    assert partial['lines'][0]['calculation']['coinsurance_base_cents'] == 5117
+    family = deepcopy(raw)
+    family['benefitsInformation'] = [row for row in family['benefitsInformation']
+        if row.get('code') not in {'C', 'G'} or row.get('serviceTypeCodes') != ['30']]
+    family['benefitsInformation'].extend([
+        {'code': kind, 'coverageLevelCode': 'FAM', 'inPlanNetworkIndicatorCode': 'Y',
+         'serviceTypeCodes': ['30'], 'timeQualifierCode': '29', 'benefitAmount': amount}
+        for kind, amount in [('C', '2000'), ('G', '2154.74')]])
+    family_quote = visit_estimate.price_lines([{'id': 'office', 'code': '99203', 'units': 1}],
+        rates, terms, rules, payload=family, service_date=DAY)
+    assert family_quote['complete'] and family_quote['patient_min_cents'] == 10117
+    assert family_quote['lines'][0]['benefits']['deductible_balance_scope'] == 'family_fallback'
+    family_terms = commercial.normalize_stedi_271(family, '98', True, service_date=DAY,
+        office_service_types=['98', 'BQ', 'BY', '1'], place_of_service='11',
+        provider_specialties=['Neurology'])
+    family_guidance = collection_guidance.build({
+        'payer': 'Blue Cross Blue Shield Tx', 'service_date': DAY,
+        'checked_at': DAY + 'T12:00:00Z', 'appointment_context': {'place_of_service': '11'},
+        'payment_mode': 'insurance', 'benefits': {**family_terms, 'identity': identity,
+            'network_source': 'clinic_library_contract'}, 'identity': identity,
+        'price_range': family_quote, 'codes': [{'id': 'office', 'code': '99203', 'units': 1}],
+        'collection_policy': ADVANCE_POLICY, 'service_selection_status': 'approved'})
+    assert family_guidance['amount_cents'] == 10117
+    assert 'family remaining balance' in family_guidance['reason']
+    assert not estimate('50', copay=True)['lines'][0]['benefits'].get('deductible_default_source') == 'bcbstx_epo_no_copay_rule'
+    assert estimate('50', epo=False)['lines'][0]['benefits'].get('deductible_default_source') != 'bcbstx_epo_no_copay_rule'
+    assert not estimate('50', verified=False)['complete']
+    conditional = deepcopy(raw)
+    conditional['plans'][0]['benefits']['coInsurance'].append({
+        'coverageLevel': 'INDIVIDUAL', 'network': {'indicator': 'Y'},
+        'service': {'system': 'STC', 'value': '98'}, 'benefitPercent': '.10',
+        'messages': ['SPECIALIST', 'AFTER FIRST VISIT']})
+    conditional_quote = visit_estimate.price_lines([{'id': 'office', 'code': '99203', 'units': 1}],
+        rates, terms, rules, payload=conditional, service_date=DAY)
+    assert conditional_quote['lines'][0]['benefits'].get('deductible_default_source') != 'bcbstx_epo_no_copay_rule'
+    primary_care = visit_estimate.price_lines([{'id': 'office', 'code': '99203', 'units': 1}], rates,
+        terms, {**rules, 'provider_specialties': ['Family Medicine']}, payload=raw, service_date=DAY)
+    assert primary_care['lines'][0]['benefits'].get('deductible_default_source') != 'bcbstx_epo_no_copay_rule'
+
+
+def test_equal_epo_and_par_accumulators_share_one_remaining_balance():
+    raw = payload()
+    raw['benefitsInformation'] = [row for row in raw['benefitsInformation']
+        if row.get('code') not in {'C', 'G'}]
+    def paired(amount: str, period: str) -> list[dict]:
+        return [{'coverageLevel': 'INDIVIDUAL', 'network': {'indicator': 'Y'},
+                 'service': {'system': 'STC', 'value': '30'},
+                 'timePeriod': period, 'amount': amount, 'messages': [network]}
+                for network in ('EPO NETWORK', 'PAR NETWORK')]
+    raw['plans'] = [{'name': 'BC PPO INCENTIVE', 'benefits': {
+        'deductible': paired('1000', 'REMAINING') + paired('1000', 'CALENDAR_YEAR'),
+        'outOfPocket': paired('784.17', 'REMAINING') + paired('2000', 'CALENDAR_YEAR')}}]
+    resolved = commercial.normalize_stedi_271(raw, '98', True, service_date=DAY,
+        office_service_types=['98', 'BQ', 'BY', '1'], provider_specialties=['Neurology'])
+    assert resolved['deductible_remaining_cents'] == 100000
+    assert resolved['oop_remaining_cents'] == 78417
+    assert resolved['oop_annual_cents'] == 200000
+    assert not resolved['oop_remaining_conflict_ids']
+    raw['plans'][0]['benefits']['outOfPocket'][1]['amount'] = '700'
+    conflicting = commercial.normalize_stedi_271(raw, '98', True, service_date=DAY,
+        office_service_types=['98', 'BQ', 'BY', '1'], provider_specialties=['Neurology'])
+    assert conflicting['oop_remaining_cents'] is None
+    assert conflicting['oop_remaining_conflict_ids']
+
+
 def test_network_specific_oop_zero_is_not_a_zero_price_without_participation():
     benefit = {'active': True, 'network_status': 'unknown', 'oop_remaining_cents': 0,
                'identity': {'status': 'matched', 'binding': 'synthetic-current-binding', 'match_version': 2}}

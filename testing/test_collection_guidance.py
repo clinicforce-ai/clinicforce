@@ -1370,6 +1370,47 @@ def test_successful_saved_database_reprice_clears_old_draft_pricing_notice():
     assert result['issues'] == []
 
 
+def test_complete_saved_bcbstx_reprice_clears_obsolete_rate_and_plan_blockers():
+    import hashlib
+    from app.api.routers.commercial_flow import commercial_previsit_saved_pricing as saved
+    raw = b'{"synthetic":true}'
+    result = {'payer': 'Blue Cross Blue Shield Tx', 'service_date': '2026-12-03',
+              'benefits': {'active': True, 'deductible_remaining_cents': None,
+                           'oop_remaining_cents': None, 'requires_review': True,
+                           'review_reasons': ['Confirm the remaining individual deductible that applies to this visit.',
+                               'Confirm the remaining individual out-of-pocket maximum.',
+                               "Confirm the plan's referral requirement and, if required, that a referral is on file."]},
+              'identity': {'status': 'matched'},
+              'codes': [{'id': 'office', 'code': '99203', 'units': 1}],
+              'price_range': {'lines': [{'code': '99203'}]},
+              'issues': ['The clinic fee schedule is not matched to the exact payer product.',
+                         'Please enter rate for CPT 99203 from the Blue Cross Blue Shield Tx fee schedule.',
+                         'Verify the visit referral requirement.']}
+    case = {'previsit_context': {'inputs': {'service_date': '2026-12-03'},
+                                 'source': {}, 'payer_id': 'QDTRP'},
+            'previsit_raw_object_key': 'synthetic-key',
+            'previsit_raw_sha256': hashlib.sha256(raw).hexdigest()}
+    current = {'complete': True, 'lines': [{'code': '99203', 'allowed_cents': 10117,
+               'benefits': {'deductible_default_source': 'bcbstx_epo_no_copay_rule',
+                            'deductible_remaining_cents': 100000,
+                            'oop_remaining_cents': 78417, 'coinsurance_percent': '15.00'},
+               'calculation': {'patient_cents': 10117}}]}
+    provider_issue = 'This practice has no single verified provider-network record for this eCW provider and location.'
+    with patch.object(saved.payer_fees, 'schedule_for_result', return_value=None), \
+         patch.object(saved._api.object_store, 'get_object_bytes', return_value=raw), \
+         patch.object(saved._api, '_previsit_range', return_value=(current, [provider_issue])), \
+         patch.object(saved, 'patient_plan_applies', return_value=True), \
+         patch.object(saved, '_payer_plan_pricing_source', return_value={}):
+        saved._reprice_saved_new_network(result, case, 'synthetic-practice',
+                                        {'id': 'route', 'display_name': 'Blue Cross Blue Shield Tx'})
+    assert result['price_range'] == current
+    assert result['issues'] == ['Verify the visit referral requirement.']
+    assert result['benefits']['deductible_remaining_cents'] == 100000
+    assert result['benefits']['oop_remaining_cents'] == 78417
+    assert result['benefits']['coinsurance_percent'] == '15.00'
+    assert result['benefits']['review_reasons'] == ["Confirm the plan's referral requirement and, if required, that a referral is on file."]
+
+
 def test_cigna_calculated_share_defers_deductible_and_coinsurance_collection():
     result = scenario(22910)
     result['payer'] = 'Cigna'
