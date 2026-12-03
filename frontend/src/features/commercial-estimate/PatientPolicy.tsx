@@ -174,14 +174,20 @@ export default function PatientPolicy({
         </dl>
         {result.benefits?.active != null && result.identity?.status === 'review' && (
           <p className="visit-muted" role="status">
-            eCW and payer differ on{' '}
-            {mismatchFields.length
-              ? [...new Set(mismatchFields)].join(', ')
-              : 'patient or subscriber identity'}
-            .{' '}
-            {result.identity.policy_differences?.length
-              ? 'The policyholder shown above comes from the payer response. Reconcile the eCW policy record with the payer before using member balances.'
-              : 'Reconcile these fields with the payer before using member balances.'}
+            {result.identity.reconciliation_rule === 'stedi_payer_response' ? (
+              'The payer response lacks the patient name or member ID needed for this estimate.'
+            ) : (
+              <>
+                eCW and payer differ on{' '}
+                {mismatchFields.length
+                  ? [...new Set(mismatchFields)].join(', ')
+                  : 'patient or subscriber identity'}
+                .{' '}
+                {result.identity.policy_differences?.length
+                  ? 'The policyholder shown above comes from the payer response. Reconcile the eCW policy record with the payer before using member balances.'
+                  : 'Reconcile these fields with the payer before using member balances.'}
+              </>
+            )}
           </p>
         )}
         {result.identity?.status !== 'review' && !!result.identity?.differences.length && (

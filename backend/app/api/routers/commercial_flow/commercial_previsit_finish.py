@@ -63,6 +63,22 @@ def _payer_plan_pricing_source(source: dict, payer_plan: dict, benefits: dict,
     return {**source, 'plan': name, 'pricing_plan_source': 'Stedi eligibility plan name'}
 
 
+def _stedi_display_policy(result: dict, payload: dict, payer_plan: dict) -> None:
+    """Show payer-returned policy values when Stedi supplies the estimate identity."""
+    identity = result.get('identity') or (result.get('benefits') or {}).get('identity') or {}
+    if identity.get('reconciliation_rule') != 'stedi_payer_response' or not patient_benefits_bound(identity):
+        return
+    subscriber = _api.commercial.payer_person(payload.get('subscriber') or {})
+    details = result.setdefault('insurance_details', {})
+    member_source = (details.get('member_source') if details.get('member_source') == 'medicare_mbi_lookup'
+                     else 'Stedi eligibility')
+    details.update(member_id=subscriber.get('memberId'), member_source=member_source,
+                   ecw_member_id=None, group_number=payer_plan.get('group_number'),
+                   group_source='Stedi eligibility' if payer_plan.get('group_number') else None,
+                   subscriber_first=subscriber.get('firstName'), subscriber_last=subscriber.get('lastName'),
+                   subscriber_birth_date=subscriber.get('dateOfBirth'))
+
+
 def _finish_previsit(result: dict, case: dict, inputs: dict, source: dict, payload: dict | None, session: dict, payer_id: str,
                      *, pricing_source: dict | None = None) -> None:
     token = _api._visit_context_token(inputs, source)
@@ -250,6 +266,8 @@ def _finish_previsit(result: dict, case: dict, inputs: dict, source: dict, paylo
         'ecw': source.get('plan_details') or {'plan': [source['plan']] if source.get('plan') else []},
         'stedi': payer_plan if payload else {}}, ecw_retrieved_at=source.get('retrieved_at'),
         response_reference=(payload or {}).get('id'), selected_ids=selected_ids or [])
+    if payload:
+        _stedi_display_policy(result, payload, payer_plan)
     _attach_uhc_dsnp_office_reference(result, inputs)
     cpt_check = case.get('cpt_authorization') or {}
     result['cpt_authorization'] = {key: cpt_check[key] for key in

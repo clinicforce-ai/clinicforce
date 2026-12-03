@@ -10,9 +10,10 @@ import pytest
 from fastapi import HTTPException
 from app.api.routers import commercial_estimator as api, staff
 from app.api.routers.commercial_flow.commercial_previsit_catalog import build_catalog
-from app.api.routers.commercial_flow.commercial_previsit_finish import _payer_plan_pricing_source
+from app.api.routers.commercial_flow.commercial_previsit_finish import _payer_plan_pricing_source, _stedi_display_policy
 from app.api.routers.commercial_flow.commercial_previsit_pricing import _previsit_range
 from app.api.routers.commercial_flow import commercial_previsit_saved_pricing as saved_pricing
+from app.api.routers.commercial_flow.commercial_previsit_saved_identity import refresh_saved_stedi_identity
 from app.insurance import collection_guidance, commercial, ecw_backend, identity, network_participation, visit_estimate
 
 DAY = date.today().isoformat()
@@ -69,6 +70,50 @@ def test_dependent_patient_is_compared_separately_from_policyholder():
     assert identity.compare(raw, policy())['status'] == 'matched'
 
 
+def test_visit_estimate_uses_stedi_identity_when_ecw_member_and_subscriber_differ():
+    recorded = {**policy(), 'member_id': 'ECW-OTHER', 'subscriber_first': 'Different',
+                'subscriber_last': 'Person', 'patient_first': 'Another'}
+    benefits = api._previsit_benefits(response(), recorded, DAY)
+    assert benefits['identity']['reconciliation_rule'] == 'stedi_payer_response'
+    assert identity.patient_benefits_bound(benefits['identity'])
+    assert not any('identity' in reason.lower() or 'subscriber relationship' in reason.lower()
+                   for reason in benefits['review_reasons'])
+    incomplete = response()
+    incomplete['subscriber'].pop('memberId')
+    assert not identity.patient_benefits_bound(api._previsit_benefits(incomplete, recorded, DAY)['identity'])
+
+
+def test_saved_identity_review_reuses_only_checksum_verified_stedi_response(monkeypatch):
+    raw = json.dumps(response()).encode()
+    monkeypatch.setattr(api.object_store, 'get_object_bytes', lambda key: raw)
+    inputs = {'service_date': DAY, 'payer_id': 'payer-a', 'member_id': 'ECW-OTHER',
+              'relationship': '19', 'subscriber': {'firstName': 'Different', 'lastName': 'Person'},
+              'patient': {'patient_first_name': 'Another', 'patient_last_name': 'Morgan'}}
+    case = {'previsit': {'request_state': 'complete'}, 'previsit_raw_object_key': 'synthetic-key',
+            'previsit_raw_sha256': hashlib.sha256(raw).hexdigest(),
+            'previsit_context': {'inputs': inputs, 'source': {'coverage_id': 'policy-a', 'active_coverages': 1}}}
+    result = {'identity': {'status': 'review'}, 'benefits': {'active': True}}
+    assert refresh_saved_stedi_identity(result, case)
+    assert identity.patient_benefits_bound(result['identity'])
+    assert result['insurance_details']['member_id'] == 'ABC123'
+    assert result['insurance_details']['member_source'] == 'Stedi eligibility'
+    rejected = {'identity': {'status': 'review'}, 'benefits': {'active': True}}
+    assert not refresh_saved_stedi_identity(rejected,
+        {**case, 'previsit_raw_sha256': '0' * 64})
+    assert rejected['identity']['status'] == 'review'
+
+
+def test_stedi_display_policy_replaces_ecw_member_group_and_subscriber():
+    result = {'identity': identity.stedi_response_identity(response(), policy()),
+              'insurance_details': {'member_id': 'ECW-OTHER', 'group_number': 'ECW-GROUP',
+                                    'subscriber_last': 'ECW-OTHER'}}
+    _stedi_display_policy(result, response(), {'group_number': 'PAYER-GROUP'})
+    details = result['insurance_details']
+    assert (details['member_id'], details['group_number'], details['subscriber_last']) == (
+        'ABC123', 'PAYER-GROUP', 'Other')
+    assert details['member_source'] == details['group_source'] == 'Stedi eligibility'
+
+
 def test_uhc_choice_plus_self_registration_typo_uses_payer_identity():
     recorded = {'patient_id': 'patient-a', 'coverage_id': 'coverage-a', 'active_coverages': 1,
                 'subscriber_patient_linked': True, 'relationship': '18', 'payer_id': '87726',
@@ -114,7 +159,7 @@ def test_aetna_shortened_given_name_and_payer_dob_bind_one_self_policy():
     assert identity.payer_identity_verified(matched)
     assert {row['field'] for row in matched['differences']} == {'first_name', 'birth_date'}
     benefits = api._previsit_benefits(payer, coverage, '2026-11-17')
-    assert benefits['identity']['status'] == 'warning'
+    assert benefits['identity']['status'] == 'matched'
     assert benefits['active'] is True and benefits['service_date_matches'] is False
     for changed in ({'member_id': 'OTHER'}, {'patient_last': 'Other'},
                     {'active_coverages': 2}, {'subscriber_patient_linked': False},
@@ -481,7 +526,7 @@ def test_payer_reported_specialist_copay_survives_the_same_identity_correction()
     recorded = {**policy(), 'subscriber_first': 'Alex', 'subscriber_last': 'Morgan',
                 'relationship': '18', 'group_number': 'GROUP-A'}
     benefits = api._previsit_benefits(payer, recorded, '2026-11-03')
-    assert benefits['identity']['status'] == 'warning'
+    assert benefits['identity']['status'] == 'matched'
     assert benefits['active'] is True and benefits['copay_cents'] == 6000
     assert benefits['deductible_applies'] is False
     benefits.update(network_status='in_network', network_source='clinic_library_contract')
@@ -1314,17 +1359,17 @@ def test_identity_review_persists_across_visits_and_rejects_stale_or_unauthorize
     assert emg['selected_ids'] == result['selected_ids']
     assert emg['checked_at'] == result['checked_at']
     confirm = {'binding': result['identity']['binding'], 'reference': 'Patient card 123', 'notes': 'Patient verified former surname on this insurance.'}
-    updated = asyncio.run(api.update_visit_review('case', api.VisitReviewInput(context_token=token, revision=1, identity_confirmation=confirm), None))
-    assert updated['identity']['status'] == 'reconciled'
-    assert not any('identity' in r for r in updated['benefits']['review_reasons'])
-    assert persist.call_args.args[:2] == ('patient', 'clinic')
+    with pytest.raises(HTTPException) as unnecessary:
+        asyncio.run(api.update_visit_review('case', api.VisitReviewInput(context_token=token, revision=1, identity_confirmation=confirm), None))
+    assert unnecessary.value.status_code == 409
+    assert persist.call_count == 0
     later_source = {**source, 'appointment_id': 'visit-b'}
     later = {**result, 'benefits': api._case_benefits(raw, inputs, later_source, {})}
     api._finish_previsit(later, {}, inputs, later_source, raw, session, 'payer-a')
-    assert later['identity']['status'] == 'reconciled'
+    assert later['identity']['status'] == 'matched'
     with pytest.raises(HTTPException) as stale:
         asyncio.run(api.update_visit_review('case', api.VisitReviewInput(context_token=token, revision=0, identity_confirmation=confirm), None))
-    assert stale.value.status_code == 409 and persist.call_count == 1
+    assert stale.value.status_code == 409 and persist.call_count == 0
     with pytest.raises(HTTPException) as unauthorized:
         asyncio.run(api.update_visit_review('case', api.VisitReviewInput(context_token=token, revision=1, product_mapping={
             'reference': 'Contract', 'notes': 'Verified contract', 'valid_from': DAY, 'valid_to': DAY}), None))
@@ -1352,7 +1397,7 @@ def test_identity_review_persists_across_visits_and_rejects_stale_or_unauthorize
         saved_mapping.assert_not_called()
     with pytest.raises(HTTPException) as mismatch:
         asyncio.run(api.update_visit_review('case', api.VisitReviewInput(context_token=token, revision=1, identity_confirmation={**confirm, 'binding': 'f' * 64}), None))
-    assert mismatch.value.status_code == 409 and persist.call_count == 1
+    assert mismatch.value.status_code == 409 and persist.call_count == 0
 
 
 def test_name_difference_does_not_block_calculating_the_returned_policy():
@@ -1365,7 +1410,7 @@ def test_name_difference_does_not_block_calculating_the_returned_policy():
     assert price['complete'] and not price['conditional']
     result = visit_estimate.planning_estimate(price, benefits, benefits['identity'])
     assert result['amount_cents'] == 4000 and not result['collectable']
-    assert benefits['identity']['status'] == 'warning'  # Neither EHR nor payer identity is overwritten.
+    assert benefits['identity']['status'] == 'matched'  # Neither EHR nor payer identity is overwritten.
     assert visit_estimate.arrival_collection(price, benefits, {})['amount_cents'] == 4000
 
 
@@ -1378,10 +1423,8 @@ def test_surname_notice_requires_first_name_dob_and_member_corroboration():
         original = target[key]
         target[key] = value
         benefits = api._previsit_benefits(raw, policy(), DAY)
-        assert benefits['identity']['status'] == 'review'
-        assert any('identity' in reason for reason in benefits['review_reasons'])
-        assert visit_estimate.arrival_collection({'complete': True, 'patient_max_cents': 4000},
-            {**benefits, 'network_status': 'in_network'}, {})['amount_cents'] is None
+        assert benefits['identity']['status'] == 'matched'
+        assert not any('identity' in reason for reason in benefits['review_reasons'])
         target[key] = original
         del target[key]
         assert identity.compare(raw, policy())['status'] == 'review'

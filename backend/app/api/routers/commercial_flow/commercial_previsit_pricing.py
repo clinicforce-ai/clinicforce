@@ -204,7 +204,6 @@ def _previsit_benefits(payload: dict, coverage: dict, service_date: str | None =
     office_only = bool(codes) and all(row['code'].isdigit() and
         (99202 <= int(row['code']) <= 99205 or 99212 <= int(row['code']) <= 99215) for row in codes)
     requested = [str(code) for code in service_type] if isinstance(service_type, list) else [str(service_type)]
-    # Scope the summary to office care and each CPT to the complete saved 271.
     summary_service = ('98' if office_only and '98' in requested else
                        next((code for code in requested if code != '30'), requested[0] if requested else '98'))
     delegated = (payload.get('_service_payloads') or {}) if payload.get('_administrator_route') == '81040' else {}
@@ -239,13 +238,14 @@ def _previsit_benefits(payload: dict, coverage: dict, service_date: str | None =
             and (order := primary_secondary_order(payload, coverage, source, service_date or ''))):
         benefits['primary_secondary_order'] = order
     if not payload:
-        # Normalization of an empty response is a safe pricing placeholder, not payer evidence.
         benefits['review_reasons'] = []
         benefits['requires_review'] = False
         return benefits
     if comparison['status'] == 'review':
         benefits['requires_review'] = True
-        benefits['review_reasons'].append('Confirm the member identity: the payer response differs from eCW.'
+        benefits['review_reasons'].append('The payer response lacks the patient name or member ID needed for this estimate.'
+            if comparison.get('reconciliation_rule') == 'stedi_payer_response' else
+            'Confirm the member identity: the payer response differs from eCW.'
             if any(row['field'] == 'member_id' for row in comparison['differences']) else
             'Confirm patient identity: the payer and eCW records lack enough matching identifiers.'
             if comparison.get('missing_fields') else
