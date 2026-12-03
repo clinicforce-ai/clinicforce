@@ -1105,6 +1105,9 @@ def test_part_b_status_must_cover_the_checked_date():
     payload = {"payerId": "CMS", "plans": [{"benefits": {"statuses": [status]}}]}
     assert stedi_payers.active_part_b_271(payload, "2026-11-23")
     assert not stedi_payers.active_part_b_271(payload, "2027-01-01")
+    expired_plan = {**payload, "plans": [{**payload["plans"][0],
+        "dates": {"plan": {"end": "2026-10-31"}}}]}
+    assert not stedi_payers.active_part_b_271(expired_plan, "2026-11-23")
     assert not stedi_payers.active_part_b_271({"payerId": "CMS", "plans": [{"benefits": {
         "statuses": [{**status, "insuranceType": "MEDICARE_PART_A"}]}}]}, "2026-11-23")
     assert not stedi_payers.active_part_b_271({"payerId": "CMS", "plans": [{"benefits": {

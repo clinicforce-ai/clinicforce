@@ -45,18 +45,20 @@ def original_medicare_271(payload: dict | None) -> bool:
 
 def active_part_b_271(payload: dict | None, service_date: str) -> bool:
     """Require an explicit current Part B medical status before pricing an office visit."""
-    from app.insurance.stedi_benefits.fields import _stedi_entries
+    from app.insurance.stedi_benefits.fields import _dates_apply, _stedi_entries
 
     def current(row: dict) -> bool:
-        for key in ('eligibility', 'plan', 'benefit'):
-            period = (row.get('dates') or {}).get(key)
-            if not isinstance(period, dict):
-                continue
-            if period.get('start') and str(period['start'])[:10] > service_date:
-                return False
-            if period.get('end') and str(period['end'])[:10] < service_date:
-                return False
-        return True
+        index = row.get('plan_index')
+        plans = (payload or {}).get('plans') or []
+        plan = plans[index] if type(index) is int and 0 <= index < len(plans) else {}
+        person = (payload or {}).get('dependent') or (payload or {}).get('subscriber') or {}
+        bounds = (person.get('dates') or {}, (payload or {}).get('planDateInformation') or {},
+                  plan.get('planDateInformation') or {}, plan.get('dates') or {},
+                  row.get('benefitsDateInformation') or {}, row.get('dates') or {})
+        try:
+            return all(_dates_apply(bound, service_date) for bound in bounds)
+        except (TypeError, ValueError):
+            return False
 
     statuses = [row for row in _stedi_entries(payload or {})
                 if row.get('code') in {'status', '1', '6'}]
@@ -66,7 +68,7 @@ def active_part_b_271(payload: dict | None, service_date: str) -> bool:
               and '30' in [str(code) for code in row.get('serviceTypeCodes') or []]
               and current(row)]
     return bool(part_b) and all(
-        row.get('status') in {None, 'ACTIVE_COVERAGE'} and row.get('code') != '6'
+        row.get('status') in {None, 'ACTIVE', 'ACTIVE_COVERAGE'} and row.get('code') != '6'
         for row in part_b)
 
 
