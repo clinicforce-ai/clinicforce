@@ -91,7 +91,7 @@ def enrollment_required(payer: dict | None) -> bool:
 
 def enrollment_error(payer: dict | None) -> str:
     if original_medicare_route(payer):
-        return 'Original Medicare Part A/B eligibility requires CMS HETS enrollment for the clinic provider NPI through Stedi. The clinic administrator must complete the provider attestation before checking coverage.'
+        return 'Original Medicare Part A/B eligibility requires CMS HETS enrollment for the clinic billing NPI through Stedi. The clinic administrator must complete the provider attestation before checking coverage.'
     return 'This insurer requires a live clinic enrollment before coverage can be checked.'
 
 

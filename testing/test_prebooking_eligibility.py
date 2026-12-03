@@ -719,7 +719,7 @@ def test_original_medicare_enrollment_error_names_hets_action():
     payer = {"stediId": "CMS", "primaryPayerId": "CMS"}
     assert stedi_payers.enrollment_required(payer)
     message = stedi_payers.enrollment_error(payer)
-    assert "CMS HETS enrollment" in message and "attestation" in message
+    assert "CMS HETS enrollment" in message and "billing NPI" in message and "attestation" in message
     assert "in network" not in message
 
 
