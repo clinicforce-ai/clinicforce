@@ -673,6 +673,8 @@ def test_humana_specialist_office_prebooking_collects_sourced_99204_copay():
             payload=payload, service_date="2026-12-04")
 
     provider = {**PROVIDER, "roles": ["Psychiatry & Neurology, Neurology"]}
+    assert prebooking.explicit_service_benefits(payload, "98", "2026-12-04",
+        selected, provider, context)
     with patch.object(commercial_estimator, "_attach_previsit_pricing", side_effect=price), \
          patch.object(staff_prebooking.commercial_store, "list_connections", return_value=[]):
         result = staff_prebooking._estimate_from_payer(network_participation.NMCT_PRACTICE_ID,
@@ -692,14 +694,25 @@ def test_general_medical_reply_with_explicit_office_terms_needs_no_second_check(
     benefits["coPayment"] = [{"service": {"system": "STC", "value": "98"},
         "coverageLevel": "INDIVIDUAL", "network": {"indicator": "IN_NETWORK"},
         "amount": 40, "timePeriod": "VISIT", "messages": ["PHYSICIAN OFFICE VISIT SPECIALIST"]}]
-    assert prebooking.explicit_service_benefits(payload, "98", "2026-12-04")
-    assert not prebooking.explicit_service_benefits(payload, "73", "2026-12-04")
+    benefits["coInsurance"] = [{"service": {"system": "STC", "value": "98"},
+        "coverageLevel": "INDIVIDUAL", "network": {"indicator": "IN_NETWORK"},
+        "percent": 0, "messages": ["PHYSICIAN OFFICE VISIT SPECIALIST"]}]
+    selected = prebooking.validate_services([{"code": "99204", "units": 1}], "new", "Office visit")
+    provider = {**PROVIDER, "roles": ["Neurology"]}
+    context = {"place_of_service": "11"}
+    assert prebooking.explicit_service_benefits(payload, "98", "2026-12-04", selected, provider, context)
+    assert not prebooking.explicit_service_benefits(payload, "73", "2026-12-04", selected, provider, context)
+    assert not prebooking.explicit_service_benefits(payload, "98", "2026-12-04",
+        [{"code": "95970", "units": 1}], provider, context)
+    benefits["coPayment"][0]["messages"] = ["PHYSICIAN OFFICE VISIT PCP"]
+    assert not prebooking.explicit_service_benefits(payload, "98", "2026-12-04", selected, provider, context)
+    benefits["coPayment"][0]["messages"] = ["PHYSICIAN OFFICE VISIT SPECIALIST"]
     del benefits["coPayment"]
-    assert not prebooking.explicit_service_benefits(payload, "98", "2026-12-04")
+    assert not prebooking.explicit_service_benefits(payload, "98", "2026-12-04", selected, provider, context)
     benefits["statuses"][-1]["status"] = "INACTIVE_COVERAGE"
     benefits["coPayment"] = [{"service": {"system": "STC", "value": "98"},
         "coverageLevel": "INDIVIDUAL", "network": {"indicator": "IN_NETWORK"}, "amount": 40}]
-    assert not prebooking.explicit_service_benefits(payload, "98", "2026-12-04")
+    assert not prebooking.explicit_service_benefits(payload, "98", "2026-12-04", selected, provider, context)
 
 
 def test_estimate_route_reuses_explicit_office_terms_from_general_check():
@@ -711,6 +724,12 @@ def test_estimate_route_reuses_explicit_office_terms_from_general_check():
         rows["coPayment"] = [{"service": {"system": "STC", "value": "98"},
             "coverageLevel": "INDIVIDUAL", "network": {"indicator": "IN_NETWORK"},
             "amount": 40, "timePeriod": "VISIT", "messages": ["PHYSICIAN OFFICE VISIT SPECIALIST"]}]
+        rows["coInsurance"] = [{"service": {"system": "STC", "value": "98"},
+            "coverageLevel": "INDIVIDUAL", "network": {"indicator": "IN_NETWORK"},
+            "percent": 0, "messages": ["PHYSICIAN OFFICE VISIT SPECIALIST"]}]
+        context = {"id": "office-1", "status": "verified", "billing_npi": PROVIDER["npi"],
+                   "rendering_npi": PROVIDER["npi"], "location_id": "office-1",
+                   "place_of_service": "11"}
         app = FastAPI()
         app.include_router(staff.router)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
@@ -718,13 +737,14 @@ def test_estimate_route_reuses_explicit_office_terms_from_general_check():
             with patch.object(staff, "require_staff", AsyncMock(return_value={
                      "practice_id": "clinic-1", "practice_name": "Example Clinic"})), \
                  patch.object(staff_prebooking.clinic_store, "get_for_practice", return_value=PROVIDER), \
-                 patch.object(staff_prebooking.commercial_store, "list_networks", return_value=[]), \
+                 patch.object(staff_prebooking.commercial_store, "list_networks", return_value=[context]), \
                  patch.object(staff_prebooking, "_today", return_value="2026-12-04"), \
                  patch.object(staff_prebooking.stedi_financial, "credentials", return_value="synthetic-key"), \
                  patch.object(staff_prebooking.stedi_payers, "search_payer", AsyncMock(return_value=PAYER)), \
                  patch.object(stedi.Client, "check", AsyncMock(return_value={
                      "outcome": "complete", "payload": payload})) as check, \
-                 patch.object(staff_prebooking.provider_specialty, "lookup", AsyncMock(return_value={})), \
+                 patch.object(staff_prebooking.provider_specialty, "lookup", AsyncMock(return_value={
+                     "npi": PROVIDER["npi"], "roles": ["Neurology"]})), \
                  patch.object(staff_prebooking, "_estimate_from_payer", return_value={
                      "collection": {"amount_cents": 4000}, "lines": [], "issues": []}) as estimate, \
                  patch.object(staff_prebooking.prebooking_cash, "finalize", side_effect=lambda result, *_: result), \
@@ -732,6 +752,7 @@ def test_estimate_route_reuses_explicit_office_terms_from_general_check():
                                       "STEDI_LIVE_ELIGIBILITY_ENABLED": "true"}):
                 reply = await client.post("/api/staff/prebooking-estimate/check", json={
                     **PERSON, "reason": "New office visit", "visit_type": "new",
+                    "network_context_id": context["id"],
                     "selected_services": [{"code": "99204", "units": 1}]})
                 assert reply.status_code == 200, reply.text
                 assert reply.json()["collection"]["amount_cents"] == 4000

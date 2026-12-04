@@ -406,6 +406,9 @@ async def prebooking_estimate_check(value: PrebookingEstimateRequest, request: R
         base["collection"]["reason"] += " " + coverage["message"]
         answer = {**base, "issues": [coverage["message"]]}
         return JSONResponse(await run_in_threadpool(prebooking_cash.finalize, answer, staff["practice_id"], payer, service_date, lines), headers=_staff.NO_STORE)
+    specialty = await provider_specialty.lookup(provider["npi"])
+    if specialty.get("npi") == provider["npi"]:
+        provider["roles"] = specialty.get("roles") or []
     categories = list(dict.fromkeys(visit_estimate.service_type(row["code"], {}) for row in lines))
     issues = []
     for category in categories:
@@ -414,7 +417,7 @@ async def prebooking_estimate_check(value: PrebookingEstimateRequest, request: R
             continue
         if category == "30":
             continue
-        if prebooking.explicit_service_benefits(payload, category, service_date):
+        if prebooking.explicit_service_benefits(payload, category, service_date, lines, provider, context):
             continue
         try:
             reply = await client.check(prebooking.request_body(details, payer, provider,
@@ -450,9 +453,6 @@ async def prebooking_estimate_check(value: PrebookingEstimateRequest, request: R
             issues.append(f"The insurer's service category {category} reply did not show active coverage for this patient and date.")
             break
         payload.setdefault("_service_payloads", {})[category] = service_payload
-    specialty = await provider_specialty.lookup(provider["npi"])
-    if specialty.get("npi") == provider["npi"]:
-        provider["roles"] = specialty.get("roles") or []
     try:
         estimate = await run_in_threadpool(_estimate_from_payer, staff["practice_id"], details,
                                             context, payer, provider, payload, service_date, lines)
