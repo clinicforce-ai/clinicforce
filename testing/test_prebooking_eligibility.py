@@ -607,6 +607,177 @@ def test_medical_program_in_stedi_status_blocks_generic_cash_deposit():
         {"names": ["Example Commercial PPO"]})
 
 
+def test_prebooking_passes_verified_rendering_specialty_to_office_benefits():
+    from app.api.routers import commercial_estimator
+
+    payload = response()
+    payload["plans"][0]["name"] = "Synthetic Humana Essentials"
+    context = {"billing_npi": PROVIDER["npi"], "rendering_npi": PROVIDER["npi"],
+               "location_id": "office-1", "place_of_service": "11"}
+    details = {**PERSON, "reason": "New patient visit", "visit_type": "new"}
+    selected = prebooking.validate_services([{"code": "99204", "units": 1}], "new", details["reason"])
+    seen = {}
+
+    def capture(result, practice_id, inputs, source, payer_id, benefits, **kwargs):
+        seen.update(source["rendering_provider"])
+        result["price_range"] = {"mode": "services", "lines": []}
+
+    provider = {**PROVIDER, "roles": ["Psychiatry & Neurology, Neurology"]}
+    with patch.object(commercial_estimator, "_attach_previsit_pricing", side_effect=capture):
+        staff_prebooking._estimate_from_payer(network_participation.NMCT_PRACTICE_ID,
+            details, context, {"stediId": "UYORK", "displayName": "Humana"},
+            provider, payload, "2026-12-04", selected)
+    assert seen["roles"] == provider["roles"]
+
+
+def test_humana_specialist_office_prebooking_collects_sourced_99204_copay():
+    from app.api.routers import commercial_estimator
+
+    def row(service, **values):
+        return {"service": {"system": "STC", "value": service}, **values}
+
+    def office(label, **values):
+        return row("98", coverageLevel="INDIVIDUAL", network={"indicator": "IN_NETWORK"},
+                   messages=[label], **values)
+
+    payload = response()
+    payload["payerId"] = "UYORK"
+    plan = payload["plans"][0]
+    plan["name"] = "Synthetic Humana Essentials"
+    plan["benefits"]["statuses"][0].update(
+        messages=["Medicare PPO"], insuranceType="PREFERRED_PROVIDER_ORGANIZATION_PPO")
+    plan["benefits"]["statuses"].append(row("98", status="ACTIVE_COVERAGE"))
+    labels = ["PHYSICIAN OFFICE VISIT PCP", "PHYSICIAN OFFICE VISIT SPECIALIST",
+              "PHYSICIAN OFFICE VISIT FREESTANDING RAD CTR"]
+    plan["benefits"]["coPayment"] = [office(label, amount=40 if "SPECIALIST" in label else 0,
+        timePeriod="VISIT" if "SPECIALIST" in label else "CALENDAR_YEAR") for label in labels]
+    plan["benefits"]["coInsurance"] = [office(label, percent=0) for label in labels]
+    plan["benefits"]["deductible"] = [office(labels[1], amount=0)]
+    plan["benefits"]["outOfPocket"] = [row("30", amount=7901.36,
+        timePeriod="REMAINING", coverageLevel="INDIVIDUAL",
+        network={"indicator": "IN_NETWORK"})]
+    details = {**PERSON, "reason": "New patient office visit", "visit_type": "new"}
+    selected = prebooking.validate_services([{"code": "99204", "units": 1}], "new", details["reason"])
+    context = {"billing_npi": PROVIDER["npi"], "rendering_npi": PROVIDER["npi"],
+               "location_id": "office-1", "place_of_service": "11"}
+
+    def price(result, practice_id, inputs, source, payer_id, benefits, **kwargs):
+        benefits.update(network_status="in_network", network_source="clinic_library_contract")
+        result["network_evidence"] = {"source": "clinic_library_contract",
+                                      "decision": "confirmed_participating"}
+        result["price_range"] = visit_estimate.price_lines(result["codes"],
+            [{"code": "99204", "allowed_cents": 17147}], benefits,
+            {"cost_share": "payer_returned", "place_of_service": "11",
+             "office_service_types": ["98", "BQ", "BY", "1"],
+             "provider_specialties": source["rendering_provider"]["roles"]},
+            payload=payload, service_date="2026-12-04")
+
+    provider = {**PROVIDER, "roles": ["Psychiatry & Neurology, Neurology"]}
+    with patch.object(commercial_estimator, "_attach_previsit_pricing", side_effect=price), \
+         patch.object(staff_prebooking.commercial_store, "list_connections", return_value=[]):
+        result = staff_prebooking._estimate_from_payer(network_participation.NMCT_PRACTICE_ID,
+            details, context, {"stediId": "UYORK", "displayName": "Humana"},
+            provider, payload, "2026-12-04", selected)
+    assert result["benefits"]["copay_cents"] == 4000
+    assert result["benefits"]["coinsurance_percent"] == "0"
+    assert result["patient_max_cents"] == result["collection"]["amount_cents"] == 4000
+    assert result["collection"]["basis"] == "office_copay"
+
+
+def test_general_medical_reply_with_explicit_office_terms_needs_no_second_check():
+    payload = response()
+    benefits = payload["plans"][0]["benefits"]
+    benefits["statuses"].append({"status": "ACTIVE_COVERAGE",
+        "service": {"system": "STC", "value": "98"}})
+    benefits["coPayment"] = [{"service": {"system": "STC", "value": "98"},
+        "coverageLevel": "INDIVIDUAL", "network": {"indicator": "IN_NETWORK"},
+        "amount": 40, "timePeriod": "VISIT", "messages": ["PHYSICIAN OFFICE VISIT SPECIALIST"]}]
+    assert prebooking.explicit_service_benefits(payload, "98", "2026-12-04")
+    assert not prebooking.explicit_service_benefits(payload, "73", "2026-12-04")
+    del benefits["coPayment"]
+    assert not prebooking.explicit_service_benefits(payload, "98", "2026-12-04")
+    benefits["statuses"][-1]["status"] = "INACTIVE_COVERAGE"
+    benefits["coPayment"] = [{"service": {"system": "STC", "value": "98"},
+        "coverageLevel": "INDIVIDUAL", "network": {"indicator": "IN_NETWORK"}, "amount": 40}]
+    assert not prebooking.explicit_service_benefits(payload, "98", "2026-12-04")
+
+
+def test_estimate_route_reuses_explicit_office_terms_from_general_check():
+    async def run():
+        payload = response()
+        rows = payload["plans"][0]["benefits"]
+        rows["statuses"].append({"status": "ACTIVE_COVERAGE",
+            "service": {"system": "STC", "value": "98"}})
+        rows["coPayment"] = [{"service": {"system": "STC", "value": "98"},
+            "coverageLevel": "INDIVIDUAL", "network": {"indicator": "IN_NETWORK"},
+            "amount": 40, "timePeriod": "VISIT", "messages": ["PHYSICIAN OFFICE VISIT SPECIALIST"]}]
+        app = FastAPI()
+        app.include_router(staff.router)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                     base_url="http://test", headers={"Origin": "http://test"}) as client:
+            with patch.object(staff, "require_staff", AsyncMock(return_value={
+                     "practice_id": "clinic-1", "practice_name": "Example Clinic"})), \
+                 patch.object(staff_prebooking.clinic_store, "get_for_practice", return_value=PROVIDER), \
+                 patch.object(staff_prebooking.commercial_store, "list_networks", return_value=[]), \
+                 patch.object(staff_prebooking, "_today", return_value="2026-12-04"), \
+                 patch.object(staff_prebooking.stedi_financial, "credentials", return_value="synthetic-key"), \
+                 patch.object(staff_prebooking.stedi_payers, "search_payer", AsyncMock(return_value=PAYER)), \
+                 patch.object(stedi.Client, "check", AsyncMock(return_value={
+                     "outcome": "complete", "payload": payload})) as check, \
+                 patch.object(staff_prebooking.provider_specialty, "lookup", AsyncMock(return_value={})), \
+                 patch.object(staff_prebooking, "_estimate_from_payer", return_value={
+                     "collection": {"amount_cents": 4000}, "lines": [], "issues": []}) as estimate, \
+                 patch.object(staff_prebooking.prebooking_cash, "finalize", side_effect=lambda result, *_: result), \
+                 patch.dict(os.environ, {"STEDI_EXECUTION_MODE": "commercial_pilot",
+                                      "STEDI_LIVE_ELIGIBILITY_ENABLED": "true"}):
+                reply = await client.post("/api/staff/prebooking-estimate/check", json={
+                    **PERSON, "reason": "New office visit", "visit_type": "new",
+                    "selected_services": [{"code": "99204", "units": 1}]})
+                assert reply.status_code == 200, reply.text
+                assert reply.json()["collection"]["amount_cents"] == 4000
+                assert check.await_count == 1
+                estimate.assert_called_once()
+    asyncio.run(run())
+
+
+def test_estimate_route_accepts_planned_95886_and_95911_together():
+    async def run():
+        app = FastAPI()
+        app.include_router(staff.router)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                     base_url="http://test", headers={"Origin": "http://test"}) as client:
+            with patch.object(staff, "require_staff", AsyncMock(return_value={
+                     "practice_id": "clinic-1", "practice_name": "Example Clinic"})), \
+                 patch.object(staff_prebooking.clinic_store, "get_for_practice", return_value=PROVIDER), \
+                 patch.object(staff_prebooking.commercial_store, "list_networks", return_value=[]), \
+                 patch.object(staff_prebooking, "_today", return_value="2026-12-04"), \
+                 patch.object(staff_prebooking.stedi_financial, "credentials", return_value="synthetic-key"), \
+                 patch.object(staff_prebooking.stedi_payers, "search_payer", AsyncMock(return_value=PAYER)), \
+                 patch.object(stedi.Client, "check", AsyncMock(side_effect=[
+                     {"outcome": "complete", "payload": response()},
+                     {"outcome": "complete", "payload": response(service="98")},
+                     {"outcome": "complete", "payload": response(service="73")},
+                 ])) as check, \
+                 patch.object(staff_prebooking.provider_specialty, "lookup", AsyncMock(return_value={})), \
+                 patch.object(staff_prebooking, "_estimate_from_payer", return_value={
+                     "collection": {"amount_cents": 0}, "lines": [], "issues": []}) as estimate, \
+                 patch.object(staff_prebooking.prebooking_cash, "finalize", side_effect=lambda result, *_: result), \
+                 patch.dict(os.environ, {"STEDI_EXECUTION_MODE": "commercial_pilot",
+                                      "STEDI_LIVE_ELIGIBILITY_ENABLED": "true"}):
+                planned = prebooking.plan("95886 & 95911", "new", {"groups": []})
+                chosen = [candidate["code"] for group in planned["groups"]
+                          for candidate in group["codes"] if candidate["selected_by_default"]]
+                reply = await client.post("/api/staff/prebooking-estimate/check", json={
+                    **PERSON, "reason": "95886 & 95911", "visit_type": "new",
+                    "selected_services": [{"code": code, "units": 1} for code in chosen]})
+                assert reply.status_code == 200, reply.text
+                assert {line["code"] for line in estimate.call_args.args[-1]} == {
+                    "99204", "95886", "95911"}
+                assert [call.args[0]["encounter"]["services"][0]["value"]
+                        for call in check.await_args_list] == ["30", "98", "73"]
+    asyncio.run(run())
+
+
 def test_payer_suggestions_keep_stedi_ranked_medical_matches():
     def respond(request):
         assert request.url.params["query"] == "Example Health"
@@ -1101,6 +1272,16 @@ def test_explicit_emg_codes_remain_selectable_when_ai_omits_nerve_conduction():
     assert "95911" not in [row["code"] for group in prior["groups"] for row in group["codes"]]
 
 
+def test_plain_planned_emg_codes_start_together_without_ai_nerve_suggestion():
+    plan = prebooking.plan("95886 & 95911", "new", {
+        "groups": [{"label": "Needle EMG", "codes": [{"code": "95886"}]}]})
+    selected = {row["code"] for group in plan["groups"] for row in group["codes"]
+                if row["selected_by_default"]}
+    assert selected == {"99204", "95886", "95911"}
+    assert prebooking.validate_services([{"code": code, "units": 1} for code in selected],
+                                        "new", "95886 & 95911")
+
+
 def test_plan_api_keeps_office_baseline_when_ai_has_no_procedure_code():
     async def run():
         app = FastAPI()
@@ -1285,6 +1466,8 @@ def test_estimate_route_requests_benefits_for_selected_rendering_clinician():
                      {"outcome": "complete", "payload": response()},
                      {"outcome": "complete", "payload": response(service="98")},
                  ])) as check, \
+                 patch.object(staff_prebooking.provider_specialty, "lookup", AsyncMock(return_value={
+                     "npi": context["rendering_npi"], "roles": ["Neurology"]})) as specialty, \
                  patch.object(staff_prebooking, "_estimate_from_payer", return_value={"issues": [], "lines": []}) as estimate, \
                  patch.dict(os.environ, {"STEDI_EXECUTION_MODE": "commercial_pilot", "STEDI_LIVE_ELIGIBILITY_ENABLED": "true"}):
                 reply = await client.post("/api/staff/prebooking-estimate/check", json={**PERSON,
@@ -1296,6 +1479,8 @@ def test_estimate_route_requests_benefits_for_selected_rendering_clinician():
                 assert all(call.args[0]["provider"] == {"npi": context["rendering_npi"]}
                            for call in check.await_args_list)
                 assert estimate.call_args.args[2] == context
+                assert estimate.call_args.args[4]["roles"] == ["Neurology"]
+                specialty.assert_awaited_once_with(context["rendering_npi"])
     asyncio.run(run())
 
 

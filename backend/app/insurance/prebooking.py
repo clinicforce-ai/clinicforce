@@ -48,6 +48,28 @@ def plan_type(payload: dict) -> str | None:
     return next(iter(types)) if len(types) == 1 else None
 
 
+def explicit_service_benefits(payload: dict, category: str, service_date: str) -> bool:
+    """Reuse a completed general reply that already contains active service terms."""
+    from app.insurance.stedi_benefits.fields import _stedi_entries
+
+    if category != "98":
+        return False
+    rows = [row for row in _stedi_entries(payload)
+            if category in {str(code) for code in row.get("serviceTypeCodes") or []}]
+    if not any(row.get("code") == "status" and str(row.get("status") or "").upper()
+               in {"ACTIVE", "ACTIVE_COVERAGE"} for row in rows):
+        return False
+    if not any(row.get("code") in {"A", "B"} for row in rows):
+        return False
+    try:
+        terms = commercial.normalize_stedi_271(payload, category, False, service_date=service_date)
+    except (ValueError, TypeError, KeyError, AttributeError, IndexError):
+        return False
+    return (terms.get("active") is True and terms.get("service_date_matches") is not False
+            and not terms.get("coverage_dates_invalid") and not terms.get("coverage_status_conflict")
+            and not terms.get("source_errors"))
+
+
 def _person_matches(returned: dict, first: str, last: str, birth_date: str) -> bool:
     if not isinstance(returned, dict) or not isinstance(returned.get("name") or {}, dict):
         return False
@@ -177,10 +199,7 @@ def plan(reason: str, visit_type: str, suggestions: dict) -> dict:
     """Pair optional AI ideas with one clearly labelled office-visit planning baseline."""
     groups = []
     seen = set()
-    explicit = re.search(r'\bCPT(?:\s+codes?)?\s*[:#-]?\s*([^.;\n]{0,70})', reason, re.I)
-    explicit_codes = (set(re.findall(r'\b\d{5}\b', explicit[1]))
-                      if explicit and not re.search(r'\b(?:possible|consider|history|prior|previous)\b',
-                          reason[:explicit.start()].split(';')[-1], re.I) else set())
+    explicit_codes = cpt_rules.planned_cpt_codes(reason)
     ncs = cpt_rules.documented_ncs_code(reason)
     emg = explicit_codes & cpt_rules.EMG_ADD_ONS
     emg = emg if len(emg) == 1 else set()

@@ -35,16 +35,32 @@ def tia_cta_office_scenario(inputs: dict, choices: list[dict], scheduled_office:
             and any(row['code'] == '99213' for row in choices))
 
 
+def planned_cpt_codes(reason: str) -> set[str]:
+    """Recognize planned codes with or without a CPT prefix, excluding tentative or past care."""
+    found = set()
+    for clause in re.split(r'[.;\n]', reason):
+        codes = re.findall(r'\b\d{5}\b', clause)
+        if not codes or re.search(r'\b(?:possible|consider|history|prior|previous|past)\b',
+                                  clause[:clause.find(codes[0])], re.I):
+            continue
+        explicit = (re.search(r'\bCPT(?:\s+codes?)?\b', clause, re.I)
+                    or re.fullmatch(r'\s*\d{5}(?:\s*(?:[,/&+]|\band\b)\s*\d{5})*\s*', clause, re.I)
+                    or re.search(r'\b(?:planned|scheduled|procedure|perform\w*|EMG|NCS)\b',
+                                 clause[:clause.find(codes[0])], re.I))
+        if explicit:
+            found.update(codes)
+    return found
+
+
 def documented_ncs_code(reason: str) -> str | None:
     """Use a stated study count or one explicit planned CPT, never an anatomical guess."""
     match = re.search(r'\b(\d{1,2})\s+(?:nerve[ -]?conduction|ncs)\s+stud(?:y|ies)\b', reason, re.I)
     if match and not re.search(r'\b(?:possible|consider|history|prior|previous)\b', reason[:match.start()].split(';')[-1], re.I):
         count = int(match[1])
         return str(95907 + min((count - 1) // 2, 6)) if count > 0 else None
-    explicit = re.search(r'\bCPT(?:\s+codes?)?\s*[:#-]?\s*([^.;\n]{0,70})', reason, re.I)
-    if explicit and not re.search(r'\b(?:possible|consider|history|prior|previous)\b', reason[:explicit.start()].split(';')[-1], re.I):
-        codes = set(re.findall(r'\b(?:9590[7-9]|9591[0-3])\b', explicit[1]))
-        return next(iter(codes)) if len(codes) == 1 else None
+    codes = planned_cpt_codes(reason) & NCS_CODES
+    if len(codes) == 1:
+        return next(iter(codes))
     return None
 
 # Versioned clinical planning metadata. This classifies services; it never
