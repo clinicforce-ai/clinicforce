@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 
-from app.insurance import commercial, cpt_rules, identity, visit_estimate
+from app.insurance import commercial, cpt_rules, identity, provider_specialty, visit_estimate
 
 
 def request_body(details: dict, payer: dict, provider: dict, *, service_type: str = "30",
@@ -46,6 +46,41 @@ def plan_type(payload: dict) -> str | None:
         found = words & {"PPO", "HMO", "EPO", "POS"}
         types.update(found)
     return next(iter(types)) if len(types) == 1 else None
+
+
+def explicit_service_benefits(payload: dict, category: str, service_date: str,
+                              lines: list[dict], provider: dict, context: dict | None) -> bool:
+    """Reuse a completed office reply only when its selected specialist terms suffice."""
+    from app.insurance.stedi_benefits.fields import _stedi_entries
+
+    office = [line for line in lines if visit_estimate.service_type(line["code"], {}) == category]
+    roles = provider.get("roles") or []
+    role = provider_specialty.office_role(roles)
+    if (category != "98" or len(office) != 1 or visit_estimate.clinical_group(office[0]["code"]) != "visit"
+            or role != "specialist" or (context or {}).get("place_of_service") != "11"):
+        return False
+    rows = [row for row in _stedi_entries(payload)
+            if category in {str(code) for code in row.get("serviceTypeCodes") or []}]
+    if not any(row.get("code") == "status" and str(row.get("status") or "").upper()
+               in {"ACTIVE", "ACTIVE_COVERAGE"} for row in rows):
+        return False
+    if not any(row.get("code") in {"A", "B"} for row in rows):
+        return False
+    try:
+        terms = commercial.normalize_stedi_271(payload, category, False,
+            procedure_code=office[0]["code"], office_visit=True, service_date=service_date,
+            place_of_service="11", provider_specialties=roles)
+    except (ValueError, TypeError, KeyError, AttributeError, IndexError):
+        return False
+    selected = {terms.get("copay_id"), terms.get("coinsurance_id")}
+    selected_rows = [row for row in rows if row.get("evidence_path") in selected]
+    specialist_rows = len(selected) == len(selected_rows) == 2 and all(
+        any("SPECIALIST" in str(note).upper() and "TELE" not in str(note).upper()
+            for note in row.get("messages") or []) for row in selected_rows)
+    return (terms.get("active") is True and terms.get("service_date_matches") is not False
+            and not terms.get("coverage_dates_invalid") and not terms.get("coverage_status_conflict")
+            and not terms.get("source_errors") and type(terms.get("copay_cents")) is int
+            and terms.get("coinsurance_percent") is not None and specialist_rows)
 
 
 def _person_matches(returned: dict, first: str, last: str, birth_date: str) -> bool:
@@ -177,10 +212,7 @@ def plan(reason: str, visit_type: str, suggestions: dict) -> dict:
     """Pair optional AI ideas with one clearly labelled office-visit planning baseline."""
     groups = []
     seen = set()
-    explicit = re.search(r'\bCPT(?:\s+codes?)?\s*[:#-]?\s*([^.;\n]{0,70})', reason, re.I)
-    explicit_codes = (set(re.findall(r'\b\d{5}\b', explicit[1]))
-                      if explicit and not re.search(r'\b(?:possible|consider|history|prior|previous)\b',
-                          reason[:explicit.start()].split(';')[-1], re.I) else set())
+    explicit_codes = cpt_rules.planned_cpt_codes(reason)
     ncs = cpt_rules.documented_ncs_code(reason)
     emg = explicit_codes & cpt_rules.EMG_ADD_ONS
     emg = emg if len(emg) == 1 else set()
