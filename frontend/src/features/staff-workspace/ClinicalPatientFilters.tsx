@@ -31,6 +31,8 @@ export default function ClinicalPatientFilters({
         <select value={cardStatus} onChange={(event) => onCardStatus(event.target.value)}>
           <option value="">All card statuses</option>
           <option value="received">Card received</option>
+          <option value="available">Card available in eCW</option>
+          <option value="not_checked">Card not checked</option>
           <option value="missing">Card missing</option>
         </select>
       </label>

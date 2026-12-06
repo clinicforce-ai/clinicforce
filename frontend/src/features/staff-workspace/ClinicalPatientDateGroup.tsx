@@ -60,7 +60,13 @@ export default function ClinicalPatientDateGroup({
               <span
                 className={`staff-status ${patient.card_status === 'missing' ? 'staff-status-attention' : ''}`}
               >
-                {patient.card_status === 'received' ? 'Card received' : 'Card missing'}
+                {patient.card_status === 'received'
+                  ? 'Card received'
+                  : patient.card_status === 'available'
+                    ? 'Card available in eCW'
+                    : patient.card_status === 'not_checked'
+                      ? 'Card not checked'
+                      : 'Card missing'}
               </span>
               <ChevronRight size={19} aria-hidden="true" />
             </button>
