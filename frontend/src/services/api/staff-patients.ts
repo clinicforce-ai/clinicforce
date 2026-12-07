@@ -14,7 +14,7 @@ export interface ClinicalPatient {
   birth_date: string
   email: string | null
   account_status: 'portal' | 'automatic' | 'clinic'
-  card_status: 'received' | 'missing'
+  card_status: 'received' | 'available' | 'not_checked' | 'missing'
   latest_intake_id: string | null
   intake_ids: string[]
   intake_count: number

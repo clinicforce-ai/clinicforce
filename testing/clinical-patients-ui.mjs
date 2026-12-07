@@ -58,7 +58,9 @@ const patients = Array.from({ length: process.env.LARGE_DIRECTORY ? 10_000 : 6 }
   family_name: String(index + 1).padStart(2, '0'),
   birth_date: '2000-01-01',
   account_status: 'portal',
-  card_status: (cardPreviewCase && index === 5) || index % 2 === 0 ? 'received' : 'missing',
+  card_status: process.env.CARD_STATUS_CASE && index === 1 ? 'available'
+    : process.env.CARD_STATUS_CASE && index === 4 ? 'not_checked'
+      : (cardPreviewCase && index === 5) || index % 2 === 0 ? 'received' : 'missing',
   identity_status: 'confirmed',
   ecw_linked: index !== 3,
   intakes: [],
@@ -222,7 +224,17 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
 
 try {
   await page.goto(process.env.UI_URL || 'http://127.0.0.1:5182/?staff')
-  if (insuranceRecheckCase) {
+  if (process.env.CARD_STATUS_CASE) {
+    const filter = page.getByLabel('Insurance card status')
+    await filter.selectOption('available')
+    await waitForSingleSearchResult('Patient 02')
+    assert.match(await page.locator('.clinical-patient-open').innerText(), /Card available in eCW/)
+    await filter.selectOption('not_checked')
+    await waitForSingleSearchResult('Patient 05')
+    assert.match(await page.locator('.clinical-patient-open').innerText(), /Card not checked/)
+    assert.deepEqual(errors, [])
+    console.log('PASS: eCW card availability and unchecked status render and filter correctly')
+  } else if (insuranceRecheckCase) {
     await page.locator('#clinical-today-title + .clinical-visit-group .clinical-patient-open')
       .filter({ hasText: 'Patient 06' }).click()
     const summary = page.getByRole('region', { name: 'Latest saved collection estimate' })

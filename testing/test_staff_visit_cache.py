@@ -82,8 +82,10 @@ def test_requested_upload_is_received_on_target_patient_without_confirmation():
             result.fetchall.return_value = [patient]
         elif 'FROM staff_deletions' in query:
             result.fetchone.return_value = {'count': 0}
-        else:
+        elif 'FROM staff_intakes' in query:
             result.fetchall.return_value = [upload]
+        else:
+            result.fetchall.return_value = []
         return result
 
     connection.execute.side_effect = execute

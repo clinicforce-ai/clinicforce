@@ -153,11 +153,13 @@ async def create_link(body: Create, request: Request):
 
 @router.get("/api/staff/patients/dashboard")
 async def patient_dashboard(request: Request):
-    """List practice-owned patients, card receipt, and last-verified eCW visit-date snapshots.
+    """List practice-owned patients, card availability, and verified eCW visit dates.
 
     Cached dates are scoped to the current confirmed eCW link. Refreshing the
     appointment history updates them; an incomplete read retains the old snapshot.
-    A patient-specific upload counts as received before any card OCR or coverage check.
+    Card status is received for a saved upload, available for a fresh patient-bound
+    eCW preview, not_checked while eCW has no fresh scan, or missing after a
+    fresh empty scan (or for an unlinked record). Neither status verifies coverage.
     """
     actor = await staff.require_staff(request)
     return JSONResponse(await run_in_threadpool(staff_store.patient_dashboard, actor["practice_id"]), headers=HEADERS)

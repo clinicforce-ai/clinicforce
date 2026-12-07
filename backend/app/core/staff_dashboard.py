@@ -3,15 +3,22 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import datetime, timedelta, timezone
 
 
 def patient_dashboard(practice_id: str, *, connection: Callable, hash_value: Callable[[str], str]) -> dict:
     """Only explicit practice records/shares; never enumerate the portal patient table."""
+    from app.core.ecw_card_refresh import FRESH_HOURS
+
     with connection() as db:
         patients = db.execute("SELECT * FROM staff_patients WHERE practice_id=%s", (practice_id,)).fetchall()
         pending_cleanup = db.execute("SELECT count(*) AS count FROM staff_deletions WHERE practice_id=%s AND object_keys <> '[]'::jsonb", (practice_id,)).fetchone()["count"]
         intakes = db.execute("""SELECT id,patient_id,auto_patient_id,expected_patient_id,source_portal_patient_id,fields,status,source,created_at,updated_at,
             jsonb_array_length(documents)>0 AS has_card FROM staff_intakes WHERE practice_id=%s ORDER BY updated_at DESC,id DESC""", (practice_id,)).fetchall()
+        scans = db.execute("""SELECT ecw_patient_id,checked_at,jsonb_array_length(cards)>0 AS has_cards
+            FROM staff_ecw_card_refresh WHERE practice_id=%s""", (practice_id,)).fetchall()
+    scan_by_patient = {row["ecw_patient_id"]: row for row in scans}
+    fresh_since = datetime.now(timezone.utc) - timedelta(hours=FRESH_HOURS)
     patient_map = {row["id"]: row for row in patients}
     def matches_snapshot(row, patient_id):
         return all(str(patient_map[patient_id][name]).strip().casefold() == str(row["fields"].get(name, "")).strip().casefold() for name in ("given_name", "family_name", "birth_date"))
@@ -46,6 +53,16 @@ def patient_dashboard(practice_id: str, *, connection: Callable, hash_value: Cal
         latest = history[0] if history else {}
         fields = latest.get("fields", {})
         has_card = any(item["has_card"] for item in history)
+        scan = scan_by_patient.get(patient.get("ecw_patient_id")) if patient.get("identity_status") == "confirmed" else None
+        fresh_scan = bool(scan and scan["checked_at"] and scan["checked_at"] > fresh_since)
+        if has_card:
+            card_status = "received"
+        elif fresh_scan:
+            card_status = "available" if scan["has_cards"] else "missing"
+        elif patient.get("identity_status") == "confirmed" and patient.get("ecw_patient_id"):
+            card_status = "not_checked"
+        else:
+            card_status = "missing"
         account = "portal" if key.startswith("portal:") else "automatic" if any(item["source"] == "patient_upload" for item in history) or patient.get("identity_status") == "unverified" or not patient else "clinic"
         bucket = "accounts_with_cards" if account == "portal" and has_card else "accounts_without_cards" if account == "portal" else "card_only" if has_card else "other"
         cache_linked = patient.get("identity_status") == "confirmed" and bool(patient.get("ecw_patient_id")) and patient.get("ecw_visit_cache_patient_id") == patient.get("ecw_patient_id")
@@ -58,7 +75,7 @@ def patient_dashboard(practice_id: str, *, connection: Callable, hash_value: Cal
             "ecw_linked": patient.get("identity_status") == "confirmed" and bool(patient.get("ecw_patient_id")),
             "ecw_visit_cache": patient.get("ecw_visit_cache") if cache_linked else None,
             "ecw_visit_cached_at": patient.get("ecw_visit_cached_at") if cache_linked else None,
-            "account_status": account, "card_status": "received" if has_card else "missing", "latest_intake_id": latest.get("id"),
+            "account_status": account, "card_status": card_status, "latest_intake_id": latest.get("id"),
             "intake_ids": [item["id"] for item in history], "intake_count": len(history),
             "updated_at": latest.get("updated_at") or patient["created_at"],
             "intakes": [{name: item[name] for name in ("id", "status", "created_at", "updated_at", "source")} for item in history]})
