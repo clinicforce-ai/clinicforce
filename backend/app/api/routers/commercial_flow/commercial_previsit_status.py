@@ -409,6 +409,17 @@ def _previsit_result(case: dict, practice_id: str | None = None) -> dict:
                 if payer_identity_verified(identity) else
                 'The follow-up search returned no policies. The earlier payer response still contains active benefits, '
                 'but its patient and subscriber identity must match eCW before those amounts are used.')
+        if (result['recovery'].get('outcome') == 'no_match'
+                and result['recovery'].get('raw_candidate_count') == 0
+                and result.get('payment_mode') == 'insurance'
+                and case['previsit_context']['source'].get('active_coverages') == 1
+                and {'65', '67', '71', '72', '73', '75'}.intersection(
+                    (result.get('eligibility_failure') or {}).get('codes') or [])):
+            result['coverage_status'] = 'REVIEW_REQUIRED'
+            result['recovery']['coverage_status'] = 'REVIEW_REQUIRED'
+            result['recovery']['message'] = (
+                'The submitted subscriber identity was rejected. The empty search does not establish absent coverage; '
+                'ClinicForce is checking for a patient-matched Stedi policy.')
     if case.get('previsit_cob'):
         cob = case['previsit_cob']
         result['coordination'] = {'state': cob.get('state'), 'reason_code': cob.get('reason_code'),

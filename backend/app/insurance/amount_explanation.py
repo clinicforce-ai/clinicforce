@@ -52,6 +52,9 @@ def _cash_cause(result: dict, failure: dict, recovery: dict, card: dict, network
     fep_product = ((result.get('plan_details') or {}).get('stedi') or {}).get('identified_product')
     if fep_product in {'FEP Blue Basic PSHB', 'FEP Blue Standard FEHB'} and active_benefits and network == 'unknown':
         return f'{fep_product} is identified, but this rendering provider has no supported FEP Preferred participation for the visit', 'fep_preferred_unresolved'
+    if (result.get('payment_mode') == 'insurance' and not active_benefits
+            and {'65', '67', '71', '72', '73', '75'}.intersection(failure.get('codes') or [])):
+        return 'the payer rejected the submitted subscriber identity; the empty insurance search does not prove this patient lacks coverage', 'subscriber_identity_rejected'
     if reason in {'no_coverage_found', 'upstream_no_policies'} and not active_benefits:
         return 'the completed insurance search returned no policy for this patient', 'no_policy_returned'
     line_blocker = selected_service_blocker(network, identity, lines)
@@ -413,7 +416,7 @@ def build(result: dict, guidance: dict, review: dict | None = None) -> dict:
                             'coverage_status_conflict', 'coverage_date_invalid',
                             'service_inactive', 'service_date_mismatch', 'payer_service_date_mismatch', 'service_benefits_historical',
                             'service_secondary_coverage', 'service_identity_mismatch', 'service_network_conflict',
-                            'no_policy_returned', 'card_conflict', 'member_identity_unverified',
+                            'no_policy_returned', 'subscriber_identity_rejected', 'card_conflict', 'member_identity_unverified',
                             'clinic_product_mismatch', 'clinic_contract_missing', 'clinic_payer_connection_draft',
                             'clinic_agreement_exclusion',
                             'qmb_status_unresolved',

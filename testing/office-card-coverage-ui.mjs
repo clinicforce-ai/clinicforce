@@ -12,13 +12,14 @@ const bundle = await rolldown({
     load(id) {
       if (id === 'virtual:card-office') return [
         `export { nextStep } from ${JSON.stringify(root + 'arrivalNextStep.ts')}`,
+        `export { coveragePolicyStatus } from ${JSON.stringify(root + 'coveragePolicyStatus.ts')}`,
         `export { collectionAtVisitRow } from ${JSON.stringify(root + 'collectionAtVisitRow.ts')}`,
       ].join('\n')
     },
   }],
 })
 const compiled = await bundle.generate({ format: 'es' })
-const { nextStep, collectionAtVisitRow } = await import(
+const { nextStep, coveragePolicyStatus, collectionAtVisitRow } = await import(
   `data:text/javascript;base64,${Buffer.from(compiled.output[0].code).toString('base64')}`
 )
 const result = {
@@ -34,6 +35,16 @@ const row = collectionAtVisitRow(result, model, {})
 assert.equal(row.value, '$0 authorized now')
 assert.match(row.detail, /Confirm eligibility and the specialist copay before collecting/)
 assert.equal(nextStep(model, { ...result, card_check: undefined }).title, 'Coverage inactive for visit')
+const rejected = {
+  payment_mode: 'insurance', benefits: { active: null },
+  eligibility_failure: { codes: ['71'] },
+  recovery: { state: 'complete', outcome: 'no_match', reason_code: 'subscriber_identity_review' },
+  coverage_status: 'REVIEW_REQUIRED', price_range: { mode: 'services', lines: [] },
+  collection_guidance: { amount_cents: null },
+}
+assert.equal(nextStep(model, rejected).title, 'Verify subscriber identity')
+assert.match(coveragePolicyStatus({ result: rejected, tooEarly: false, readOnly: true,
+  busy: null, patientBenefitsBound: false }), /Payer rejected subscriber details/)
 const active = {
   ...result,
   benefits: { active: true, network_status: 'in_network' },
