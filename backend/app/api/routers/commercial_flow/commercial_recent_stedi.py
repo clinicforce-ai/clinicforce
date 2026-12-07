@@ -117,6 +117,18 @@ def _policy_keys(verified: list[tuple[dict, dict]]) -> set[tuple[str, str]]:
             for row, item in verified}
 
 
+def apply_identity_review_status(result: dict, case: dict) -> None:
+    """An empty search after identity rejection does not establish no coverage."""
+    recovery = result.get('recovery') or {}
+    source = (case.get('previsit_context') or {}).get('source') or {}
+    if (recovery.get('outcome') == 'no_match' and recovery.get('raw_candidate_count') == 0
+            and result.get('payment_mode') == 'insurance' and source.get('active_coverages') == 1
+            and IDENTITY_CODES.intersection((result.get('eligibility_failure') or {}).get('codes') or [])):
+        result['coverage_status'] = recovery['coverage_status'] = 'REVIEW_REQUIRED'
+        recovery['message'] = ('The submitted subscriber identity was rejected. The empty search does not '
+                               'establish absent coverage; ClinicForce is checking for a patient-matched Stedi policy.')
+
+
 async def recover_recent_stedi_check(case: dict, session: dict, provider: dict) -> None:
     """Use one unique active account check; a missing/ambiguous result stays review."""
     context, recovery = case['previsit_context'], case.get('previsit_discovery') or {}
