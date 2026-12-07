@@ -239,6 +239,8 @@ def _collection_action(code: str, result: dict, source_errors: list[dict] | None
         return next_step
     if code == 'no_policy_returned':
         return 'reconcile the member and policy details with the payer before filing the claim'
+    if code == 'subscriber_identity_rejected':
+        return 'use a patient-matched payer check to correct the subscriber name and member ID in ClinicForce, rerun visit eligibility, and reconcile eCW registration'
     if code == 'card_conflict':
         return 'compare the insurance card with the eCW policy record, correct the mismatched field, and rerun the payer check'
     if code == 'member_identity_unverified':

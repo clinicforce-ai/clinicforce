@@ -3,7 +3,7 @@
 from copy import deepcopy
 
 from app.api.routers import commercial_estimator  # noqa: F401 - initialize route imports
-from app.api.routers.commercial_flow.commercial_previsit_reference import _same_person_for_reference
+from app.api.routers.commercial_flow.commercial_previsit_reference import _reference_check_matches, _same_person_for_reference
 from app.api.routers.commercial_flow import commercial_previsit_status as status
 from app.insurance import network_participation
 
@@ -28,6 +28,29 @@ def test_reference_identity_allows_one_payer_spelling_correction():
     wrong_birth = deepcopy(response)
     wrong_birth['subscriber']['dateOfBirth'] = '1948-10-11'
     assert not _same_person_for_reference(request, wrong_birth, coverage)
+
+
+def test_umr_legacy_demographic_check_matches_one_surname_edit():
+    case = {'previsit_context': {
+        'payer_id': '87726',
+        'inputs': {'service_date': '2026-12-08', 'member_id': 'STALE123',
+                   'patient': {'patient_first_name': 'Jane', 'patient_last_name': 'Smit',
+                               'patient_birth_date': '1977-04-11'},
+                   'subscriber': {'firstName': 'Jane', 'lastName': 'Smit', 'birthDate': '1977-04-11'},
+                   'relationship': '18'},
+        'source': {'rendering_provider': {'npi': '1234567890'}}}}
+    requested = {'tradingPartnerServiceId': '87726', 'provider': {'npi': '1234567890'},
+                 'encounter': {'dateOfService': '20261208', 'serviceTypeCodes': ['30']},
+                 'subscriber': {'firstName': 'Jane', 'lastName': 'Smith', 'dateOfBirth': '19770411'}}
+    returned = {'tradingPartnerServiceId': '87726', 'subscriber': {'firstName': 'Jane', 'lastName': 'Smith',
+                 'dateOfBirth': '19770411', 'memberId': 'CURRENT456'}, 'errors': []}
+    assert _same_person_for_reference(requested, returned, {
+        'patient_first': 'Jane', 'patient_last': 'Smit', 'patient_birth_date': '1977-04-11'})
+    assert _reference_check_matches(requested, returned, case)
+    case['previsit_context']['payer_id'] = 'KMQTZ'
+    assert _reference_check_matches(requested, returned, case)
+    assert not _reference_check_matches({**requested, 'provider': {'npi': '0000000000'}}, returned, case)
+    assert not _reference_check_matches(requested, {**returned, 'tradingPartnerServiceId': 'OTHER'}, case)
 
 
 def test_registered_clinic_saved_reference_does_not_infer_network(monkeypatch):

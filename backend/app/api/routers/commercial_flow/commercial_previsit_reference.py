@@ -12,11 +12,12 @@ class PayerReferenceInput(_api.BaseModel):
 
 
 def _person(payload: dict) -> dict:
-    return (((payload.get('subscriber') or {}).get('name') or {}).get('person') or {})
+    subscriber = payload.get('subscriber') or {}
+    return ((subscriber.get('name') or {}).get('person') or subscriber)
 
 
 def _same_person_for_reference(request_body: dict, response: dict, coverage: dict) -> bool:
-    """Permit one recorded first-name typo for a reference, never a verified match."""
+    """Permit one name edit with the same birth date for a limited reference."""
     requested = request_body.get('subscriber') or {}
     returned = response.get('subscriber') or {}
     expected_first = _api.insurance_identity.normalized(coverage.get('patient_first'))
@@ -29,13 +30,18 @@ def _same_person_for_reference(request_body: dict, response: dict, coverage: dic
     request_birth = _api.insurance_identity.birth_date(requested.get('dateOfBirth'))
     response_birth = _api.insurance_identity.birth_date(returned.get('dateOfBirth'))
     member = str(requested.get('memberId') or '')
-    return bool(expected_first and expected_last and birth and member
-        and request_last == response_last == expected_last
+    returned_member = str(returned.get('memberId') or '')
+    first_edits = sum(left != right for left, right in zip(response_first, expected_first))
+    first_variant = (len(request_first) == len(response_first) == len(expected_first)
+        and request_first == expected_first and first_edits <= 1)
+    last_variant = _api.insurance_identity.one_name_edit(response_last, expected_last)
+    return bool(expected_first and expected_last and birth and returned_member
+        and request_last == response_last
         and request_birth == response_birth == birth
-        and len(request_first) == len(response_first) == len(expected_first)
-        and sum(left != right for left, right in zip(request_first, expected_first)) <= 1
-        and sum(left != right for left, right in zip(response_first, expected_first)) <= 1
-        and member == str(returned.get('memberId') or ''))
+        and (not member or member == returned_member)
+        and ((response_first == expected_first and
+              (response_last == expected_last or last_variant))
+             or (response_last == expected_last and first_variant)))
 
 
 def _reference_check_matches(request_body: dict, response: dict, case: dict) -> bool:
@@ -43,14 +49,19 @@ def _reference_check_matches(request_body: dict, response: dict, case: dict) -> 
     inputs, source = context['inputs'], context['source']
     coverage = _api._coverage_snapshot(inputs, source)
     provider = source.get('rendering_provider') or {}
-    service = ((request_body.get('encounter') or {}).get('dates') or {}).get('service') or {}
-    requested_date = service.get('start') if isinstance(service, dict) else service
+    encounter = request_body.get('encounter') or {}
+    service = (encounter.get('dates') or {}).get('service') or {}
+    requested_date = encounter.get('dateOfService') or (service.get('start') if isinstance(service, dict) else service)
     payer_id = context.get('payer_id')
-    return bool(payer_id == 'HPQRS'
-        and request_body.get('payerId') == payer_id
-        and response.get('payerId') in {payer_id, '60054'}
+    requested_payer = request_body.get('payerId') or request_body.get('tradingPartnerServiceId')
+    returned_payer = response.get('payerId') or response.get('tradingPartnerServiceId')
+    expected_routes = {'HPQRS': ({'HPQRS'}, {'HPQRS', '60054'}),
+                       'KMQTZ': ({'KMQTZ', '87726'}, {'KMQTZ', '87726'}),
+                       '87726': ({'87726'}, {'87726'})}
+    request_routes, response_routes = expected_routes.get(payer_id, (set(), set()))
+    return bool(requested_payer in request_routes and returned_payer in response_routes
         and str((request_body.get('provider') or {}).get('npi') or '') == str(provider.get('npi') or '')
-        and requested_date == inputs.get('service_date')
+        and _api.insurance_identity.birth_date(requested_date) == _api.insurance_identity.birth_date(inputs.get('service_date'))
         and not response.get('errors')
         and _same_person_for_reference(request_body, response, coverage))
 
@@ -59,9 +70,9 @@ def _reference_check_matches(request_body: dict, response: dict, case: dict) -> 
 async def attach_payer_reference(case_id: str, value: PayerReferenceInput, request: _api.Request) -> dict:
     """Attach a same-visit Stedi 271 as a reference when eCW identity differs.
 
-    Admin only. The Stedi account, payer, provider, visit date, subscriber last
-    name and birth date must match the saved case. At most one first-name
-    character may differ. The reference alone does not verify identity, replace
+    Admin only. The Stedi account, payer, provider, visit date and birth date
+    must match the saved case. One first-name or surname edit can be accepted.
+    Legacy flat Stedi UMR checks are supported. The reference alone does not verify identity, replace
     eCW coverage, establish network participation, or authorize collection.
     On saved reads, the reference alone does not establish NMCT's Library contract tier.
     It does not send

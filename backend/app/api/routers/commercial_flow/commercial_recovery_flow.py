@@ -19,10 +19,14 @@ async def _run_coverage_recovery(case: dict, session: dict, provider: dict) -> N
     """Bound background work and retain unknown submissions for reconciliation."""
     try:
         await _api.asyncio.wait_for(_api._recover_previsit(case, session, provider), timeout=540)
+        from app.api.routers.commercial_flow.commercial_recent_stedi import recover_recent_stedi_check
+        await recover_recent_stedi_check(case, session, provider)
     except Exception as exc:
         reason = 'recovery_deadline' if isinstance(exc, TimeoutError) else 'recovery_failed'
         _api._recovery_event(case, session, 'recovery', 'indeterminate', reason=reason)
-        case['previsit_discovery'].update(request_state='indeterminate', reason_code=reason)
+        case.setdefault('previsit_discovery', {}).update(request_state='indeterminate', reason_code=reason)
+        if (case.get('stedi_identity_correction') or {}).get('state') == 'pending':
+            case['stedi_identity_correction']['state'] = 'indeterminate'
         try:
             case.update(await _api.run_in_threadpool(_api._save, case, session, 'coverage-recovery-interrupted'))
         except Exception:
@@ -362,6 +366,20 @@ async def _start_previsit_recovery(case: dict, session: dict, provider: dict, ba
     if _api._previsit_result(case, session['practice_id']).get('eligibility_timing'):
         return _api._previsit_result(case, session['practice_id'])
     recovery = case.get('previsit_discovery') or {}
+    from app.api.routers.commercial_flow.commercial_recent_stedi import IDENTITY_CODES, recover_recent_stedi_check
+    failure = result.get('eligibility_failure') or {}
+    if (background_tasks is not None and recovery.get('request_state') == 'complete'
+            and recovery.get('outcome') == 'no_match'
+            and recovery.get('raw_candidate_count') == 0
+            and (case['previsit_context']['source']).get('active_coverages') == 1
+            and (case['previsit_context']['inputs']).get('member_id')
+            and not recovery.get('recent_check_state')
+            and IDENTITY_CODES.intersection(failure.get('codes') or [])):
+        recovery['recent_check_state'] = 'scheduled'
+        case['previsit_discovery'] = recovery
+        case = await _api.run_in_threadpool(_api._save, case, session, 'recent-stedi-check-scheduled')
+        background_tasks.add_task(recover_recent_stedi_check, case, session, provider)
+        return _api._previsit_result(case, session['practice_id'])
     if recovery and _api.stedi_discovery.public_status(recovery)['state'] == 'indeterminate':
         recovery['request_state'] = 'indeterminate'
     legacy_result = bool(

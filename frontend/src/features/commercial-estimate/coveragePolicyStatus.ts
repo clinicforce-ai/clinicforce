@@ -101,9 +101,13 @@ export function coveragePolicyStatus({
                 : result?.recovery?.state === 'complete' &&
                     result?.recovery?.outcome === 'no_match' &&
                     result.coverage_status !== 'VERIFIED'
-                  ? result?.coverage_status === 'NOT_FOUND'
-                    ? 'Coverage not found electronically'
-                    : 'No matching policy found in discovery'
+                  ? result?.eligibility_failure?.codes?.some((code) =>
+                      ['65', '67', '71', '72', '73', '75'].includes(code),
+                    )
+                    ? 'Payer rejected subscriber details · coverage not ruled out'
+                    : result?.coverage_status === 'NOT_FOUND'
+                      ? 'Coverage not found electronically'
+                      : 'No matching policy found in discovery'
                   : result?.recovery?.state === 'rejected' ||
                       result?.recovery?.outcome === 'not_available'
                     ? benefits?.active === true

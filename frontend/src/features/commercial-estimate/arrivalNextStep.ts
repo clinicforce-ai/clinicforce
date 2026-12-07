@@ -54,6 +54,18 @@ export function nextStep(model: CommercialEstimateModel, result: PrevisitEstimat
       title: 'Recheck when payer date window opens',
       hint: result.collection_guidance?.reason || result.eligibility_failure.action,
     }
+  if (
+    result.benefits?.active !== true &&
+    result.eligibility_failure?.codes?.some((code) =>
+      ['65', '67', '71', '72', '73', '75'].includes(code),
+    )
+  )
+    return {
+      title: 'Verify subscriber identity',
+      hint:
+        result.collection_guidance?.reason ||
+        'ClinicForce is checking patient-matched Stedi evidence for corrected member details.',
+    }
   if (result.benefits?.active !== true && result.card_check?.office_visit_copay_pair)
     return {
       title: `Card office visit ${result.card_check.office_visit_copay_pair}`,

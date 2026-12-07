@@ -756,6 +756,20 @@ def test_identity_mismatch_precedes_empty_follow_up_discovery():
     assert 'returned no policy' not in explanation['sentence']
 
 
+@pytest.mark.parametrize('code', ['65', '67', '71', '72', '73', '75'])
+def test_subscriber_rejection_is_not_reported_as_missing_coverage(code):
+    result = {'payment_mode': 'insurance', 'payer': 'Example Payer',
+              'benefits': {'active': None, 'network_status': 'unknown'},
+              'eligibility_failure': {'codes': [code]},
+              'recovery': {'reason_code': 'no_coverage_found', 'state': 'complete',
+                           'outcome': 'no_match'}, 'price_range': {'lines': []}}
+    explanation = amount_explanation.build(result, {'amount_cents': None,
+                                                    'basis': 'missing_collection_inputs'})
+    assert explanation['reason_code'] == 'subscriber_identity_rejected'
+    assert 'does not prove' in explanation['sentence']
+    assert 'returned no policy' not in explanation['sentence']
+
+
 @pytest.mark.parametrize(('state', 'expected'), [
     ('pending', 'check_pending'), ('complete', 'payer_route_ambiguous'),
 ])

@@ -409,8 +409,9 @@ def _previsit_result(case: dict, practice_id: str | None = None) -> dict:
                 if payer_identity_verified(identity) else
                 'The follow-up search returned no policies. The earlier payer response still contains active benefits, '
                 'but its patient and subscriber identity must match eCW before those amounts are used.')
-    if case.get('previsit_cob'):
-        cob = case['previsit_cob']
+        from app.api.routers.commercial_flow.commercial_recent_stedi import apply_identity_review_status
+        apply_identity_review_status(result, case)
+    if cob := case.get('previsit_cob'):
         result['coordination'] = {'state': cob.get('state'), 'reason_code': cob.get('reason_code'),
                                   'missing_fields': cob.get('missing_fields') or [],
                                   'source_fields': cob.get('source_fields') or [],

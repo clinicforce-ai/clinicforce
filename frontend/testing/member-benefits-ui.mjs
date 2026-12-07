@@ -795,8 +795,8 @@ try {
       },
     }),
   )
-  assert(missingUhcCard.includes('UHC Provider Portal access'))
-  assert(missingUhcCard.includes('digital ID card'))
+  assert(missingUhcCard.includes('could not find a readable card through eCW FHIR documents'))
+  assert(missingUhcCard.includes('card may still be in eCW registration'))
   const missingOtherCard = renderToStaticMarkup(
     React.createElement(PatientPolicy, {
       model: {
@@ -817,7 +817,7 @@ try {
       },
     }),
   )
-  assert(!missingOtherCard.includes('UHC Provider Portal access'))
+  assert(!missingOtherCard.includes('card may still be in eCW registration'))
   const activeWithoutMetadata = renderToStaticMarkup(
     React.createElement(CommercialOverview, {
       model: {

@@ -268,6 +268,11 @@ def _finish_previsit(result: dict, case: dict, inputs: dict, source: dict, paylo
         response_reference=(payload or {}).get('id'), selected_ids=selected_ids or [])
     if payload:
         _stedi_display_policy(result, payload, payer_plan)
+    if correction := source.get('ecw_policy_correction'):
+        result['insurance_details'].update(
+            ecw_member_id=correction.get('member_id'),
+            member_source='Stedi verified eligibility',
+            ecw_surname=correction.get('surname'))
     _attach_uhc_dsnp_office_reference(result, inputs)
     cpt_check = case.get('cpt_authorization') or {}
     result['cpt_authorization'] = {key: cpt_check[key] for key in

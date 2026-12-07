@@ -10,7 +10,7 @@ from app.insurance.collection.pricing_actions import priced_line_issue, priced_p
 from app.insurance.collection.requirements import requirement_blocker
 from app.insurance.library_network_exclusions import product_kind
 from app.insurance.insurance_product import is_medicare_advantage
-from app.insurance.amount_explanation_terms import choice_plus_reported_terms as _choice_plus_reported_terms, identity_or_date_cause, identity_or_date_reason, missing_planned_cpt, medicare_primary_sentence, medicare_dbs_sentence, aetna_assumed_sentence, _money
+from app.insurance.amount_explanation_terms import choice_plus_reported_terms as _choice_plus_reported_terms, identity_or_date_cause, identity_or_date_reason, missing_planned_cpt, medicare_primary_sentence, medicare_dbs_sentence, aetna_assumed_sentence, unverified_coverage_cause, _money
 def _cash_cause(result: dict, failure: dict, recovery: dict, card: dict, network: str, benefits: dict, unpriced: list[str], missing: str, source_errors: list[dict] | None = None) -> tuple[str, str]:
     reason = recovery.get('reason_code')
     identity = result.get('identity') or benefits.get('identity') or {}
@@ -52,8 +52,8 @@ def _cash_cause(result: dict, failure: dict, recovery: dict, card: dict, network
     fep_product = ((result.get('plan_details') or {}).get('stedi') or {}).get('identified_product')
     if fep_product in {'FEP Blue Basic PSHB', 'FEP Blue Standard FEHB'} and active_benefits and network == 'unknown':
         return f'{fep_product} is identified, but this rendering provider has no supported FEP Preferred participation for the visit', 'fep_preferred_unresolved'
-    if reason in {'no_coverage_found', 'upstream_no_policies'} and not active_benefits:
-        return 'the completed insurance search returned no policy for this patient', 'no_policy_returned'
+    if cause := unverified_coverage_cause(result, failure, reason, active_benefits):
+        return cause
     line_blocker = selected_service_blocker(network, identity, lines)
     if line_blocker:
         return selected_service_detail(line_blocker)[0], line_blocker[0]
@@ -413,7 +413,7 @@ def build(result: dict, guidance: dict, review: dict | None = None) -> dict:
                             'coverage_status_conflict', 'coverage_date_invalid',
                             'service_inactive', 'service_date_mismatch', 'payer_service_date_mismatch', 'service_benefits_historical',
                             'service_secondary_coverage', 'service_identity_mismatch', 'service_network_conflict',
-                            'no_policy_returned', 'card_conflict', 'member_identity_unverified',
+                            'no_policy_returned', 'subscriber_identity_rejected', 'card_conflict', 'member_identity_unverified',
                             'clinic_product_mismatch', 'clinic_contract_missing', 'clinic_payer_connection_draft',
                             'clinic_agreement_exclusion',
                             'qmb_status_unresolved',

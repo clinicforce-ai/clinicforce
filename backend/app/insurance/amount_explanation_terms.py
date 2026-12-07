@@ -25,6 +25,17 @@ def identity_or_date_cause(benefits: dict, identity: dict) -> tuple[str, str]:
     return 'the returned policy did not match the patient and subscriber details for this visit', 'policy_identity_mismatch'
 
 
+def unverified_coverage_cause(result: dict, failure: dict, reason: str | None,
+                              active_benefits: bool) -> tuple[str, str] | None:
+    if (result.get('payment_mode') == 'insurance' and not active_benefits
+            and {'65', '67', '71', '72', '73', '75'}.intersection(failure.get('codes') or [])):
+        return ('the payer rejected the submitted subscriber identity; the empty insurance search '
+                'does not prove this patient lacks coverage'), 'subscriber_identity_rejected'
+    if reason in {'no_coverage_found', 'upstream_no_policies'} and not active_benefits:
+        return 'the completed insurance search returned no policy for this patient', 'no_policy_returned'
+    return None
+
+
 def choice_plus_reported_terms(benefits: dict) -> str | None:
     rows = [row for row in benefits.get('reported_options') or []
             if row.get('service_type_code') == '98' and row.get('network') in {'Y', 'N'}]
