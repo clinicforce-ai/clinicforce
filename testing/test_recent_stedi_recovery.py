@@ -55,6 +55,8 @@ def test_recent_stedi_check_uses_one_surname_edit_and_visit_anchors():
     assert not _recent_candidates([_metadata(provider={'npi': '2222222222'})], CASE, PROVIDER, NOW)
     assert _recent_candidates([_metadata(provider={'npi': '2222222222'})], CASE,
                               {**PROVIDER, 'billing_npi': '2222222222'}, NOW)
+    assert _recent_candidates([_metadata(createdAt='2026-12-05T05:00:00Z')], CASE, PROVIDER, NOW)
+    assert not _recent_candidates([_metadata(createdAt='2026-12-04T04:59:59Z')], CASE, PROVIDER, NOW)
 
 
 def test_full_stedi_documents_bind_corrected_member_before_use():

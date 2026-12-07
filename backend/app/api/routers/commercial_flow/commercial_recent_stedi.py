@@ -44,7 +44,7 @@ def _recent_candidates(items: list[dict], case: dict, provider: dict, now: datet
             created = datetime.fromisoformat(str(row.get('createdAt')).replace('Z', '+00:00'))
         except ValueError:
             continue
-        if not now - timedelta(hours=24) <= created <= now + timedelta(minutes=5):
+        if not now - timedelta(hours=72) <= created <= now + timedelta(minutes=5):
             continue
         returned_last = _api.insurance_identity.normalized(row.get('subscriberLastName'))
         if (str((row.get('provider') or {}).get('npi') or '') not in provider_npis
