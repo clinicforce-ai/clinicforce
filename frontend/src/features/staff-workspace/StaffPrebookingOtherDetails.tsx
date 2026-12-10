@@ -38,31 +38,28 @@ export default function StaffPrebookingOtherDetails({
         {relationship === 'dependent' && (
           <>
             <label className="staff-field">
-              <span>Policyholder's first name *</span>
+              <span>Policyholder's first name (auto-filled when found)</span>
               <input
                 value={subscriber.given}
-                required
                 maxLength={100}
                 disabled={busy}
                 onChange={(event) => onSubscriberChange('given', event.target.value)}
               />
             </label>
             <label className="staff-field">
-              <span>Policyholder's last name *</span>
+              <span>Policyholder's last name (auto-filled when found)</span>
               <input
                 value={subscriber.family}
-                required
                 maxLength={100}
                 disabled={busy}
                 onChange={(event) => onSubscriberChange('family', event.target.value)}
               />
             </label>
             <label className="staff-field">
-              <span>Policyholder's birth date *</span>
+              <span>Policyholder's birth date (auto-filled when found)</span>
               <input
                 type="date"
                 value={subscriber.birth}
-                required
                 min="1850-01-01"
                 max={today}
                 disabled={busy}

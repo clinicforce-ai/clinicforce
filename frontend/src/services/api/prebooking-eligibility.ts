@@ -159,6 +159,30 @@ export const getPrebookingContexts = () =>
     '/api/staff/prebooking-estimate/contexts',
   )
 
+export type PrebookingDiscovery = {
+  status: 'matched' | 'no_match' | 'multiple' | 'pending' | 'unavailable'
+  message: string
+  discovery_id?: string | null
+  payer_id?: string | null
+  payer_name?: string | null
+  member_id?: string | null
+  relationship?: 'self' | 'dependent' | null
+  subscriber_given_name?: string | null
+  subscriber_family_name?: string | null
+  subscriber_birth_date?: string | null
+  payer_eligibility_support?: 'NOT_SUPPORTED' | null
+}
+
+export const discoverPrebookingInsurance = (details: {
+  given_name: string
+  family_name: string
+  birth_date: string
+  member_id: string
+  service_date: string | null
+  network_context_id: string | null
+  discovery_id?: string | null
+}) => request<PrebookingDiscovery>('/api/staff/prebooking-estimate/discover', json(details))
+
 export const planPrebookingServices = (
   reason: string,
   visit_type: PrebookingEstimateDetails['visit_type'],

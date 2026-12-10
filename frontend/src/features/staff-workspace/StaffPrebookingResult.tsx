@@ -102,13 +102,15 @@ export default function StaffPrebookingResult({
           ? 'Cannot check member network'
           : 'NMCT participation not confirmed'
   const coverageLabel =
-    result.coverage.status === 'active_today'
-      ? 'Active for checked date'
-      : result.coverage.status === 'inactive_today'
-        ? 'Inactive for checked date'
-        : result.coverage.status === 'payer_rejected'
-          ? 'Insurer rejected inquiry'
-          : 'Insurer gave no coverage answer'
+    result.payer === 'No insurer entered'
+      ? 'No insurer checked'
+      : result.coverage.status === 'active_today'
+        ? 'Active for checked date'
+        : result.coverage.status === 'inactive_today'
+          ? 'Inactive for checked date'
+          : result.coverage.status === 'payer_rejected'
+            ? 'Insurer rejected inquiry'
+            : 'Insurer gave no coverage answer'
   const resultLabel =
     result.collection.amount_cents == null
       ? 'Collection amount not calculated'
@@ -145,7 +147,11 @@ export default function StaffPrebookingResult({
           <p className="staff-eyebrow">Check before booking</p>
           <h2 id="prebooking-result-title">Prospective visit estimate</h2>
           <p className="staff-small staff-muted">
-            {result.patient_given_name} {result.patient_family_name} · {result.payer}
+            {result.patient_given_name && result.patient_family_name
+              ? `${result.patient_given_name} ${result.patient_family_name}`
+              : 'Name not retrieved'}
+            {' · '}
+            {result.payer}
             {result.plan_name ? ` · ${result.plan_name}` : ''} · Checked for {result.checked_on}
           </p>
         </div>

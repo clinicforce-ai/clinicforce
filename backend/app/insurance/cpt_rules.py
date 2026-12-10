@@ -115,6 +115,8 @@ def service_selection_issues(codes: list[str]) -> list[str]:
     # validate the planned bundle, not whether the payer covers the procedure.
     selected = set(codes)
     issues = []
+    if '99201' in selected:
+        issues.append('CPT 99201 was deleted in 2021. Choose a current new-patient office level (99202–99205).')
     if '95900' in selected:
         issues.append('CPT 95900 was deleted in 2013. Choose one current nerve-conduction study-count code (95907–95913).')
     if '92084' in selected:

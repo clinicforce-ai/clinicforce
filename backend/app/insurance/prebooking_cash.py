@@ -96,6 +96,11 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
     result["collection"] = collection
     if type(collection.get("amount_cents")) is not int or not 0 <= collection["amount_cents"] <= 100_000_000:
         collection["amount_cents"] = None
+    if "patient_given_name" in result and (not result.get("patient_given_name") or not result.get("patient_family_name")):
+        collection.update(amount_cents=None, basis="needs_review", components=None,
+            reason="The patient name was not returned by the insurer. Enter the first and last name from the card before using an arrival amount.")
+        result["next_steps"] = prebooking_resolution.steps(result)
+        return result
     unresolved_reason = str(collection.get("reason") or "").strip()
     benefits = result.get("benefits") or {}
     product = f"{payer.get('displayName') or ''} {result.get('plan_name') or ''}".casefold()

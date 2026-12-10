@@ -7,6 +7,7 @@ import StaffPrebookingOtherDetails from './StaffPrebookingOtherDetails'
 import { visitTypeHint } from './prebookingHints'
 import {
   checkPrebookingEstimate,
+  discoverPrebookingInsurance,
   getPrebookingContexts,
   getPrebookingOptions,
   planPrebookingServices,
@@ -111,25 +112,8 @@ export default function StaffPrebookingScreen({
   async function check(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (busy) return
-    if (!form.member_id.trim()) {
-      setError('Enter the member ID from the insurance card to match a policy and estimate cost.')
-      return
-    }
-    if (Boolean(form.given_name.trim()) !== Boolean(form.family_name.trim())) {
-      setError(
-        'Enter both patient names or leave both blank to search by member ID and birth date.',
-      )
-      return
-    }
-    if (relationship === 'dependent' && (!form.given_name.trim() || !form.family_name.trim())) {
-      setError('Enter the dependent patient name before checking their policy.')
-      return
-    }
-    if (
-      relationship === 'dependent' &&
-      (!form.member_id || !subscriber.given || !subscriber.family || !subscriber.birth)
-    ) {
-      setError('Enter the policyholder name, birth date and member ID for a dependent.')
+    if (!form.given_name.trim() || !form.family_name.trim() || !form.birth_date) {
+      setError('Enter the patient first name, last name and birth date to search for insurance.')
       return
     }
     setBusy(plan ? 'checking' : 'planning')
@@ -155,32 +139,81 @@ export default function StaffPrebookingScreen({
       }
       if (!plan) setSelected(included)
       setBusy('checking')
+      let resolved = form
+      let resolvedInsurer = insurer.trim()
+      let resolvedRelationship = relationship
+      let resolvedSubscriber = subscriber
+      if (!form.payer_id || !form.member_id.trim()) {
+        let discoveryId: string | null = null
+        let discovery = await discoverPrebookingInsurance({
+          given_name: form.given_name.trim(),
+          family_name: form.family_name.trim(),
+          birth_date: form.birth_date,
+          member_id: form.member_id.trim(),
+          service_date: serviceDate || null,
+          network_context_id: contextId || null,
+        })
+        for (let attempt = 0; discovery.status === 'pending' && attempt < 8; attempt++) {
+          discoveryId = discovery.discovery_id || null
+          if (!discoveryId) break
+          await new Promise((done) => window.setTimeout(done, 1500))
+          discovery = await discoverPrebookingInsurance({
+            given_name: form.given_name.trim(),
+            family_name: form.family_name.trim(),
+            birth_date: form.birth_date,
+            member_id: form.member_id.trim(),
+            service_date: serviceDate || null,
+            network_context_id: contextId || null,
+            discovery_id: discoveryId,
+          })
+        }
+        if (discovery.status === 'matched' && discovery.payer_id && discovery.member_id) {
+          resolved = {
+            ...form,
+            payer_id: discovery.payer_id,
+            payer_eligibility_support: discovery.payer_eligibility_support || null,
+            member_id: discovery.member_id,
+          }
+          resolvedInsurer = discovery.payer_name || discovery.payer_id
+          resolvedRelationship = discovery.relationship || 'self'
+          resolvedSubscriber = {
+            given: discovery.subscriber_given_name || '',
+            family: discovery.subscriber_family_name || '',
+            birth: discovery.subscriber_birth_date || '',
+          }
+          setForm(resolved)
+          setInsurer(`${resolvedInsurer} (${discovery.payer_id})`)
+          setRelationship(resolvedRelationship)
+          setSubscriber(resolvedSubscriber)
+        } else {
+          setError(`${discovery.message} Only a refundable clinic deposit can be estimated.`)
+          resolved = { ...form, payer_id: '', payer_eligibility_support: null }
+          resolvedInsurer = ''
+          resolvedRelationship = 'self'
+          resolvedSubscriber = { given: '', family: '', birth: '' }
+        }
+      }
+      if (
+        resolvedRelationship === 'dependent' &&
+        (!resolvedSubscriber.given || !resolvedSubscriber.family || !resolvedSubscriber.birth)
+      ) {
+        setError('Stedi did not return complete policyholder details for this dependent.')
+        return
+      }
       const estimate = await checkPrebookingEstimate({
-        ...form,
-        insurer_text: insurer.trim(),
+        ...resolved,
+        insurer_text: resolvedInsurer,
         reason: reason.trim(),
         visit_type: visitType,
         service_date: serviceDate || null,
         network_context_id: contextId || null,
-        relationship,
-        subscriber_given_name: subscriber.given,
-        subscriber_family_name: subscriber.family,
-        subscriber_birth_date: subscriber.birth || null,
+        relationship: resolvedRelationship,
+        subscriber_given_name: resolvedSubscriber.given,
+        subscriber_family_name: resolvedSubscriber.family,
+        subscriber_birth_date: resolvedSubscriber.birth || null,
         selected_services: Object.entries(included).map(([code, units]) => ({ code, units })),
       })
       setResult(estimate)
-      if (
-        !form.given_name.trim() &&
-        !form.family_name.trim() &&
-        estimate.patient_given_name &&
-        estimate.patient_family_name
-      ) {
-        setForm((current) => ({
-          ...current,
-          given_name: estimate.patient_given_name,
-          family_name: estimate.patient_family_name,
-        }))
-      }
     } catch (caught) {
       setError(
         caught instanceof ApiError && [0, 408].includes(caught.status)
@@ -204,8 +237,8 @@ export default function StaffPrebookingScreen({
           <div className="staff-eyebrow">Prospective patient</div>
           <h1>Check insurance before booking</h1>
           <p className="staff-muted">
-            Enter the insurance card and visit reason. ClinicForce will build a starting visit
-            estimate and check the payer.
+            Enter the patient's first name, last name and birth date. ClinicForce will search Stedi
+            for active insurance, then estimate the planned visit.
           </p>
         </div>
       </header>
@@ -218,30 +251,25 @@ export default function StaffPrebookingScreen({
         <h2>Patient and insurance</h2>
         <div className="staff-two-columns">
           <label className="staff-field">
-            <span>Patient's first name {relationship === 'dependent' ? '*' : '(optional)'}</span>
+            <span>Patient's first name *</span>
             <input
               value={form.given_name}
-              required={relationship === 'dependent'}
+              required
               maxLength={100}
               disabled={Boolean(busy)}
               onChange={(event) => change('given_name', event.target.value)}
             />
           </label>
           <label className="staff-field">
-            <span>Patient's last name {relationship === 'dependent' ? '*' : '(optional)'}</span>
+            <span>Patient's last name *</span>
             <input
               value={form.family_name}
-              required={relationship === 'dependent'}
+              required
               maxLength={100}
               disabled={Boolean(busy)}
               onChange={(event) => change('family_name', event.target.value)}
             />
-            {relationship === 'self' && (
-              <small>
-                Member ID and birth date can fill the name when the insurer supports that search.
-                Some insurers require the full name.
-              </small>
-            )}
+            <small>Use the patient's legal name for the best Stedi match.</small>
           </label>
           <label className="staff-field">
             <span>Patient's birth date *</span>
@@ -256,7 +284,7 @@ export default function StaffPrebookingScreen({
             />
           </label>
           <div className="staff-field">
-            <label htmlFor="prebooking-insurer">Insurance company (optional)</label>
+            <label htmlFor="prebooking-insurer">Insurance company (auto-filled when found)</label>
             <input
               id="prebooking-insurer"
               value={insurer}
@@ -310,10 +338,10 @@ export default function StaffPrebookingScreen({
                 : optionsState === 'loading'
                   ? 'Searching insurance companies…'
                   : optionsState === 'ready' && !payers.length
-                    ? 'No matching insurer found. The clinic can still quote a refundable deposit.'
+                    ? 'No matching insurer found. Stedi discovery will search using the patient name and birth date.'
                     : optionsState === 'failed'
-                      ? 'Search unavailable. The clinic can still quote a refundable deposit.'
-                      : 'Choose a Stedi insurer for a benefit check, or continue for a clinic deposit.'}
+                      ? 'Payer search is unavailable. Stedi discovery will search using the patient name and birth date.'
+                      : 'Leave blank to discover the insurer automatically. Enter it from the card if known.'}
             </small>
             {/\b(?:phcs|multiplan)\b/i.test(insurer) && !/\bsbma\b/i.test(insurer) && (
               <small>
@@ -323,10 +351,9 @@ export default function StaffPrebookingScreen({
             )}
           </div>
           <label className="staff-field">
-            <span>Member ID from insurance card *</span>
+            <span>Member ID (auto-filled when found)</span>
             <input
               value={form.member_id}
-              required
               maxLength={80}
               disabled={Boolean(busy)}
               onChange={(event) => change('member_id', event.target.value)}

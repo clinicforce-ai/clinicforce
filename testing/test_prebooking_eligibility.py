@@ -881,7 +881,7 @@ def test_prebooking_unsupported_stedi_payer_returns_refundable_deposit_without_2
     asyncio.run(run())
 
 
-def test_member_and_birth_date_only_still_return_a_numeric_unsaved_arrival_deposit():
+def test_member_and_birth_date_only_do_not_quote_an_unidentified_person():
     async def run():
         app = FastAPI()
         app.include_router(staff.router)
@@ -904,14 +904,40 @@ def test_member_and_birth_date_only_still_return_a_numeric_unsaved_arrival_depos
                     "reason": "New patient evaluation", "visit_type": "new",
                     "selected_services": [{"code": "99204", "units": 1}]})
         assert reply.status_code == 200, reply.text
-        result = reply.json()
-        assert result["collection"]["amount_cents"] == 25000
-        assert result["collection"]["basis"] == "refundable_clinic_deposit"
-        assert result["coverage"]["status"] == "needs_review"
-        assert result["check_ids"] == []
-        assert reply.headers["cache-control"] == "no-store"
+        assert reply.json()["collection"]["amount_cents"] is None
+        assert "patient name" in reply.json()["collection"]["reason"].lower()
         check.assert_not_awaited()
-        PrebookingEstimateResponse.model_validate(result)
+    asyncio.run(run())
+
+
+def test_blank_insurer_explains_why_names_and_insured_share_are_unavailable():
+    async def run():
+        app = FastAPI()
+        app.include_router(staff.router)
+        schedule = {"id": "synthetic", "filename": "Synthetic clinic schedule",
+                    "effective_from": "2026-01-01", "rows": [
+                        {"code": "99204", "cash_cents": 25000, "price_kind": "per_unit"}]}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test",
+                                     headers={"Origin": "http://test"}) as client:
+            with patch.object(staff, "require_staff", AsyncMock(return_value={
+                    "practice_id": network_participation.NMCT_PRACTICE_ID,
+                    "practice_name": "Example Clinic"})), \
+                 patch.object(staff_prebooking, "_today", return_value="2026-12-10"), \
+                 patch.object(staff_prebooking.stedi_financial, "credentials", return_value="synthetic-key"), \
+                 patch.object(prebooking_cash.practice_prices, "current", return_value=schedule), \
+                 patch.object(stedi.Client, "check", AsyncMock()) as check, \
+                 patch.dict(os.environ, {"STEDI_EXECUTION_MODE": "commercial_pilot",
+                                        "STEDI_LIVE_ELIGIBILITY_ENABLED": "true"}):
+                reply = await client.post("/api/staff/prebooking-estimate/check", json={
+                    "birth_date": "1980-01-01", "member_id": "SYNTHETIC123",
+                    "given_name": "Pat", "family_name": "Example",
+                    "reason": "New patient evaluation", "visit_type": "new",
+                    "selected_services": [{"code": "99204", "units": 1}]})
+        assert reply.status_code == 200, reply.text
+        assert reply.json()["collection"]["amount_cents"] == 25000
+        assert reply.json()["collection"]["basis"] == "refundable_clinic_deposit"
+        assert reply.json()["network_status"] == "unknown"
+        check.assert_not_awaited()
     asyncio.run(run())
 
 
@@ -934,6 +960,7 @@ def test_prebooking_clinic_lookup_failure_still_returns_numeric_deposit():
                  patch.dict(os.environ, {"STEDI_EXECUTION_MODE": "off"}):
                 reply = await client.post("/api/staff/prebooking-estimate/check", json={
                     "birth_date": "1980-01-01", "member_id": "MEM123",
+                    "given_name": "Pat", "family_name": "Example", "insurer_text": "Example Health",
                     "reason": "New patient evaluation", "visit_type": "new",
                     "selected_services": [{"code": "99204", "units": 1}]})
         assert reply.status_code == 200, reply.text
@@ -963,6 +990,7 @@ def test_prebooking_credential_lookup_failure_still_returns_numeric_deposit():
                                         "STEDI_LIVE_ELIGIBILITY_ENABLED": "true"}):
                 reply = await client.post("/api/staff/prebooking-estimate/check", json={
                     "birth_date": "1980-01-01", "member_id": "MEM123",
+                    "given_name": "Pat", "family_name": "Example", "insurer_text": "Example Health",
                     "reason": "New patient evaluation", "visit_type": "new",
                     "selected_services": [{"code": "99204", "units": 1}]})
         assert reply.status_code == 200, reply.text
@@ -1273,6 +1301,24 @@ def test_prebooking_headache_reason_produces_a_usable_office_visit_baseline():
     assert "No separate test" in plan["notes"][0]
 
 
+def test_retired_99201_biopsy_suggestion_cannot_inflate_new_patient_deposit():
+    suggestions = {"groups": [{"label": "Possible biopsy", "codes": [
+        {"code": "99201", "description": "Biopsy procedure"},
+        {"code": "11104", "description": "Punch biopsy"}]}]}
+    plan = prebooking.plan("New patient evaluation and planned biopsy", "new", suggestions)
+    offered = [row["code"] for group in plan["groups"] for row in group["codes"]]
+    assert "99204" in offered and "11104" in offered
+    assert "99201" not in offered
+    try:
+        prebooking.validate_services([{"code": "99204", "units": 1},
+                                      {"code": "99201", "units": 1}],
+                                     "new", "New patient evaluation and planned biopsy")
+    except ValueError as exc:
+        assert "99201" in str(exc) and "deleted" in str(exc)
+    else:
+        assert False, "A retired office CPT cannot become a refundable deposit line"
+
+
 def test_explicit_emg_codes_remain_selectable_when_ai_omits_nerve_conduction():
     assert cpt_rules.documented_ncs_code("CPT 95911 with needle EMG") == "95911"
     plan = prebooking.plan("EMG planned; CPT codes: 95911 and 95886", "new", {
@@ -1322,20 +1368,25 @@ def test_plan_api_keeps_office_baseline_when_ai_has_no_procedure_code():
     asyncio.run(run())
 
 
-def test_estimate_requires_member_id_before_a_payer_inquiry():
+def test_named_scenario_without_member_id_does_not_make_a_payer_inquiry_when_stedi_is_off():
     async def run():
         app = FastAPI()
         app.include_router(staff.router)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test",
                                      headers={"Origin": "http://test"}) as client:
-            with patch.object(staff, "require_staff", AsyncMock(return_value={"practice_id": "clinic-1"})), \
-                 patch.object(stedi.Client, "check", AsyncMock()) as check:
+            with patch.object(staff, "require_staff", AsyncMock(return_value={
+                    "practice_id": "clinic-1", "practice_name": "Example Clinic"})), \
+                 patch.object(staff_prebooking, "_configuration", return_value=(PROVIDER, [])), \
+                 patch.object(prebooking_cash.practice_prices, "current", return_value=None), \
+                 patch.object(stedi.Client, "check", AsyncMock()) as check, \
+                 patch.dict(os.environ, {"STEDI_EXECUTION_MODE": "off"}):
                 for member_id in ("", "   "):
                     result = await client.post("/api/staff/prebooking-estimate/check", json={
                         **PERSON, "member_id": member_id, "reason": "headache", "visit_type": "new",
                         "selected_services": [{"code": "99203", "units": 1}],
                     })
-                    assert result.status_code == 422
+                    assert result.status_code == 200, result.text
+                    assert result.json()["collection"]["amount_cents"] == 0
                 check.assert_not_called()
     asyncio.run(run())
 

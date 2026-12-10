@@ -125,6 +125,47 @@ class PrebookingOptions(Model):
     payers: list[PrebookingPayerOption]
 
 
+class PrebookingDiscoveryRequest(Model):
+    """Unsaved demographic search before a prospective patient is in eCW."""
+
+    given_name: str = Field(min_length=1, max_length=100)
+    family_name: str = Field(min_length=1, max_length=100)
+    birth_date: date
+    member_id: str = Field(default="", max_length=80, description="Optional card ID used to reject a conflicting discovery match")
+    service_date: date | None = Field(default=None, description="Tentative visit date; defaults to today")
+    network_context_id: str | None = Field(default=None, max_length=100)
+    discovery_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,200}$",
+        description="Resume a pending Stedi discovery without submitting another paid search")
+
+    @field_validator("given_name", "family_name", "member_id")
+    @classmethod
+    def clean_identity(cls, value: str) -> str:
+        if any(ord(char) < 32 for char in value) or not value.strip() and value != "":
+            raise ValueError("Enter a valid patient name or member ID")
+        return value.strip()
+
+    @field_validator("birth_date")
+    @classmethod
+    def plausible_birth_date(cls, value: date) -> date:
+        if not date(1850, 1, 1) <= value <= date.today():
+            raise ValueError("Enter a valid birth date that is not in the future")
+        return value
+
+
+class PrebookingDiscoveryResponse(Model):
+    status: Literal["matched", "no_match", "multiple", "pending", "unavailable"]
+    message: str
+    discovery_id: str | None = None
+    payer_id: str | None = None
+    payer_name: str | None = None
+    member_id: str | None = None
+    relationship: Literal["self", "dependent"] | None = None
+    subscriber_given_name: str | None = None
+    subscriber_family_name: str | None = None
+    subscriber_birth_date: date | None = None
+    payer_eligibility_support: Literal["NOT_SUPPORTED"] | None = None
+
+
 class PrebookingResult(Model):
     """Payer rejection is separate from inactive coverage and an unanswered inquiry."""
     status: Literal["active_today", "inactive_today", "needs_review", "payer_rejected"]
@@ -163,7 +204,7 @@ class PrebookingEstimateRequest(PrebookingEligibility, PrebookingPlanRequest):
     insurer_text: str = Field(default="", max_length=200, description="Insurance administrator printed on the card; used for exact payer matching and labeled clinic deposit fallback")
     given_name: str = Field(default="", max_length=100, description="Optional for a self-policy inquiry using member ID and birth date; both names are required for a dependent or when the payer needs them")
     family_name: str = Field(default="", max_length=100, description="Optional for a self-policy inquiry using member ID and birth date; both names are required for a dependent or when the payer needs them")
-    member_id: str = Field(min_length=1, max_length=80, description="Required to match a member-bound plan before estimating cost")
+    member_id: str = Field(default="", max_length=80, description="Optional for name-and-birth-date discovery; needed for a member-bound insured estimate unless the payer returns it")
     selected_services: list[PrebookingSelectedService] = Field(min_length=1, max_length=8)
     payer_eligibility_support: Literal["NOT_SUPPORTED"] | None = Field(default=None, description="Stedi directory option marker; the server verifies an unsupported route before skipping a 270")
     network_context_id: str | None = Field(default=None, max_length=100)
@@ -176,8 +217,6 @@ class PrebookingEstimateRequest(PrebookingEligibility, PrebookingPlanRequest):
     @field_validator("member_id")
     @classmethod
     def member_id_from_card(cls, value: str) -> str:
-        if not value.strip():
-            raise ValueError("Enter the member ID from the insurance card")
         return value.strip()
 
     @field_validator("subscriber_given_name", "subscriber_family_name")
@@ -321,7 +360,7 @@ class PrebookingDepositLine(Model):
 
 
 class PrebookingEstimateResponse(Model):
-    """An unsaved estimate with an automatic numeric arrival collection policy."""
+    """An unsaved estimate; a named scenario can receive a clinic deposit without a payer route."""
 
     coverage: PrebookingEstimateCoverage
     payer: str

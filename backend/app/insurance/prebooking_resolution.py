@@ -20,6 +20,12 @@ def steps(result: dict) -> list[dict[str, str]]:
     def add(why: str, action: str, value_to_check: str) -> None:
         answer.append({'why': why, 'action': action, 'value_to_check': value_to_check})
 
+    if 'patient_given_name' in result and (not result.get('patient_given_name') or not result.get('patient_family_name')):
+        add('The payer did not return a patient name, so this visit is not identified.',
+            'Enter the patient first and last name from the insurance card, then rerun the payer check.',
+            'Patient first name, last name, member ID and date of birth for the selected insurer.')
+        return answer
+
     if coverage != 'active_today':
         if result.get('stedi_eligibility_support') == 'NOT_SUPPORTED':
             add('Stedi has no live eligibility route for this benefit administrator, so insured benefits are unverified.',
