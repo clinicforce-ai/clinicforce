@@ -223,7 +223,7 @@ def plan(reason: str, visit_type: str, suggestions: dict) -> dict:
         codes = []
         for candidate in (group.get("codes") or [])[:12]:
             code = str(candidate.get("code") or "").upper() if isinstance(candidate, dict) else ""
-            if not re.fullmatch(r"(?:\d{5}|[A-Z]\d{4}|\d{4}[A-Z])", code) or code in seen:
+            if not re.fullmatch(r"(?:\d{5}|[A-Z]\d{4}|\d{4}[A-Z])", code) or code in seen or code == "99201":
                 continue
             if code in cpt_rules.NCS_CODES and cpt_rules.documented_ncs_code(reason) != code:
                 continue
