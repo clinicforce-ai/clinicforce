@@ -342,7 +342,9 @@ def normalize_stedi_271(payload: dict[str, Any], service_type_code: str, provide
                         and labels == ['All Other In-Network Providers'])
         return True
     limitations = any(unresolved_limit(row) for row in relevant)
-    conditional_terms = selected_ids is None and any(re.search(r"\b(first|after|before|beginning|visits?|waived|unless|only|limit|specialist|primary care)\b", note, re.IGNORECASE) for row in (copay, coinsurance) if row for note in notes([row.get("messages"), row.get("additionalInformation")])
+    # Provider roles and an ordinary "office visit copay" describe the selected
+    # service. Require an actual condition or visit-count phrase before review.
+    conditional_terms = selected_ids is None and any(re.search(r"\b(first|after|before|beginning|waived|unless|only|limit|\d+\s+visits?|visits?\s+(?:remaining|allowed|maximum))\b", note, re.IGNORECASE) for row in (copay, coinsurance) if row for note in notes([row.get("messages"), row.get("additionalInformation")])
         if not all(_deductible_message(label) is not None or re.fullmatch(r'BENEFITCLASS-SPECIALIST', label.strip(), re.I) or re.fullmatch(r'SPECIALIST APPLY ONLY 1 COPAYMENT, PER DATE OF SERVICE, PER PROVIDER', label.strip(), re.I) or re.fullmatch(r"(?:All Other In-Network Providers\s+)?(?:(?:specialist |physician )?office visits?(?: (?:specialist|primary care(?: prov(?:ider)?)?|with (?:labs|xray)))?|Specialist(?: AND PCP)?|PCP AND Specialist|per visit|(?:Specialist|Primary Care) Visit or Evaluation|GYN Visit|Walk In Clinic Visit|Telemedicine (?:General Medicine|Specialist) Visit|phy visit\s*-\s*specialist|(?:PCP AND )?BenefitTier Non Tier 1 Specialist|diagnostic medical procedure)(?:\s*-\s*professional)?(?:\s*,\s*COINS APPLIES TO OUT OF POCKET)?", label.strip(), re.I)
                    for label in note.split(';') if label.strip()))
     focus_professional = (str(service_date or '').startswith('2026-')
