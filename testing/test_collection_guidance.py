@@ -2723,6 +2723,19 @@ def test_plain_office_description_is_not_a_visit_count_restriction():
     assert any('conditional benefit' in r for r in normalized()['review_reasons'])
 
 
+def test_specialist_office_copay_description_is_not_a_visit_limit():
+    payload = office_payload()
+    row = payload['plans'][0]['benefits']['coPayment'][0]
+    row['messages'] = ['In network office', 'Office visit copay applies in office',
+                       'Specialist Visit or Evaluation copay applies in office']
+    def normalized():
+        return commercial.normalize_stedi_271(payload, '98', True,
+            procedure_code='99213', place_of_service='11')
+    assert not any('conditional benefit' in reason for reason in normalized()['review_reasons'])
+    row['messages'].append('Three visits remaining')
+    assert any('conditional benefit' in reason for reason in normalized()['review_reasons'])
+
+
 def office_coinsurance_payload():
     common = {'service': {'system': 'STC', 'value': '98'}, 'coverageLevel': 'INDIVIDUAL',
               'network': {'indicator': 'IN_NETWORK'}}

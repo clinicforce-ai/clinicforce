@@ -49,15 +49,16 @@ def mapped(practice_id: str, location_id: str, service_date: str) -> dict | None
     return row
 
 
-def apply_saved_medicare(case: dict, practice_id: str) -> dict:
-    """Reprice one saved Part B visit in memory when its exact office mapping applies."""
+def apply_saved_office(case: dict, practice_id: str) -> dict:
+    """Apply an exact approved office POS to a saved insured visit in memory."""
     context = case.get('previsit_context') or {}
     inputs, source = context.get('inputs') or {}, context.get('source') or {}
-    old = context.get('result') or {}
+    result = context.get('result') or {}
+    result_pos = (result.get('appointment_context') or {}).get('place_of_service')
     day = str(inputs.get('service_date') or '')[:10]
     location_id = str(source.get('location_id') or '')
-    if (not practice_id or inputs.get('place_of_service')
-            or (old.get('benefits') or {}).get('original_medicare') is not True
+    if (not practice_id or result.get('payment_mode') == 'cash'
+            or inputs.get('place_of_service') or result_pos not in (None, '', '11')
             or not location_id or not mapped(practice_id, location_id, day)):
         return case
     projected = deepcopy(case)

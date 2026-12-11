@@ -21,15 +21,36 @@ def test_saved_medicare_exact_office_mapping_reprices_without_changing_saved_cas
         if day >= '2026-12-11' else {})
     monkeypatch.setattr(commercial_store, 'list_networks', lambda practice: [])
     saved = _case()
-    projected = office_locations.apply_saved_medicare(saved, 'synthetic-clinic')
+    projected = office_locations.apply_saved_office(saved, 'synthetic-clinic')
     assert projected is not saved
     assert projected['previsit_context']['inputs']['place_of_service'] == '11'
     assert projected['previsit_context']['result']['appointment_context']['place_of_service'] == '11'
     assert saved['previsit_context']['inputs']['place_of_service'] is None
-    assert office_locations.apply_saved_medicare(_case('different-location'), 'synthetic-clinic') == _case('different-location')
+    assert office_locations.apply_saved_office(_case('different-location'), 'synthetic-clinic') == _case('different-location')
     earlier = deepcopy(saved)
     earlier['previsit_context']['inputs']['service_date'] = '2026-12-10'
-    assert office_locations.apply_saved_medicare(earlier, 'synthetic-clinic') is earlier
+    assert office_locations.apply_saved_office(earlier, 'synthetic-clinic') is earlier
+
+
+def test_saved_commercial_exact_office_mapping_reprices_without_changing_saved_case(monkeypatch):
+    monkeypatch.setattr(office_locations, 'active', lambda practice, day: {
+        'ecw-location': {'ecw_location_id': 'ecw-location', 'status': 'active'}})
+    monkeypatch.setattr(commercial_store, 'list_networks', lambda practice: [])
+    saved = _case()
+    saved['previsit_context']['result']['benefits'] = {'active': True, 'original_medicare': False}
+    projected = office_locations.apply_saved_office(saved, 'synthetic-clinic')
+    assert projected is not saved
+    assert projected['previsit_context']['inputs']['place_of_service'] == '11'
+    assert projected['previsit_context']['result']['appointment_context']['place_of_service'] == '11'
+    assert saved['previsit_context']['inputs']['place_of_service'] is None
+    saved['previsit_context']['inputs']['place_of_service'] = '22'
+    assert office_locations.apply_saved_office(saved, 'synthetic-clinic') is saved
+    saved['previsit_context']['inputs']['place_of_service'] = None
+    saved['previsit_context']['result']['appointment_context']['place_of_service'] = '22'
+    assert office_locations.apply_saved_office(saved, 'synthetic-clinic') is saved
+    saved['previsit_context']['result']['appointment_context']['place_of_service'] = None
+    saved['previsit_context']['result']['payment_mode'] = 'cash'
+    assert office_locations.apply_saved_office(saved, 'synthetic-clinic') is saved
 
 
 def test_conflicting_verified_location_setting_does_not_apply(monkeypatch):
@@ -39,7 +60,7 @@ def test_conflicting_verified_location_setting_does_not_apply(monkeypatch):
         {'location_id': 'ecw-location', 'place_of_service': '22', 'status': 'verified',
          'effective_from': '2026-01-01', 'effective_to': None}])
     saved = _case()
-    assert office_locations.apply_saved_medicare(saved, 'synthetic-clinic') is saved
+    assert office_locations.apply_saved_office(saved, 'synthetic-clinic') is saved
 
 
 def test_current_exact_office_mapping_feeds_ecw_reader(monkeypatch):
