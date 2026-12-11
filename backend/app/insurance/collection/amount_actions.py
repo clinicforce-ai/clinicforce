@@ -223,6 +223,10 @@ def _collection_action(code: str, result: dict, source_errors: list[dict] | None
             code_value, issue = line_issue
             return f'address {code_value}: {issue.replace(";", ",").rstrip(".")}, then rerun the insured estimate'
     if code == 'calculation_unavailable':
+        if ((result.get('benefits') or {}).get('original_medicare') is True
+                and not (result.get('appointment_context') or {}).get('place_of_service')):
+            return ('map the exact eCW visit location to the confirmed physician office POS 11, '
+                    'then reopen the saved Medicare estimate')
         return 'have the clinic administrator inspect the selected CPT pricing result and rerun the insured estimate'
     if code == 'financial_source_error':
         if any(error.get('kind') == 'invalid_calculation' for error in (source_errors or [])):

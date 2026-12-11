@@ -420,6 +420,12 @@ def build(result: dict, review: dict | None = None) -> dict:
             guidance['reason'] = ('The payer-reported family remaining balances were used as labeled planning inputs, '
                                   'but the selected service still has unresolved benefit or authorization conditions. '
                                   'Confirm those conditions before collecting.')
+        elif (benefits.get('original_medicare') is True
+                and (result.get('appointment_context') or {}).get('place_of_service') in {None, ''}
+                and any(line.get('allowed_cents') is None for line in lines)):
+            guidance['reason'] = ('The eCW visit location has no confirmed place-of-service code. '
+                'Map the exact eCW location to the physician office (POS 11) only if that is the actual setting, '
+                'then reprice the saved Medicare estimate.')
         elif any('remaining individual deductible' in reason.lower() or 'remaining individual out-of-pocket' in reason.lower()
                  for reason in benefits.get('review_reasons', [])):
             guidance['reason'] = 'The payer did not return the individual deductible or out-of-pocket balance needed for these services. Check the member-specific benefits or a payer cost estimate.'

@@ -39,6 +39,9 @@ export function supportedOfficeCopayShare(
 
 export function unresolvedShareDetail(result: PrevisitEstimate) {
   const lines = result.price_range?.mode === 'services' ? result.price_range.lines || [] : []
+  if (result.benefits?.original_medicare && lines.some((line) => line.allowed_cents == null)) {
+    return 'Full share awaits the Medicare fee for the selected service and confirmed visit setting'
+  }
   return lines.length === 1 &&
     lines[0].benefits.oop_remaining_cents != null &&
     lines[0].benefits.deductible_remaining_cents == null

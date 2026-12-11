@@ -91,6 +91,15 @@ class NetworkInput(BaseModel):
     evidence_reference: str = Field(min_length=3, max_length=500)
 
 
+class OfficeLocationDecisionInput(BaseModel):
+    """An administrator's exact eCW location to Medicare office setting decision."""
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    ecw_location_id: str = Field(min_length=1, max_length=100, description='Exact eCW Location.id from the visit; names are not matched.')
+    effective_from: date
+    mode: Literal['active', 'revoked']
+    reference: str = Field(min_length=10, max_length=500, description='Clinic source confirming this is a physician office (POS 11), or a revocation reason.')
+
+
 class NetworkAttestationInput(BaseModel):
     """Administrator's dated participation determination for a saved visit scope."""
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
