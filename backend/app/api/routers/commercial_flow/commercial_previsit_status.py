@@ -3,7 +3,7 @@ from __future__ import annotations
 from app.api.routers import commercial_estimator as _api
 from app.insurance.identity import patient_benefits_bound, patient_plan_applies, payer_identity_verified
 from app.insurance.network_participation import verified_in_network, verified_out_of_network
-from app.insurance import aetna_office_planning, evidence_resolution, group_contract_support, payer_fees, published_plan_benefits
+from app.insurance import aetna_office_planning, evidence_resolution, group_contract_support, payer_fees, published_plan_benefits, office_locations
 from app.api.routers.commercial_flow.commercial_previsit_finish import _payer_plan_pricing_source
 from app.api.routers.commercial_flow.commercial_previsit_network_guard import recheck_saved_network_evidence, recheck_saved_payer_message
 from app.api.routers.commercial_flow.commercial_previsit_saved_pricing import guard_unresolved_telehealth, guard_telehealth_guidance, restore_active_blue_cross_insurance, restore_saved_part_a_office_coverage, restore_saved_published_product, restore_saved_humana_hmo_product, retain_conflicted_insurance, refresh_saved_aetna_identity, refresh_saved_cigna_office_benefits, refresh_saved_uhc_registration_benefits, refresh_saved_network_pricing, refresh_saved_year_to_date_oop_candidate, upgrade_saved_biopsy_preview, refresh_saved_cross_payer_planning, suppress_saved_ambiguous_combined_zero_oop
@@ -40,7 +40,7 @@ async def ecw_appointments(request: _api.Request) -> dict:
 @_api.router.post("/appointments/readiness")
 async def ecw_appointment_readiness(value: _api.EcwStartInput, request: _api.Request) -> dict:
     """Read pre-payer prerequisites; scheduled_codes remains actual eCW coding.
-    Clinic rate/setup gaps are pricing_followups, not eligibility blockers.
+    Clinic rate/setup gaps are pricing_followups; ecw.location_id and place_of_service show the setting mapping.
     A selected active policy permits inquiry; coverage_followups still require COB.
     Readiness does not establish benefits, payment priority or a dollar amount.
     Unresolved identity returns 409 with ecw_patient_selection_required.
@@ -316,6 +316,7 @@ def _recheck_saved_payer_allowance(result: dict, case: dict, practice_id: str) -
     result.pop('arrival_collection', None)
     result.pop('planning_estimate', None)
 def _previsit_result(case: dict, practice_id: str | None = None) -> dict:
+    case = office_locations.apply_saved_medicare(case, practice_id or '')
     result = {**_api.deepcopy(case['previsit_context']['result']), 'eligibility_request_state': (case.get('previsit') or {}).get('request_state')}
     restore_saved_cms_ip_rejection(result, case)
     refresh_saved_expired_inactive_coverage(result, case)

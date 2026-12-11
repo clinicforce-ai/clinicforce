@@ -103,6 +103,10 @@ def _ecw_practice_config(practice_id: str) -> dict[str, _api.Any]:
     locations = {location: {key: rows[0][key] for key in rows[0]
                             if all(row[key] == rows[0][key] for row in rows)}
                  for location, rows in location_candidates.items()}
+    from app.insurance import office_locations
+    for location_id in office_locations.active(practice_id, _api.date.today().isoformat()):
+        if office_locations.mapped(practice_id, location_id, _api.date.today().isoformat()):
+            locations.setdefault(location_id, {})['place_of_service'] = '11'
     return {"timezone": _api.os.getenv("COMMERCIAL_PRACTICE_TIMEZONE", "America/New_York"), "payer_aliases": aliases, "providers": providers, "locations": locations}
 
 
@@ -395,5 +399,7 @@ def _appointment_readiness(practice_id: str, session: dict, inputs: dict, source
             "coverage_followups": list(dict.fromkeys(coverage_followups)),
             "pricing_followups": list(dict.fromkeys(pricing_followups)),
             "ecw": {"payer": source.get("payer"), "plan": source.get("plan"),
+                    "location_id": location_id, "location_name": source.get('location'),
+                    "place_of_service": pos or None,
                     "scheduled_codes": [{"code": row.get("code"), "units": row.get("units")} for row in planned],
                     "visit_type": inputs.get("visit_type"), "reason": inputs.get("reason")}}

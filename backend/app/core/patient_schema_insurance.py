@@ -62,6 +62,12 @@ def initialize_insurance(cursor) -> None:
     cursor.execute("ALTER TABLE commercial_provider_networks ADD COLUMN IF NOT EXISTS organization_name TEXT NOT NULL DEFAULT ''")
     cursor.execute("ALTER TABLE commercial_provider_networks ADD COLUMN IF NOT EXISTS plan_group_number TEXT NOT NULL DEFAULT ''")
     cursor.execute("CREATE INDEX IF NOT EXISTS commercial_provider_networks_practice_idx ON commercial_provider_networks (practice_id, payer_connection_id, status)")
+    cursor.execute("""CREATE TABLE IF NOT EXISTS practice_office_locations (
+        id TEXT PRIMARY KEY, practice_id TEXT NOT NULL, ecw_location_id TEXT NOT NULL,
+        effective_from DATE NOT NULL, status TEXT NOT NULL CHECK (status IN ('active','revoked')),
+        source_reference TEXT NOT NULL, actor_id TEXT NOT NULL, recorded_at TEXT NOT NULL
+    )""")
+    cursor.execute("CREATE INDEX IF NOT EXISTS practice_office_locations_scope_idx ON practice_office_locations (practice_id,ecw_location_id,effective_from,recorded_at)")
     cursor.execute("""CREATE TABLE IF NOT EXISTS commercial_network_products (
         id TEXT PRIMARY KEY, practice_id TEXT NOT NULL, payer_key TEXT NOT NULL,
         product_name TEXT NOT NULL, match_key TEXT NOT NULL,

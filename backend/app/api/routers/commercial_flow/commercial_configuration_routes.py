@@ -5,6 +5,7 @@ from app.api.routers import commercial_estimator as _api
 from app.api.routers.commercial_flow.commercial_previsit_network_guard import scoped_admin_nonparticipation
 from app.insurance import insurance_product
 from app.insurance.identity import patient_benefits_bound, patient_plan_applies
+from app.insurance import office_locations
 
 @_api.router.post("/ecw/saved-eligibility-probe")
 async def saved_eligibility_probe(request: _api.Request) -> dict:
@@ -104,6 +105,32 @@ async def create_network(value: _api.NetworkInput, request: _api.Request) -> dic
     session = await _api._session(request); _api._admin(session)
     try: return _api.commercial_store.create_network(session["practice_id"], value.model_dump())
     except _api.commercial.CommercialError as exc: raise _api.HTTPException(422, str(exc)) from exc
+
+
+@_api.router.get('/office-locations', description=(
+    'List current exact eCW Location.id mappings that a clinic administrator approved as physician office POS 11. '
+    'This location decision is separate from payer participation, benefit evidence and a CPT fee.'))
+async def list_office_locations(request: _api.Request) -> dict:
+    session = await _api._session(request)
+    _api._admin(session)
+    return {'items': list(office_locations.active(
+        session['practice_id'], _api.date.today().isoformat()).values())}
+
+
+@_api.router.post('/office-locations', description=(
+    'Record or revoke an exact eCW Location.id as physician office POS 11 from an administrator-confirmed '
+    'physical setting, effective on a stated date. A saved Original Medicare visit with intact protected '
+    'eligibility can reprice on read without another payer transaction when its eCW location and date match. '
+    'The mapping does not verify a payer network tier, a billed CPT or final patient liability.'))
+async def set_office_location(value: _api.OfficeLocationDecisionInput,
+                              request: _api.Request) -> dict:
+    session = await _api._session(request)
+    _api._admin(session)
+    try:
+        return office_locations.record(session['practice_id'], value.ecw_location_id,
+            value.effective_from, value.mode, value.reference, str(session['staff']['id']))
+    except ValueError as exc:
+        raise _api.HTTPException(409, str(exc)) from exc
 
 
 @_api.router.post("/cases/{case_id}/network-attestation")

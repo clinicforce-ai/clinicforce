@@ -89,6 +89,11 @@ def apply_assumed_met_deductible_plan(result: dict, case: dict) -> None:
 
 def apply_part_b_met_deductible(payload: dict, service_date: str, benefits: dict) -> None:
     """Carry a verified zero general Part B remainder into a DBS service scope."""
+    if benefits.get('original_medicare') is True:
+        # Original Medicare has no annual medical out-of-pocket maximum.
+        benefits['review_reasons'] = [reason for reason in benefits.get('review_reasons') or []
+            if reason != 'Confirm the remaining individual out-of-pocket maximum.']
+        benefits['requires_review'] = bool(benefits['review_reasons'])
     if (benefits.get('original_medicare') is not True or benefits.get('active') is not True
             or benefits.get('service_date_matches') is False
             or benefits.get('deductible_remaining_cents') is not None

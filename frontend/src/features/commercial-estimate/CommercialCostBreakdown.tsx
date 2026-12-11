@@ -23,7 +23,7 @@ import {
 import { commercialOopRows, familyOopLimitApplied } from './commercialOopRows'
 import { choicePlusDeductibleRows, familyDeductibleRow } from './familyDeductibleRow'
 import { cignaCardReference, cignaCardRows } from './cignaCardReference'
-import { hasGeneralOnlyOfficeDeductible, selectedDeductibleValue } from './deductibleSource'
+import { selectedDeductibleValue, unpricedDeductibleDetail } from './deductibleSource'
 import { bluecardOfficeDeductibleScenario } from './bluecardOfficeDeductibleScenario'
 import * as costState from './commercialCostState'
 import { leadingPatientShare } from './leadingPatientShare'
@@ -272,16 +272,12 @@ export default function CommercialCostBreakdown({
                         : 'No deductible payment due for this covered office visit after the out-of-pocket limit'
                       : calculated && components?.deductible_cents != null
                         ? `${money(components.deductible_cents)} applied to this visit`
-                        : individualDeductible.unassigned
-                          ? 'Payer did not link this plan amount to the medical benefit; check before using it'
-                          : surgicalIndividualDeductible.value !== unknown
-                            ? 'Payer did not report an office-specific deductible rule; surgical balance does not establish one'
-                            : lines.length &&
-                                lines.every((line) => line.benefits?.deductible_applies === false)
-                              ? 'Does not apply to the selected CPTs'
-                              : hasGeneralOnlyOfficeDeductible(benefits)
-                                ? 'Stedi returned this plan-wide deductible under STC 30. Its office-visit STC 98 rows did not say whether the deductible applies to the selected CPTs.'
-                                : 'Office deductible applicability or amount is unresolved for the selected CPTs',
+                        : unpricedDeductibleDetail(
+                            benefits,
+                            individualDeductible,
+                            surgicalIndividualDeductible,
+                            lines,
+                          ),
     },
     familyDeductibleRow(
       reportedResult,
