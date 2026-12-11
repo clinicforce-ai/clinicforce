@@ -1,4 +1,8 @@
 """Humana's shared STC 98 response must select the in-person specialist tier."""
+import hashlib
+import json
+
+from app.api.routers.commercial_flow.commercial_previsit_saved_financial import refresh_saved_large_limit_errors
 from app.insurance import collection_guidance, commercial
 from app.insurance.stedi_benefits.fields import plan_details
 
@@ -12,6 +16,49 @@ def test_medical_hmo_type_is_bound_to_active_stc30_plan():
     assert plan_details(response)['medicare_hmo_evidence'] == 'plans[0].benefits.statuses[0]'
     response['plans'][0]['benefits']['statuses'][0]['status'] = 'INACTIVE'
     assert plan_details(response)['medicare_hmo_evidence'] is None
+
+
+def test_large_general_plan_limit_does_not_become_invalid_diagnostic_financial_field():
+    def payload(amount):
+        return {'plans': [{'name': 'Synthetic Medicare PPO', 'benefits': {
+            'statuses': [
+                {'service': {'system': 'STC', 'value': '30'}, 'status': 'ACTIVE_COVERAGE'},
+                {'service': {'system': 'STC', 'value': '73'}, 'status': 'ACTIVE_COVERAGE'},
+            ],
+            'limitations': [{'service': {'system': 'STC', 'value': '30'},
+                'coverageLevel': 'INDIVIDUAL', 'network': {'indicator': 'IN_AND_OUT_OF_NETWORK'},
+                'timePeriod': 'REMAINING', 'amount': amount}],
+        }}]}
+
+    terms = commercial.normalize_stedi_271(payload('9986065.97'), '73', True,
+        procedure_code='95908', service_date='2026-12-11', place_of_service='11')
+    assert terms['source_errors'] == []
+    assert terms['requires_review'] is True  # Other missing diagnostic terms still need review.
+
+    malformed = commercial.normalize_stedi_271(payload('-1'), '73', True,
+        procedure_code='95908', service_date='2026-12-11', place_of_service='11')
+    assert malformed['source_errors'][0]['kind'] == 'invalid_financial_value'
+
+
+def test_saved_large_limit_error_is_cleared_only_from_verified_raw(monkeypatch):
+    message = 'Invalid financial evidence: the payer returned an invalid amount or percentage. Verify the source before collection.'
+    raw = json.dumps({'plans': [{'benefits': {'limitations': [{
+        'service': {'system': 'STC', 'value': '30'}, 'amount': '9986065.97'}]}}]}).encode()
+    case = {'previsit': {'request_state': 'complete'}, 'previsit_raw_object_key': 'synthetic',
+            'previsit_raw_sha256': hashlib.sha256(raw).hexdigest()}
+    result = {'benefits': {'source_errors': [{'kind': 'invalid_financial_value',
+        'path': 'plans[0].benefits.limitations[0].benefitAmount', 'message': message}],
+        'review_reasons': [message, 'Confirm diagnostic cost sharing.'], 'requires_review': True},
+        'issues': [message, 'Confirm selected CPT price.']}
+    from app.api.routers.commercial_flow import commercial_previsit_saved_financial as saved
+    monkeypatch.setattr(saved.object_store, 'get_object_bytes', lambda key: raw)
+    unchanged = json.loads(json.dumps(result))
+    refresh_saved_large_limit_errors(result, {**case, 'previsit_raw_sha256': 'wrong'})
+    assert result == unchanged
+    refresh_saved_large_limit_errors(result, case)
+    assert result['benefits']['source_errors'] == []
+    assert result['benefits']['review_reasons'] == ['Confirm diagnostic cost sharing.']
+    assert result['issues'] == ['Confirm selected CPT price.']
 
 
 def test_humana_specialist_office_terms_exclude_other_services_and_combined_tier():

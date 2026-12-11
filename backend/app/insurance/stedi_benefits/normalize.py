@@ -365,7 +365,12 @@ def normalize_stedi_271(payload: dict[str, Any], service_type_code: str, provide
                 continue
             try:
                 number = Decimal(str(value))
-                invalid = not number.is_finite() or number < 0 or number > (100 if field != 'benefitAmount' else 1000000)
+                # Plan limitations can be multi-million-dollar lifetime limits.
+                # Their size alone cannot invalidate a selected visit's copay.
+                invalid = (not number.is_finite() or number < 0
+                    or (field != 'benefitAmount' and number > 100)
+                    or (field == 'benefitAmount' and row.get('code') not in {'F', 'Y'}
+                        and number > 1000000))
             except Exception:
                 invalid = True
             if invalid:
