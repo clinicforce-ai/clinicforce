@@ -195,9 +195,9 @@ export default function StaffPrebookingScreen({
       }
       if (
         resolvedRelationship === 'dependent' &&
-        (!resolvedSubscriber.given || !resolvedSubscriber.family || !resolvedSubscriber.birth)
+        (!resolvedSubscriber.given || !resolvedSubscriber.family)
       ) {
-        setError('Stedi did not return complete policyholder details for this dependent.')
+        setError('Stedi did not return the policyholder name for this dependent.')
         return
       }
       const estimate = await checkPrebookingEstimate({
