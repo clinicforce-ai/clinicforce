@@ -211,7 +211,8 @@ async def submit_previsit_eligibility(api: ModuleType, *, payer: dict, provider:
     case["previsit_raw_object_key"] = raw_key
     case["previsit_raw_sha256"] = api.hashlib.sha256(raw_bytes).hexdigest()
     if inquiry_state == 'complete':
-        case = await check_cpt_authorization(api, result, case, payload, inputs, session, api_key)
+        case = await check_cpt_authorization(api, result, case, payload, inputs, session, api_key,
+                                             body, payer.get('primaryPayerId'))
     if inquiry_state == 'complete' and (case.get('cpt_authorization') or {}).get('state') == 'complete':
         await api.run_in_threadpool(api._finish_previsit, result, case, inputs, source, payload, session, payer_id)
     saved_case = await api.run_in_threadpool(api._save, case, session, "previsit-stedi-complete")

@@ -30,7 +30,9 @@ def _rules_version(rows: list[dict]) -> str:
 
 
 async def check_cpt_authorization(api: ModuleType, result: dict, case: dict, payload: dict,
-                                  inputs: dict, session: dict, api_key: str | None) -> dict:
+                                  inputs: dict, session: dict, api_key: str | None,
+                                  request_body: dict | None = None,
+                                  primary_payer_id: str | None = None) -> dict:
     """Check selected CPTs or one priced Botox preview for this member and setting."""
     codes = sorted({str(row.get('code') or '') for row in result.get('codes') or []
                     if api.re.fullmatch(r'\d{5}', str(row.get('code') or ''))})
@@ -46,6 +48,18 @@ async def check_cpt_authorization(api: ModuleType, result: dict, case: dict, pay
             or not api.re.fullmatch(r'\d{2}', pos)):
         return case
     provider, subscriber = payload.get('provider') or {}, payload.get('subscriber') or {}
+    if request_body and not (payload.get('payerId') and provider.get('npi') and provider.get('name')
+                             and subscriber.get('memberId') and subscriber.get('name')):
+        requested_provider = request_body.get('provider') or {}
+        requested_subscriber = request_body.get('subscriber') or {}
+        normalize = lambda value: api.re.sub(r'[^A-Z0-9]', '', str(value or '').upper())
+        if (payload.get('payerId') not in {request_body.get('payerId'), primary_payer_id}
+                or provider.get('npi') and str(provider['npi']) != str(requested_provider.get('npi') or '')
+                or subscriber.get('memberId') and normalize(subscriber['memberId']) != normalize(requested_subscriber.get('memberId'))
+                or subscriber.get('dateOfBirth') and subscriber['dateOfBirth'] != requested_subscriber.get('dateOfBirth')):
+            return case
+        provider = provider if provider.get('npi') and provider.get('name') else requested_provider
+        subscriber = subscriber if subscriber.get('memberId') and subscriber.get('name') else requested_subscriber
     if not (payload.get('payerId') and provider.get('npi') and provider.get('name')
             and subscriber.get('memberId') and subscriber.get('name')):
         return case
@@ -114,9 +128,9 @@ async def check_cpt_authorization(api: ModuleType, result: dict, case: dict, pay
     terms = {}
     for group, checked, _ in checks:
         decisions.update(stedi_cpt_authorization.decisions(checked, group, pos, benefits['network_status']))
-        if cigna:
-            terms[group[0]] = stedi_cpt_authorization.financial_terms(
-                checked, group[0], pos, benefits['network_status'])
+        for code in group:
+            terms[code] = stedi_cpt_authorization.financial_terms(
+                checked, code, pos, benefits['network_status'])
     case['cpt_authorization'].update(state='complete',
         check_id=checks[0][1].get('id'), check_ids=[checked.get('id') for _, checked, _ in checks],
         decisions=decisions, financial_terms=terms,

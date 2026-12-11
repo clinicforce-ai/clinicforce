@@ -352,6 +352,45 @@ def test_missing_insurer_cpt_uses_scoped_bcbstx_fee_and_retains_insurer_fee():
     assert collection_guidance.build(result)['amount_cents'] == 11828
 
 
+def test_humana_medicare_advantage_uses_scoped_bcbstx_missing_cpt_fee():
+    codes = [{'id': 'ncs', 'code': '95908', 'units': 1, 'modifiers': []},
+             {'id': 'emg', 'code': '95886', 'units': 2, 'modifiers': []}]
+    benefits = {'plan_details': {'names': ['Humana Medicare Advantage PPO']},
+        'identity': {'status': 'matched', 'match_version': 2, 'binding': 'synthetic-person'},
+        'network_status': 'in_network', 'active': True, 'coverage_level': 'individual',
+        'deductible_remaining_cents': 10000, 'oop_remaining_cents': 50000,
+        'deductible_applies': True, 'copay_cents': 0, 'copay_period': 'VISIT',
+        'coinsurance_percent': '20'}
+    inputs = {'service_date': '2026-12-11', 'place_of_service': '11',
+        'rendering_provider': {'npi': '1234567890'}}
+    source = {'payer_plan_bound': True, 'rendering_provider': {'npi': '1234567890'}}
+    insurer = {'id': 'humana:95886', 'line_id': 'emg', 'code': '95886', 'modifier': '',
+        'units': 2, 'allowed_cents': 9497, 'basis': 'payer_fee_schedule'}
+
+    def bcbstx(reference, *_, **kwargs):
+        if not kwargs.get('allow_cross_location'):
+            return
+        reference['temporary_rate_reference'] = {'reference_place_of_service': '11',
+            'reference_location_scope': 'same_provider_other_location',
+            'lines': [{'id': 'ncs', 'code': '95908', 'units': 1, 'modifiers': [],
+                       'unit_reference_cents': 10511,
+                       'source_reference': 'library:synthetic-bcbstx'}]}
+
+    with patch.object(payer_fees, 'active_schedule', return_value=True), \
+         patch.object(payer_fees, 'matching_rates', return_value=[insurer]), \
+         patch('app.api.routers.commercial_flow.commercial_previsit_rate_fallback._attach_temporary_blue_cross_rates',
+               side_effect=bcbstx):
+        priced, issues = _previsit_range('synthetic-practice', inputs, source,
+            'synthetic-route', codes, benefits, payer_name='Humana Health Plan')
+    assert [(line['code'], line['unit_allowed_cents'], line['allowed_basis'])
+            for line in priced['lines']] == [
+        ('95908', 10511, 'bcbstx_rate_fallback'),
+        ('95886', 9497, 'payer_fee_schedule')]
+    assert priced['allowed_max_cents'] == 10511 + 2 * 9497
+    assert priced['lines'][0]['rate_reference_scope'] == 'same_provider_other_location'
+    assert not any('fee schedule has no' in issue.lower() for issue in issues)
+
+
 def test_missing_both_rate_sources_names_cpt_and_insurer():
     code = {'id': 'ncs', 'code': '95908', 'units': 1, 'modifiers': []}
     benefits = {'plan_details': {'names': ['UnitedHealthcare Choice Plus']},

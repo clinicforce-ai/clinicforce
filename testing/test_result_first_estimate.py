@@ -1269,6 +1269,50 @@ def test_2026_unmodified_cta_uses_published_bcbstx_reference_only(monkeypatch):
     assert [row['code'] for row in result['temporary_rate_reference']['lines']] == ['99214']
 
 
+def test_missing_humana_fee_can_use_unique_bcbstx_other_location_reference(monkeypatch):
+    from app.api.routers.commercial_flow import commercial_previsit_rate_reference as rate_reference
+    payer = {'id': 'bcbs', 'display_name': 'Blue Cross and Blue Shield of Texas',
+             'status': 'staff_guidance_enabled'}
+    network = {'id': 'network', 'payer_connection_id': 'bcbs', 'status': 'verified',
+               'billing_npi': '1111111111', 'rendering_npi': '2222222222',
+               'tin': '111111111',
+               'location_id': 'other-office', 'place_of_service': '11',
+               'effective_from': '2026-01-01'}
+    profile = {'payer_connection_id': 'bcbs', 'provider_network_id': 'network',
+               'status': 'staff_guidance_enabled'}
+    monkeypatch.setattr(api.commercial_store, 'list_connections', lambda *_: [payer])
+    monkeypatch.setattr(api.commercial_store, 'list_networks', lambda *_: [network])
+    monkeypatch.setattr(api.commercial_store, 'list_profiles', lambda *_: [profile])
+    monkeypatch.setattr(api.commercial_store, 'matching_rates', lambda *_, **__: [
+        {'code': '95908', 'modifier': '', 'allowed_cents': 10511,
+         'source_reference': 'library:synthetic-fee-schedule'}])
+    inputs = {'service_date': '2026-12-11', 'rendering_provider': {'npi': '2222222222'},
+              'place_of_service': '11'}
+    source = {'billing_provider': {'npi': '1111111111', 'tin': '111111111'},
+              'location_id': 'visit-office'}
+    result = {'codes': [{'id': 'ncs', 'code': '95908', 'units': 1, 'modifiers': []}]}
+    rate_reference._attach_temporary_blue_cross_rates(result, 'practice', inputs, source,
+        'Humana Health Plan')
+    assert 'temporary_rate_reference' not in result
+    rate_reference._attach_temporary_blue_cross_rates(result, 'practice', inputs, source,
+        'Humana Health Plan', allow_cross_location=True)
+    reference = result['temporary_rate_reference']
+    assert reference['reference_location_scope'] == 'same_provider_other_location'
+    assert reference['lines'][0]['unit_reference_cents'] == 10511
+    assert 'another clinic location' in reference['message']
+    wrong_tin = {'codes': result['codes']}
+    rate_reference._attach_temporary_blue_cross_rates(wrong_tin, 'practice', inputs,
+        {**source, 'billing_provider': {'npi': '1111111111', 'tin': '222222222'}},
+        'Humana Health Plan', allow_cross_location=True)
+    assert 'temporary_rate_reference' not in wrong_tin
+    monkeypatch.setattr(api.commercial_store, 'list_networks', lambda *_: [
+        network, {**network, 'id': 'second-network', 'location_id': 'third-office'}])
+    ambiguous = {'codes': result['codes']}
+    rate_reference._attach_temporary_blue_cross_rates(ambiguous, 'practice', inputs, source,
+        'Humana Health Plan', allow_cross_location=True)
+    assert 'temporary_rate_reference' not in ambiguous
+
+
 def test_unmodified_pelvis_mri_uses_published_bcbstx_reference_with_clinic_office_rate(monkeypatch):
     from app.api.routers.commercial_flow import commercial_previsit_rate_reference as rate_reference
     payer = {'id': 'bcbs', 'display_name': 'Blue Cross and Blue Shield of Texas',

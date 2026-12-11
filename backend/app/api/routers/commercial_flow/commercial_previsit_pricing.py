@@ -174,10 +174,11 @@ def _previsit_range(practice_id: str, inputs: dict, source: dict, payer_id: str,
         rules['place_of_service'] = inputs.get('place_of_service')
         issues.append('No telehealth POS 10 or 02 contract rate matched this visit; the clinic office rate is excluded.')
     from .commercial_previsit_rate_fallback import apply_missing_commercial_rates, annotate_missing_rate_prompts
-    issues = apply_missing_commercial_rates(selected, rates, rules, issues, benefits, source, inputs, practice_id, payer_name, medicare_plan)
+    issues = apply_missing_commercial_rates(selected, rates, rules, issues, benefits, source, inputs,
+                                            practice_id, payer_name, rules['original_medicare'])
     rules['aetna_payer_verified'] = str(payer_route_id or payer_id).upper() == 'HPQRS'
     priced = _api.visit_estimate.price_lines(selected, rates, benefits, rules, payload=payload, service_date=inputs.get('service_date', ''), reviews=review.get('lines'), alternatives=alternatives)
-    annotate_missing_rate_prompts(priced, payer_name, medicare_plan)
+    annotate_missing_rate_prompts(priced, payer_name, rules['original_medicare'])
     if telehealth_pos_unresolved:
         priced['service_issues'] = [*(priced.get('service_issues') or []), 'Confirm the patient telehealth location and obtain benefits for that place of service before collection.']
     if options:

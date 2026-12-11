@@ -75,10 +75,11 @@ def attach_blue_cross_reference_if_unpriced(result: dict, practice_id: str, inpu
         log_warning('Blue Cross fee reference', 'Optional reference unavailable (%s).', type(exc).__name__)
 
 def _attach_temporary_blue_cross_rates(result: dict, practice_id: str, inputs: dict, source: dict,
-                                       payer_name: str) -> None:
+                                       payer_name: str, *, allow_cross_location: bool = False) -> None:
     """Expose scoped BCBS rates as a planning reference, never a payer allowance."""
     rendering_npi = str((inputs.get('rendering_provider') or {}).get('npi') or '')
     billing_npi = str((source.get('billing_provider') or {}).get('npi') or '')
+    billing_tin = str((source.get('billing_provider') or {}).get('tin') or '')
     location_id = str(source.get('location_id') or '')
     pos = str(inputs.get('place_of_service') or '')
     date = str(inputs.get('service_date') or '')
@@ -108,13 +109,22 @@ def _attach_temporary_blue_cross_rates(result: dict, practice_id: str, inputs: d
                _api.re.search(r'blue cross.*(?:blue shield|bcbs).*(?:texas|\btx\b)|bcbstx', str(row.get('display_name') or ''), _api.re.I))]
     if len(payers) != 1:
         return
-    scoped_networks = [row for row in _api.commercial_store.list_networks(practice_id)
+    provider_networks = [row for row in _api.commercial_store.list_networks(practice_id)
                 if row.get('payer_connection_id') == payers[0]['id'] and row.get('status') == 'verified'
                 and row.get('rendering_npi') == rendering_npi and row.get('billing_npi') == billing_npi
-                and row.get('location_id') == location_id
                 and row.get('effective_from', '') <= date <= (row.get('effective_to') or '9999-12-31')]
+    scoped_networks = [row for row in provider_networks if row.get('location_id') == location_id]
     networks = [row for row in scoped_networks if row.get('place_of_service') == pos]
     reference_pos = pos
+    cross_location = False
+    if (not networks and allow_cross_location and pos == '11'
+            and not _api.re.search(r'blue cross|bcbstx|blue shield', payer_name, _api.re.I)):
+        # Another payer's missing fee may use one same-provider, same-setting
+        # BCBSTX clinic row as a disclosed planning proxy. It never proves
+        # participation or an allowance at the patient's visit location.
+        networks = [row for row in provider_networks if row.get('place_of_service') == pos
+                    and (not billing_tin or row.get('tin') == billing_tin)]
+        cross_location = bool(networks)
     if not networks and payer_name == 'Cigna' and pos == '10':
         # shortcut: office fee is a disclosed telehealth deposit reference until a POS 10 fee source exists.
         networks = [row for row in scoped_networks if row.get('place_of_service') == '11']
@@ -179,6 +189,7 @@ def _attach_temporary_blue_cross_rates(result: dict, practice_id: str, inputs: d
             'lines': lines, 'complete': len(lines) == len(codes),
             **({'alternatives': alternative_lines} if alternative_lines else {}),
             'reference_place_of_service': reference_pos,
+            **({'reference_location_scope': 'same_provider_other_location'} if cross_location else {}),
             'message': (f'Temporary CPT price reference only. Published unmodified CPT amounts are from the BCBSTX 2026 professional Other Codes schedule. These are not {payer_name} contracted allowances or a patient amount to collect by themselves.'
                         if published else
                         f'Temporary CPT price reference only. These are Blue Cross rates, not {payer_name} contracted allowances.'
@@ -191,7 +202,9 @@ def _attach_temporary_blue_cross_rates(result: dict, practice_id: str, inputs: d
                         if payer_name == 'UnitedHealthcare' else
                         f'Temporary CPT price reference only. These are Blue Cross rates, not {payer_name} contracted allowances or a patient amount to collect.')
                        + (' The source is an office POS 11 fee used as a reference for home televisit POS 10.'
-                          if reference_pos != pos else '')}
+                          if reference_pos != pos else '')
+                       + (' The BCBS Texas fee is from another clinic location with the same rendering provider and office setting.'
+                          if cross_location else '')}
 
 
 def _attach_temporary_uhc_rates(result: dict, practice_id: str, inputs: dict, source: dict) -> None:

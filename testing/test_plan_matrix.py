@@ -179,7 +179,7 @@ def test_selected_cpts_are_checked_once_and_saved_with_exact_stedi_scope():
                                'name': {'person': {'firstName': 'Test', 'lastName': 'Member'}}},
                 'id': 'ec_synthetic-check', 'plans': [{'benefits': {'coInsurance': [
                     {'service': {'system': 'CPT', 'value': '95908'}, 'network': {'indicator': 'IN_NETWORK'},
-                     'placesOfService': [{'code': '11'}], 'percent': 0.2,
+                     'placesOfService': [{'code': '11'}], 'coverageLevel': 'INDIVIDUAL', 'percent': 0.2,
                      'priorAuthIndicator': 'NOT_REQUIRED'}]}}]}
     sent = []
     class Client:
@@ -189,6 +189,7 @@ def test_selected_cpts_are_checked_once_and_saved_with_exact_stedi_scope():
             sent.append(kwargs['json'])
             code = kwargs['json']['encounter']['services'][0]['value']
             checked = deepcopy(response)
+            checked['payerId'] = kwargs['json']['payerId']
             checked['plans'][0]['benefits']['coInsurance'][0]['service']['value'] = code
             return SimpleNamespace(is_error=False, json=lambda: checked)
     async def thread(fn, *args, **kwargs): return fn(*args, **kwargs)
@@ -220,11 +221,21 @@ def test_selected_cpts_are_checked_once_and_saved_with_exact_stedi_scope():
     asyncio.run(check_cpt_authorization(api, aetna, {'id': 'synthetic-aetna'}, payload, inputs,
                                          {'practice_id': 'synthetic'}, 'synthetic-key'))
     assert sent[-1]['encounter']['dates'] == {'service': {'start': inputs['service_date']}}
+    sparse = {'payerId': '61101', 'provider': {'npi': '1234567890'},
+              'subscriber': {'memberId': 'MEMBER', 'dateOfBirth': '1970-01-01'},
+              'id': 'ec_synthetic-primary'}
+    humana = {**result, 'payer': 'Humana Health Plan', 'codes': [{'code': '95908'}]}
+    humano_request = {**payload, 'payerId': 'UYORK'}
+    humana_case = asyncio.run(check_cpt_authorization(api, humana, {'id': 'synthetic-humana'},
+        sparse, inputs, {'practice_id': 'synthetic'}, 'synthetic-key',
+        request_body=humano_request, primary_payer_id='61101'))
+    assert sent[-1]['payerId'] == '61101'
+    assert humana_case['cpt_authorization']['financial_terms']['95908']['coinsurance_percent'] == '20.0'
     outside = deepcopy(result)
     outside['benefits']['coverage_evidence']['start'] = '9999-01-01'
     asyncio.run(check_cpt_authorization(api, outside, {'id': 'synthetic-other'}, payload, inputs,
                                          {'practice_id': 'synthetic'}, 'synthetic-key'))
-    assert len(sent) == 3
+    assert len(sent) == 4
 
 
 def test_rental_network_missing_plan_and_checklist_gaps_fail_closed():

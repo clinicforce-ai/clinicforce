@@ -187,6 +187,7 @@ export type VisitPricedLine = VisitCode & {
     valid_to: string
   } | null
   rate_source: string
+  rate_reference_scope?: 'same_provider_other_location' | null
   rate_version?: string
   rate_row_number?: number | null
   rate_effective_from?: string

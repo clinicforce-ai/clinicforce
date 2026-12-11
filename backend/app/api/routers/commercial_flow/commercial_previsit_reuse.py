@@ -283,7 +283,8 @@ async def reuse_previsit_case(api: ModuleType, *, case: dict, result: dict,
                 case['previsit']['benefits'] = result['benefits']
             if (payload and api_key and administrator_state not in {'pending', 'partial', 'indeterminate'}
                     and (case.get('cpt_authorization') or {}).get('state') not in {'pending', 'indeterminate'}):
-                case = await check_cpt_authorization(api, result, case, payload, inputs, session, api_key)
+                case = await check_cpt_authorization(api, result, case, payload, inputs, session,
+                    api_key, body, (result.get('stedi_payer') or {}).get('primaryPayerId'))
                 if (case.get('cpt_authorization') or {}).get('state') == 'complete':
                     await api.run_in_threadpool(api._finish_previsit, result, case, inputs, source, payload, session, payer_id)
             saved_case = await api.run_in_threadpool(api._save, case, session, "previsit-recalculated")

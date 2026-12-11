@@ -455,7 +455,7 @@ export function commercialPricedCptRows({
         : trsDeposit
           ? `${money(result.collection_guidance!.reference_total_cents!)} per unit × 1; insured allowed amount unknown`
           : resolved && line.unit_allowed_cents != null
-            ? `${money(line.unit_allowed_cents)} per unit × ${line.units || 1}${aetnaVideoDeferral ? '; telehealth allowance follows the claim' : line.allowed_basis === 'bcbstx_rate_fallback' ? `; ${result.payer || 'insurer'} allowed amount unknown` : line.allowed_basis === 'payer_fee_schedule' ? '; clinic fee reference, not a payer-confirmed allowance' : ''}`
+            ? `${money(line.unit_allowed_cents)} per unit × ${line.units || 1}${aetnaVideoDeferral ? '; telehealth allowance follows the claim' : line.allowed_basis === 'bcbstx_rate_fallback' ? `; ${result.payer || 'insurer'} allowed amount unknown${line.rate_reference_scope === 'same_provider_other_location' ? '; BCBS Texas fee from another clinic location for the same provider and office setting' : ''}` : line.allowed_basis === 'payer_fee_schedule' ? '; clinic fee reference, not a payer-confirmed allowance' : ''}`
             : proxyRate
               ? `${money(proxyRate.unit_reference_cents)} per unit × ${line.units || 1}; ${uhcNmCardPlan(result) ? 'UnitedHealthcare/Optum Care' : result.payer || 'payer'} allowed amount unknown`
               : line.description || undefined,
