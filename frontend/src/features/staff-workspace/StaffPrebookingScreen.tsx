@@ -3,6 +3,7 @@ import { ArrowLeft } from 'lucide-react'
 import { ApiError } from '../../services/api/client'
 import StaffPrebookingResult from './StaffPrebookingResult'
 import StaffPrebookingPlan from './StaffPrebookingPlan'
+import PrebookingIssueReport from './PrebookingIssueReport'
 import { clinicFallbackReason } from '../commercial-estimate/isClinicZeroArrival'
 import {
   checkPrebookingEstimate,
@@ -13,7 +14,6 @@ import {
   type PrebookingEstimate,
   type PrebookingPlan,
 } from '../../services/api/prebooking-eligibility'
-
 type Payer = Awaited<ReturnType<typeof getPrebookingOptions>>['payers'][number]
 type VisitType = 'new' | 'established' | 'unknown'
 const empty: PrebookingDetails = {
@@ -195,7 +195,6 @@ export default function StaffPrebookingScreen({
       setBusy(null)
     }
   }
-
   return (
     <div className="staff-narrow">
       <button type="button" className="staff-text-button" onClick={onBack} disabled={Boolean(busy)}>
@@ -210,6 +209,7 @@ export default function StaffPrebookingScreen({
             estimate and check the payer.
           </p>
         </div>
+        <PrebookingIssueReport />
       </header>
       {error && (
         <p className="staff-alert staff-error" role="alert">
