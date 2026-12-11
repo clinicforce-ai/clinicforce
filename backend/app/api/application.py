@@ -178,10 +178,14 @@ async def collection_audit_request_id(request: Request, call_next):
     stage = ('patient_search' if path == '/api/staff/intakes/ecw-lookup' else
              'appointment_list' if path == '/api/doctor/insurance/commercial/appointments' else
              'previsit' if path == '/api/doctor/insurance/commercial/appointments/previsit' else
+             'prebooking_plan' if path == '/api/staff/prebooking-estimate/plan' else
+             'prebooking_discover' if path == '/api/staff/prebooking-estimate/discover' else
+             'prebooking_check' if path == '/api/staff/prebooking-estimate/check' else
              'identity' if path.startswith('/api/staff/intakes/') and path.endswith('/patient') else None)
     try:
         response = await call_next(request)
-        if share_stage or path.startswith(("/api/staff/intakes", "/api/doctor/insurance/commercial")):
+        if share_stage or path.startswith(("/api/staff/intakes", "/api/staff/prebooking-estimate",
+                                           "/api/doctor/insurance/commercial")):
             response.headers["X-ClinicForce-Request-ID"] = collection_request_id.get()
         if share_stage:
             response.headers['Cache-Control'] = 'no-store'
@@ -191,7 +195,8 @@ async def collection_audit_request_id(request: Request, call_next):
                              cloudfront_request_id=request.headers.get('x-amz-cf-id'))
         if stage:
             collection_event('collection_http_completed', stage=stage, outcome='success' if response.status_code < 400 else 'error',
-                             http_status=response.status_code, duration_ms=int((time.monotonic() - started) * 1000))
+                             http_status=response.status_code, duration_ms=int((time.monotonic() - started) * 1000),
+                             cloudfront_request_id=request.headers.get('x-amz-cf-id'))
         return response
     except Exception:
         if share_stage:
@@ -200,7 +205,8 @@ async def collection_audit_request_id(request: Request, call_next):
                              cloudfront_request_id=request.headers.get('x-amz-cf-id'))
         if stage:
             collection_event('collection_http_failed', stage=stage, outcome='error',
-                             reason_code='unhandled_error', duration_ms=int((time.monotonic() - started) * 1000))
+                             reason_code='unhandled_error', duration_ms=int((time.monotonic() - started) * 1000),
+                             cloudfront_request_id=request.headers.get('x-amz-cf-id'))
         raise
     finally:
         collection_request_id.reset(token)

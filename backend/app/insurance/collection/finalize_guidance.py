@@ -53,6 +53,18 @@ def finalize(result: dict, guidance: dict, review: dict | None, lines: list[dict
     if (type(guidance.get('amount_cents')) is int and guidance['amount_cents'] > 0
             and any((line.get('benefits') or {}).get(key) == 'family_fallback'
                     for line in lines for key in ('deductible_balance_scope', 'oop_balance_scope'))):
+        reconciled_family_limit = all(
+            (terms := line.get('benefits') or {}).get('deductible_balance_scope') != 'family_fallback'
+            and (terms.get('oop_balance_scope') != 'family_fallback' or
+                 terms.get('individual_oop_limit_not_applicable') is True
+                 and type(terms.get('family_oop_remaining_cents')) is int
+                 and terms['family_oop_remaining_cents'] > 0
+                 and bool(terms.get('family_oop_id')))
+            for line in lines)
+        if reconciled_family_limit:
+            guidance['reason'] += (' The payer reports no applicable individual out-of-pocket limit; '
+                                   'the positive in-network family balance caps this refundable estimate.')
+            return guidance
         if any((line.get('benefits') or {}).get('deductible_default_source') == 'bcbstx_epo_no_copay_rule'
                for line in lines):
             guidance['reason'] += ' The payer-reported family remaining balance was used as a provisional limit; reconcile the claim and refund any excess.'

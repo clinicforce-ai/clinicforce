@@ -54,3 +54,28 @@ def test_collection_error_exposes_its_trace_without_logging_demographics():
     assert events[-1]['request_id'] == trace
     assert events[-1]['http_status'] == 403
     assert 'Pat' not in stream.getvalue() and '1990-01-01' not in stream.getvalue()
+
+
+def test_prebooking_stages_log_elapsed_time_without_patient_data():
+    stream = io.StringIO()
+    handler = logging.StreamHandler(stream)
+    logger.addHandler(handler)
+    async def request():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
+            return [await client.post('/api/staff/prebooking-estimate/' + route,
+                headers={'x-amz-cf-id': 'synthetic-cloudfront-id-12345'},
+                json={'given_name': 'Pat', 'family_name': 'Example', 'birth_date': '1990-01-01'})
+                for route in ('plan', 'discover', 'check')]
+    try:
+        responses = asyncio.run(request())
+    finally:
+        logger.removeHandler(handler)
+    events = [json.loads(line) for line in stream.getvalue().splitlines()]
+    assert [event['stage'] for event in events] == [
+        'prebooking_plan', 'prebooking_discover', 'prebooking_check']
+    assert all(event['request_id'] == response.headers['X-ClinicForce-Request-ID']
+               and event['http_status'] == response.status_code
+               and event['duration_ms'] >= 0
+               and event['cloudfront_request_id'] == 'synthetic-cloudfront-id-12345'
+               for event, response in zip(events, responses))
+    assert 'Pat' not in stream.getvalue() and '1990-01-01' not in stream.getvalue()
