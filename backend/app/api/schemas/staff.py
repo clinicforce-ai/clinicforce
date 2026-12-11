@@ -212,7 +212,7 @@ class PrebookingEstimateRequest(PrebookingEligibility, PrebookingPlanRequest):
     relationship: Literal["self", "dependent"] = "self"
     subscriber_given_name: str = Field(default="", max_length=100)
     subscriber_family_name: str = Field(default="", max_length=100)
-    subscriber_birth_date: date | None = None
+    subscriber_birth_date: date | None = Field(default=None, description="Optional policyholder birth date; Stedi discovery may omit it for a dependent")
 
     @field_validator("member_id")
     @classmethod
@@ -240,8 +240,8 @@ class PrebookingEstimateRequest(PrebookingEligibility, PrebookingPlanRequest):
         if self.relationship == "dependent" and not (self.given_name.strip() and self.family_name.strip()):
             raise ValueError("Enter the dependent patient name before checking their policy")
         if self.relationship == "dependent" and not (self.member_id and self.subscriber_given_name
-                                                       and self.subscriber_family_name and self.subscriber_birth_date):
-            raise ValueError("Enter the policyholder name, birth date and member ID for dependent coverage")
+                                                       and self.subscriber_family_name):
+            raise ValueError("Enter the policyholder name and member ID for dependent coverage")
         return self
 
 

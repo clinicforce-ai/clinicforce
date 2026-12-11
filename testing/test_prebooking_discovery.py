@@ -87,6 +87,23 @@ def test_dependent_discovery_fills_policyholder_for_followup_inquiry():
     assert found["subscriber_birth_date"] == "1950-01-01"
 
 
+def test_dependent_discovery_keeps_member_and_policyholder_name_without_holder_dob():
+    dependent = _item("FAMILY-1")
+    dependent["subscriber"] = {"firstName": "Parent", "lastName": "Example",
+                               "memberId": "FAMILY-1"}
+    dependent["dependent"] = {"firstName": "Pat", "lastName": "Example",
+                              "dateOfBirth": "19800101", "relationToSubscriberCode": "19"}
+    transport, _ = _transport([dependent])
+    found = asyncio.run(prebooking_discovery.lookup(_details(), "1234567893", "synthetic-key",
+                                                     transport=transport))
+    assert found["status"] == "matched"
+    assert found["relationship"] == "dependent"
+    assert found["member_id"] == "FAMILY-1"
+    assert found["subscriber_given_name"] == "Parent"
+    assert found["subscriber_family_name"] == "Example"
+    assert found["subscriber_birth_date"] is None
+
+
 def test_pending_discovery_resumes_without_second_paid_submission():
     transport, calls = _transport([_item()], pending=True)
     pending = asyncio.run(prebooking_discovery.lookup(_details(), "1234567893", "synthetic-key",

@@ -1446,6 +1446,25 @@ def test_dependent_inquiry_requires_matching_policyholder_and_patient():
     assert not prebooking.matches_identity(reply, details)
 
 
+def test_discovered_dependent_can_check_with_policyholder_name_and_id_without_birth_date():
+    details = {**PERSON, "relationship": "dependent", "subscriber_given_name": "Sam",
+               "subscriber_family_name": "Example", "subscriber_birth_date": None}
+    request = PrebookingEstimateRequest.model_validate({**details, "reason": "New patient evaluation",
+        "visit_type": "new", "selected_services": [{"code": "99204", "units": 1}]})
+    body = prebooking.request_body(request.model_dump(mode="json"), PAYER, PROVIDER)
+    assert body["subscriber"]["memberId"] == "MEM123"
+    assert "dateOfBirth" not in body["subscriber"]
+    assert body["dependent"]["dateOfBirth"] == "1980-01-01"
+    reply = response()
+    reply["subscriber"]["name"]["person"]["firstName"] = "Sam"
+    reply["subscriber"].pop("dateOfBirth")
+    reply["dependent"] = {"name": {"person": {"firstName": "Pat", "lastName": "Example"}},
+                          "dateOfBirth": "1980-01-01"}
+    assert prebooking.matches_identity(reply, details)
+    reply["subscriber"]["name"]["person"]["firstName"] = "Other"
+    assert not prebooking.matches_identity(reply, details)
+
+
 def test_patient_address_comes_only_from_the_matching_person():
     reply = response()
     reply["subscriber"]["address"] = {"addressLine1": "100 Example Ave", "city": "Albany",
@@ -1739,6 +1758,19 @@ def test_prospective_amount_requires_member_binding_and_verified_network(_connec
         assert result["collection"]["basis"] == "anticipated_services"
         assert result["lines"][0]["rate_source"] == "Synthetic signed rate"
         assert result["lines"][0]["benefits"]["copay_cents"] is None
+        dependent_details = {**details, "relationship": "dependent", "subscriber_given_name": "Sam",
+                             "subscriber_family_name": "Example", "subscriber_birth_date": None}
+        dependent_payload = response()
+        dependent_payload["plans"][0]["name"] = "Example PPO"
+        dependent_payload["subscriber"]["name"]["person"]["firstName"] = "Sam"
+        dependent_payload["subscriber"].pop("dateOfBirth")
+        dependent_payload["dependent"] = {"name": {"person": {"firstName": "Pat", "lastName": "Example"}},
+                                          "dateOfBirth": "1980-01-01", "relationToSubscriberCode": "19"}
+        dependent_estimate = staff_prebooking._estimate_from_payer(network_participation.NMCT_PRACTICE_ID,
+            dependent_details, context, PAYER, PROVIDER, dependent_payload, "2026-10-27", lines)
+        assert prebooking.evaluate(dependent_payload, dependent_details, "2026-10-27")["status"] == "active_today"
+        assert dependent_estimate["collection"]["amount_cents"] == 2500
+        assert dependent_estimate["collection"]["basis"] == "anticipated_services"
         def approved_fee(result, practice_id, inputs, source, payer_id, benefits, **kwargs):
             priced(result, practice_id, inputs, source, payer_id, benefits, **kwargs)
             result["price_range"]["lines"][0]["allowed_basis"] = "payer_fee_schedule"

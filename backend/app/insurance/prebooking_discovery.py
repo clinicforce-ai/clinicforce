@@ -48,7 +48,10 @@ async def lookup(details: dict, provider_npi: str, api_key: str,
     if policies > 1:
         return {"status": "multiple", "message": "Stedi found more than one active policy for these demographics; no insurer was selected automatically."}
     if not matching:
-        return {"status": "no_match", "message": "Stedi did not return one active policy matching this name and birth date."}
+        return {"status": "no_match", "message": (
+            "Stedi found no insurance candidates from this name and birth date. Coverage may still exist; enter the insurer and member ID from the card for a direct check."
+            if not items else
+            "Stedi returned coverage candidates, but none matched this patient and birth date. Check the card details before a direct payer check.")}
     if policies != 1:
         return {"status": "unavailable", "message": "The Stedi result did not identify one complete active medical policy."}
     candidate = matching[0]
@@ -69,8 +72,8 @@ async def lookup(details: dict, provider_npi: str, api_key: str,
         return {"status": "unavailable", "message": "Stedi found coverage, but its insurer could not be mapped to one medical payer route."}
     subscriber = parsed.get("subscriber") or {}
     if parsed.get("relationship") == "dependent" and not all(
-            subscriber.get(key) for key in ("firstName", "lastName", "dateOfBirth")):
-        return {"status": "unavailable", "message": "Stedi found dependent coverage but did not return complete policyholder details."}
+            subscriber.get(key) for key in ("firstName", "lastName")):
+        return {"status": "unavailable", "message": "Stedi found dependent coverage but did not return the policyholder name."}
     return {"status": "matched", "message": "One active policy matched; ClinicForce will check its current visit benefits.",
             "discovery_id": discovery_id if isinstance(discovery_id, str) else None,
             "payer_id": payer["stediId"], "payer_name": payer["displayName"],

@@ -11,7 +11,7 @@ def request_body(details: dict, payer: dict, provider: dict, *, service_type: st
     subscriber_first = details.get("subscriber_given_name") if details.get("relationship") == "dependent" else details["given_name"]
     subscriber_last = details.get("subscriber_family_name") if details.get("relationship") == "dependent" else details["family_name"]
     subscriber_birth = details.get("subscriber_birth_date") if details.get("relationship") == "dependent" else details["birth_date"]
-    subscriber = {"dateOfBirth": subscriber_birth}
+    subscriber = {"dateOfBirth": subscriber_birth} if subscriber_birth else {}
     if subscriber_first and subscriber_last:
         subscriber["name"] = {"person": {"firstName": subscriber_first, "lastName": subscriber_last}}
     body = {
@@ -83,13 +83,13 @@ def explicit_service_benefits(payload: dict, category: str, service_date: str,
             and terms.get("coinsurance_percent") is not None and specialist_rows)
 
 
-def _person_matches(returned: dict, first: str, last: str, birth_date: str) -> bool:
+def _person_matches(returned: dict, first: str, last: str, birth_date: str | None) -> bool:
     if not isinstance(returned, dict) or not isinstance(returned.get("name") or {}, dict):
         return False
     person = commercial.payer_person(returned)
     return (identity.normalized(person.get("firstName")) == identity.normalized(first)
             and identity.normalized(person.get("lastName")) == identity.normalized(last)
-            and identity.birth_date(person.get("dateOfBirth")) == birth_date)
+            and (not birth_date or identity.birth_date(person.get("dateOfBirth")) == birth_date))
 
 
 def fill_payer_name(payload: dict, details: dict) -> dict:
@@ -136,7 +136,7 @@ def matches_identity(payload: dict, details: dict) -> bool:
     if details.get("relationship") == "dependent":
         matched = (matched and bool(dependent) and _person_matches(
             subscriber, details["subscriber_given_name"], details["subscriber_family_name"],
-            details["subscriber_birth_date"]))
+            details.get("subscriber_birth_date")))
     return matched
 
 

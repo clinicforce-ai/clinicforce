@@ -28,18 +28,27 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
     assert.equal(request.family_name, 'Example')
     assert.equal(request.birth_date, '1980-01-01')
     assert.equal(request.member_id, '')
-    body = discovery === 'matched' ? { status: 'matched', message: 'One active policy matched.',
-      payer_id: 'EXAMPLE', payer_name: 'Example Health', member_id: 'SYNTHETIC-1', relationship: 'self' }
-      : { status: 'multiple', message: 'Stedi found more than one active policy.' }
+    body = discovery === 'multiple' ? { status: 'multiple', message: 'Stedi found more than one active policy.' }
+      : { status: 'matched', message: 'One active policy matched.', payer_id: 'EXAMPLE',
+        payer_name: 'Example Health', member_id: 'SYNTHETIC-1', relationship: discovery === 'dependent' ? 'dependent' : 'self',
+        subscriber_given_name: discovery === 'dependent' ? 'Parent' : null,
+        subscriber_family_name: discovery === 'dependent' ? 'Example' : null,
+        subscriber_birth_date: null }
   } else if (url.pathname === '/api/staff/prebooking-estimate/check') {
     checks++
     const request = route.request().postDataJSON()
-    assert.equal(request.payer_id, discovery === 'matched' ? 'EXAMPLE' : '')
-    assert.equal(request.member_id, discovery === 'matched' ? 'SYNTHETIC-1' : '')
+    assert.equal(request.payer_id, discovery === 'multiple' ? '' : 'EXAMPLE')
+    assert.equal(request.member_id, discovery === 'multiple' ? '' : 'SYNTHETIC-1')
     assert.equal(request.given_name, 'Pat')
     assert.equal(request.selected_services[0].code, '99204')
+    if (discovery === 'dependent') {
+      assert.equal(request.relationship, 'dependent')
+      assert.equal(request.subscriber_given_name, 'Parent')
+      assert.equal(request.subscriber_family_name, 'Example')
+      assert.equal(request.subscriber_birth_date, null)
+    }
     body = { coverage: { status: 'needs_review', message: 'The insurer check is incomplete.', coverage_start: null, coverage_end: null },
-      payer: discovery === 'matched' ? 'Example Health' : 'No insurer entered', checked_at: '2026-12-10T12:00:00Z', checked_on: '2026-12-10', check_ids: [],
+      payer: discovery === 'multiple' ? 'No insurer entered' : 'Example Health', checked_at: '2026-12-10T12:00:00Z', checked_on: '2026-12-10', check_ids: [],
       patient_given_name: 'Pat', patient_family_name: 'Example', patient_birth_date: '1980-01-01', patient_address: null,
       network_status: 'unknown', network_evidence: null, plan_name: null, plan_type: null, benefits: null, lines: [],
       allowed_total_cents: null, plan_total_cents: null, patient_min_cents: null, patient_max_cents: null,
@@ -76,7 +85,17 @@ try {
   await page.getByText('Refundable clinic deposit', { exact: true }).waitFor()
   assert.equal(checks, 2)
   assert.match(await page.locator('.prebooking-status-row').innerText(), /No insurer checked/)
-  console.log('PASS: name and DOB discover insurer/member; ambiguous discovery stays on clinic deposit')
+  discovery = 'dependent'
+  await page.reload()
+  await page.getByRole('button', { name: 'Check before booking' }).click()
+  await page.getByLabel("Patient's first name").fill('Pat')
+  await page.getByLabel("Patient's last name").fill('Example')
+  await page.getByLabel("Patient's birth date").fill('1980-01-01')
+  await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
+  await page.getByText('Refundable clinic deposit', { exact: true }).waitFor()
+  assert.equal(checks, 3)
+  assert.equal(await page.getByLabel('Member ID').inputValue(), 'SYNTHETIC-1')
+  console.log('PASS: name and DOB discover insurer/member; dependent without policyholder DOB continues; ambiguous discovery stays on clinic deposit')
 } finally {
   await browser.close()
 }
