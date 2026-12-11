@@ -715,6 +715,143 @@ def test_general_medical_reply_with_explicit_office_terms_needs_no_second_check(
     assert not prebooking.explicit_service_benefits(payload, "98", "2026-12-04", selected, provider, context)
 
 
+def test_family_level_specialist_office_terms_are_selected_for_dependent():
+    payload = response()
+    payload["plans"][0]["name"] = "Synthetic Commercial Family Plan"
+    payload["dependent"] = {"name": {"person": {"firstName": "Pat", "lastName": "Example"}},
+                            "dateOfBirth": "19800101", "relationToSubscriberCode": "SPOUSE"}
+    rows = payload["plans"][0]["benefits"]
+    rows["statuses"].append({"status": "ACTIVE_COVERAGE",
+        "service": {"system": "STC", "value": "98"}})
+    office = {"service": {"system": "STC", "value": "98"},
+              "coverageLevel": "FAMILY", "network": {"indicator": "IN_NETWORK"},
+              "messages": ["SPECIALIST"]}
+    rows["coPayment"] = [{**office, "amount": 0, "timePeriod": "VISIT"}]
+    rows["coInsurance"] = [{**office, "percent": 0.1}]
+    medical = {"service": {"system": "STC", "value": "30"}}
+    rows["deductible"] = [{**medical, "coverageLevel": "FAMILY",
+        "network": {"indicator": "IN_NETWORK"}, "timePeriod": "REMAINING", "amount": 0},
+        {**medical, "coverageLevel": "INDIVIDUAL", "network": {"indicator": "IN_NETWORK"},
+         "timePeriod": "REMAINING", "amount": 0}]
+    rows["outOfPocket"] = [
+        {**medical, "coverageLevel": "INDIVIDUAL", "network": {"indicator": "IN_AND_OUT_OF_NETWORK"},
+         "timePeriod": period, "amount": 0} for period in ("CALENDAR_YEAR", "REMAINING")]
+    rows["outOfPocket"] += [
+        {**medical, "coverageLevel": "FAMILY", "network": {"indicator": "IN_NETWORK"},
+         "timePeriod": "CALENDAR_YEAR", "amount": 6800},
+        {**medical, "coverageLevel": "FAMILY", "network": {"indicator": "IN_NETWORK"},
+         "timePeriod": "REMAINING", "amount": 3424.36}]
+    selected = prebooking.validate_services([{"code": "99204", "units": 1}], "new", "Office visit")
+    provider = {**PROVIDER, "roles": ["Neurology"]}
+    context = {"place_of_service": "11"}
+
+    benefits = commercial.normalize_stedi_271(payload, "98", True,
+        procedure_code="99204", office_visit=True, service_date="2026-12-04",
+        place_of_service="11", provider_specialties=provider["roles"])
+    assert benefits["copay_cents"] == 0
+    assert benefits["coinsurance_percent"] == "10.0"
+    assert benefits["oop_remaining_cents"] is None
+    assert benefits["family_oop_remaining_cents"] == 342436
+    assert benefits["individual_oop_limit_not_applicable"] is True
+    assert prebooking.explicit_service_benefits(payload, "98", "2026-12-04",
+        selected, provider, context)
+    benefits["identity"] = {"status": "matched", "binding": "synthetic-member", "match_version": 2}
+    benefits["network_status"] = "in_network"
+    benefits["network_source"] = "payer_participation_message"
+    price = visit_estimate.price_lines(selected, [{"code": "99204", "allowed_cents": 13895,
+        "basis": "aetna_fee_schedule", "source_reference": "synthetic-approved-fee"}], benefits,
+        {"cost_share": "payer_returned", "place_of_service": "11",
+         "provider_specialties": provider["roles"]}, payload=payload, service_date="2026-12-04")
+    assert price["complete"] is True
+    assert price["patient_max_cents"] == 1390
+    assert price["lines"][0]["benefits"]["individual_oop_limit_not_applicable"] is True
+    assert price["lines"][0]["benefits"].get("deductible_balance_scope") != "family_fallback"
+    with patch.object(staff_prebooking.commercial_store, "list_connections", return_value=[]):
+        collection = staff_prebooking._prospective_collection(
+            network_participation.NMCT_PRACTICE_ID, "HPQRS", benefits,
+            benefits["identity"], price, selected,
+            {"decision": "confirmed_participating"}, True)
+    assert collection["amount_cents"] == 1390, collection
+
+    from copy import deepcopy
+    incomplete = deepcopy(payload)
+    incomplete_rows = incomplete["plans"][0]["benefits"]["outOfPocket"]
+    incomplete_rows[:] = [row for row in incomplete_rows if not (
+        row["coverageLevel"] == "FAMILY" and row["timePeriod"] == "CALENDAR_YEAR")]
+    incomplete_terms = commercial.normalize_stedi_271(incomplete, "98", True,
+        procedure_code="99204", office_visit=True, service_date="2026-12-04",
+        place_of_service="11", provider_specialties=provider["roles"])
+    assert incomplete_terms["individual_oop_limit_not_applicable"] is False
+    assert any("individual limit" in reason for reason in incomplete_terms["review_reasons"])
+
+    member_specific = deepcopy(payload)
+    member_rows = member_specific["plans"][0]["benefits"]
+    member_rows["coPayment"].append({**office, "coverageLevel": "INDIVIDUAL", "amount": 20})
+    member_rows["coInsurance"].append({**office, "coverageLevel": "INDIVIDUAL", "percent": 0.2})
+    member_terms = commercial.normalize_stedi_271(member_specific, "98", True,
+        procedure_code="99204", office_visit=True, service_date="2026-12-04",
+        place_of_service="11", provider_specialties=provider["roles"])
+    assert member_terms["copay_cents"] == 2000
+    assert member_terms["coinsurance_percent"] == "20.0"
+
+    broad_member = deepcopy(payload)
+    broad_rows = broad_member["plans"][0]["benefits"]
+    broad_rows["coPayment"].append({**office, "coverageLevel": "INDIVIDUAL",
+        "network": {"indicator": "IN_AND_OUT_OF_NETWORK"}, "amount": 20})
+    broad_rows["coInsurance"].append({**office, "coverageLevel": "INDIVIDUAL",
+        "network": {"indicator": "IN_AND_OUT_OF_NETWORK"}, "percent": 0.2})
+    broad_terms = commercial.normalize_stedi_271(broad_member, "98", True,
+        procedure_code="99204", office_visit=True, service_date="2026-12-04",
+        place_of_service="11", provider_specialties=provider["roles"])
+    assert broad_terms["copay_cents"] == 0
+    assert broad_terms["coinsurance_percent"] == "10.0"
+
+
+def test_aetna_fee_basis_can_complete_unsaved_office_collection():
+    from app.api.routers import commercial_estimator
+
+    payload = response()
+    payload["plans"][0]["name"] = "Synthetic Aetna Commercial"
+    rows = payload["plans"][0]["benefits"]
+    rows["statuses"][0]["messages"] = [
+        "Our records indicate the provider ID you entered is participating in this patient's network."]
+    rows["statuses"].append({"status": "ACTIVE_COVERAGE",
+        "service": {"system": "STC", "value": "98"}})
+    office = {"service": {"system": "STC", "value": "98"},
+              "coverageLevel": "INDIVIDUAL", "network": {"indicator": "IN_NETWORK"},
+              "messages": ["SPECIALIST"]}
+    rows["coPayment"] = [{**office, "amount": 0, "timePeriod": "VISIT"}]
+    rows["coInsurance"] = [{**office, "percent": 0.1}]
+    rows["deductible"] = [{"service": {"system": "STC", "value": "30"},
+        "coverageLevel": "INDIVIDUAL", "network": {"indicator": "IN_NETWORK"},
+        "timePeriod": "REMAINING", "amount": 0}]
+    rows["outOfPocket"] = [{"service": {"system": "STC", "value": "30"},
+        "coverageLevel": "INDIVIDUAL", "network": {"indicator": "IN_NETWORK"},
+        "timePeriod": "REMAINING", "amount": 3000}]
+    details = {**PERSON, "reason": "New patient office visit", "visit_type": "new"}
+    selected = prebooking.validate_services([{"code": "99204", "units": 1}], "new", details["reason"])
+    context = {"billing_npi": PROVIDER["npi"], "rendering_npi": PROVIDER["npi"],
+               "location_id": "office-1", "place_of_service": "11"}
+    provider = {**PROVIDER, "roles": ["Neurology"]}
+
+    def attach(result, practice_id, inputs, source, payer_id, benefits, **kwargs):
+        result["price_range"] = visit_estimate.price_lines(result["codes"],
+            [{"code": "99204", "allowed_cents": 13895, "basis": "aetna_fee_schedule",
+              "source_reference": "synthetic-approved-fee"}], benefits,
+            {"cost_share": "payer_returned", "place_of_service": "11",
+             "provider_specialties": provider["roles"]},
+            payload=payload, service_date="2026-12-04")
+
+    with patch.object(commercial_estimator, "_attach_previsit_pricing", side_effect=attach), \
+         patch.object(staff_prebooking.commercial_store, "list_connections", return_value=[]):
+        result = staff_prebooking._estimate_from_payer(network_participation.NMCT_PRACTICE_ID,
+            details, context, {"stediId": "HPQRS", "displayName": "Aetna"},
+            provider, payload, "2026-12-04", selected)
+    assert result["network_status"] == "in_network"
+    assert result["allowed_total_cents"] == 13895
+    assert result["collection"]["amount_cents"] == 1390
+
+
 def test_estimate_route_reuses_explicit_office_terms_from_general_check():
     async def run():
         payload = response()

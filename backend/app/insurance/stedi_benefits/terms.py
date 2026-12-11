@@ -43,7 +43,7 @@ def select_cost_share_rows(entries: list[dict[str, Any]], payload: dict[str, Any
         individual = level in {"INDIVIDUAL", "IND"} or (level in {"EMP", "EMPLOYEE_ONLY"} and not payload.get('dependent'))
         # Household service terms cover the named subscriber (and an eligible
         # child for ECH). They are not individual accumulator balances.
-        shared_service_level = (level in {'EMPLOYEE_AND_CHILDREN', 'ECH'} or
+        shared_service_level = (level in {'FAMILY', 'FAM', 'EMPLOYEE_AND_CHILDREN', 'ECH'} or
                                 level in {'EMPLOYEE_AND_SPOUSE', 'ESP'} and not payload.get('dependent'))
         shared_cost_share = row.get('code') in {'A', 'B'} and shared_service_level
         shared_service_waiver = (row.get('code') == 'F' and specificity >= 2
@@ -132,6 +132,14 @@ def select_cost_share_rows(entries: list[dict[str, Any]], payload: dict[str, Any
             scoped = [row for row in selected if _network_indicator(row) in tier]
             if scoped:
                 selected = scoped
+        if code in {'A', 'B'}:
+            # A family-level service term applies when no individual row has
+            # the same service specificity and provider network tier.
+            member_rows = [row for row in selected if str(
+                row.get('coverageLevel') or row.get('coverageLevelCode') or '').upper()
+                in {'INDIVIDUAL', 'IND'}]
+            if member_rows:
+                selected = member_rows
         # Compare every source field, including unmodelled restrictions. Only
         # evidence location differs for an actual duplicate.
         # Authorization metadata is evaluated separately for the selected

@@ -8,6 +8,7 @@ from decimal import Decimal
 from app.insurance.stedi_benefits.selection import select_benefit_rows
 from app.insurance.stedi_benefits.status import resolve_coverage_status
 from app.insurance.stedi_benefits.terms import select_cost_share_rows
+from app.insurance.stedi_benefits.family_oop import combined_individual_zero_with_family_cap
 from app.insurance.stedi_benefits.uhc_office import zero_additional_office_limit
 
 from app.insurance.stedi_benefits.fields import (
@@ -199,21 +200,9 @@ def normalize_stedi_271(payload: dict[str, Any], service_type_code: str, provide
     family_deductible_cents = next(iter(family_deductible_amounts)) if len(family_deductible_amounts) == 1 else None
     # A zero combined individual limit cannot settle office liability when the
     # same plan still reports a positive in-network family balance.
-    zero_combined_individual_unresolved = bool(
-        oop and annual_oop and type(oop.get('plan_index')) is int
-        and annual_oop.get('plan_index') == oop['plan_index']
-        and _network_indicator(oop) in {'W', 'IN_AND_OUT_OF_NETWORK'}
-        and _network_indicator(annual_oop) in {'W', 'IN_AND_OUT_OF_NETWORK'}
-        and _stedi_cents(oop.get('benefitAmount')) == 0
-        and _stedi_cents(annual_oop.get('benefitAmount')) == 0
-        and family_oop_cents is not None and family_oop_cents > 0
-        and any(row.get('plan_index') == oop['plan_index']
-                and _network_indicator(row) in {'Y', 'IN_NETWORK'} for row in family_best)
-        and not any(row.get('code') == 'G' and row.get('plan_index') == oop['plan_index']
-                    and str(row.get('coverageLevel') or row.get('coverageLevelCode') or '').upper()
-                        in {'INDIVIDUAL', 'IND'}
-                    and _network_indicator(row) in {'Y', 'IN_NETWORK'} for _, row in wanted)
-    )
+    zero_combined_individual_unresolved, family_limit_reconciled = combined_individual_zero_with_family_cap(
+        oop, annual_oop, wanted, family_best, family_oop_cents, relevant,
+        office=office, office_cost_share=bool(copay or coinsurance))
     if zero_combined_individual_unresolved:
         oop = annual_oop = None
     family_oop_zero_applies = (family_oop_cents == 0 and not any(
@@ -382,7 +371,7 @@ def normalize_stedi_271(payload: dict[str, Any], service_type_code: str, provide
                     'kind': 'invalid_financial_value',
                     'message': 'Invalid financial evidence: the payer returned an invalid amount or percentage. Verify the source before collection.'})
     review_reasons = list(dict.fromkeys(error['message'] for error in source_errors))
-    if zero_combined_individual_unresolved:
+    if zero_combined_individual_unresolved and not family_limit_reconciled:
         review_reasons.append('The payer reports a $0 combined individual out-of-pocket limit while the in-network family balance is positive. Confirm the individual limit for this office visit with the payer.')
     if cost_share.conflicts.get('oop_annual'):
         review_reasons.append(_oop_conflict_reason(payload, wanted, cost_share.conflicts['oop_annual'], annual=True))
@@ -466,6 +455,7 @@ def normalize_stedi_271(payload: dict[str, Any], service_type_code: str, provide
             "deductible_default_source": 'clinic_in_network_policy' if deductible_assumed else None,
             "deductible_applicability_ids": list(dict.fromkeys(row['evidence_path'] for _, row in deductible_signals)),
             "family_oop_remaining_cents": family_oop_cents,
+            "individual_oop_limit_not_applicable": family_limit_reconciled,
             "family_oop_id": family_best[0]['evidence_path'] if family_oop_cents is not None and len(family_best) == 1 else None,
             "family_deductible_remaining_cents": family_deductible_cents,
             "family_deductible_id": family_deductible_best[0]['evidence_path'] if family_deductible_cents is not None and len(family_deductible_best) == 1 else None,
@@ -486,7 +476,8 @@ def normalize_stedi_271(payload: dict[str, Any], service_type_code: str, provide
             **({'deductible_applies': deductible_applies} if deductible_applies is not None else {}),
             'deductible_waiver_ids': [row['evidence_path'] for value, row in deductible_signals if value is False],
             "authorization_basis": authorization_basis,
-            "benefit_assumptions": (['The returned non-Tier-1 specialist benefit is used; the provider tier has not been confirmed.'] if any(
+            "benefit_assumptions": (['The payer reports a $0 combined individual out-of-pocket limit and a positive in-network family balance. The individual limit is not used; the family balance caps this estimate.'] if family_limit_reconciled else []) +
+                (['The returned non-Tier-1 specialist benefit is used; the provider tier has not been confirmed.'] if any(
                 'non tier 1 specialist' in note.casefold() for row in (copay, coinsurance) if row
                 for note in _benefit_notes(row.get('messages'))) else []) +
                 (['Clinic policy assumes the remaining in-network deductible applies to this CPT because the payer did not state an exception.'] if deductible_assumed else []),
