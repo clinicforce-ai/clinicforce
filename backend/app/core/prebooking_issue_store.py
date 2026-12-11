@@ -1,0 +1,147 @@
+"""Practice-scoped pre-booking issue records; never link these to patient cases."""
+
+from __future__ import annotations
+
+import hashlib
+from datetime import datetime, timezone
+from threading import Lock
+from uuid import uuid4
+
+from app.core import object_store, staff_store
+
+
+_initialized = False
+_lock = Lock()
+
+
+def _connection():
+    global _initialized
+    connection = staff_store._connection()
+    try:
+        if not _initialized:
+            with _lock:
+                if not _initialized:
+                    connection.execute("SELECT pg_advisory_xact_lock(%s)", (8_240_715_341,))
+                    connection.execute("""CREATE TABLE IF NOT EXISTS prebooking_issue_reports (
+                        id TEXT PRIMARY KEY, practice_id TEXT NOT NULL,
+                        created_by TEXT NOT NULL REFERENCES staff_members(id),
+                        subject TEXT NOT NULL, description TEXT NOT NULL,
+                        status TEXT NOT NULL CHECK (status IN ('draft','sending','sent','email_unconfirmed')),
+                        created_at TEXT NOT NULL, submitted_at TEXT, email_message_id TEXT
+                    )""")
+                    connection.execute("""CREATE INDEX IF NOT EXISTS prebooking_issue_reports_practice
+                        ON prebooking_issue_reports (practice_id,created_at DESC)""")
+                    connection.execute("""CREATE TABLE IF NOT EXISTS prebooking_issue_files (
+                        id TEXT PRIMARY KEY, issue_id TEXT NOT NULL REFERENCES prebooking_issue_reports(id),
+                        filename TEXT NOT NULL, content_type TEXT NOT NULL,
+                        size_bytes BIGINT NOT NULL, object_key TEXT NOT NULL UNIQUE,
+                        upload_id TEXT, status TEXT NOT NULL
+                            CHECK (status IN ('starting','uploading','ready','failed')),
+                        created_at TEXT NOT NULL, completed_at TEXT
+                    )""")
+                    connection.execute("""CREATE INDEX IF NOT EXISTS prebooking_issue_files_issue
+                        ON prebooking_issue_files (issue_id,created_at)""")
+                    connection.commit()
+                    _initialized = True
+    except Exception:
+        connection.close()
+        raise
+    return connection
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def create(practice_id: str, actor_id: str, subject: str, description: str) -> dict:
+    report = {"id": str(uuid4()), "practice_id": practice_id, "created_by": actor_id,
+              "subject": subject, "description": description, "status": "draft",
+              "created_at": _now()}
+    with _connection() as connection:
+        connection.execute("""INSERT INTO prebooking_issue_reports
+            (id,practice_id,created_by,subject,description,status,created_at)
+            VALUES (%s,%s,%s,%s,%s,%s,%s)""",
+            (report["id"], practice_id, actor_id, subject, description, "draft", report["created_at"]))
+    return report
+
+
+def get(issue_id: str, practice_id: str) -> dict | None:
+    with _connection() as connection:
+        row = connection.execute("""SELECT id,practice_id,created_by,subject,description,status,
+            created_at,submitted_at,email_message_id FROM prebooking_issue_reports
+            WHERE id=%s AND practice_id=%s""", (issue_id, practice_id)).fetchone()
+        return dict(row) if row else None
+
+
+def files_page(issue_id: str, page: int, limit: int = 100) -> tuple[int, list[dict]]:
+    with _connection() as connection:
+        total = connection.execute("""SELECT COUNT(*) AS total FROM prebooking_issue_files
+            WHERE issue_id=%s AND status='ready'""", (issue_id,)).fetchone()["total"]
+        rows = connection.execute("""SELECT id,filename,content_type,size_bytes FROM prebooking_issue_files
+            WHERE issue_id=%s AND status='ready' ORDER BY created_at,id LIMIT %s OFFSET %s""",
+            (issue_id, limit, (page - 1) * limit)).fetchall()
+        return total, [dict(row) for row in rows]
+
+
+def get_file(issue_id: str, file_id: str) -> dict | None:
+    with _connection() as connection:
+        row = connection.execute("""SELECT id,issue_id,filename,content_type,size_bytes,
+            object_key,upload_id,status,created_at,completed_at FROM prebooking_issue_files
+            WHERE issue_id=%s AND id=%s""", (issue_id, file_id)).fetchone()
+        return dict(row) if row else None
+
+
+def add_file(issue_id: str, practice_id: str, filename: str, content_type: str, size: int) -> dict | None:
+    file_id = str(uuid4())
+    key = "/".join((object_store.S3_PREFIX, "prebooking-issues",
+                    hashlib.sha256(practice_id.encode()).hexdigest(), issue_id, file_id))
+    created_at = _now()
+    with _connection() as connection:
+        report = connection.execute("""SELECT status FROM prebooking_issue_reports
+            WHERE id=%s AND practice_id=%s FOR UPDATE""", (issue_id, practice_id)).fetchone()
+        if not report or report["status"] != "draft":
+            return None
+        connection.execute("""INSERT INTO prebooking_issue_files
+            (id,issue_id,filename,content_type,size_bytes,object_key,status,created_at)
+            VALUES (%s,%s,%s,%s,%s,%s,'starting',%s)""",
+            (file_id, issue_id, filename, content_type, size, key, created_at))
+    return {"id": file_id, "issue_id": issue_id, "filename": filename,
+            "content_type": content_type, "size_bytes": size, "object_key": key,
+            "status": "starting", "created_at": created_at}
+
+
+def set_upload(file_id: str, upload_id: str) -> None:
+    with _connection() as connection:
+        connection.execute("""UPDATE prebooking_issue_files SET upload_id=%s,status='uploading'
+            WHERE id=%s AND status='starting'""", (upload_id, file_id))
+
+
+def set_file_status(file_id: str, status: str) -> None:
+    with _connection() as connection:
+        connection.execute("""UPDATE prebooking_issue_files SET status=%s,completed_at=%s
+            WHERE id=%s AND status IN ('starting','uploading')""",
+            (status, _now() if status == "ready" else None, file_id))
+
+
+def claim_send(issue_id: str, practice_id: str) -> tuple[dict, list[dict]] | None:
+    with _connection() as connection:
+        report = connection.execute("""SELECT id,practice_id,created_by,subject,description,status,
+            created_at FROM prebooking_issue_reports WHERE id=%s AND practice_id=%s FOR UPDATE""",
+            (issue_id, practice_id)).fetchone()
+        if not report or report["status"] != "draft":
+            return None
+        attachments = [dict(row) for row in connection.execute("""SELECT id,filename,content_type,
+            size_bytes,object_key,status FROM prebooking_issue_files WHERE issue_id=%s
+            ORDER BY created_at,id""", (issue_id,)).fetchall()]
+        if any(item["status"] != "ready" for item in attachments):
+            raise ValueError("Wait for every file to finish uploading before submitting.")
+        connection.execute("""UPDATE prebooking_issue_reports SET status='sending',submitted_at=%s
+            WHERE id=%s""", (_now(), issue_id))
+        return dict(report), attachments
+
+
+def finish_send(issue_id: str, message_id: str | None) -> None:
+    with _connection() as connection:
+        connection.execute("""UPDATE prebooking_issue_reports
+            SET status=%s,email_message_id=%s WHERE id=%s AND status='sending'""",
+            ("sent" if message_id else "email_unconfirmed", message_id, issue_id))
