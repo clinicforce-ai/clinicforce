@@ -5,6 +5,7 @@ import StaffPrebookingResult from './StaffPrebookingResult'
 import StaffPrebookingPlan from './StaffPrebookingPlan'
 import StaffPrebookingOtherDetails from './StaffPrebookingOtherDetails'
 import { visitTypeHint } from './prebookingHints'
+import PrebookingIssueReport from './PrebookingIssueReport'
 import {
   checkPrebookingEstimate,
   discoverPrebookingInsurance,
@@ -15,7 +16,6 @@ import {
   type PrebookingEstimate,
   type PrebookingPlan,
 } from '../../services/api/prebooking-eligibility'
-
 type Payer = Awaited<ReturnType<typeof getPrebookingOptions>>['payers'][number]
 type VisitType = 'new' | 'established' | 'unknown'
 const empty: PrebookingDetails = {
@@ -226,7 +226,6 @@ export default function StaffPrebookingScreen({
       setBusy(null)
     }
   }
-
   return (
     <div className="staff-narrow">
       <button type="button" className="staff-text-button" onClick={onBack} disabled={Boolean(busy)}>
@@ -241,6 +240,7 @@ export default function StaffPrebookingScreen({
             for active insurance, then estimate the planned visit.
           </p>
         </div>
+        <PrebookingIssueReport />
       </header>
       {error && (
         <p className="staff-alert staff-error" role="alert">

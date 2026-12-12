@@ -1,0 +1,256 @@
+.staff-workspace .prebooking-issue-trigger {
+  flex-shrink: 0;
+  border-color: var(--staff-blue);
+  color: var(--staff-blue);
+  background: #fff;
+}
+
+.prebooking-issue-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  background: rgb(16 35 63 / 62%);
+}
+
+.prebooking-issue-dialog {
+  position: fixed;
+  z-index: 1001;
+  top: 50%;
+  left: 50%;
+  width: min(620px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+  transform: translate(-50%, -50%);
+  padding: 28px;
+  border: 1px solid #dce4ef;
+  border-radius: 14px;
+  background: #fff;
+  box-shadow: 0 24px 70px rgb(16 35 63 / 22%);
+  color: #10233f;
+  font:
+    16px/1.5 system-ui,
+    -apple-system,
+    BlinkMacSystemFont,
+    'Segoe UI',
+    sans-serif;
+}
+
+.prebooking-issue-dialog * {
+  box-sizing: border-box;
+}
+
+.prebooking-issue-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 22px;
+}
+
+.prebooking-issue-heading h2 {
+  margin: 0 0 6px;
+  font-size: 23px;
+  line-height: 1.3;
+}
+
+.prebooking-issue-heading p,
+.prebooking-issue-files p {
+  margin: 0;
+  color: #52637b;
+  font-size: 14px;
+}
+
+.prebooking-issue-dialog button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 9px 15px;
+  border: 1px solid #dce4ef;
+  border-radius: 8px;
+  background: #fff;
+  color: #10233f;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.prebooking-issue-dialog button:hover,
+.prebooking-issue-add:hover {
+  border-color: #164a9e;
+  background: #eaf1fc;
+}
+
+.prebooking-issue-dialog button:focus-visible,
+.prebooking-issue-dialog input:focus-visible,
+.prebooking-issue-dialog textarea:focus-visible,
+.prebooking-issue-add:focus-within {
+  outline: 3px solid #164a9e;
+  outline-offset: 3px;
+}
+
+.prebooking-issue-dialog button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.prebooking-issue-dialog .prebooking-issue-close {
+  flex-shrink: 0;
+  width: 44px;
+  padding: 9px;
+}
+
+.prebooking-issue-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 18px;
+  font-weight: 650;
+}
+
+.prebooking-issue-field input,
+.prebooking-issue-field textarea {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid #b8c7da;
+  border-radius: 8px;
+  color: #10233f;
+  background: #fff;
+  font: inherit;
+  font-weight: 400;
+}
+
+.prebooking-issue-field textarea {
+  min-height: 120px;
+  resize: vertical;
+}
+
+.prebooking-issue-files {
+  display: grid;
+  justify-items: start;
+  gap: 9px;
+}
+
+.prebooking-issue-files > label:first-child {
+  font-weight: 650;
+}
+
+.prebooking-issue-add {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 9px 15px;
+  border: 1px solid #b8c7da;
+  border-radius: 8px;
+  color: #164a9e;
+  font-size: 14px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.prebooking-issue-add input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+}
+
+.prebooking-issue-files ul {
+  width: 100%;
+  max-height: 180px;
+  overflow: auto;
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.prebooking-issue-files li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 5px 0;
+  border-bottom: 1px solid #dce4ef;
+  overflow-wrap: anywhere;
+}
+
+.prebooking-issue-files li small {
+  color: #52637b;
+}
+
+.prebooking-issue-files li button {
+  flex-shrink: 0;
+  width: 44px;
+  padding: 9px;
+}
+
+.prebooking-issue-progress,
+.prebooking-issue-error {
+  margin: 18px 0 0;
+  font-size: 14px;
+}
+
+.prebooking-issue-progress progress {
+  display: block;
+  width: 100%;
+  height: 9px;
+  margin-top: 8px;
+  accent-color: #164a9e;
+}
+
+.prebooking-issue-error {
+  color: #9d2027;
+  font-weight: 650;
+}
+
+.prebooking-issue-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 24px;
+}
+
+.prebooking-issue-dialog .prebooking-issue-send,
+.prebooking-issue-dialog .prebooking-issue-done {
+  border-color: #164a9e;
+  background: #164a9e;
+  color: #fff;
+}
+
+.prebooking-issue-dialog .prebooking-issue-send:hover,
+.prebooking-issue-dialog .prebooking-issue-done:hover {
+  background: #123e86;
+}
+
+.prebooking-issue-receipt p {
+  margin: 9px 0;
+}
+
+.prebooking-issue-receipt code {
+  overflow-wrap: anywhere;
+}
+
+.prebooking-issue-receipt button {
+  margin-top: 15px;
+}
+
+@media (max-width: 600px) {
+  .staff-workspace .prebooking-issue-trigger {
+    width: 100%;
+  }
+
+  .prebooking-issue-dialog {
+    top: auto;
+    bottom: 0;
+    left: 0;
+    width: 100%;
+    max-height: 92dvh;
+    transform: none;
+    padding: 20px;
+    border-radius: 14px 14px 0 0;
+  }
+}
