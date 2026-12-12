@@ -6,7 +6,6 @@ import StaffPrebookingPlan from './StaffPrebookingPlan'
 import StaffPrebookingOtherDetails from './StaffPrebookingOtherDetails'
 import { visitTypeHint } from './prebookingHints'
 import PrebookingIssueReport from './PrebookingIssueReport'
-import { clinicFallbackReason } from '../commercial-estimate/isClinicZeroArrival'
 import {
   checkPrebookingEstimate,
   discoverPrebookingInsurance,
