@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from email.headerregistry import Address
 from email.message import EmailMessage
 from email.policy import SMTP
 from urllib.parse import quote
@@ -20,7 +21,7 @@ MAX_EMAIL_ATTACHMENTS = 100
 
 
 def configured() -> bool:
-    if not os.getenv("CLINIC_EMAIL_SENDER", "").strip() or not os.getenv("S3_BUCKET", "").strip():
+    if not clinic_email.configured() or not os.getenv("S3_BUCKET", "").strip():
         return False
     try:
         clinic_email._address(os.getenv("PREBOOKING_ISSUE_EMAIL_RECIPIENT", ""))
@@ -29,11 +30,26 @@ def configured() -> bool:
     return True
 
 
+def _reporter(report: dict) -> tuple[str, str | None]:
+    name = str(report.get("reporter_name") or "").strip()
+    if not name or any(ord(char) < 32 for char in name):
+        name = "Clinic staff"
+    name = name[:100]
+    try:
+        address = clinic_email._address(str(report.get("reporter_email") or ""))
+    except ValueError:
+        address = None
+    return name, address
+
+
 def _body(report: dict, files: list[dict], attached_ids: set[str]) -> str:
     base = os.getenv("PUBLIC_BASE_URL", "http://localhost:8000").rstrip("/")
+    reporter_name, reporter_address = _reporter(report)
     lines = [
         "A ClinicForce staff member reported a pre-booking issue.",
         f"Issue reference: {report['id']}",
+        f"Reported by: {reporter_name} <{reporter_address}>" if reporter_address
+        else f"Reported by: {reporter_name} (email unavailable)",
         "",
         "Subject:",
         report["subject"],
@@ -58,9 +74,12 @@ def _body(report: dict, files: list[dict], attached_ids: set[str]) -> str:
 
 
 def _message(report: dict, files: list[dict], attached: list[dict]) -> bytes:
-    sender = os.environ["CLINIC_EMAIL_SENDER"].strip()
+    sender = clinic_email._address(os.environ["CLINIC_EMAIL_SENDER"])
+    reporter_name, reporter_address = _reporter(report)
     email = EmailMessage(policy=SMTP)
-    email["From"] = sender
+    email["From"] = Address(display_name=f"{reporter_name} via ClinicForce", addr_spec=sender)
+    if reporter_address:
+        email["Reply-To"] = reporter_address
     email["To"] = clinic_email._address(os.environ["PREBOOKING_ISSUE_EMAIL_RECIPIENT"])
     email["Subject"] = f"Pre-booking issue: {report['subject']}"
     email.set_content(_body(report, files, {item["id"] for item in attached}))

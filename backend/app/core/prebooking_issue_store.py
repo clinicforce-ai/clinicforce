@@ -125,8 +125,10 @@ def set_file_status(file_id: str, status: str) -> None:
 
 def claim_send(issue_id: str, practice_id: str) -> tuple[dict, list[dict]] | None:
     with _connection() as connection:
-        report = connection.execute("""SELECT id,practice_id,created_by,subject,description,status,
-            created_at FROM prebooking_issue_reports WHERE id=%s AND practice_id=%s FOR UPDATE""",
+        report = connection.execute("""SELECT r.id,r.practice_id,r.created_by,r.subject,r.description,r.status,
+            r.created_at,m.username AS reporter_email,m.display_name AS reporter_name
+            FROM prebooking_issue_reports r JOIN staff_members m ON m.id=r.created_by
+            WHERE r.id=%s AND r.practice_id=%s FOR UPDATE OF r""",
             (issue_id, practice_id)).fetchone()
         if not report or report["status"] != "draft":
             return None

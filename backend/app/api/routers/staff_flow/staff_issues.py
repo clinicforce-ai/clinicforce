@@ -15,6 +15,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
 from app.api.routers import staff as _staff
+from app.core import clinic_email
 from app.core import prebooking_issue_email as mail
 from app.core import prebooking_issue_storage as storage
 from app.core import prebooking_issue_store as store
@@ -125,10 +126,19 @@ def _file(issue_id: UUID, file_id: UUID) -> dict:
     return item
 
 
+def _creator_only(report: dict, staff: dict) -> None:
+    if report["created_by"] != staff["id"]:
+        raise HTTPException(404, "Issue report not found.")
+
+
 @router.post("/prebooking-issues", status_code=201, response_model=IssueDraftResponse,
-    description="Start a staff-only, practice-scoped pre-booking issue. This creates a draft issue, not a patient or estimate record. No email is sent until submit.")
+    description="Start a staff-only, practice-scoped pre-booking issue. The authenticated staff account must have a valid login email for the report Reply-To. This creates a draft issue, not a patient or estimate record. No email is sent until submit.")
 async def create_issue(value: IssueCreate, request: Request):
     staff = await _staff.require_staff(request)
+    try:
+        clinic_email._address(str(staff.get("username") or ""))
+    except ValueError:
+        raise HTTPException(422, "A staff account email is required to report an issue.") from None
     if not mail.configured():
         raise HTTPException(503, "Issue reporting is not configured for this deployment.")
     report = await run_in_threadpool(store.create, staff["practice_id"], staff["id"],
@@ -140,7 +150,7 @@ async def create_issue(value: IssueCreate, request: Request):
     description="Create one private S3 multipart upload for a PDF, image, Excel sheet or Word document. There is no file-count or page-count application limit.")
 async def create_issue_file(issue_id: UUID, value: IssueFileCreate, request: Request):
     staff = await _staff.require_staff(request)
-    _report(issue_id, staff["practice_id"])
+    _creator_only(_report(issue_id, staff["practice_id"]), staff)
     item = await run_in_threadpool(store.add_file, str(issue_id), staff["practice_id"],
                                    value.filename, TYPES[PurePath(value.filename).suffix.lower()], value.size_bytes)
     if not item:
@@ -166,6 +176,7 @@ async def create_issue_file(issue_id: UUID, value: IssueFileCreate, request: Req
 async def sign_issue_part(issue_id: UUID, file_id: UUID, part_number: int, request: Request):
     staff = await _staff.require_staff(request)
     report = await run_in_threadpool(_report, issue_id, staff["practice_id"])
+    _creator_only(report, staff)
     item = await run_in_threadpool(_file, issue_id, file_id)
     if report["status"] != "draft" or item["status"] != "uploading":
         raise HTTPException(409, "This file is not accepting upload parts.")
@@ -180,6 +191,7 @@ async def sign_issue_part(issue_id: UUID, file_id: UUID, part_number: int, reque
 async def complete_issue_file(issue_id: UUID, file_id: UUID, value: CompleteFile, request: Request):
     staff = await _staff.require_staff(request)
     report = await run_in_threadpool(_report, issue_id, staff["practice_id"])
+    _creator_only(report, staff)
     item = await run_in_threadpool(_file, issue_id, file_id)
     if report["status"] != "draft" or item["status"] != "uploading":
         raise HTTPException(409, "This file cannot be completed.")
@@ -204,10 +216,11 @@ async def complete_issue_file(issue_id: UUID, file_id: UUID, value: CompleteFile
 
 
 @router.post("/prebooking-issues/{issue_id}/submit", response_model=IssueSubmitResponse,
-    description="Submit a completed report and send one SES email to the configured owner mailbox. Attach files that fit the email budget; include staff-authenticated download links for every file. An uncertain send is saved as email_unconfirmed and is never retried automatically.")
+    description="Submit the authenticated creator's completed report and send one SES email to the configured owner mailbox. The verified clinic sender is From, the creator's staff login email is Reply-To, and their name/email appear in the body. Attach files that fit the email budget; include staff-authenticated download links for every file. An uncertain send is saved as email_unconfirmed and is never retried automatically.")
 async def submit_issue(issue_id: UUID, request: Request):
     staff = await _staff.require_staff(request)
     report = await run_in_threadpool(_report, issue_id, staff["practice_id"])
+    _creator_only(report, staff)
     if report["status"] != "draft":
         code = 200 if report["status"] == "sent" else 202
         return JSONResponse({"id": report["id"], "status": report["status"]}, status_code=code, headers=_staff.NO_STORE)

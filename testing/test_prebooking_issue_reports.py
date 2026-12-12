@@ -17,9 +17,11 @@ from app.core import prebooking_issue_storage as storage
 
 ISSUE_ID = "de9c5441-af72-489f-9814-aef74d06f8e3"
 FILE_ID = "24343092-1b52-4eba-96bc-d821492526bf"
-ACTOR = {"id": "staff-example", "practice_id": "practice-one"}
+ACTOR = {"id": "staff-example", "practice_id": "practice-one",
+         "username": "reporter@example.com", "display_name": "Example Staff"}
 REPORT = {"id": ISSUE_ID, "practice_id": "practice-one", "created_by": ACTOR["id"],
           "subject": "Estimate did not load", "description": "The screen showed a synthetic error.",
+          "reporter_name": "Example Staff", "reporter_email": "reporter@example.com",
           "status": "draft"}
 PDF = {"id": FILE_ID, "filename": "screenshot.pdf", "content_type": "application/pdf",
        "size_bytes": 12, "object_key": "clinicforce/prebooking-issues/example/file",
@@ -43,10 +45,14 @@ def test_small_original_is_attached_and_all_files_have_staff_links(monkeypatch):
     raw = ses.send_email.call_args.kwargs["Content"]["Raw"]["Data"]
     message = message_from_bytes(raw, policy=SMTP)
     assert message["To"] == "mustankap2@gmail.com"
+    assert message["From"].addresses[0].addr_spec == "noreply@example.com"
+    assert message["From"].addresses[0].display_name == "Example Staff via ClinicForce"
+    assert message["Reply-To"].addresses[0].addr_spec == "reporter@example.com"
     assert message["Subject"] == "Pre-booking issue: Estimate did not load"
     assert [part.get_filename() for part in message.walk() if part.get_filename()] == ["screenshot.pdf"]
     body = message.get_body(preferencelist=("plain",)).get_content()
     assert REPORT["description"] in body
+    assert "Reported by: Example Staff <reporter@example.com>" in body
     assert f"/{FILE_ID}/download" in body
     assert "/other-file/download" in body
     assert "download after signing in" in body
@@ -134,6 +140,49 @@ def test_report_routes_keep_practice_scope_and_do_not_resend():
                         response = await client.post(f"/api/staff/prebooking-issues/{ISSUE_ID}/submit")
                         assert response.status_code == 200
                         assert response.json()["status"] == "sent"
+
+    asyncio.run(run())
+
+
+def test_only_the_authenticated_report_creator_can_submit():
+    app = FastAPI()
+    app.include_router(staff_issues.router)
+
+    async def other_staff(_request):
+        return {**ACTOR, "id": "staff-other"}
+
+    async def run():
+        with patch.object(staff_issues._staff, "require_staff", side_effect=other_staff):
+            with patch.object(staff_issues.store, "get", return_value=REPORT):
+                with patch.object(staff_issues.store, "claim_send",
+                                  side_effect=AssertionError("another staff member claimed the report")):
+                    with patch.object(staff_issues.mail, "send",
+                                      side_effect=AssertionError("another staff member sent the email")):
+                        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                                      base_url="http://test") as client:
+                            response = await client.post(f"/api/staff/prebooking-issues/{ISSUE_ID}/submit")
+                            assert response.status_code == 404
+
+    asyncio.run(run())
+
+
+def test_legacy_staff_account_without_email_cannot_start_a_report():
+    app = FastAPI()
+    app.include_router(staff_issues.router)
+
+    async def legacy_staff(_request):
+        return {**ACTOR, "username": "legacy-login"}
+
+    async def run():
+        with patch.object(staff_issues._staff, "require_staff", side_effect=legacy_staff):
+            with patch.object(staff_issues.store, "create",
+                              side_effect=AssertionError("report started without a staff email")):
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                              base_url="http://test") as client:
+                    response = await client.post("/api/staff/prebooking-issues",
+                        json={"subject": "Synthetic subject", "description": "Synthetic description"})
+                    assert response.status_code == 422
+                    assert "staff account email" in response.json()["detail"]
 
     asyncio.run(run())
 
