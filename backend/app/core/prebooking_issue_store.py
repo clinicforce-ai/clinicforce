@@ -27,12 +27,15 @@ def _connection():
                         created_by TEXT NOT NULL REFERENCES staff_members(id),
                         subject TEXT NOT NULL, description TEXT NOT NULL,
                         status TEXT NOT NULL CHECK (status IN ('draft','submitted')),
-                        created_at TEXT NOT NULL, submitted_at TEXT
+                        created_at TEXT NOT NULL, submitted_at TEXT,
+                        resolved_at TEXT, resolved_by TEXT
                     )""")
+                    connection.execute("ALTER TABLE prebooking_issue_reports ADD COLUMN IF NOT EXISTS resolved_at TEXT")
+                    connection.execute("ALTER TABLE prebooking_issue_reports ADD COLUMN IF NOT EXISTS resolved_by TEXT")
                     connection.execute("ALTER TABLE prebooking_issue_reports DROP CONSTRAINT IF EXISTS prebooking_issue_reports_status_check")
                     connection.execute("""UPDATE prebooking_issue_reports SET status='submitted'
                         WHERE status IN ('sending','sent','email_unconfirmed')""")
-                    connection.execute("ALTER TABLE prebooking_issue_reports ADD CONSTRAINT prebooking_issue_reports_status_check CHECK (status IN ('draft','submitted'))")
+                    connection.execute("ALTER TABLE prebooking_issue_reports ADD CONSTRAINT prebooking_issue_reports_status_check CHECK (status IN ('draft','submitted','resolved','deleting'))")
                     connection.execute("ALTER TABLE prebooking_issue_reports DROP COLUMN IF EXISTS email_message_id")
                     connection.execute("""CREATE INDEX IF NOT EXISTS prebooking_issue_reports_practice
                         ON prebooking_issue_reports (practice_id,created_at DESC)""")
@@ -137,6 +140,8 @@ def submit(issue_id: str, practice_id: str) -> dict | None:
             return None
         if report["status"] == "submitted":
             return {"id": issue_id, "status": "submitted"}
+        if report["status"] != "draft":
+            return None
         incomplete = connection.execute("""SELECT 1 FROM prebooking_issue_files
             WHERE issue_id=%s AND status!='ready' LIMIT 1""", (issue_id,)).fetchone()
         if incomplete:
@@ -151,7 +156,7 @@ def clinics() -> list[dict]:
         rows = connection.execute("""SELECT m.practice_id, MAX(m.practice_name) AS practice_name,
             COUNT(DISTINCT r.id) AS issue_count FROM staff_members m
             LEFT JOIN prebooking_issue_reports r ON r.practice_id=m.practice_id
-                AND r.status='submitted'
+                AND r.status IN ('submitted','resolved','deleting')
             WHERE m.role IN ('staff','admin')
             GROUP BY m.practice_id ORDER BY practice_name, m.practice_id""").fetchall()
         return [dict(row) for row in rows]
@@ -160,11 +165,11 @@ def clinics() -> list[dict]:
 def list_submitted(practice_id: str, page: int, limit: int = 50) -> tuple[int, list[dict]]:
     with _connection() as connection:
         total = connection.execute("""SELECT COUNT(*) AS total FROM prebooking_issue_reports
-            WHERE practice_id=%s AND status='submitted'""", (practice_id,)).fetchone()["total"]
-        rows = connection.execute("""SELECT r.id,r.subject,r.description,r.created_at,r.submitted_at,
+            WHERE practice_id=%s AND status IN ('submitted','resolved','deleting')""", (practice_id,)).fetchone()["total"]
+        rows = connection.execute("""SELECT r.id,r.subject,r.description,r.status,r.resolved_at,r.created_at,r.submitted_at,
             m.display_name AS reporter_name,m.username AS reporter_login
             FROM prebooking_issue_reports r JOIN staff_members m ON m.id=r.created_by
-            WHERE r.practice_id=%s AND r.status='submitted'
+            WHERE r.practice_id=%s AND r.status IN ('submitted','resolved','deleting')
             ORDER BY r.submitted_at DESC,r.id DESC LIMIT %s OFFSET %s""",
             (practice_id, limit, (page - 1) * limit)).fetchall()
         return total, [dict(row) for row in rows]
@@ -172,8 +177,42 @@ def list_submitted(practice_id: str, page: int, limit: int = 50) -> tuple[int, l
 
 def detail(issue_id: str) -> dict | None:
     with _connection() as connection:
-        row = connection.execute("""SELECT r.id,r.practice_id,r.subject,r.description,r.created_at,
+        row = connection.execute("""SELECT r.id,r.practice_id,r.subject,r.description,r.status,r.resolved_at,r.created_at,
             r.submitted_at,m.display_name AS reporter_name,m.username AS reporter_login
             FROM prebooking_issue_reports r JOIN staff_members m ON m.id=r.created_by
-            WHERE r.id=%s AND r.status='submitted'""", (issue_id,)).fetchone()
+            WHERE r.id=%s AND r.status IN ('submitted','resolved','deleting')""", (issue_id,)).fetchone()
         return dict(row) if row else None
+
+
+def set_status(issue_id: str, target: str, actor_id: str) -> dict | None:
+    """Resolve or reopen a submitted case; deleting cases cannot be changed."""
+    with _connection() as connection:
+        row = connection.execute("""UPDATE prebooking_issue_reports SET status=%s,
+            resolved_at=%s,resolved_by=%s WHERE id=%s AND status IN ('submitted','resolved')
+            RETURNING id,status,resolved_at""",
+            (target, _now() if target == "resolved" else None,
+             actor_id if target == "resolved" else None, issue_id)).fetchone()
+        return dict(row) if row else None
+
+
+def begin_delete(issue_id: str) -> list[dict] | None:
+    """Keep the case visible for retry until every S3 version is removed."""
+    with _connection() as connection:
+        report = connection.execute("""SELECT status FROM prebooking_issue_reports
+            WHERE id=%s FOR UPDATE""", (issue_id,)).fetchone()
+        if not report or report["status"] not in ("submitted", "resolved", "deleting"):
+            return None
+        connection.execute("UPDATE prebooking_issue_reports SET status='deleting' WHERE id=%s", (issue_id,))
+        rows = connection.execute("""SELECT object_key FROM prebooking_issue_files
+            WHERE issue_id=%s""", (issue_id,)).fetchall()
+        return [dict(row) for row in rows]
+
+
+def finish_delete(issue_id: str) -> None:
+    with _connection() as connection:
+        report = connection.execute("""SELECT status FROM prebooking_issue_reports
+            WHERE id=%s FOR UPDATE""", (issue_id,)).fetchone()
+        if not report or report["status"] != "deleting":
+            return
+        connection.execute("DELETE FROM prebooking_issue_files WHERE issue_id=%s", (issue_id,))
+        connection.execute("DELETE FROM prebooking_issue_reports WHERE id=%s", (issue_id,))

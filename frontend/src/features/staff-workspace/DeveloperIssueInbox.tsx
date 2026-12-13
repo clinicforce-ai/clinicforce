@@ -1,10 +1,14 @@
 import { useEffect, useState } from 'react'
-import { ArrowLeft, FileDown, RefreshCw } from 'lucide-react'
+import * as Dialog from '@radix-ui/react-dialog'
+import { ArrowLeft, CheckCircle2, Eye, FileDown, RefreshCw, RotateCcw, Trash2 } from 'lucide-react'
 import {
+  changeIssueStatus,
+  deleteIssue,
   getClinicIssues,
   getIssueClinics,
   getIssueDetail,
   issueFileDownloadUrl,
+  issueFilePreviewUrl,
   type IssueClinic,
   type IssueDetail,
   type IssueSummary,
@@ -32,6 +36,43 @@ export default function DeveloperIssueInbox() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [revision, setRevision] = useState(0)
+  const [previewId, setPreviewId] = useState('')
+  const [confirmDelete, setConfirmDelete] = useState(false)
+  const [saving, setSaving] = useState(false)
+
+  async function updateStatus(status: 'submitted' | 'resolved') {
+    if (!detail) return
+    setSaving(true)
+    setError('')
+    try {
+      await changeIssueStatus(detail.id, status)
+      setRevision((value) => value + 1)
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Unable to update this case.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function removeIssue() {
+    if (!detail) return
+    setSaving(true)
+    setError('')
+    try {
+      await deleteIssue(detail.id)
+      setConfirmDelete(false)
+      setSelectedId('')
+      setDetail(null)
+      setPreviewId('')
+      setRevision((value) => value + 1)
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Unable to delete this case.')
+      setConfirmDelete(false)
+      setDetail((current) => (current ? { ...current, status: 'deleting' } : current))
+    } finally {
+      setSaving(false)
+    }
+  }
 
   useEffect(() => {
     let active = true
@@ -100,7 +141,9 @@ export default function DeveloperIssueInbox() {
         <div>
           <p className="staff-eyebrow">ClinicForce · Issue review</p>
           <h1>{detail ? 'Issue details' : 'Reported issues'}</h1>
-          <p className="staff-muted">Review submitted pre-booking reports and their files.</p>
+          <p className="staff-muted">
+            Review, resolve and manage pre-booking reports and their files.
+          </p>
         </div>
         <button
           type="button"
@@ -125,12 +168,51 @@ export default function DeveloperIssueInbox() {
               setSelectedId('')
               setDetail(null)
               setFilePage(1)
+              setPreviewId('')
             }}
           >
             <ArrowLeft size={17} /> Back to {clinic?.practice_name || 'issues'}
           </button>
           <p className="staff-eyebrow">{clinic?.practice_name || detail.practice_id}</p>
           <h2>{detail.subject}</h2>
+          <div className="developer-issue-actions">
+            <span className={`developer-issue-status is-${detail.status}`}>
+              {detail.status === 'resolved'
+                ? 'Resolved'
+                : detail.status === 'deleting'
+                  ? 'Deletion pending'
+                  : 'Open'}
+            </span>
+            {detail.status !== 'deleting' && (
+              <button
+                type="button"
+                className="staff-text-button"
+                disabled={saving}
+                onClick={() =>
+                  void updateStatus(detail.status === 'resolved' ? 'submitted' : 'resolved')
+                }
+              >
+                {detail.status === 'resolved' ? (
+                  <RotateCcw size={17} />
+                ) : (
+                  <CheckCircle2 size={17} />
+                )}
+                {detail.status === 'resolved' ? 'Reopen case' : 'Mark resolved'}
+              </button>
+            )}
+            <button
+              type="button"
+              className="developer-issue-delete"
+              disabled={saving}
+              onClick={() => setConfirmDelete(true)}
+            >
+              <Trash2 size={17} />{' '}
+              {detail.status === 'deleting' ? 'Retry deletion' : 'Delete issue'}
+            </button>
+          </div>
+          {detail.resolved_at && (
+            <p className="staff-muted">Closed {dateLabel(detail.resolved_at)}</p>
+          )}
           <dl className="developer-issue-meta">
             <div>
               <dt>Case ID</dt>
@@ -156,12 +238,37 @@ export default function DeveloperIssueInbox() {
             <ul className="developer-issue-files">
               {detail.files.map((file) => (
                 <li key={file.id}>
-                  <span>
-                    {file.filename} <small>({sizeLabel(file.size_bytes)})</small>
-                  </span>
-                  <a href={issueFileDownloadUrl(detail.id, file.id)}>
-                    <FileDown size={17} /> Download
-                  </a>
+                  <div className="developer-issue-file-row">
+                    <span>
+                      {file.filename} <small>({sizeLabel(file.size_bytes)})</small>
+                    </span>
+                    <div className="developer-issue-file-actions">
+                      <button
+                        type="button"
+                        aria-expanded={previewId === file.id}
+                        aria-controls={`issue-preview-${file.id}`}
+                        onClick={() =>
+                          setPreviewId((current) => (current === file.id ? '' : file.id))
+                        }
+                      >
+                        <Eye size={17} /> {previewId === file.id ? 'Hide preview' : 'View file'}
+                      </button>
+                      <a href={issueFileDownloadUrl(detail.id, file.id)}>
+                        <FileDown size={17} /> Download
+                      </a>
+                    </div>
+                  </div>
+                  {previewId === file.id && (
+                    <div className="developer-issue-preview" id={`issue-preview-${file.id}`}>
+                      <iframe
+                        title={`Preview of ${file.filename}`}
+                        src={issueFilePreviewUrl(detail.id, file.id)}
+                      />
+                      <p className="staff-muted">
+                        If the preview is unavailable, download the original file.
+                      </p>
+                    </div>
+                  )}
                 </li>
               ))}
             </ul>
@@ -229,9 +336,17 @@ export default function DeveloperIssueInbox() {
                   setDetail(null)
                   setSelectedId(issue.id)
                   setFilePage(1)
+                  setPreviewId('')
                 }}
               >
                 <span className="developer-issue-list-title">{issue.subject}</span>
+                <span className={`developer-issue-status is-${issue.status}`}>
+                  {issue.status === 'resolved'
+                    ? 'Resolved'
+                    : issue.status === 'deleting'
+                      ? 'Deletion pending'
+                      : 'Open'}
+                </span>
                 <span className="staff-muted">{issue.description}</span>
                 <small>
                   Case {issue.id} · {issue.reporter_name} · {dateLabel(issue.submitted_at)}
@@ -262,6 +377,36 @@ export default function DeveloperIssueInbox() {
           )}
         </>
       )}
+      <Dialog.Root open={confirmDelete && !!detail} onOpenChange={setConfirmDelete}>
+        <Dialog.Portal>
+          <Dialog.Overlay className="developer-issue-modal-backdrop" />
+          <Dialog.Content
+            className="developer-issue-modal"
+            onEscapeKeyDown={(event) => saving && event.preventDefault()}
+          >
+            <Dialog.Title>Delete this issue?</Dialog.Title>
+            <Dialog.Description>
+              This permanently deletes case {detail?.id} and all its attached files. This cannot be
+              undone.
+            </Dialog.Description>
+            <div className="developer-issue-modal-actions">
+              <Dialog.Close asChild>
+                <button type="button" disabled={saving}>
+                  Cancel
+                </button>
+              </Dialog.Close>
+              <button
+                type="button"
+                className="developer-issue-delete"
+                onClick={() => void removeIssue()}
+                disabled={saving}
+              >
+                <Trash2 size={17} /> {saving ? 'Deleting…' : 'Delete issue and files'}
+              </button>
+            </div>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
     </div>
   )
 }
