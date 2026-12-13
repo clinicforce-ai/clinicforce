@@ -51,6 +51,7 @@ export function useStaffWorkspaceState({
     | 'members'
     | 'library'
     | 'links'
+    | 'issues'
   >('patients')
   const [tab, setTab] = useState<'overview' | 'documents' | 'activity'>('overview')
   const [intakes, setIntakes] = useState<StaffIntake[]>([])
@@ -110,7 +111,7 @@ export function useStaffWorkspaceState({
   }, [])
 
   useEffect(() => {
-    if (!session) return
+    if (!session || session.role === 'developer') return
     let active = true
     queueMicrotask(() => {
       if (active) setListLoading(true)
@@ -137,7 +138,7 @@ export function useStaffWorkspaceState({
   }, [session])
 
   useEffect(() => {
-    if (!staffId || !initialIntakeId) return
+    if (!staffId || session?.role === 'developer' || !initialIntakeId) return
     let active = true
     queueMicrotask(() => {
       if (active) setBusy('open')
@@ -173,7 +174,7 @@ export function useStaffWorkspaceState({
     return () => {
       active = false
     }
-  }, [staffId, initialIntakeId, initialEcwLookup])
+  }, [staffId, session?.role, initialIntakeId, initialEcwLookup])
 
   useEffect(() => {
     if (screen !== 'members' || session?.role !== 'admin') return

@@ -7,6 +7,7 @@ import StaffPatientReviewScreen from './StaffPatientReviewScreen'
 import StaffPatientMatchScreen from './StaffPatientMatchScreen'
 import StaffPatientRecordScreen from './StaffPatientRecordScreen'
 import StaffMembersScreen from './StaffMembersScreen'
+import DeveloperIssueInbox from './DeveloperIssueInbox'
 import {
   ArrowLeft,
   ChevronRight,
@@ -113,7 +114,7 @@ export default function StaffWorkspaceView({ model }: { model: StaffWorkspaceMod
                 )
                 form.reset()
                 setSession(result.staff)
-                setScreen('patients')
+                setScreen(result.staff.role === 'developer' ? 'issues' : 'patients')
               })
             }}
           >
@@ -156,6 +157,45 @@ export default function StaffWorkspaceView({ model }: { model: StaffWorkspaceMod
             only the records shared with its passcode.
           </p>
         </div>
+      </section>
+    )
+
+  if (session.role === 'developer')
+    return (
+      <section className="staff-workspace developer-workspace">
+        <aside className="staff-sidebar">
+          <div>
+            <div className="staff-brand">
+              clinic<span>force</span>
+            </div>
+            <p className="staff-small staff-muted">Issue review</p>
+          </div>
+          <nav aria-label="Developer navigation">
+            <span className="staff-current developer-nav-label">
+              <Inbox size={18} /> Reported issues
+            </span>
+          </nav>
+          <div className="staff-user">
+            <strong>{session.display_name}</strong>
+            <span>Developer reviewer</span>
+            <button
+              className="staff-text-button"
+              disabled={Boolean(busy)}
+              onClick={() =>
+                void perform('logout', async () => {
+                  await logoutStaff()
+                  setSession(null)
+                })
+              }
+            >
+              <LogOut size={17} /> Sign out
+            </button>
+          </div>
+        </aside>
+        <main className="staff-main" aria-label="Reported issues">
+          {alerts}
+          <DeveloperIssueInbox />
+        </main>
       </section>
     )
 

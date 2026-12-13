@@ -15,8 +15,6 @@ from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
 from app.api.routers import staff as _staff
-from app.core import clinic_email
-from app.core import prebooking_issue_email as mail
 from app.core import prebooking_issue_storage as storage
 from app.core import prebooking_issue_store as store
 
@@ -34,7 +32,7 @@ TYPES = {
 
 
 class IssueCreate(BaseModel):
-    subject: str = Field(min_length=1, max_length=200, description="Short issue title; used in the notification subject.")
+    subject: str = Field(min_length=1, max_length=200, description="Short issue title shown in the developer inbox.")
     description: str = Field(min_length=1, max_length=10_000, description="What happened and what staff expected.")
 
     @field_validator("subject", "description")
@@ -108,8 +106,44 @@ class IssueFileReadyResponse(BaseModel):
 
 class IssueSubmitResponse(BaseModel):
     id: UUID
-    status: Literal["sending", "sent", "email_unconfirmed"]
+    status: Literal["submitted"]
     message: str | None = None
+
+
+class IssueClinic(BaseModel):
+    practice_id: str
+    practice_name: str
+    issue_count: int
+
+
+class IssueSummary(BaseModel):
+    id: UUID
+    subject: str
+    description: str
+    created_at: str
+    submitted_at: str
+    reporter_name: str
+    reporter_login: str
+
+
+class IssueListResponse(BaseModel):
+    total: int
+    page: int
+    issues: list[IssueSummary]
+
+
+class IssueFileSummary(BaseModel):
+    id: UUID
+    filename: str
+    content_type: str
+    size_bytes: int
+
+
+class IssueDetail(IssueSummary):
+    practice_id: str
+    files: list[IssueFileSummary]
+    file_count: int
+    page: int
 
 
 def _report(issue_id: UUID, practice_id: str) -> dict:
@@ -131,16 +165,21 @@ def _creator_only(report: dict, staff: dict) -> None:
         raise HTTPException(404, "Issue report not found.")
 
 
+async def require_developer(request: Request) -> dict:
+    _staff.check_origin(request)
+    actor = await run_in_threadpool(_staff.staff_store.get_session,
+                                    request.cookies.get(_staff.STAFF_COOKIE, ""))
+    if not actor:
+        raise HTTPException(401, "Sign in to review issue reports")
+    if actor["role"] != "developer":
+        raise HTTPException(403, "Developer access is required")
+    return actor
+
+
 @router.post("/prebooking-issues", status_code=201, response_model=IssueDraftResponse,
-    description="Start a staff-only, practice-scoped pre-booking issue. The authenticated staff account must have a valid login email for the report Reply-To. This creates a draft issue, not a patient or estimate record. No email is sent until submit.")
+    description="Start a staff-only, practice-scoped pre-booking issue. This creates a draft, not a patient or estimate record. Submission saves it to the developer inbox; no email is sent.")
 async def create_issue(value: IssueCreate, request: Request):
     staff = await _staff.require_staff(request)
-    try:
-        clinic_email._address(str(staff.get("username") or ""))
-    except ValueError:
-        raise HTTPException(422, "A staff account email is required to report an issue.") from None
-    if not mail.configured():
-        raise HTTPException(503, "Issue reporting is not configured for this deployment.")
     report = await run_in_threadpool(store.create, staff["practice_id"], staff["id"],
                                      value.subject, value.description)
     return JSONResponse({"id": report["id"], "status": "draft"}, status_code=201, headers=_staff.NO_STORE)
@@ -216,38 +255,59 @@ async def complete_issue_file(issue_id: UUID, file_id: UUID, value: CompleteFile
 
 
 @router.post("/prebooking-issues/{issue_id}/submit", response_model=IssueSubmitResponse,
-    description="Submit the authenticated creator's completed report and send one SES email to the configured owner mailbox. The verified clinic sender is From, the creator's staff login email is Reply-To, and their name/email appear in the body. Attach files that fit the email budget; include staff-authenticated download links for every file. An uncertain send is saved as email_unconfirmed and is never retried automatically.")
+    description="Atomically submit the authenticated creator's report once all files are ready. Returns a unique case ID. The report becomes visible in the developer inbox; no email is sent.")
 async def submit_issue(issue_id: UUID, request: Request):
     staff = await _staff.require_staff(request)
     report = await run_in_threadpool(_report, issue_id, staff["practice_id"])
     _creator_only(report, staff)
-    if report["status"] != "draft":
-        code = 200 if report["status"] == "sent" else 202
-        return JSONResponse({"id": report["id"], "status": report["status"]}, status_code=code, headers=_staff.NO_STORE)
     try:
-        claim = await run_in_threadpool(store.claim_send, str(issue_id), staff["practice_id"])
+        submitted = await run_in_threadpool(store.submit, str(issue_id), staff["practice_id"])
     except ValueError as error:
         raise HTTPException(409, str(error)) from None
-    if not claim:
-        raise HTTPException(409, "This issue is already being submitted.")
-    report, files = claim
-    try:
-        message_id = await run_in_threadpool(mail.send, report, files)
-    except Exception:
-        await run_in_threadpool(store.finish_send, report["id"], None)
-        return JSONResponse({"id": report["id"], "status": "email_unconfirmed",
-            "message": "Issue saved, but email delivery could not be confirmed. Contact support with this reference."},
-            status_code=202, headers=_staff.NO_STORE)
-    await run_in_threadpool(store.finish_send, report["id"], message_id)
-    return JSONResponse({"id": report["id"], "status": "sent",
-        "message": "Issue submitted. The email service accepted the notification."}, headers=_staff.NO_STORE)
+    if not submitted:
+        raise HTTPException(404, "Issue report not found.")
+    return JSONResponse({"id": submitted["id"], "status": "submitted",
+        "message": "Issue submitted for ClinicForce review."}, headers=_staff.NO_STORE)
+
+
+@router.get("/prebooking-issues/clinics", response_model=list[IssueClinic],
+    description="List clinics and submitted issue counts for the configured developer reviewer only. No patient or estimate data is returned.")
+async def issue_clinics(request: Request):
+    await require_developer(request)
+    return JSONResponse(await run_in_threadpool(store.clinics), headers=_staff.NO_STORE)
+
+
+@router.get("/prebooking-issues", response_model=IssueListResponse,
+    description="Page through submitted issues for one selected clinic. Developer reviewer only; drafts are excluded.")
+async def list_issues(request: Request, practice_id: str = Query(min_length=1), page: int = Query(default=1, ge=1)):
+    await require_developer(request)
+    if len(practice_id) > 200:
+        raise HTTPException(422, "Invalid clinic identifier.")
+    total, issues = await run_in_threadpool(store.list_submitted, practice_id, page)
+    return JSONResponse({"total": total, "page": page, "issues": issues}, headers=_staff.NO_STORE)
+
+
+@router.get("/prebooking-issues/{issue_id}", response_model=IssueDetail,
+    description="Return the selected submitted case, reporter and paginated attachment metadata for the developer reviewer. Files are downloaded through the authenticated file route.")
+async def issue_detail(issue_id: UUID, request: Request, page: int = Query(default=1, ge=1)):
+    await require_developer(request)
+    report = await run_in_threadpool(store.detail, str(issue_id))
+    if not report:
+        raise HTTPException(404, "Issue report not found.")
+    total, files = await run_in_threadpool(store.files_page, str(issue_id), page)
+    return JSONResponse({**report, "file_count": total, "page": page, "files": files}, headers=_staff.NO_STORE)
 
 
 @router.get("/prebooking-issues/{issue_id}/files/{file_id}/download",
-    description="Download one report file after staff sign-in and practice ownership verification.")
+    description="Download one report file after same-clinic staff or developer reviewer authorization. File keys remain private in S3.")
 async def download_issue_file(issue_id: UUID, file_id: UUID, request: Request):
-    staff = await _staff.require_staff(request)
-    await run_in_threadpool(_report, issue_id, staff["practice_id"])
+    _staff.check_origin(request)
+    actor = await run_in_threadpool(_staff.staff_store.get_session, request.cookies.get(_staff.STAFF_COOKIE, ""))
+    if not actor:
+        raise HTTPException(401, "Sign in to download issue files")
+    report = await run_in_threadpool(store.detail, str(issue_id))
+    if not report or (actor["role"] != "developer" and report["practice_id"] != actor["practice_id"]):
+        raise HTTPException(404, "Issue report not found.")
     item = await run_in_threadpool(_file, issue_id, file_id)
     if item["status"] != "ready":
         raise HTTPException(404, "Issue file not found.")
@@ -270,10 +330,15 @@ async def download_issue_file(issue_id: UUID, file_id: UUID, request: Request):
 
 
 @router.get("/prebooking-issues/{issue_id}/view", response_class=HTMLResponse,
-    description="Show a paginated list of all report files after staff sign-in and practice ownership verification. Email notifications link here when the file list is long.")
+    description="Show submitted case files after same-clinic staff or developer reviewer authorization.")
 async def view_issue(issue_id: UUID, request: Request, page: int = Query(default=1, ge=1)):
-    staff = await _staff.require_staff(request)
-    report = await run_in_threadpool(_report, issue_id, staff["practice_id"])
+    _staff.check_origin(request)
+    actor = await run_in_threadpool(_staff.staff_store.get_session, request.cookies.get(_staff.STAFF_COOKIE, ""))
+    if not actor:
+        raise HTTPException(401, "Sign in to view issue files")
+    report = await run_in_threadpool(store.detail, str(issue_id))
+    if not report or (actor["role"] != "developer" and report["practice_id"] != actor["practice_id"]):
+        raise HTTPException(404, "Issue report not found.")
     total, items = await run_in_threadpool(store.files_page, str(issue_id), page)
     root = f"/api/staff/prebooking-issues/{issue_id}"
     entries = "".join(

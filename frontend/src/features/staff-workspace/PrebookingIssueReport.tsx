@@ -146,15 +146,10 @@ export default function PrebookingIssueReport() {
           </div>
           {result ? (
             <div className="prebooking-issue-receipt" role="status">
-              <strong>{result.status === 'sent' ? 'Issue submitted' : 'Issue saved'}</strong>
+              <strong>Issue submitted</strong>
+              <p>Your report is available to the ClinicForce reviewer.</p>
               <p>
-                {result.message ||
-                  (result.status === 'sent'
-                    ? 'The email service accepted your report.'
-                    : 'Email delivery could not be confirmed. Contact support with this reference.')}
-              </p>
-              <p>
-                Reference: <code>{result.id}</code>
+                Case ID: <code>{result.id}</code>
               </p>
               <Dialog.Close asChild>
                 <button type="button" className="prebooking-issue-done">
@@ -209,7 +204,7 @@ export default function PrebookingIssueReport() {
                 </label>
                 <p>
                   PDFs, images, Excel and Word documents. Documents can have any number of pages.
-                  Larger reports are sent as secure download links.
+                  Files are stored securely for the ClinicForce reviewer.
                 </p>
                 {files.length > 0 && (
                   <ul aria-label="Selected files">

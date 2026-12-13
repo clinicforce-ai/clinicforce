@@ -4,8 +4,44 @@ const base = '/api/staff/prebooking-issues'
 
 export type IssueSubmitResult = {
   id: string
-  status: 'sent' | 'email_unconfirmed' | 'sending'
+  status: 'submitted'
   message?: string
+}
+
+export type IssueClinic = { practice_id: string; practice_name: string; issue_count: number }
+export type IssueSummary = {
+  id: string
+  subject: string
+  description: string
+  created_at: string
+  submitted_at: string
+  reporter_name: string
+  reporter_login: string
+}
+export type IssueFile = { id: string; filename: string; content_type: string; size_bytes: number }
+export type IssueDetail = IssueSummary & {
+  practice_id: string
+  file_count: number
+  page: number
+  files: IssueFile[]
+}
+
+export function getIssueClinics() {
+  return request<IssueClinic[]>(`${base}/clinics`)
+}
+
+export function getClinicIssues(practiceId: string, page: number) {
+  return request<{ total: number; page: number; issues: IssueSummary[] }>(
+    `${base}?practice_id=${encodeURIComponent(practiceId)}&page=${page}`,
+  )
+}
+
+export function getIssueDetail(issueId: string, page: number) {
+  return request<IssueDetail>(`${base}/${encodeURIComponent(issueId)}?page=${page}`)
+}
+
+export function issueFileDownloadUrl(issueId: string, fileId: string) {
+  return `${base}/${encodeURIComponent(issueId)}/files/${encodeURIComponent(fileId)}/download`
 }
 
 export function createPrebookingIssue(subject: string, description: string) {

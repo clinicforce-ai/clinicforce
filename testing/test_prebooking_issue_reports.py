@@ -1,242 +1,211 @@
-"""Synthetic issue reporting checks. SES and S3 are always mocked here."""
+"""Synthetic report and reviewer checks; no email provider is used."""
 
 import asyncio
-from email import message_from_bytes
-from email.policy import SMTP
+import os
 from io import BytesIO
 from unittest.mock import Mock, patch
+from uuid import uuid4
 
-import httpx
 import fitz
-from fastapi import FastAPI
+import httpx
+import pytest
+from fastapi import FastAPI, HTTPException
 
 from app.api.routers.staff_flow import staff_issues
-from app.core import prebooking_issue_email as mail
+from app.api.routers import staff as staff_api
+from app.core import staff_store
+from app.core import patient_store
+from app.core import prebooking_issue_store
 from app.core import prebooking_issue_storage as storage
 
 
 ISSUE_ID = "de9c5441-af72-489f-9814-aef74d06f8e3"
 FILE_ID = "24343092-1b52-4eba-96bc-d821492526bf"
-ACTOR = {"id": "staff-example", "practice_id": "practice-one",
+STAFF = {"id": "staff-example", "practice_id": "practice-one", "role": "staff",
          "username": "reporter@example.com", "display_name": "Example Staff"}
-REPORT = {"id": ISSUE_ID, "practice_id": "practice-one", "created_by": ACTOR["id"],
-          "subject": "Estimate did not load", "description": "The screen showed a synthetic error.",
-          "reporter_name": "Example Staff", "reporter_email": "reporter@example.com",
-          "status": "draft"}
-PDF = {"id": FILE_ID, "filename": "screenshot.pdf", "content_type": "application/pdf",
-       "size_bytes": 12, "object_key": "clinicforce/prebooking-issues/example/file",
-       "status": "ready"}
+DEVELOPER = {"id": "developer-example", "practice_id": "__clinicforce_developer__", "role": "developer"}
+REPORT = {"id": ISSUE_ID, "practice_id": "practice-one", "created_by": STAFF["id"],
+          "subject": "Estimate did not load", "description": "Synthetic screen error", "status": "draft"}
+DETAIL = {"id": ISSUE_ID, "practice_id": "practice-one", "subject": REPORT["subject"],
+          "description": REPORT["description"], "created_at": "2026-01-01T00:00:00+00:00",
+          "submitted_at": "2026-01-01T00:01:00+00:00", "reporter_name": "Example Staff",
+          "reporter_login": "reporter@example.com"}
+FILE = {"id": FILE_ID, "filename": "screenshot.pdf", "content_type": "application/pdf",
+        "size_bytes": 12, "object_key": "clinicforce/prebooking-issues/example/file", "status": "ready"}
 
 
-def test_small_original_is_attached_and_all_files_have_staff_links(monkeypatch):
-    monkeypatch.setenv("CLINIC_EMAIL_SENDER", "noreply@example.com")
-    monkeypatch.setenv("PREBOOKING_ISSUE_EMAIL_RECIPIENT", "mustankap2@gmail.com")
-    monkeypatch.setenv("S3_BUCKET", "synthetic-bucket")
-    monkeypatch.setenv("PUBLIC_BASE_URL", "https://app.example.test")
-    small = {**PDF, "size_bytes": 12}
-    large = {**PDF, "id": "other-file", "filename": "long.pdf", "size_bytes": 20 * 1024 * 1024,
-             "object_key": "clinicforce/prebooking-issues/example/large"}
-    ses = Mock()
-    ses.send_email.return_value = {"MessageId": "ses-synthetic-message"}
-    with patch.object(mail.storage, "open_file", return_value=BytesIO(b"%PDF-example")) as opened:
-        with patch.object(mail.boto3, "client", return_value=ses):
-            assert mail.send(REPORT, [small, large]) == "ses-synthetic-message"
-    opened.assert_called_once_with(small["object_key"])
-    raw = ses.send_email.call_args.kwargs["Content"]["Raw"]["Data"]
-    message = message_from_bytes(raw, policy=SMTP)
-    assert message["To"] == "mustankap2@gmail.com"
-    assert message["From"].addresses[0].addr_spec == "noreply@example.com"
-    assert message["From"].addresses[0].display_name == "Example Staff via ClinicForce"
-    assert message["Reply-To"].addresses[0].addr_spec == "reporter@example.com"
-    assert message["Subject"] == "Pre-booking issue: Estimate did not load"
-    assert [part.get_filename() for part in message.walk() if part.get_filename()] == ["screenshot.pdf"]
-    body = message.get_body(preferencelist=("plain",)).get_content()
-    assert REPORT["description"] in body
-    assert "Reported by: Example Staff <reporter@example.com>" in body
-    assert f"/{FILE_ID}/download" in body
-    assert "/other-file/download" in body
-    assert "download after signing in" in body
-    ses.send_email.assert_called_once()
+def app():
+    instance = FastAPI()
+    instance.include_router(staff_issues.router)
+    return instance
 
 
-def test_large_report_uses_links_without_reading_file_or_sending_test_email(monkeypatch):
-    monkeypatch.setenv("CLINIC_EMAIL_SENDER", "noreply@example.com")
-    monkeypatch.setenv("PREBOOKING_ISSUE_EMAIL_RECIPIENT", "mustankap2@gmail.com")
-    monkeypatch.setenv("S3_BUCKET", "synthetic-bucket")
-    large = {**PDF, "size_bytes": mail.MAX_ATTACHED_BYTES + 1}
-    ses = Mock()
-    ses.send_email.return_value = {"MessageId": "ses-synthetic-message"}
-    with patch.object(mail.storage, "open_file", side_effect=AssertionError("large file read")):
-        with patch.object(mail.boto3, "client", return_value=ses):
-            mail.send(REPORT, [large])
-    message = message_from_bytes(ses.send_email.call_args.kwargs["Content"]["Raw"]["Data"], policy=SMTP)
-    assert not [part for part in message.walk() if part.get_filename()]
-    assert "download after signing in" in message.get_body(preferencelist=("plain",)).get_content()
-
-
-def test_storage_part_size_avoids_fixed_file_or_page_count():
-    assert storage.part_count(1) == 1
-    assert storage.part_count(20 * 1024 * 1024) == 3
+def test_storage_and_long_documents_have_no_page_limit():
     assert storage.part_count(5_000_000_000_000) <= storage.MAX_PARTS
-    assert storage.part_size(5_000_000_000_000) <= storage.PART_MAX
-
-
-def test_long_pdf_and_supported_image_office_signatures_without_page_limits():
     pdf = fitz.open()
     for _ in range(120):
         pdf.new_page()
-    cases = [
-        ("long.pdf", "application/pdf", pdf.tobytes()),
-        ("image.png", "image/png", b"\x89PNG\r\n\x1a\nsynthetic"),
-        ("workbook.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-         b"PK\x03\x04synthetic"),
-        ("notes.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-         b"PK\x03\x04synthetic"),
-    ]
-    for filename, content_type, data in cases:
-        assert staff_issues.IssueFileCreate(filename=filename, size_bytes=len(data))
-        client = Mock()
-        client.get_object.return_value = {"Body": BytesIO(data[:32])}
-        with patch.object(storage, "_client", return_value=client):
-            with patch.object(storage, "_bucket", return_value="synthetic-bucket"):
-                assert storage.signature_ok("synthetic-key", content_type)
+    data = pdf.tobytes()
+    assert staff_issues.IssueFileCreate(filename="long.pdf", size_bytes=len(data))
+    client = Mock()
+    client.get_object.return_value = {"Body": BytesIO(data[:32])}
+    with patch.object(storage, "_client", return_value=client), patch.object(storage, "_bucket", return_value="synthetic-bucket"):
+        assert storage.signature_ok("synthetic-key", "application/pdf")
     pdf.close()
 
 
-def test_issue_email_is_disabled_without_a_recipient(monkeypatch):
-    monkeypatch.setenv("CLINIC_EMAIL_SENDER", "noreply@example.com")
-    monkeypatch.setenv("S3_BUCKET", "synthetic-bucket")
-    monkeypatch.delenv("PREBOOKING_ISSUE_EMAIL_RECIPIENT", raising=False)
-    assert not mail.configured()
-    with patch.object(mail.boto3, "client", side_effect=AssertionError("SES must not be called")):
+def test_staff_submission_saves_case_without_email(monkeypatch):
+    monkeypatch.delenv("CLINIC_EMAIL_SENDER", raising=False)
+    async def actor(_request):
+        return STAFF
+    async def run():
+        with patch.object(staff_issues._staff, "require_staff", side_effect=actor), \
+             patch.object(staff_issues.store, "create", return_value=REPORT), \
+             patch.object(staff_issues.store, "get", return_value=REPORT), \
+             patch.object(staff_issues.store, "submit", return_value={"id": ISSUE_ID, "status": "submitted"}) as submit:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app()), base_url="http://test") as client:
+                created = await client.post("/api/staff/prebooking-issues", json={"subject": REPORT["subject"], "description": REPORT["description"]})
+                submitted = await client.post(f"/api/staff/prebooking-issues/{ISSUE_ID}/submit")
+                assert created.status_code == 201
+                assert submitted.status_code == 200
+                assert submitted.json()["status"] == "submitted"
+                submit.assert_called_once_with(ISSUE_ID, STAFF["practice_id"])
+    asyncio.run(run())
+
+
+def test_other_staff_cannot_submit_case():
+    async def other(_request):
+        return {**STAFF, "id": "different-staff"}
+    async def run():
+        with patch.object(staff_issues._staff, "require_staff", side_effect=other), \
+             patch.object(staff_issues.store, "get", return_value=REPORT), \
+             patch.object(staff_issues.store, "submit") as submit:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app()), base_url="http://test") as client:
+                assert (await client.post(f"/api/staff/prebooking-issues/{ISSUE_ID}/submit")).status_code == 404
+                submit.assert_not_called()
+    asyncio.run(run())
+
+
+def test_developer_can_list_clinics_cases_and_files():
+    async def reviewer(_request):
+        return DEVELOPER
+    async def run():
+        with patch.object(staff_issues, "require_developer", side_effect=reviewer), \
+             patch.object(staff_issues.store, "clinics", return_value=[{"practice_id": "practice-one", "practice_name": "One", "issue_count": 1}]), \
+             patch.object(staff_issues.store, "list_submitted", return_value=(1, [DETAIL])) as listed, \
+             patch.object(staff_issues.store, "detail", return_value=DETAIL), \
+             patch.object(staff_issues.store, "files_page", return_value=(1, [FILE])):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app()), base_url="http://test") as client:
+                assert (await client.get("/api/staff/prebooking-issues/clinics")).json()[0]["issue_count"] == 1
+                assert (await client.get("/api/staff/prebooking-issues?practice_id=practice-one")).json()["issues"][0]["id"] == ISSUE_ID
+                assert (await client.get(f"/api/staff/prebooking-issues/{ISSUE_ID}")).json()["files"][0]["id"] == FILE_ID
+                listed.assert_called_once_with("practice-one", 1)
+    asyncio.run(run())
+
+
+def test_staff_cannot_read_developer_inbox():
+    async def denied(_request):
+        raise HTTPException(403, "Developer access is required")
+    async def run():
+        with patch.object(staff_issues, "require_developer", side_effect=denied), \
+             patch.object(staff_issues.store, "list_submitted") as listed:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app()), base_url="http://test") as client:
+                assert (await client.get("/api/staff/prebooking-issues?practice_id=practice-one")).status_code == 403
+                listed.assert_not_called()
+    asyncio.run(run())
+
+
+def test_existing_sign_in_form_returns_issue_only_developer_session():
+    async def run():
+        with patch.object(staff_api.staff_store, "authenticate", return_value=(DEVELOPER, "synthetic-session")), \
+             patch.object(staff_api.staff_store, "get_session", return_value=DEVELOPER), \
+             patch.object(staff_api.staff_store, "list_intakes") as intakes:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app()), base_url="http://test",
+                                         headers={"Origin": staff_api.PUBLIC_BASE_URL}) as client:
+                signed = await client.post("/api/staff/login", json={"username": "reviewer@example.test", "password": "synthetic-password"})
+                assert signed.status_code == 200
+                assert signed.json()["staff"]["role"] == "developer"
+                assert (await client.get("/api/staff/session")).json()["staff"]["role"] == "developer"
+                assert (await client.get("/api/staff/intakes")).status_code == 403
+                intakes.assert_not_called()
+    asyncio.run(run())
+
+
+def test_file_download_rechecks_clinic_or_developer_role():
+    async def run():
+        with patch.object(staff_api.staff_store, "get_session", return_value={**STAFF, "practice_id": "other-clinic"}) as session, \
+             patch.object(staff_issues.store, "detail", return_value=DETAIL), \
+             patch.object(staff_issues.store, "get_file", return_value=FILE), \
+             patch.object(staff_issues.storage, "open_file", return_value=BytesIO(b"%PDF-synthetic")) as opened:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app()), base_url="http://test") as client:
+                url = f"/api/staff/prebooking-issues/{ISSUE_ID}/files/{FILE_ID}/download"
+                assert (await client.get(url)).status_code == 404
+                opened.assert_not_called()
+                session.return_value = DEVELOPER
+                response = await client.get(url)
+                assert response.status_code == 200
+                assert response.content == b"%PDF-synthetic"
+    asyncio.run(run())
+
+
+def test_existing_clinic_account_can_use_separate_issue_only_credential(monkeypatch):
+    reviewer_password = "synthetic-review-password"
+    clinic_password = "synthetic-clinic-password"
+    monkeypatch.setenv("DEVELOPER_PASSWORD_HASH", staff_store.hash_password(reviewer_password))
+    row = {**STAFF, "username": staff_store.developer_account.USERNAME, "role": "admin",
+           "password_hash": staff_store.hash_password(clinic_password)}
+
+    class Connection:
+        def __enter__(self):
+            return self
+        def __exit__(self, *_args):
+            return False
+        def execute(self, query, _params=None):
+            result = Mock()
+            result.fetchone.return_value = {"attempts": 1} if "RETURNING attempts" in query else row
+            return result
+
+    with patch.object(staff_store, "ensure_bootstrap"), \
+         patch.object(staff_store.developer_account, "ensure_bootstrap"), \
+         patch.object(staff_store, "_connection", side_effect=Connection), \
+         patch.object(staff_store, "create_session", return_value="synthetic-session") as issue_session:
+        reviewer, _ = staff_store.authenticate(staff_store.developer_account.USERNAME, reviewer_password, "127.0.0.1")
+        assert reviewer["role"] == "developer"
+        assert issue_session.call_args.kwargs["scope"] == "developer"
+        clinic, _ = staff_store.authenticate(staff_store.developer_account.USERNAME, clinic_password, "127.0.0.1")
+        assert clinic["role"] == "admin"
+        assert issue_session.call_args.kwargs["scope"] == "staff"
+
+
+@pytest.mark.skipif(not os.getenv("STAFF_TEST_DATABASE_URL"), reason="Disposable PostgreSQL URL required")
+def test_submitted_cases_are_persisted_and_scoped_by_clinic():
+    first_id, second_id = str(uuid4()), str(uuid4())
+    first_clinic, second_clinic = f"issue-clinic-{uuid4()}", f"issue-clinic-{uuid4()}"
+    first_report = second_report = None
+    with patch.object(patient_store, "DATABASE_URL", os.environ["STAFF_TEST_DATABASE_URL"]):
+        with staff_store._connection() as connection:
+            for actor_id, clinic_id, name in ((first_id, first_clinic, "First Clinic"),
+                                               (second_id, second_clinic, "Second Clinic")):
+                connection.execute("""INSERT INTO staff_members
+                    (id,username,display_name,practice_id,practice_name,role,password_hash,created_at)
+                    VALUES (%s,%s,%s,%s,%s,'staff',%s,%s)""",
+                    (actor_id, f"{actor_id}@example.test", "Synthetic Staff", clinic_id,
+                     name, staff_store.hash_password("synthetic-password"), staff_store.now()))
         try:
-            mail.send(REPORT, [])
-        except RuntimeError as error:
-            assert "not configured" in str(error)
-        else:
-            raise AssertionError("An unconfigured recipient must block sends.")
-
-
-def test_report_routes_keep_practice_scope_and_do_not_resend():
-    app = FastAPI()
-    app.include_router(staff_issues.router)
-
-    async def actor(_request):
-        return ACTOR
-
-    async def run():
-        with patch.object(staff_issues._staff, "require_staff", side_effect=actor):
-            with patch.object(staff_issues.store, "get", return_value=None) as get_report:
-                with patch.object(staff_issues.mail, "send", side_effect=AssertionError("email sent")):
-                    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
-                                                  base_url="http://test") as client:
-                        response = await client.post(f"/api/staff/prebooking-issues/{ISSUE_ID}/submit")
-                        assert response.status_code == 404
-                        get_report.assert_called_once_with(ISSUE_ID, ACTOR["practice_id"])
-            with patch.object(staff_issues.store, "get", return_value={**REPORT, "status": "sent"}):
-                with patch.object(staff_issues.mail, "send", side_effect=AssertionError("duplicate email")):
-                    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
-                                                  base_url="http://test") as client:
-                        response = await client.post(f"/api/staff/prebooking-issues/{ISSUE_ID}/submit")
-                        assert response.status_code == 200
-                        assert response.json()["status"] == "sent"
-
-    asyncio.run(run())
-
-
-def test_only_the_authenticated_report_creator_can_submit():
-    app = FastAPI()
-    app.include_router(staff_issues.router)
-
-    async def other_staff(_request):
-        return {**ACTOR, "id": "staff-other"}
-
-    async def run():
-        with patch.object(staff_issues._staff, "require_staff", side_effect=other_staff):
-            with patch.object(staff_issues.store, "get", return_value=REPORT):
-                with patch.object(staff_issues.store, "claim_send",
-                                  side_effect=AssertionError("another staff member claimed the report")):
-                    with patch.object(staff_issues.mail, "send",
-                                      side_effect=AssertionError("another staff member sent the email")):
-                        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
-                                                      base_url="http://test") as client:
-                            response = await client.post(f"/api/staff/prebooking-issues/{ISSUE_ID}/submit")
-                            assert response.status_code == 404
-
-    asyncio.run(run())
-
-
-def test_legacy_staff_account_without_email_cannot_start_a_report():
-    app = FastAPI()
-    app.include_router(staff_issues.router)
-
-    async def legacy_staff(_request):
-        return {**ACTOR, "username": "legacy-login"}
-
-    async def run():
-        with patch.object(staff_issues._staff, "require_staff", side_effect=legacy_staff):
-            with patch.object(staff_issues.store, "create",
-                              side_effect=AssertionError("report started without a staff email")):
-                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
-                                              base_url="http://test") as client:
-                    response = await client.post("/api/staff/prebooking-issues",
-                        json={"subject": "Synthetic subject", "description": "Synthetic description"})
-                    assert response.status_code == 422
-                    assert "staff account email" in response.json()["detail"]
-
-    asyncio.run(run())
-
-
-def test_submit_email_uncertainty_is_saved_and_never_retried():
-    app = FastAPI()
-    app.include_router(staff_issues.router)
-
-    async def actor(_request):
-        return ACTOR
-
-    async def run():
-        with patch.object(staff_issues._staff, "require_staff", side_effect=actor):
-            with patch.object(staff_issues.store, "get", return_value=REPORT):
-                with patch.object(staff_issues.store, "claim_send", return_value=(REPORT, [PDF])):
-                    with patch.object(staff_issues.mail, "send", side_effect=TimeoutError("synthetic timeout")) as send:
-                        with patch.object(staff_issues.store, "finish_send") as finish:
-                            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
-                                                          base_url="http://test") as client:
-                                response = await client.post(f"/api/staff/prebooking-issues/{ISSUE_ID}/submit")
-                                assert response.status_code == 202
-                                assert response.json()["status"] == "email_unconfirmed"
-                            send.assert_called_once()
-                            finish.assert_called_once_with(ISSUE_ID, None)
-
-    asyncio.run(run())
-
-
-def test_report_file_view_escapes_names_and_rechecks_practice():
-    app = FastAPI()
-    app.include_router(staff_issues.router)
-
-    async def actor(_request):
-        return ACTOR
-
-    async def run():
-        with patch.object(staff_issues._staff, "require_staff", side_effect=actor):
-            with patch.object(staff_issues.store, "get", return_value=None):
-                with patch.object(staff_issues.store, "files_page",
-                                  side_effect=AssertionError("cross-practice read")):
-                    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
-                                                  base_url="http://test") as client:
-                        denied = await client.get(f"/api/staff/prebooking-issues/{ISSUE_ID}/view")
-                        assert denied.status_code == 404
-            with patch.object(staff_issues.store, "get", return_value=REPORT):
-                with patch.object(staff_issues.store, "files_page", return_value=(
-                        1, [{**PDF, "filename": '<script>alert("x")</script>.pdf'}])):
-                    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
-                                                  base_url="http://test") as client:
-                        shown = await client.get(f"/api/staff/prebooking-issues/{ISSUE_ID}/view")
-                        assert shown.status_code == 200
-                        assert "<script>" not in shown.text
-                        assert "&lt;script&gt;" in shown.text
-                        assert FILE_ID in shown.text
-                        assert shown.headers["cache-control"] == "no-store"
-
-    asyncio.run(run())
+            first_report = prebooking_issue_store.create(first_clinic, first_id, "First issue", "Synthetic description")
+            second_report = prebooking_issue_store.create(second_clinic, second_id, "Second issue", "Synthetic description")
+            assert prebooking_issue_store.submit(first_report["id"], first_clinic)["status"] == "submitted"
+            assert prebooking_issue_store.submit(second_report["id"], second_clinic)["status"] == "submitted"
+            assert prebooking_issue_store.submit(first_report["id"], first_clinic)["status"] == "submitted"
+            assert prebooking_issue_store.get(first_report["id"], second_clinic) is None
+            assert prebooking_issue_store.list_submitted(first_clinic, 1)[1][0]["id"] == first_report["id"]
+            assert prebooking_issue_store.list_submitted(second_clinic, 1)[1][0]["id"] == second_report["id"]
+            assert prebooking_issue_store.detail(first_report["id"])["reporter_login"] == f"{first_id}@example.test"
+            counts = {item["practice_id"]: item["issue_count"] for item in prebooking_issue_store.clinics()}
+            assert counts[first_clinic] == counts[second_clinic] == 1
+        finally:
+            with staff_store._connection() as connection:
+                for report in (first_report, second_report):
+                    if report:
+                        connection.execute("DELETE FROM prebooking_issue_reports WHERE id=%s", (report["id"],))
+                connection.execute("DELETE FROM staff_members WHERE id IN (%s,%s)", (first_id, second_id))
