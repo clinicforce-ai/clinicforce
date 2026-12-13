@@ -116,8 +116,6 @@ def ensure_developer_bootstrap() -> None:
         with _connection() as connection:
             row = connection.execute("SELECT role FROM staff_members WHERE username=%s FOR UPDATE",
                                      (DEVELOPER_USERNAME,)).fetchone()
-            if row and row["role"] != "developer":
-                raise RuntimeError("Developer account conflicts with a clinic account")
             if not row:
                 connection.execute("""INSERT INTO staff_members
                     (id,username,display_name,practice_id,practice_name,role,password_hash,created_at)
@@ -150,23 +148,27 @@ def authenticate(username: str, password: str, address: str) -> tuple[dict, str]
             ).fetchone()
             allowed = allowed and row["attempts"] <= limit
         row = connection.execute(f"SELECT {STAFF_FIELDS}, password_hash FROM staff_members WHERE username = %s AND disabled_at IS NULL", (username,)).fetchone() if allowed else None
-    password_matches = verify_password(password, row["password_hash"] if row else _DUMMY_PASSWORD_HASH) if allowed else False
-    if not row or not password_matches:
+    developer_hash = os.getenv("DEVELOPER_PASSWORD_HASH", "").strip() if username == DEVELOPER_USERNAME else ""
+    developer_matches = bool(allowed and row and developer_hash and verify_password(password, developer_hash))
+    password_matches = verify_password(password, row["password_hash"] if row else _DUMMY_PASSWORD_HASH) if allowed and not developer_matches else False
+    if not row or not (developer_matches or password_matches):
         return None
     staff = {key: value for key, value in row.items() if key != "password_hash"}
+    if developer_matches:
+        staff = {**staff, "role": "developer"}
     with _connection() as connection:
         connection.execute("DELETE FROM staff_login_attempts WHERE key_hash = %s", (user_key,))
-    return staff, create_session(staff)
+    return staff, create_session(staff, scope="developer" if developer_matches else "staff")
 
 
-def create_session(staff: dict) -> str:
+def create_session(staff: dict, scope: str = "staff") -> str:
     """Issue a session after password verification or successful account creation."""
     moment = datetime.now(timezone.utc)
     token = secrets.token_urlsafe(32)
     with _connection() as connection:
         connection.execute("DELETE FROM staff_sessions WHERE expires_at < %s", (moment.isoformat(),))
-        connection.execute("INSERT INTO staff_sessions (session_hash, staff_id, created_at, expires_at) VALUES (%s,%s,%s,%s)",
-                           (_hash(token), staff["id"], moment.isoformat(), (moment + timedelta(seconds=SESSION_SECONDS)).isoformat()))
+        connection.execute("INSERT INTO staff_sessions (session_hash, staff_id, created_at, expires_at, scope) VALUES (%s,%s,%s,%s,%s)",
+                           (_hash(token), staff["id"], moment.isoformat(), (moment + timedelta(seconds=SESSION_SECONDS)).isoformat(), scope))
     return token
 
 
@@ -175,7 +177,8 @@ def get_session(token: str) -> dict | None:
         return None
     with _connection() as connection:
         row = connection.execute(
-            """SELECT m.id,m.username,m.display_name,m.practice_id,m.practice_name,m.role
+            """SELECT m.id,m.username,m.display_name,m.practice_id,m.practice_name,
+                CASE WHEN s.scope='developer' THEN 'developer' ELSE m.role END AS role
                FROM staff_sessions s JOIN staff_members m ON m.id = s.staff_id
                WHERE s.session_hash = %s AND s.expires_at > %s AND m.disabled_at IS NULL""", (_hash(token), now()),
         ).fetchone()

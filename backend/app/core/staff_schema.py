@@ -14,8 +14,10 @@ def initialize(connection) -> None:
     connection.execute("ALTER TABLE staff_members ADD CONSTRAINT staff_members_role_check CHECK (role IN ('staff', 'admin', 'developer'))")
     connection.execute("""CREATE TABLE IF NOT EXISTS staff_sessions (
         session_hash TEXT PRIMARY KEY, staff_id TEXT NOT NULL REFERENCES staff_members(id),
-        created_at TEXT NOT NULL, expires_at TEXT NOT NULL
+        created_at TEXT NOT NULL, expires_at TEXT NOT NULL,
+        scope TEXT NOT NULL DEFAULT 'staff' CHECK (scope IN ('staff','developer'))
     )""")
+    connection.execute("ALTER TABLE staff_sessions ADD COLUMN IF NOT EXISTS scope TEXT NOT NULL DEFAULT 'staff'")
     connection.execute("""CREATE TABLE IF NOT EXISTS staff_login_attempts (
         key_hash TEXT PRIMARY KEY, attempts INTEGER NOT NULL, window_started TEXT NOT NULL
     )""")

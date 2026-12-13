@@ -10,6 +10,7 @@ from fastapi import FastAPI, HTTPException
 
 from app.api.routers.staff_flow import staff_issues
 from app.api.routers import staff as staff_api
+from app.core import staff_store
 from app.core import prebooking_issue_storage as storage
 
 
@@ -140,3 +141,32 @@ def test_file_download_rechecks_clinic_or_developer_role():
                 assert response.status_code == 200
                 assert response.content == b"%PDF-synthetic"
     asyncio.run(run())
+
+
+def test_existing_clinic_account_can_use_separate_issue_only_credential(monkeypatch):
+    reviewer_password = "synthetic-review-password"
+    clinic_password = "synthetic-clinic-password"
+    monkeypatch.setenv("DEVELOPER_PASSWORD_HASH", staff_store.hash_password(reviewer_password))
+    row = {**STAFF, "username": staff_store.DEVELOPER_USERNAME, "role": "admin",
+           "password_hash": staff_store.hash_password(clinic_password)}
+
+    class Connection:
+        def __enter__(self):
+            return self
+        def __exit__(self, *_args):
+            return False
+        def execute(self, query, _params=None):
+            result = Mock()
+            result.fetchone.return_value = {"attempts": 1} if "RETURNING attempts" in query else row
+            return result
+
+    with patch.object(staff_store, "ensure_bootstrap"), \
+         patch.object(staff_store, "ensure_developer_bootstrap"), \
+         patch.object(staff_store, "_connection", side_effect=Connection), \
+         patch.object(staff_store, "create_session", return_value="synthetic-session") as issue_session:
+        reviewer, _ = staff_store.authenticate(staff_store.DEVELOPER_USERNAME, reviewer_password, "127.0.0.1")
+        assert reviewer["role"] == "developer"
+        assert issue_session.call_args.kwargs["scope"] == "developer"
+        clinic, _ = staff_store.authenticate(staff_store.DEVELOPER_USERNAME, clinic_password, "127.0.0.1")
+        assert clinic["role"] == "admin"
+        assert issue_session.call_args.kwargs["scope"] == "staff"
