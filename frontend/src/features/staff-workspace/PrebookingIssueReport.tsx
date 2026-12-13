@@ -147,9 +147,7 @@ export default function PrebookingIssueReport() {
           {result ? (
             <div className="prebooking-issue-receipt" role="status">
               <strong>Issue submitted</strong>
-              <p>
-                Your report is available to the ClinicForce reviewer.
-              </p>
+              <p>Your report is available to the ClinicForce reviewer.</p>
               <p>
                 Case ID: <code>{result.id}</code>
               </p>
