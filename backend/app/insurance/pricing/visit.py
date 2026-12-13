@@ -318,9 +318,10 @@ def price_lines(codes: list[dict], rates: list[dict], benefits: dict, rules: dic
         if benefits.get('requires_review') and not benefits.get('review_reasons'):
             line['issues'].append('Saved payer evidence needs verification before pricing.')
         period = str(applied.get('copay_period') or '').upper()
-        if applied.get('copay_cents') is not None and period not in {'', 'VISIT', '27', 'DAY', '7', 'SERVICE', 'PROCEDURE'}:
+        positive_copay = type(applied.get('copay_cents')) is int and applied['copay_cents'] > 0
+        if positive_copay and period not in {'', 'VISIT', '27', 'DAY', '7', 'SERVICE', 'PROCEDURE'}:
             line['issues'].append('The returned copay period needs a supported calculation rule.')
-        if not alternatives and len(codes) > 1 and applied.get('copay_cents') is not None and not period:
+        if not alternatives and len(codes) > 1 and positive_copay and not period:
             line['issues'].append('Confirm whether this copay applies once per visit or to each service.')
         deductible_key = applied.get('deductible_id') or 'encounter'
         oop_key = applied.get('oop_id') or 'encounter'
