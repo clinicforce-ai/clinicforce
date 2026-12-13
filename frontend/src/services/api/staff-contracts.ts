@@ -5,7 +5,7 @@ export interface StaffSession {
   practice_id: string
   practice_name: string
   arrival_collection_default_cents?: number | null
-  role: 'staff' | 'admin'
+  role: 'staff' | 'admin' | 'developer'
 }
 
 export interface StaffPatient {

@@ -26,9 +26,14 @@ def _connection():
                         id TEXT PRIMARY KEY, practice_id TEXT NOT NULL,
                         created_by TEXT NOT NULL REFERENCES staff_members(id),
                         subject TEXT NOT NULL, description TEXT NOT NULL,
-                        status TEXT NOT NULL CHECK (status IN ('draft','sending','sent','email_unconfirmed')),
-                        created_at TEXT NOT NULL, submitted_at TEXT, email_message_id TEXT
+                        status TEXT NOT NULL CHECK (status IN ('draft','submitted')),
+                        created_at TEXT NOT NULL, submitted_at TEXT
                     )""")
+                    connection.execute("ALTER TABLE prebooking_issue_reports DROP CONSTRAINT IF EXISTS prebooking_issue_reports_status_check")
+                    connection.execute("""UPDATE prebooking_issue_reports SET status='submitted'
+                        WHERE status IN ('sending','sent','email_unconfirmed')""")
+                    connection.execute("ALTER TABLE prebooking_issue_reports ADD CONSTRAINT prebooking_issue_reports_status_check CHECK (status IN ('draft','submitted'))")
+                    connection.execute("ALTER TABLE prebooking_issue_reports DROP COLUMN IF EXISTS email_message_id")
                     connection.execute("""CREATE INDEX IF NOT EXISTS prebooking_issue_reports_practice
                         ON prebooking_issue_reports (practice_id,created_at DESC)""")
                     connection.execute("""CREATE TABLE IF NOT EXISTS prebooking_issue_files (
@@ -68,7 +73,7 @@ def create(practice_id: str, actor_id: str, subject: str, description: str) -> d
 def get(issue_id: str, practice_id: str) -> dict | None:
     with _connection() as connection:
         row = connection.execute("""SELECT id,practice_id,created_by,subject,description,status,
-            created_at,submitted_at,email_message_id FROM prebooking_issue_reports
+            created_at,submitted_at FROM prebooking_issue_reports
             WHERE id=%s AND practice_id=%s""", (issue_id, practice_id)).fetchone()
         return dict(row) if row else None
 
@@ -123,27 +128,52 @@ def set_file_status(file_id: str, status: str) -> None:
             (status, _now() if status == "ready" else None, file_id))
 
 
-def claim_send(issue_id: str, practice_id: str) -> tuple[dict, list[dict]] | None:
+def submit(issue_id: str, practice_id: str) -> dict | None:
     with _connection() as connection:
-        report = connection.execute("""SELECT r.id,r.practice_id,r.created_by,r.subject,r.description,r.status,
-            r.created_at,m.username AS reporter_email,m.display_name AS reporter_name
-            FROM prebooking_issue_reports r JOIN staff_members m ON m.id=r.created_by
-            WHERE r.id=%s AND r.practice_id=%s FOR UPDATE OF r""",
+        report = connection.execute("""SELECT id,status FROM prebooking_issue_reports
+            WHERE id=%s AND practice_id=%s FOR UPDATE""",
             (issue_id, practice_id)).fetchone()
-        if not report or report["status"] != "draft":
+        if not report:
             return None
-        attachments = [dict(row) for row in connection.execute("""SELECT id,filename,content_type,
-            size_bytes,object_key,status FROM prebooking_issue_files WHERE issue_id=%s
-            ORDER BY created_at,id""", (issue_id,)).fetchall()]
-        if any(item["status"] != "ready" for item in attachments):
+        if report["status"] == "submitted":
+            return {"id": issue_id, "status": "submitted"}
+        incomplete = connection.execute("""SELECT 1 FROM prebooking_issue_files
+            WHERE issue_id=%s AND status!='ready' LIMIT 1""", (issue_id,)).fetchone()
+        if incomplete:
             raise ValueError("Wait for every file to finish uploading before submitting.")
-        connection.execute("""UPDATE prebooking_issue_reports SET status='sending',submitted_at=%s
+        connection.execute("""UPDATE prebooking_issue_reports SET status='submitted',submitted_at=%s
             WHERE id=%s""", (_now(), issue_id))
-        return dict(report), attachments
+        return {"id": issue_id, "status": "submitted"}
 
 
-def finish_send(issue_id: str, message_id: str | None) -> None:
+def clinics() -> list[dict]:
     with _connection() as connection:
-        connection.execute("""UPDATE prebooking_issue_reports
-            SET status=%s,email_message_id=%s WHERE id=%s AND status='sending'""",
-            ("sent" if message_id else "email_unconfirmed", message_id, issue_id))
+        rows = connection.execute("""SELECT m.practice_id, MAX(m.practice_name) AS practice_name,
+            COUNT(DISTINCT r.id) AS issue_count FROM staff_members m
+            LEFT JOIN prebooking_issue_reports r ON r.practice_id=m.practice_id
+                AND r.status='submitted'
+            WHERE m.role IN ('staff','admin')
+            GROUP BY m.practice_id ORDER BY practice_name, m.practice_id""").fetchall()
+        return [dict(row) for row in rows]
+
+
+def list_submitted(practice_id: str, page: int, limit: int = 50) -> tuple[int, list[dict]]:
+    with _connection() as connection:
+        total = connection.execute("""SELECT COUNT(*) AS total FROM prebooking_issue_reports
+            WHERE practice_id=%s AND status='submitted'""", (practice_id,)).fetchone()["total"]
+        rows = connection.execute("""SELECT r.id,r.subject,r.description,r.created_at,r.submitted_at,
+            m.display_name AS reporter_name,m.username AS reporter_email
+            FROM prebooking_issue_reports r JOIN staff_members m ON m.id=r.created_by
+            WHERE r.practice_id=%s AND r.status='submitted'
+            ORDER BY r.submitted_at DESC,r.id DESC LIMIT %s OFFSET %s""",
+            (practice_id, limit, (page - 1) * limit)).fetchall()
+        return total, [dict(row) for row in rows]
+
+
+def detail(issue_id: str) -> dict | None:
+    with _connection() as connection:
+        row = connection.execute("""SELECT r.id,r.practice_id,r.subject,r.description,r.created_at,
+            r.submitted_at,m.display_name AS reporter_name,m.username AS reporter_email
+            FROM prebooking_issue_reports r JOIN staff_members m ON m.id=r.created_by
+            WHERE r.id=%s AND r.status='submitted'""", (issue_id,)).fetchone()
+        return dict(row) if row else None

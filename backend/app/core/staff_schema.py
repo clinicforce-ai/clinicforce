@@ -7,9 +7,11 @@ def initialize(connection) -> None:
     connection.execute("""CREATE TABLE IF NOT EXISTS staff_members (
         id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, display_name TEXT NOT NULL,
         practice_id TEXT NOT NULL, practice_name TEXT NOT NULL,
-        role TEXT NOT NULL CHECK (role IN ('staff', 'admin')), password_hash TEXT NOT NULL,
+        role TEXT NOT NULL CHECK (role IN ('staff', 'admin', 'developer')), password_hash TEXT NOT NULL,
         disabled_at TEXT, created_at TEXT NOT NULL
     )""")
+    connection.execute("ALTER TABLE staff_members DROP CONSTRAINT IF EXISTS staff_members_role_check")
+    connection.execute("ALTER TABLE staff_members ADD CONSTRAINT staff_members_role_check CHECK (role IN ('staff', 'admin', 'developer'))")
     connection.execute("""CREATE TABLE IF NOT EXISTS staff_sessions (
         session_hash TEXT PRIMARY KEY, staff_id TEXT NOT NULL REFERENCES staff_members(id),
         created_at TEXT NOT NULL, expires_at TEXT NOT NULL

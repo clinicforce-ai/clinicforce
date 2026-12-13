@@ -22,6 +22,10 @@ _schema_initialized = False
 _schema_lock = Lock()
 _bootstrap_initialized = False
 _bootstrap_lock = Lock()
+_developer_initialized = False
+_developer_lock = Lock()
+DEVELOPER_USERNAME = "mustankap2@gmail.com"
+DEVELOPER_PRACTICE = "__clinicforce_developer__"
 STAFF_FIELDS = "id, username, display_name, practice_id, practice_name, role"
 _DUMMY_PASSWORD_HASH = hash_password("unused-staff-login-timing-value")
 
@@ -91,12 +95,46 @@ def ensure_bootstrap() -> None:
         _bootstrap_initialized = True
 
 
+def ensure_developer_bootstrap() -> None:
+    """Provision the one issue reviewer from a deployed one-way password hash."""
+    global _developer_initialized
+    if _developer_initialized:
+        return
+    with _developer_lock:
+        if _developer_initialized:
+            return
+        password_hash = os.getenv("DEVELOPER_PASSWORD_HASH", "").strip()
+        if not password_hash:
+            _developer_initialized = True
+            return
+        try:
+            parsed = pbkdf2_sha256.from_string(password_hash)
+            if not 29_000 <= parsed.rounds <= 2_000_000 or not parsed.checksum or len(parsed.salt) < 16:
+                raise ValueError
+        except ValueError:
+            raise RuntimeError("Developer account setup is invalid") from None
+        with _connection() as connection:
+            row = connection.execute("SELECT role FROM staff_members WHERE username=%s FOR UPDATE",
+                                     (DEVELOPER_USERNAME,)).fetchone()
+            if row and row["role"] != "developer":
+                raise RuntimeError("Developer account conflicts with a clinic account")
+            if not row:
+                connection.execute("""INSERT INTO staff_members
+                    (id,username,display_name,practice_id,practice_name,role,password_hash,created_at)
+                    VALUES (%s,%s,%s,%s,%s,'developer',%s,%s) ON CONFLICT (username) DO NOTHING""",
+                    (str(uuid4()), DEVELOPER_USERNAME, "ClinicForce developer",
+                     DEVELOPER_PRACTICE, "ClinicForce", password_hash, now()))
+        _developer_initialized = True
+
+
 def _hash(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()
 
 
 def authenticate(username: str, password: str, address: str) -> tuple[dict, str] | None:
     ensure_bootstrap()
+    if username.strip().lower() == DEVELOPER_USERNAME:
+        ensure_developer_bootstrap()
     moment = datetime.now(timezone.utc)
     cutoff = (moment - timedelta(minutes=15)).isoformat()
     username = username.strip().lower()

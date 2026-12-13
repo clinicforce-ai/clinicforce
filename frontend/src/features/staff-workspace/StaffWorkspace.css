@@ -9,3 +9,30 @@
 @import './card-intake.css';
 @import '../insurance-card/preview.css';
 @import '../insurance-history/history.css';
+.developer-issues{max-width:1060px;margin:0 auto;padding:2.4rem clamp(1rem,3vw,3rem)}
+.developer-issues-header{display:flex;align-items:start;justify-content:space-between;gap:1rem;margin-bottom:2rem}
+.developer-issues-header h1{margin:.2rem 0;font-size:clamp(1.7rem,3vw,2.3rem)}
+.developer-clinic-select{max-width:420px;margin-bottom:1.4rem}
+.developer-clinic-select select{width:100%;min-height:46px;padding:.65rem .8rem;border:1px solid #c8d6e5;border-radius:10px;background:#fff;color:#10233f}
+.developer-issue-list{display:grid;gap:.8rem}
+.developer-issue-list button{text-align:left;display:grid;gap:.4rem;width:100%;padding:1.15rem 1.35rem;border:1px solid #dbe5ef;border-radius:14px;background:#fff;color:#10233f;box-shadow:0 2px 12px #10233f08;cursor:pointer}
+.developer-issue-list button:hover,.developer-issue-list button:focus-visible{border-color:#487cb1;box-shadow:0 4px 18px #10233f16}
+.developer-issue-list-title{font-weight:700;font-size:1.08rem}
+.developer-issue-list .staff-muted{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;white-space:pre-wrap}
+.developer-issue-list small{color:#52637b;overflow-wrap:anywhere}
+.developer-issue-detail{background:#fff;border:1px solid #dbe5ef;border-radius:16px;padding:clamp(1.2rem,3vw,2rem);box-shadow:0 3px 16px #10233f0b}
+.developer-issue-detail h2{font-size:1.6rem;margin:.5rem 0 1.2rem;overflow-wrap:anywhere}
+.developer-issue-detail h3{margin:1.6rem 0 .7rem;font-size:1.1rem}
+.developer-issue-meta{display:grid;grid-template-columns:repeat(auto-fit,minmax(185px,1fr));gap:1rem;margin:0;padding:1rem;background:#f5f8fc;border-radius:10px}
+.developer-issue-meta dt{font-size:.78rem;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:#52637b}
+.developer-issue-meta dd{margin:.25rem 0 0;overflow-wrap:anywhere}
+.developer-issue-description{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6}
+.developer-issue-files{list-style:none;padding:0;margin:0}
+.developer-issue-files li{display:flex;justify-content:space-between;align-items:center;gap:1rem;padding:.85rem 0;border-bottom:1px solid #e3eaf1;overflow-wrap:anywhere}
+.developer-issue-files a{display:inline-flex;align-items:center;gap:.4rem;white-space:nowrap;color:#135994;font-weight:600}
+.developer-issue-files small{color:#52637b}
+.developer-issues-pages{display:flex;justify-content:center;align-items:center;gap:1rem;margin-top:1.3rem}
+.developer-issues-pages button{padding:.55rem .9rem;border:1px solid #c8d6e5;border-radius:8px;background:#fff;color:#10233f;cursor:pointer}
+.developer-issues-pages button:disabled{opacity:.45;cursor:default}
+.developer-nav-label{display:flex;align-items:center;gap:.65rem;padding:.75rem 1rem}
+@media(max-width:600px){.developer-issues-header{flex-direction:column}.developer-issue-files li{align-items:start;flex-direction:column}}

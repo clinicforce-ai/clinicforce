@@ -43,7 +43,7 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
     body = { id: fileId, status: 'ready' }
   } else if (url.pathname === `/api/staff/prebooking-issues/${issueId}/submit`) {
     submitted += 1
-    body = { id: issueId, status: 'sent', message: 'The email service accepted the notification.' }
+    body = { id: issueId, status: 'submitted', message: 'Issue submitted for ClinicForce review.' }
   } else {
     throw new Error(`Unexpected API request: ${url.pathname}`)
   }
@@ -78,7 +78,7 @@ try {
   assert.equal(uploaded, 1)
   assert.equal(completed, 1)
   assert.equal(submitted, 1)
-  assert.match(await dialog.innerText(), /Reference: de9c5441/)
+  assert.match(await dialog.innerText(), /Case ID: de9c5441/)
   await dialog.getByRole('button', { name: 'Done' }).click()
   await page.setViewportSize({ width: 390, height: 844 })
   await trigger.click()

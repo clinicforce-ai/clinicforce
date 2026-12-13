@@ -85,10 +85,11 @@ class FileBoundaryTests(unittest.TestCase):
         self.assertIsNone(json.loads(response.body)['staff']['arrival_collection_default_cents'])
 
     def test_session_does_not_assign_unverified_collection_default(self):
+        from types import SimpleNamespace
         for practice_id in ('primary', 'synthetic-practice'):
-            with patch.object(staff, 'require_staff', AsyncMock(return_value={
-                    'practice_id': practice_id, 'id': 'synthetic-staff'})):
-                response = asyncio.run(staff.session(None))
+            with patch.object(staff.staff_store, 'get_session', return_value={
+                    'practice_id': practice_id, 'id': 'synthetic-staff', 'role': 'staff'}):
+                response = asyncio.run(staff.session(SimpleNamespace(method='GET', cookies={})))
             self.assertIsNone(json.loads(response.body)['staff']['arrival_collection_default_cents'])
 
     def test_saved_card_and_current_ecw_card_are_labeled_separately(self):

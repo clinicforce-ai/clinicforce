@@ -84,7 +84,19 @@ async def require_staff(request: Request) -> dict:
     staff = await run_in_threadpool(staff_store.get_session, request.cookies.get(STAFF_COOKIE, ""))
     if not staff:
         raise HTTPException(401, "Sign in to your clinic workspace")
+    if staff["role"] == "developer":
+        raise HTTPException(403, "This account can review issue reports only")
     return staff
+
+
+async def require_developer(request: Request) -> dict:
+    check_origin(request)
+    actor = await run_in_threadpool(staff_store.get_session, request.cookies.get(STAFF_COOKIE, ""))
+    if not actor:
+        raise HTTPException(401, "Sign in to review issue reports")
+    if actor["role"] != "developer":
+        raise HTTPException(403, "Developer access is required")
+    return actor
 
 
 def _session_staff(actor: dict) -> dict:
@@ -137,7 +149,7 @@ async def owned_intake(intake_id: str, staff: dict) -> dict:
     return intake
 
 
-@router.post("/login", description="Sign in to the clinic staff workspace. The returned staff session includes arrival_collection_default_cents: null; collection is set from the visit evidence.")
+@router.post("/login", description="Sign in through the clinic form as staff or the configured developer issue reviewer. Developer sessions can access issue reports only. The returned session includes arrival_collection_default_cents: null.")
 async def login(body: Login, request: Request):
     check_origin(request)
     try:
@@ -153,9 +165,13 @@ async def login(body: Login, request: Request):
     return response
 
 
-@router.get("/session", description="Return the authenticated clinic staff session. staff.arrival_collection_default_cents is null; collection is set from the visit evidence.")
+@router.get("/session", description="Return the authenticated staff or developer issue reviewer session. staff.arrival_collection_default_cents is null.")
 async def session(request: Request):
-    return JSONResponse({"staff": _session_staff(await require_staff(request))}, headers=NO_STORE)
+    check_origin(request)
+    actor = await run_in_threadpool(staff_store.get_session, request.cookies.get(STAFF_COOKIE, ""))
+    if not actor:
+        raise HTTPException(401, "Sign in to your clinic workspace")
+    return JSONResponse({"staff": _session_staff(actor)}, headers=NO_STORE)
 
 
 @router.post("/logout")
