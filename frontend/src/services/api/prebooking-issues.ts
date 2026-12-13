@@ -16,7 +16,7 @@ export type IssueSummary = {
   created_at: string
   submitted_at: string
   reporter_name: string
-  reporter_email: string
+  reporter_login: string
 }
 export type IssueFile = { id: string; filename: string; content_type: string; size_bytes: number }
 export type IssueDetail = IssueSummary & {

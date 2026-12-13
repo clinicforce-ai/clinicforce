@@ -123,7 +123,7 @@ class IssueSummary(BaseModel):
     created_at: str
     submitted_at: str
     reporter_name: str
-    reporter_email: str
+    reporter_login: str
 
 
 class IssueListResponse(BaseModel):

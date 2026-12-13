@@ -23,13 +23,13 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
       ? { total: 1, page: 1, issues: [{ id: issueId, subject: 'Estimate failed',
         description: 'Synthetic report details', created_at: '2026-01-01T00:00:00Z',
         submitted_at: '2026-01-01T00:01:00Z', reporter_name: 'Example Staff',
-        reporter_email: 'staff@example.test' }] }
+        reporter_login: 'staff@example.test' }] }
       : { total: 0, page: 1, issues: [] }
   } else if (url.pathname === `/api/staff/prebooking-issues/${issueId}`) {
     body = { id: issueId, practice_id: 'clinic-one', subject: 'Estimate failed',
       description: 'Synthetic report details', created_at: '2026-01-01T00:00:00Z',
       submitted_at: '2026-01-01T00:01:00Z', reporter_name: 'Example Staff',
-      reporter_email: 'staff@example.test', file_count: 1, page: 1,
+      reporter_login: 'staff@example.test', file_count: 1, page: 1,
       files: [{ id: fileId, filename: 'screen.pdf', size_bytes: 1234, content_type: 'application/pdf' }] }
   } else {
     otherApiCalls += 1

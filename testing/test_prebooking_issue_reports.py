@@ -23,7 +23,7 @@ REPORT = {"id": ISSUE_ID, "practice_id": "practice-one", "created_by": STAFF["id
 DETAIL = {"id": ISSUE_ID, "practice_id": "practice-one", "subject": REPORT["subject"],
           "description": REPORT["description"], "created_at": "2026-01-01T00:00:00+00:00",
           "submitted_at": "2026-01-01T00:01:00+00:00", "reporter_name": "Example Staff",
-          "reporter_email": "reporter@example.com"}
+          "reporter_login": "reporter@example.com"}
 FILE = {"id": FILE_ID, "filename": "screenshot.pdf", "content_type": "application/pdf",
         "size_bytes": 12, "object_key": "clinicforce/prebooking-issues/example/file", "status": "ready"}
 

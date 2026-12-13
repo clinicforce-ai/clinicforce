@@ -162,7 +162,7 @@ def list_submitted(practice_id: str, page: int, limit: int = 50) -> tuple[int, l
         total = connection.execute("""SELECT COUNT(*) AS total FROM prebooking_issue_reports
             WHERE practice_id=%s AND status='submitted'""", (practice_id,)).fetchone()["total"]
         rows = connection.execute("""SELECT r.id,r.subject,r.description,r.created_at,r.submitted_at,
-            m.display_name AS reporter_name,m.username AS reporter_email
+            m.display_name AS reporter_name,m.username AS reporter_login
             FROM prebooking_issue_reports r JOIN staff_members m ON m.id=r.created_by
             WHERE r.practice_id=%s AND r.status='submitted'
             ORDER BY r.submitted_at DESC,r.id DESC LIMIT %s OFFSET %s""",
@@ -173,7 +173,7 @@ def list_submitted(practice_id: str, page: int, limit: int = 50) -> tuple[int, l
 def detail(issue_id: str) -> dict | None:
     with _connection() as connection:
         row = connection.execute("""SELECT r.id,r.practice_id,r.subject,r.description,r.created_at,
-            r.submitted_at,m.display_name AS reporter_name,m.username AS reporter_email
+            r.submitted_at,m.display_name AS reporter_name,m.username AS reporter_login
             FROM prebooking_issue_reports r JOIN staff_members m ON m.id=r.created_by
             WHERE r.id=%s AND r.status='submitted'""", (issue_id,)).fetchone()
         return dict(row) if row else None

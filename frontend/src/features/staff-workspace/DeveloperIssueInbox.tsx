@@ -100,7 +100,7 @@ export default function DeveloperIssueInbox() {
           <dl className="developer-issue-meta">
             <div><dt>Case ID</dt><dd><code>{detail.id}</code></dd></div>
             <div><dt>Submitted</dt><dd>{dateLabel(detail.submitted_at)}</dd></div>
-            <div><dt>Reported by</dt><dd>{detail.reporter_name} · {detail.reporter_email}</dd></div>
+            <div><dt>Reported by</dt><dd>{detail.reporter_name} · {detail.reporter_login}</dd></div>
           </dl>
           <h3>Description</h3>
           <p className="developer-issue-description">{detail.description}</p>
