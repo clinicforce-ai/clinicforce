@@ -89,16 +89,6 @@ async def require_staff(request: Request) -> dict:
     return staff
 
 
-async def require_developer(request: Request) -> dict:
-    check_origin(request)
-    actor = await run_in_threadpool(staff_store.get_session, request.cookies.get(STAFF_COOKIE, ""))
-    if not actor:
-        raise HTTPException(401, "Sign in to review issue reports")
-    if actor["role"] != "developer":
-        raise HTTPException(403, "Developer access is required")
-    return actor
-
-
 def _session_staff(actor: dict) -> dict:
     return {**actor, "arrival_collection_default_cents": None}
 

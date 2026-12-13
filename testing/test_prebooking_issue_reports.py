@@ -85,7 +85,7 @@ def test_developer_can_list_clinics_cases_and_files():
     async def reviewer(_request):
         return DEVELOPER
     async def run():
-        with patch.object(staff_issues._staff, "require_developer", side_effect=reviewer), \
+        with patch.object(staff_issues, "require_developer", side_effect=reviewer), \
              patch.object(staff_issues.store, "clinics", return_value=[{"practice_id": "practice-one", "practice_name": "One", "issue_count": 1}]), \
              patch.object(staff_issues.store, "list_submitted", return_value=(1, [DETAIL])) as listed, \
              patch.object(staff_issues.store, "detail", return_value=DETAIL), \
@@ -102,7 +102,7 @@ def test_staff_cannot_read_developer_inbox():
     async def denied(_request):
         raise HTTPException(403, "Developer access is required")
     async def run():
-        with patch.object(staff_issues._staff, "require_developer", side_effect=denied), \
+        with patch.object(staff_issues, "require_developer", side_effect=denied), \
              patch.object(staff_issues.store, "list_submitted") as listed:
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app()), base_url="http://test") as client:
                 assert (await client.get("/api/staff/prebooking-issues?practice_id=practice-one")).status_code == 403
@@ -147,7 +147,7 @@ def test_existing_clinic_account_can_use_separate_issue_only_credential(monkeypa
     reviewer_password = "synthetic-review-password"
     clinic_password = "synthetic-clinic-password"
     monkeypatch.setenv("DEVELOPER_PASSWORD_HASH", staff_store.hash_password(reviewer_password))
-    row = {**STAFF, "username": staff_store.DEVELOPER_USERNAME, "role": "admin",
+    row = {**STAFF, "username": staff_store.developer_account.USERNAME, "role": "admin",
            "password_hash": staff_store.hash_password(clinic_password)}
 
     class Connection:
@@ -161,12 +161,12 @@ def test_existing_clinic_account_can_use_separate_issue_only_credential(monkeypa
             return result
 
     with patch.object(staff_store, "ensure_bootstrap"), \
-         patch.object(staff_store, "ensure_developer_bootstrap"), \
+         patch.object(staff_store.developer_account, "ensure_bootstrap"), \
          patch.object(staff_store, "_connection", side_effect=Connection), \
          patch.object(staff_store, "create_session", return_value="synthetic-session") as issue_session:
-        reviewer, _ = staff_store.authenticate(staff_store.DEVELOPER_USERNAME, reviewer_password, "127.0.0.1")
+        reviewer, _ = staff_store.authenticate(staff_store.developer_account.USERNAME, reviewer_password, "127.0.0.1")
         assert reviewer["role"] == "developer"
         assert issue_session.call_args.kwargs["scope"] == "developer"
-        clinic, _ = staff_store.authenticate(staff_store.DEVELOPER_USERNAME, clinic_password, "127.0.0.1")
+        clinic, _ = staff_store.authenticate(staff_store.developer_account.USERNAME, clinic_password, "127.0.0.1")
         assert clinic["role"] == "admin"
         assert issue_session.call_args.kwargs["scope"] == "staff"

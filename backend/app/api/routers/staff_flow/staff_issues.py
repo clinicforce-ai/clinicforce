@@ -165,6 +165,17 @@ def _creator_only(report: dict, staff: dict) -> None:
         raise HTTPException(404, "Issue report not found.")
 
 
+async def require_developer(request: Request) -> dict:
+    _staff.check_origin(request)
+    actor = await run_in_threadpool(_staff.staff_store.get_session,
+                                    request.cookies.get(_staff.STAFF_COOKIE, ""))
+    if not actor:
+        raise HTTPException(401, "Sign in to review issue reports")
+    if actor["role"] != "developer":
+        raise HTTPException(403, "Developer access is required")
+    return actor
+
+
 @router.post("/prebooking-issues", status_code=201, response_model=IssueDraftResponse,
     description="Start a staff-only, practice-scoped pre-booking issue. This creates a draft, not a patient or estimate record. Submission saves it to the developer inbox; no email is sent.")
 async def create_issue(value: IssueCreate, request: Request):
@@ -262,14 +273,14 @@ async def submit_issue(issue_id: UUID, request: Request):
 @router.get("/prebooking-issues/clinics", response_model=list[IssueClinic],
     description="List clinics and submitted issue counts for the configured developer reviewer only. No patient or estimate data is returned.")
 async def issue_clinics(request: Request):
-    await _staff.require_developer(request)
+    await require_developer(request)
     return JSONResponse(await run_in_threadpool(store.clinics), headers=_staff.NO_STORE)
 
 
 @router.get("/prebooking-issues", response_model=IssueListResponse,
     description="Page through submitted issues for one selected clinic. Developer reviewer only; drafts are excluded.")
 async def list_issues(request: Request, practice_id: str = Query(min_length=1), page: int = Query(default=1, ge=1)):
-    await _staff.require_developer(request)
+    await require_developer(request)
     if len(practice_id) > 200:
         raise HTTPException(422, "Invalid clinic identifier.")
     total, issues = await run_in_threadpool(store.list_submitted, practice_id, page)
@@ -279,7 +290,7 @@ async def list_issues(request: Request, practice_id: str = Query(min_length=1), 
 @router.get("/prebooking-issues/{issue_id}", response_model=IssueDetail,
     description="Return the selected submitted case, reporter and paginated attachment metadata for the developer reviewer. Files are downloaded through the authenticated file route.")
 async def issue_detail(issue_id: UUID, request: Request, page: int = Query(default=1, ge=1)):
-    await _staff.require_developer(request)
+    await require_developer(request)
     report = await run_in_threadpool(store.detail, str(issue_id))
     if not report:
         raise HTTPException(404, "Issue report not found.")
