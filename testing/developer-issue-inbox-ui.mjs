@@ -9,6 +9,7 @@ const fileId = '24343092-1b52-4eba-96bc-d821492526bf'
 let otherApiCalls = 0
 let caseStatus = 'submitted'
 let deleted = false
+let deleteAttempts = 0
 
 await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
   const url = new URL(route.request().url())
@@ -28,6 +29,11 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
         reporter_login: 'staff@example.test', status: caseStatus, resolved_at: null }] }
       : { total: 0, page: 1, issues: [] }
   } else if (url.pathname === `/api/staff/prebooking-issues/${issueId}` && route.request().method() === 'DELETE') {
+    deleteAttempts += 1
+    if (deleteAttempts === 1) {
+      await route.fulfill({ status: 503, json: { detail: 'File deletion was interrupted. Retry Delete issue.' } })
+      return
+    }
     deleted = true
     await route.fulfill({ status: 204, body: '' })
     return
@@ -69,6 +75,9 @@ try {
   await page.getByRole('button', { name: 'Reopen case' }).click()
   await page.getByRole('button', { name: 'Mark resolved' }).waitFor()
   await page.getByRole('button', { name: 'Delete issue', exact: true }).click()
+  await page.getByRole('button', { name: 'Delete issue and files' }).click()
+  await page.getByRole('alert').getByText('File deletion was interrupted. Retry Delete issue.').waitFor()
+  await page.getByRole('button', { name: 'Retry deletion' }).click()
   await page.getByRole('button', { name: 'Delete issue and files' }).click()
   await page.getByText('No submitted issues for this clinic.').waitFor()
   assert.equal(deleted, true)

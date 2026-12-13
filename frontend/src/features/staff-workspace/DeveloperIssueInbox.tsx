@@ -68,7 +68,7 @@ export default function DeveloperIssueInbox() {
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'Unable to delete this case.')
       setConfirmDelete(false)
-      setRevision((value) => value + 1)
+      setDetail((current) => (current ? { ...current, status: 'deleting' } : current))
     } finally {
       setSaving(false)
     }
