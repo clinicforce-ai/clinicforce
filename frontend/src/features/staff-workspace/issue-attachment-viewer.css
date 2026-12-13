@@ -1,0 +1,203 @@
+.issue-viewer {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: #f3f7fb;
+}
+.issue-viewer-topbar,
+.issue-viewer-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.8rem;
+  padding: 0.75rem 1rem;
+  background: #fff;
+}
+.issue-viewer-topbar {
+  border-bottom: 1px solid #dbe5ef;
+}
+.issue-viewer-heading {
+  min-width: 0;
+  flex: 1;
+}
+.issue-viewer-heading strong {
+  display: block;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  color: #10233f;
+  line-height: 1.4;
+}
+.issue-viewer-heading span {
+  display: block;
+  margin-top: 0.15rem;
+  color: #52637b;
+  font-size: 0.8rem;
+}
+.issue-viewer-top-actions,
+.issue-viewer-pages,
+.issue-viewer-zoom {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+.issue-viewer button,
+.issue-viewer-top-actions a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  min-height: 44px;
+  padding: 0.5rem 0.65rem;
+  border: 1px solid #c8d6e5;
+  border-radius: 8px;
+  background: #fff;
+  color: #164f80;
+  font: inherit;
+  font-size: 0.9rem;
+  font-weight: 600;
+  line-height: 1.25;
+  text-decoration: none;
+  cursor: pointer;
+}
+.issue-viewer button:hover,
+.issue-viewer-top-actions a:hover {
+  background: #eef5fc;
+  border-color: #7299be;
+}
+.issue-viewer button:focus-visible,
+.issue-viewer-top-actions a:focus-visible,
+.issue-viewer-pages input:focus-visible {
+  outline: 3px solid #178a80;
+  outline-offset: 2px;
+}
+.issue-viewer button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.issue-viewer-toolbar {
+  border-bottom: 1px solid #dbe5ef;
+  flex-wrap: wrap;
+}
+.issue-viewer-pages label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  color: #334966;
+  font-size: 0.9rem;
+  white-space: nowrap;
+}
+.issue-viewer-pages input {
+  width: 3.4rem;
+  min-height: 40px;
+  padding: 0.3rem;
+  border: 1px solid #b9cde0;
+  border-radius: 6px;
+  color: #10233f;
+  font: inherit;
+  text-align: center;
+}
+.issue-viewer-zoom > span {
+  min-width: 3.5rem;
+  color: #334966;
+  font-size: 0.9rem;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.issue-viewer-stage {
+  position: relative;
+  min-width: 0;
+  height: min(72vh, 760px);
+  min-height: 480px;
+  overflow: auto;
+  padding: 1.5rem;
+  background: #e7eef5;
+  box-sizing: border-box;
+}
+.issue-viewer-stage canvas,
+.issue-viewer-stage img {
+  display: block;
+  max-width: none;
+  margin: 0 auto;
+  background: #fff;
+  box-shadow: 0 8px 28px #10233f2e;
+}
+.issue-viewer-message {
+  margin: 1rem auto;
+  max-width: 28rem;
+  padding: 0.9rem 1rem;
+  border-radius: 8px;
+  background: #fff;
+  color: #334966;
+  text-align: center;
+}
+.issue-viewer-rendering {
+  position: sticky;
+  left: 1rem;
+  bottom: 1rem;
+  display: block;
+  width: max-content;
+  margin-top: 1rem;
+  padding: 0.45rem 0.7rem;
+  border-radius: 6px;
+  background: #10233f;
+  color: #fff;
+  font-size: 0.8rem;
+}
+.issue-viewer-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  background: #071626cf;
+}
+.issue-viewer-dialog {
+  position: fixed;
+  inset: 1rem;
+  z-index: 1201;
+  overflow: hidden;
+  border-radius: 14px;
+  background: #fff;
+  box-shadow: 0 24px 90px #0005;
+}
+.issue-viewer-dialog-title,
+.issue-viewer-dialog-description {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.issue-viewer.is-expanded {
+  height: 100%;
+}
+.issue-viewer.is-expanded .issue-viewer-stage {
+  flex: 1;
+  min-height: 0;
+  height: auto;
+}
+@media (max-width: 700px) {
+  .issue-viewer-topbar,
+  .issue-viewer-toolbar {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+  .issue-viewer-top-actions {
+    width: 100%;
+  }
+  .issue-viewer-top-actions a,
+  .issue-viewer-top-actions button {
+    flex: 1;
+  }
+  .issue-viewer-close-label {
+    display: none;
+  }
+  .issue-viewer-dialog {
+    inset: 0;
+    border-radius: 0;
+  }
+  .issue-viewer-stage {
+    min-height: 440px;
+    padding: 0.9rem;
+  }
+}

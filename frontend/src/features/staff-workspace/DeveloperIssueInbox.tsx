@@ -1,6 +1,15 @@
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
-import { ArrowLeft, CheckCircle2, Eye, FileDown, RefreshCw, RotateCcw, Trash2 } from 'lucide-react'
+import {
+  ArrowLeft,
+  CheckCircle2,
+  Eye,
+  FileDown,
+  FileText,
+  RefreshCw,
+  RotateCcw,
+  Trash2,
+} from 'lucide-react'
 import {
   changeIssueStatus,
   deleteIssue,
@@ -8,11 +17,12 @@ import {
   getIssueClinics,
   getIssueDetail,
   issueFileDownloadUrl,
-  issueFilePreviewUrl,
   type IssueClinic,
   type IssueDetail,
   type IssueSummary,
 } from '../../services/api/prebooking-issues'
+
+const IssueAttachmentViewer = lazy(() => import('./IssueAttachmentViewer'))
 
 function dateLabel(value: string) {
   return new Date(value).toLocaleString()
@@ -239,9 +249,13 @@ export default function DeveloperIssueInbox() {
               {detail.files.map((file) => (
                 <li key={file.id}>
                   <div className="developer-issue-file-row">
-                    <span>
-                      {file.filename} <small>({sizeLabel(file.size_bytes)})</small>
-                    </span>
+                    <div className="developer-issue-file-title">
+                      <FileText size={20} aria-hidden="true" />
+                      <div>
+                        <span className="developer-issue-file-name">{file.filename}</span>
+                        <small>{sizeLabel(file.size_bytes)}</small>
+                      </div>
+                    </div>
                     <div className="developer-issue-file-actions">
                       <button
                         type="button"
@@ -260,13 +274,13 @@ export default function DeveloperIssueInbox() {
                   </div>
                   {previewId === file.id && (
                     <div className="developer-issue-preview" id={`issue-preview-${file.id}`}>
-                      <iframe
-                        title={`Preview of ${file.filename}`}
-                        src={issueFilePreviewUrl(detail.id, file.id)}
-                      />
-                      <p className="staff-muted">
-                        If the preview is unavailable, download the original file.
-                      </p>
+                      <Suspense fallback={<p role="status">Opening viewer…</p>}>
+                        <IssueAttachmentViewer
+                          issueId={detail.id}
+                          file={file}
+                          onClose={() => setPreviewId('')}
+                        />
+                      </Suspense>
                     </div>
                   )}
                 </li>
