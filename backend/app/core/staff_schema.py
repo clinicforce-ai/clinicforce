@@ -18,6 +18,8 @@ def initialize(connection) -> None:
         scope TEXT NOT NULL DEFAULT 'staff' CHECK (scope IN ('staff','developer'))
     )""")
     connection.execute("ALTER TABLE staff_sessions ADD COLUMN IF NOT EXISTS scope TEXT NOT NULL DEFAULT 'staff'")
+    connection.execute("ALTER TABLE staff_sessions DROP CONSTRAINT IF EXISTS staff_sessions_scope_check")
+    connection.execute("ALTER TABLE staff_sessions ADD CONSTRAINT staff_sessions_scope_check CHECK (scope IN ('staff','developer'))")
     connection.execute("""CREATE TABLE IF NOT EXISTS staff_login_attempts (
         key_hash TEXT PRIMARY KEY, attempts INTEGER NOT NULL, window_started TEXT NOT NULL
     )""")
