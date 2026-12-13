@@ -1,16 +1,21 @@
 """Synthetic report and reviewer checks; no email provider is used."""
 
 import asyncio
+import os
 from io import BytesIO
 from unittest.mock import Mock, patch
+from uuid import uuid4
 
 import fitz
 import httpx
+import pytest
 from fastapi import FastAPI, HTTPException
 
 from app.api.routers.staff_flow import staff_issues
 from app.api.routers import staff as staff_api
 from app.core import staff_store
+from app.core import patient_store
+from app.core import prebooking_issue_store
 from app.core import prebooking_issue_storage as storage
 
 
@@ -170,3 +175,37 @@ def test_existing_clinic_account_can_use_separate_issue_only_credential(monkeypa
         clinic, _ = staff_store.authenticate(staff_store.developer_account.USERNAME, clinic_password, "127.0.0.1")
         assert clinic["role"] == "admin"
         assert issue_session.call_args.kwargs["scope"] == "staff"
+
+
+@pytest.mark.skipif(not os.getenv("STAFF_TEST_DATABASE_URL"), reason="Disposable PostgreSQL URL required")
+def test_submitted_cases_are_persisted_and_scoped_by_clinic():
+    first_id, second_id = str(uuid4()), str(uuid4())
+    first_clinic, second_clinic = f"issue-clinic-{uuid4()}", f"issue-clinic-{uuid4()}"
+    first_report = second_report = None
+    with patch.object(patient_store, "DATABASE_URL", os.environ["STAFF_TEST_DATABASE_URL"]):
+        with staff_store._connection() as connection:
+            for actor_id, clinic_id, name in ((first_id, first_clinic, "First Clinic"),
+                                               (second_id, second_clinic, "Second Clinic")):
+                connection.execute("""INSERT INTO staff_members
+                    (id,username,display_name,practice_id,practice_name,role,password_hash,created_at)
+                    VALUES (%s,%s,%s,%s,%s,'staff',%s,%s)""",
+                    (actor_id, f"{actor_id}@example.test", "Synthetic Staff", clinic_id,
+                     name, staff_store.hash_password("synthetic-password"), staff_store.now()))
+        try:
+            first_report = prebooking_issue_store.create(first_clinic, first_id, "First issue", "Synthetic description")
+            second_report = prebooking_issue_store.create(second_clinic, second_id, "Second issue", "Synthetic description")
+            assert prebooking_issue_store.submit(first_report["id"], first_clinic)["status"] == "submitted"
+            assert prebooking_issue_store.submit(second_report["id"], second_clinic)["status"] == "submitted"
+            assert prebooking_issue_store.submit(first_report["id"], first_clinic)["status"] == "submitted"
+            assert prebooking_issue_store.get(first_report["id"], second_clinic) is None
+            assert prebooking_issue_store.list_submitted(first_clinic, 1)[1][0]["id"] == first_report["id"]
+            assert prebooking_issue_store.list_submitted(second_clinic, 1)[1][0]["id"] == second_report["id"]
+            assert prebooking_issue_store.detail(first_report["id"])["reporter_login"] == f"{first_id}@example.test"
+            counts = {item["practice_id"]: item["issue_count"] for item in prebooking_issue_store.clinics()}
+            assert counts[first_clinic] == counts[second_clinic] == 1
+        finally:
+            with staff_store._connection() as connection:
+                for report in (first_report, second_report):
+                    if report:
+                        connection.execute("DELETE FROM prebooking_issue_reports WHERE id=%s", (report["id"],))
+                connection.execute("DELETE FROM staff_members WHERE id IN (%s,%s)", (first_id, second_id))
