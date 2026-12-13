@@ -6,6 +6,7 @@ httpx
 jwcrypto
 qrcode
 pillow
+pillow-heif
 pymupdf
 jinja2
 weasyprint

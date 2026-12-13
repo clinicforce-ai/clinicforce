@@ -10,13 +10,15 @@ from urllib.parse import quote
 from uuid import UUID
 
 from fastapi import HTTPException, Query, Request
+from starlette.background import BackgroundTask
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
 from app.api.routers import staff as _staff
 from app.core import prebooking_issue_storage as storage
 from app.core import prebooking_issue_store as store
+from app.core import prebooking_issue_preview as preview
 
 
 router = _staff.router
@@ -124,6 +126,19 @@ class IssueSummary(BaseModel):
     submitted_at: str
     reporter_name: str
     reporter_login: str
+    status: Literal["submitted", "resolved", "deleting"]
+    resolved_at: str | None = None
+
+
+class IssueStatusChange(BaseModel):
+    status: Literal["submitted", "resolved"] = Field(
+        description="Use resolved to close a case, or submitted to reopen it.")
+
+
+class IssueStatusResponse(BaseModel):
+    id: UUID
+    status: Literal["submitted", "resolved"]
+    resolved_at: str | None = None
 
 
 class IssueListResponse(BaseModel):
@@ -271,14 +286,14 @@ async def submit_issue(issue_id: UUID, request: Request):
 
 
 @router.get("/prebooking-issues/clinics", response_model=list[IssueClinic],
-    description="List clinics and submitted issue counts for the configured developer reviewer only. No patient or estimate data is returned.")
+    description="List clinics and issue counts, including open and resolved cases, for the developer reviewer only. No patient or estimate data is returned.")
 async def issue_clinics(request: Request):
     await require_developer(request)
     return JSONResponse(await run_in_threadpool(store.clinics), headers=_staff.NO_STORE)
 
 
 @router.get("/prebooking-issues", response_model=IssueListResponse,
-    description="Page through submitted issues for one selected clinic. Developer reviewer only; drafts are excluded.")
+    description="Page through submitted, resolved or deleting issues for one selected clinic. Developer reviewer only; drafts are excluded.")
 async def list_issues(request: Request, practice_id: str = Query(min_length=1), page: int = Query(default=1, ge=1)):
     await require_developer(request)
     if len(practice_id) > 200:
@@ -288,7 +303,7 @@ async def list_issues(request: Request, practice_id: str = Query(min_length=1), 
 
 
 @router.get("/prebooking-issues/{issue_id}", response_model=IssueDetail,
-    description="Return the selected submitted case, reporter and paginated attachment metadata for the developer reviewer. Files are downloaded through the authenticated file route.")
+    description="Return the selected case, status, reporter and paginated attachment metadata for the developer reviewer. Files can be previewed or downloaded through authenticated routes.")
 async def issue_detail(issue_id: UUID, request: Request, page: int = Query(default=1, ge=1)):
     await require_developer(request)
     report = await run_in_threadpool(store.detail, str(issue_id))
@@ -296,6 +311,32 @@ async def issue_detail(issue_id: UUID, request: Request, page: int = Query(defau
         raise HTTPException(404, "Issue report not found.")
     total, files = await run_in_threadpool(store.files_page, str(issue_id), page)
     return JSONResponse({**report, "file_count": total, "page": page, "files": files}, headers=_staff.NO_STORE)
+
+
+@router.patch("/prebooking-issues/{issue_id}/status", response_model=IssueStatusResponse,
+    description="Developer reviewer only: close a submitted case as resolved, or reopen it. A case being deleted cannot change status.")
+async def change_issue_status(issue_id: UUID, value: IssueStatusChange, request: Request):
+    actor = await require_developer(request)
+    updated = await run_in_threadpool(store.set_status, str(issue_id), value.status, actor["id"])
+    if not updated:
+        raise HTTPException(404, "Issue report not found or being deleted.")
+    return JSONResponse(updated, headers=_staff.NO_STORE)
+
+
+@router.delete("/prebooking-issues/{issue_id}", status_code=204,
+    description="Developer reviewer only: permanently delete a case and every S3 version of its attached files. Storage failure leaves the case visible as deleting so this request can be retried.")
+async def delete_issue(issue_id: UUID, request: Request):
+    await require_developer(request)
+    files = await run_in_threadpool(store.begin_delete, str(issue_id))
+    if files is None:
+        raise HTTPException(404, "Issue report not found.")
+    try:
+        for item in files:
+            await run_in_threadpool(storage.delete_all_versions, item["object_key"])
+    except Exception:
+        raise HTTPException(503, "File deletion was interrupted. Retry Delete issue.") from None
+    await run_in_threadpool(store.finish_delete, str(issue_id))
+    return Response(status_code=204, headers=_staff.NO_STORE)
 
 
 @router.get("/prebooking-issues/{issue_id}/files/{file_id}/download",
@@ -327,6 +368,26 @@ async def download_issue_file(issue_id: UUID, file_id: UUID, request: Request):
     return StreamingResponse(chunks(), media_type=item["content_type"],
         headers={**_staff.NO_STORE, "X-Content-Type-Options": "nosniff",
                  "Content-Disposition": f'attachment; filename="{ascii_name}"; filename*=UTF-8\'\'{quote(item["filename"])}'})
+
+
+@router.get("/prebooking-issues/{issue_id}/files/{file_id}/preview",
+    description="Developer reviewer only: show the private attachment inline. PDF and browser images display directly; Word, Excel, TIFF and HEIF are converted locally to PDF. No third-party viewer receives the file.")
+async def preview_issue_file(issue_id: UUID, file_id: UUID, request: Request):
+    await require_developer(request)
+    report = await run_in_threadpool(store.detail, str(issue_id))
+    if not report:
+        raise HTTPException(404, "Issue report not found.")
+    item = await run_in_threadpool(_file, issue_id, file_id)
+    if item["status"] != "ready":
+        raise HTTPException(404, "Issue file not found.")
+    try:
+        temporary, path, media_type = await run_in_threadpool(preview.prepare, item)
+    except Exception:
+        raise HTTPException(503, "Preview unavailable. Try downloading the original file.") from None
+    return FileResponse(path, media_type=media_type, background=BackgroundTask(temporary.cleanup),
+        headers={**_staff.NO_STORE, "X-Content-Type-Options": "nosniff",
+                 "Content-Disposition": "inline", "X-Frame-Options": "SAMEORIGIN",
+                 "Content-Security-Policy": "default-src 'none'; frame-ancestors 'self'"})
 
 
 @router.get("/prebooking-issues/{issue_id}/view", response_class=HTMLResponse,

@@ -70,6 +70,25 @@ def delete(key: str) -> None:
     _client().delete_object(Bucket=_bucket(), Key=key)
 
 
+def delete_all_versions(key: str) -> None:
+    """Permanently remove an issue file, including old versions and delete markers."""
+    client = _client()
+    bucket = _bucket()
+    paginator = client.get_paginator("list_object_versions")
+    versions = []
+    for page in paginator.paginate(Bucket=bucket, Prefix=key):
+        versions.extend(
+            {"Key": key, "VersionId": item["VersionId"]}
+            for kind in ("Versions", "DeleteMarkers")
+            for item in page.get(kind, []) if item["Key"] == key
+        )
+    for offset in range(0, len(versions), 1000):
+        result = client.delete_objects(Bucket=bucket,
+            Delete={"Objects": versions[offset:offset + 1000], "Quiet": True})
+        if result.get("Errors"):
+            raise RuntimeError("S3 did not delete every issue file version")
+
+
 def signature_ok(key: str, content_type: str) -> bool:
     response = _client().get_object(Bucket=_bucket(), Key=key, Range="bytes=0-31")
     head = response["Body"].read(32)

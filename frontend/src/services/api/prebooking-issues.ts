@@ -17,6 +17,8 @@ export type IssueSummary = {
   submitted_at: string
   reporter_name: string
   reporter_login: string
+  status: 'submitted' | 'resolved' | 'deleting'
+  resolved_at: string | null
 }
 export type IssueFile = { id: string; filename: string; content_type: string; size_bytes: number }
 export type IssueDetail = IssueSummary & {
@@ -42,6 +44,26 @@ export function getIssueDetail(issueId: string, page: number) {
 
 export function issueFileDownloadUrl(issueId: string, fileId: string) {
   return `${base}/${encodeURIComponent(issueId)}/files/${encodeURIComponent(fileId)}/download`
+}
+
+export function issueFilePreviewUrl(issueId: string, fileId: string) {
+  return `${base}/${encodeURIComponent(issueId)}/files/${encodeURIComponent(fileId)}/preview`
+}
+
+export function changeIssueStatus(issueId: string, status: 'submitted' | 'resolved') {
+  return request(`${base}/${encodeURIComponent(issueId)}/status`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status }),
+  })
+}
+
+export function deleteIssue(issueId: string) {
+  return request(
+    `${base}/${encodeURIComponent(issueId)}`,
+    { method: 'DELETE' },
+    { timeoutMs: 120_000 },
+  )
 }
 
 export function createPrebookingIssue(subject: string, description: string) {
