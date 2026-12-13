@@ -47,24 +47,60 @@
   opacity: 0.55;
   cursor: wait;
 }
-.developer-issue-files li {
+.developer-issue-detail .developer-issue-files > li {
   display: block;
+  min-width: 0;
+  width: 100%;
+  padding: 0;
+  margin: 0 0 0.85rem;
+  border: 1px solid #dbe5ef;
+  border-radius: 12px;
+  background: #fff;
+  box-sizing: border-box;
 }
 .developer-issue-file-row {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   justify-content: space-between;
   align-items: center;
   gap: 1rem;
   min-width: 0;
+  padding: 0.9rem 1rem;
 }
-.developer-issue-file-row > span {
-  overflow-wrap: anywhere;
+.developer-issue-file-title {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.7rem;
   min-width: 0;
 }
-.developer-issue-file-actions {
+.developer-issue-file-title > svg {
   flex: none;
+  color: #35658f;
+  margin-top: 0.1rem;
 }
-.developer-issue-file-actions button {
+.developer-issue-file-title > div {
+  min-width: 0;
+}
+.developer-issue-file-name {
+  display: block;
+  color: #10233f;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  min-width: 0;
+}
+.developer-issue-file-title small {
+  display: block;
+  margin-top: 0.25rem;
+}
+.developer-issue-file-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+.developer-issue-file-actions button,
+.developer-issue-file-actions a {
   display: inline-flex;
   align-items: center;
   gap: 0.4rem;
@@ -76,25 +112,12 @@
   color: #135994;
   font-weight: 600;
   cursor: pointer;
+  box-sizing: border-box;
+  text-decoration: none;
 }
 .developer-issue-preview {
-  margin: 0.8rem 0 0;
-  padding: 0.8rem;
-  background: #f5f8fc;
-  border: 1px solid #dbe5ef;
-  border-radius: 10px;
-}
-.developer-issue-preview iframe {
-  display: block;
-  width: 100%;
-  height: min(70vh, 750px);
-  min-height: 340px;
-  border: 1px solid #c8d6e5;
-  border-radius: 6px;
-  background: #fff;
-}
-.developer-issue-preview p {
-  margin: 0.65rem 0 0;
+  min-width: 0;
+  border-top: 1px solid #e3eaf1;
 }
 .developer-issue-modal-backdrop {
   position: fixed;
@@ -138,13 +161,10 @@
 }
 @media (max-width: 600px) {
   .developer-issue-file-row {
-    align-items: flex-start;
-    flex-direction: column;
+    grid-template-columns: minmax(0, 1fr);
+    align-items: start;
   }
   .developer-issue-file-actions {
     width: 100%;
-  }
-  .developer-issue-preview iframe {
-    min-height: 300px;
   }
 }
