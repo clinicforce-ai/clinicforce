@@ -1,4 +1,4 @@
-"""Staff issue reports for the unsaved pre-booking screen."""
+"""Staff issue reports for pre-booking and completed patient visits."""
 
 from __future__ import annotations
 
@@ -36,6 +36,8 @@ TYPES = {
 class IssueCreate(BaseModel):
     subject: str = Field(min_length=1, max_length=200, description="Short issue title shown in the developer inbox.")
     description: str = Field(min_length=1, max_length=10_000, description="What happened and what staff expected.")
+    patient_id: str | None = Field(default=None, max_length=200, description="Clinic patient ID for a completed eCW appointment report.")
+    appointment_id: str | None = Field(default=None, max_length=200, description="Completed eCW appointment ID from this patient's refreshed history.")
 
     @field_validator("subject", "description")
     @classmethod
@@ -128,6 +130,25 @@ class IssueSummary(BaseModel):
     reporter_login: str
     status: Literal["submitted", "resolved", "deleting"]
     resolved_at: str | None = None
+    patient_name: str | None = None
+    account_number: str | None = None
+    visit_at: str | None = None
+
+
+class IssueUpdate(BaseModel):
+    body: str = Field(min_length=1, max_length=10_000, description="Additional information appended to a reopened issue; the original report is preserved.")
+
+    @field_validator("body")
+    @classmethod
+    def clean_body(cls, value: str) -> str:
+        return IssueCreate.clean(value)
+
+
+class IssueUpdateSummary(BaseModel):
+    id: UUID
+    body: str
+    created_at: str
+    author_name: str
 
 
 class IssueStatusChange(BaseModel):
@@ -159,6 +180,7 @@ class IssueDetail(IssueSummary):
     files: list[IssueFileSummary]
     file_count: int
     page: int
+    updates: list[IssueUpdateSummary] = Field(default_factory=list)
 
 
 def _report(issue_id: UUID, practice_id: str) -> dict:
@@ -191,12 +213,40 @@ async def require_developer(request: Request) -> dict:
     return actor
 
 
+async def issue_actor(request: Request, issue_id: UUID) -> tuple[dict, dict]:
+    _staff.check_origin(request)
+    actor = await run_in_threadpool(_staff.staff_store.get_session,
+                                    request.cookies.get(_staff.STAFF_COOKIE, ""))
+    if not actor:
+        raise HTTPException(401, "Sign in to review issue reports")
+    report = await run_in_threadpool(store.detail, str(issue_id))
+    if not report or (actor["role"] != "developer" and
+                      (report["practice_id"] != actor["practice_id"] or report["created_by"] != actor["id"])):
+        raise HTTPException(404, "Issue report not found.")
+    return actor, report
+
+
 @router.post("/prebooking-issues", status_code=201, response_model=IssueDraftResponse,
-    description="Start a staff-only, practice-scoped pre-booking issue. This creates a draft, not a patient or estimate record. Submission saves it to the developer inbox; no email is sent.")
+    description="Start a staff issue. Optional patient and appointment IDs must identify a completed eCW visit in the clinic's refreshed visit cache; patient name, account number and visit time are copied server-side. Submission saves it in the creator's list and developer inbox; no email is sent.")
 async def create_issue(value: IssueCreate, request: Request):
     staff = await _staff.require_staff(request)
+    patient_name = account_number = visit_at = None
+    if bool(value.patient_id) != bool(value.appointment_id):
+        raise HTTPException(422, "Choose both patient and completed appointment.")
+    if value.patient_id:
+        patient = await run_in_threadpool(_staff.staff_store.get_patient, value.patient_id, staff["practice_id"])
+        if not patient or patient.get("identity_status") != "confirmed":
+            raise HTTPException(404, "Clinic patient not found.")
+        visits = patient.get("ecw_visit_cache") or []
+        visit = next((item for item in visits if str(item.get("appointment_id")) == value.appointment_id
+                      and str(item.get("status") or "").casefold() in {"finished", "completed"}), None)
+        if not visit:
+            raise HTTPException(422, "Refresh appointment history and choose a completed eCW visit.")
+        patient_name = " ".join((patient["given_name"], patient["family_name"]))
+        account_number = patient.get("ecw_account_number")
+        visit_at = visit.get("start") or visit.get("date")
     report = await run_in_threadpool(store.create, staff["practice_id"], staff["id"],
-                                     value.subject, value.description)
+                                     value.subject, value.description, patient_name, account_number, visit_at)
     return JSONResponse({"id": report["id"], "status": "draft"}, status_code=201, headers=_staff.NO_STORE)
 
 
@@ -292,6 +342,14 @@ async def issue_clinics(request: Request):
     return JSONResponse(await run_in_threadpool(store.clinics), headers=_staff.NO_STORE)
 
 
+@router.get("/prebooking-issues/mine", response_model=IssueListResponse,
+    description="Page through the signed-in staff member's submitted, resolved and deletion-pending reports. Other staff members' reports and drafts are excluded.")
+async def my_issues(request: Request, page: int = Query(default=1, ge=1)):
+    actor = await _staff.require_staff(request)
+    total, issues = await run_in_threadpool(store.list_mine, actor["practice_id"], actor["id"], page)
+    return JSONResponse({"total": total, "page": page, "issues": issues}, headers=_staff.NO_STORE)
+
+
 @router.get("/prebooking-issues", response_model=IssueListResponse,
     description="Page through submitted, resolved or deleting issues for one selected clinic. Developer reviewer only; drafts are excluded.")
 async def list_issues(request: Request, practice_id: str = Query(min_length=1), page: int = Query(default=1, ge=1)):
@@ -303,20 +361,34 @@ async def list_issues(request: Request, practice_id: str = Query(min_length=1), 
 
 
 @router.get("/prebooking-issues/{issue_id}", response_model=IssueDetail,
-    description="Return the selected case, status, reporter and paginated attachment metadata for the developer reviewer. Files can be previewed or downloaded through authenticated routes.")
+    description="Return a report to its staff creator or developer reviewer, including visit context, separately labeled later updates and paginated attachment metadata.")
 async def issue_detail(issue_id: UUID, request: Request, page: int = Query(default=1, ge=1)):
-    await require_developer(request)
-    report = await run_in_threadpool(store.detail, str(issue_id))
-    if not report:
-        raise HTTPException(404, "Issue report not found.")
+    _, report = await issue_actor(request, issue_id)
     total, files = await run_in_threadpool(store.files_page, str(issue_id), page)
-    return JSONResponse({**report, "file_count": total, "page": page, "files": files}, headers=_staff.NO_STORE)
+    updates = await run_in_threadpool(store.updates, str(issue_id))
+    return JSONResponse({**{key: value for key, value in report.items() if key != "created_by"},
+                         "file_count": total, "page": page, "files": files,
+                         "updates": updates}, headers=_staff.NO_STORE)
+
+
+@router.post("/prebooking-issues/{issue_id}/updates", status_code=201,
+    response_model=IssueUpdateSummary,
+    description="Append clearly separated new information to a pending report. Only its original staff creator may add updates; resolved cases must first be reopened.")
+async def add_issue_update(issue_id: UUID, value: IssueUpdate, request: Request):
+    actor = await _staff.require_staff(request)
+    report = await run_in_threadpool(store.detail, str(issue_id))
+    if not report or report["practice_id"] != actor["practice_id"] or report["created_by"] != actor["id"]:
+        raise HTTPException(404, "Issue report not found.")
+    added = await run_in_threadpool(store.add_update, str(issue_id), actor["practice_id"], actor["id"], value.body.strip())
+    if not added:
+        raise HTTPException(409, "Reopen this issue before adding information.")
+    return JSONResponse({**added, "author_name": actor["display_name"]}, status_code=201, headers=_staff.NO_STORE)
 
 
 @router.patch("/prebooking-issues/{issue_id}/status", response_model=IssueStatusResponse,
-    description="Developer reviewer only: close a submitted case as resolved, or reopen it. A case being deleted cannot change status.")
+    description="The developer reviewer or report creator can resolve or reopen a case. Reopened cases are pending and can receive staff updates. Deleting cases cannot change status.")
 async def change_issue_status(issue_id: UUID, value: IssueStatusChange, request: Request):
-    actor = await require_developer(request)
+    actor, _ = await issue_actor(request, issue_id)
     updated = await run_in_threadpool(store.set_status, str(issue_id), value.status, actor["id"])
     if not updated:
         raise HTTPException(404, "Issue report not found or being deleted.")
@@ -324,9 +396,9 @@ async def change_issue_status(issue_id: UUID, value: IssueStatusChange, request:
 
 
 @router.delete("/prebooking-issues/{issue_id}", status_code=204,
-    description="Developer reviewer only: permanently delete a case and every S3 version of its attached files. Storage failure leaves the case visible as deleting so this request can be retried.")
+    description="The developer reviewer or report creator can permanently delete a case and every S3 version of its files. Storage failure leaves it visible as deleting for retry.")
 async def delete_issue(issue_id: UUID, request: Request):
-    await require_developer(request)
+    await issue_actor(request, issue_id)
     files = await run_in_threadpool(store.begin_delete, str(issue_id))
     if files is None:
         raise HTTPException(404, "Issue report not found.")

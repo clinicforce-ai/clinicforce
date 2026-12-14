@@ -139,6 +139,10 @@ async def patient_appointments(patient_id: str, request: Request, include_ecw: b
                     await run_in_threadpool(staff_store.save_ecw_visit_cache, patient_id,
                                             actor['practice_id'], ecw_patient_id,
                                             [item for item in visits.values() if item.get('from_ecw')])
+                    if history.get('ecw_account_number'):
+                        await run_in_threadpool(staff_store.save_ecw_account_number, patient_id,
+                                                actor['practice_id'], ecw_patient_id,
+                                                history['ecw_account_number'])
                 except Exception:
                     logger.warning('Could not update practice-scoped eCW visit-date cache')
             except (ecw_backend.EcwBackendError, asyncio.TimeoutError):

@@ -1,0 +1,88 @@
+.staff-issue-history > .staff-text-button {
+  margin-bottom: 1rem;
+}
+.staff-issue-history .developer-issues-header {
+  margin-bottom: 1.4rem;
+}
+.staff-issue-update {
+  margin: 0.8rem 0;
+  padding: 1rem 1.15rem;
+  border: 1px solid #a8d8ce;
+  border-left: 5px solid #087f72;
+  border-radius: 10px;
+  background: #eaf7f3;
+  color: #133b35;
+}
+.staff-issue-update strong,
+.staff-issue-update small {
+  display: block;
+}
+.staff-issue-update small {
+  margin-top: 0.25rem;
+  color: #35645d;
+}
+.staff-issue-update p {
+  margin: 0.6rem 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.staff-issue-update-form {
+  display: grid;
+  gap: 0.7rem;
+  margin-top: 1.5rem;
+}
+.staff-issue-update-form label {
+  font-weight: 700;
+}
+.staff-issue-update-form textarea {
+  width: 100%;
+  min-height: 7rem;
+  padding: 0.8rem;
+  box-sizing: border-box;
+  border: 1px solid #9db6c7;
+  border-radius: 9px;
+  color: #10233f;
+  background: #fff;
+  font: inherit;
+  resize: vertical;
+}
+.staff-issue-update-form button {
+  justify-self: start;
+  min-height: 44px;
+}
+.staff-issue-update-form textarea:focus-visible,
+.staff-issue-files a:focus-visible {
+  outline: 3px solid #087f72;
+  outline-offset: 2px;
+}
+.staff-issue-files {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.staff-issue-files li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.7rem;
+  padding: 0.8rem 0;
+  border-bottom: 1px solid #dbe5ef;
+}
+.staff-issue-files span {
+  overflow-wrap: anywhere;
+}
+.staff-issue-files a {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-height: 44px;
+}
+.prebooking-issue-context {
+  font-weight: 650;
+}
+@media (max-width: 600px) {
+  .staff-issue-history .developer-issue-detail {
+    padding: 1rem;
+  }
+}

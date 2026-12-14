@@ -73,6 +73,7 @@ def test_case_actions_keep_case_when_s3_delete_fails():
         app = FastAPI()
         app.include_router(staff_issues.router)
         with patch.object(staff_issues, "require_developer", side_effect=reviewer), \
+             patch.object(staff_issues, "issue_actor", return_value=(ACTOR, REPORT)), \
              patch.object(staff_issues.store, "set_status", return_value={"id": ISSUE, "status": "resolved", "resolved_at": "2026-01-01T00:00:00Z"}) as status, \
              patch.object(staff_issues.store, "begin_delete", return_value=[{"object_key": KEY}]), \
              patch.object(storage, "delete_all_versions", side_effect=[RuntimeError("synthetic failure"), None]) as files, \

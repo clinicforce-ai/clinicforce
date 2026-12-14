@@ -25,7 +25,7 @@ import {
 const IssueAttachmentViewer = lazy(() => import('./IssueAttachmentViewer'))
 
 function dateLabel(value: string) {
-  return new Date(value).toLocaleString()
+  return value.includes('T') ? new Date(value).toLocaleString() : `${value} · time unavailable`
 }
 
 function sizeLabel(bytes: number) {
@@ -152,7 +152,7 @@ export default function DeveloperIssueInbox() {
           <p className="staff-eyebrow">ClinicForce · Issue review</p>
           <h1>{detail ? 'Issue details' : 'Reported issues'}</h1>
           <p className="staff-muted">
-            Review, resolve and manage pre-booking reports and their files.
+            Review, resolve and manage staff reports, visit context and files.
           </p>
         </div>
         <button
@@ -191,7 +191,7 @@ export default function DeveloperIssueInbox() {
                 ? 'Resolved'
                 : detail.status === 'deleting'
                   ? 'Deletion pending'
-                  : 'Open'}
+                  : 'Pending'}
             </span>
             {detail.status !== 'deleting' && (
               <button
@@ -240,9 +240,39 @@ export default function DeveloperIssueInbox() {
                 {detail.reporter_name} · {detail.reporter_login}
               </dd>
             </div>
+            {detail.patient_name && (
+              <div>
+                <dt>Patient</dt>
+                <dd>{detail.patient_name}</dd>
+              </div>
+            )}
+            {detail.account_number && (
+              <div>
+                <dt>eCW account</dt>
+                <dd>{detail.account_number}</dd>
+              </div>
+            )}
+            {detail.visit_at && (
+              <div>
+                <dt>Visit date and time</dt>
+                <dd>{dateLabel(detail.visit_at)}</dd>
+              </div>
+            )}
           </dl>
-          <h3>Description</h3>
+          <h3>Original report</h3>
           <p className="developer-issue-description">{detail.description}</p>
+          {detail.updates?.length > 0 && (
+            <section aria-label="Additional information">
+              <h3>Additional information</h3>
+              {detail.updates.map((item) => (
+                <article className="staff-issue-update" key={item.id}>
+                  <strong>New information · {item.author_name}</strong>
+                  <small>{dateLabel(item.created_at)}</small>
+                  <p>{item.body}</p>
+                </article>
+              ))}
+            </section>
+          )}
           <h3>Attached files ({detail.file_count})</h3>
           {detail.files.length ? (
             <ul className="developer-issue-files">
@@ -359,11 +389,12 @@ export default function DeveloperIssueInbox() {
                     ? 'Resolved'
                     : issue.status === 'deleting'
                       ? 'Deletion pending'
-                      : 'Open'}
+                      : 'Pending'}
                 </span>
                 <span className="staff-muted">{issue.description}</span>
                 <small>
                   Case {issue.id} · {issue.reporter_name} · {dateLabel(issue.submitted_at)}
+                  {issue.patient_name && ` · ${issue.patient_name}`}
                 </small>
               </button>
             ))}

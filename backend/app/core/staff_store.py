@@ -303,9 +303,9 @@ def save_ecw_account_number(patient_id: str, practice_id: str, ecw_patient_id: s
 
 
 def save_ecw_visit_cache(patient_id: str, practice_id: str, ecw_patient_id: str, visits: list[dict]) -> None:
-    """Keep only date-list fields from a complete, verified eCW read."""
-    summary = [{"date": item.get("date"), "start": item.get("start"), "status": item.get("status")}
-               for item in visits if item.get("from_ecw")]
+    """Keep only visit-list fields needed for date display and completed-visit reports."""
+    summary = [{"date": item.get("date"), "start": item.get("start"), "status": item.get("status"),
+                "appointment_id": item.get("appointment_id")} for item in visits if item.get("from_ecw")]
     with _connection() as connection:
         connection.execute("""UPDATE staff_patients SET ecw_visit_cache=%s::jsonb,
             ecw_visit_cache_patient_id=%s, ecw_visit_cached_at=%s

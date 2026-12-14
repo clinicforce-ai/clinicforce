@@ -4,16 +4,19 @@ import {
   type PatientAppointmentHistory as History,
 } from '../../services/api/staff-patients'
 import SavedInsuranceChecks from '../insurance-history/SavedInsuranceChecks'
+import PrebookingIssueReport from './PrebookingIssueReport'
 
 const PAGE_SIZE = 7
 export default function PatientAppointmentHistory({
   patientId,
   patientName,
   onChecksChange,
+  onOpenIssues,
 }: {
   patientId: string
   patientName: string
   onChecksChange: () => void
+  onOpenIssues: () => void
 }) {
   const [history, setHistory] = useState<History | null>(null)
   const [page, setPage] = useState(1)
@@ -111,6 +114,20 @@ export default function PatientAppointmentHistory({
               Appointment: {new Date(visit.start).toLocaleString()}
             </p>
           )}
+          {visit.from_ecw &&
+            visit.appointment_id &&
+            ['finished', 'completed'].includes(visit.status.toLowerCase()) && (
+              <PrebookingIssueReport
+                onOpenIssues={onOpenIssues}
+                visit={{
+                  patientId,
+                  appointmentId: visit.appointment_id,
+                  patientName,
+                  accountNumber: history?.ecw_account_number || null,
+                  visitAt: visit.start || visit.date || '',
+                }}
+              />
+            )}
           {visit.checks.length ? (
             <SavedInsuranceChecks
               intakeId={visit.checks[0].intake_id!}

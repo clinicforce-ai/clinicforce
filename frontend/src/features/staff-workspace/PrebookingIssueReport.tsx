@@ -1,11 +1,12 @@
 import { useState, type FormEvent } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
-import { Flag, Paperclip, Trash2, X } from 'lucide-react'
+import { ArrowRight, Flag, Paperclip, Trash2, X } from 'lucide-react'
 import {
   createPrebookingIssue,
   submitPrebookingIssue,
   uploadPrebookingIssueFile,
   type IssueSubmitResult,
+  type IssueVisitContext,
 } from '../../services/api/prebooking-issues'
 
 const extensions = [
@@ -33,7 +34,13 @@ function displaySize(bytes: number) {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`
 }
 
-export default function PrebookingIssueReport() {
+export default function PrebookingIssueReport({
+  visit,
+  onOpenIssues,
+}: {
+  visit?: IssueVisitContext
+  onOpenIssues?: () => void
+}) {
   const [open, setOpen] = useState(false)
   const [subject, setSubject] = useState('')
   const [description, setDescription] = useState('')
@@ -89,7 +96,7 @@ export default function PrebookingIssueReport() {
     setUploaded(0)
     setProgressLabel('Saving report…')
     try {
-      const issue = await createPrebookingIssue(subject.trim(), description.trim())
+      const issue = await createPrebookingIssue(subject.trim(), description.trim(), visit)
       setReference(issue.id)
       let completed = 0
       for (const [index, item] of files.entries()) {
@@ -131,10 +138,22 @@ export default function PrebookingIssueReport() {
         >
           <div className="prebooking-issue-heading">
             <div>
-              <Dialog.Title>Report a pre-booking issue</Dialog.Title>
+              <Dialog.Title>
+                {visit ? 'Report a visit issue' : 'Report a pre-booking issue'}
+              </Dialog.Title>
               <Dialog.Description id="prebooking-issue-intro">
                 Tell us what happened. Add screenshots or documents if they help explain the issue.
               </Dialog.Description>
+              {visit && (
+                <p className="prebooking-issue-context">
+                  {visit.patientName} ·{' '}
+                  {visit.accountNumber ? `eCW ACCT ${visit.accountNumber} · ` : ''}
+                  Visit{' '}
+                  {visit.visitAt.includes('T')
+                    ? new Date(visit.visitAt).toLocaleString()
+                    : `${visit.visitAt} · time unavailable`}
+                </p>
+              )}
             </div>
             <Dialog.Close
               className="prebooking-issue-close"
@@ -156,6 +175,17 @@ export default function PrebookingIssueReport() {
                   Done
                 </button>
               </Dialog.Close>
+              {onOpenIssues && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    changeOpen(false)
+                    onOpenIssues()
+                  }}
+                >
+                  View my issues <ArrowRight size={17} aria-hidden="true" />
+                </button>
+              )}
             </div>
           ) : (
             <form onSubmit={(event) => void submit(event)}>
@@ -241,6 +271,18 @@ export default function PrebookingIssueReport() {
                 </p>
               )}
               <div className="prebooking-issue-actions">
+                {onOpenIssues && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      changeOpen(false)
+                      onOpenIssues()
+                    }}
+                  >
+                    View my issues <ArrowRight size={17} aria-hidden="true" />
+                  </button>
+                )}
                 <Dialog.Close asChild>
                   <button type="button" disabled={busy}>
                     Cancel

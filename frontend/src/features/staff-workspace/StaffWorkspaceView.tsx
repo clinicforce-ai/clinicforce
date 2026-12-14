@@ -8,6 +8,7 @@ import StaffPatientMatchScreen from './StaffPatientMatchScreen'
 import StaffPatientRecordScreen from './StaffPatientRecordScreen'
 import StaffMembersScreen from './StaffMembersScreen'
 import DeveloperIssueInbox from './DeveloperIssueInbox'
+import StaffIssueHistory from './StaffIssueHistory'
 import {
   ArrowLeft,
   ChevronRight,
@@ -16,6 +17,7 @@ import {
   LogOut,
   QrCode,
   ShieldCheck,
+  Flag,
   Upload,
   Users,
 } from 'lucide-react'
@@ -255,6 +257,13 @@ export default function StaffWorkspaceView({ model }: { model: StaffWorkspaceMod
             <ShieldCheck size={18} /> Check before booking
           </button>
           <button
+            className={screen === 'issues' ? 'staff-current' : ''}
+            onClick={() => navigate('issues')}
+            disabled={Boolean(busy)}
+          >
+            <Flag size={18} /> My reported issues
+          </button>
+          <button
             className={screen === 'links' ? 'staff-current' : ''}
             onClick={() => {
               setLinkBack('inbox')
@@ -325,6 +334,7 @@ export default function StaffWorkspaceView({ model }: { model: StaffWorkspaceMod
             visible={model.active !== false}
             initialPatientId={historyPatientId}
             onPullEcw={() => navigate('lookup')}
+            onOpenIssues={() => navigate('issues')}
             onOpenIntake={openIntake}
             onRecheckEstimate={(intakeId, appointmentId) =>
               onOpenInsurance(intakeId, 'commercial', true, appointmentId)
@@ -340,9 +350,11 @@ export default function StaffWorkspaceView({ model }: { model: StaffWorkspaceMod
         {screen === 'prebooking' && (
           <StaffPrebookingScreen
             onBack={() => navigate('patients')}
+            onOpenIssues={() => navigate('issues')}
             practiceId={session.practice_id}
           />
         )}
+        {screen === 'issues' && <StaffIssueHistory onBack={() => navigate('patients')} />}
         {screen === 'links' && (
           <StaffUploadLinks
             key={linkPatient?.id || linkPatient?.intakeId || 'new'}
