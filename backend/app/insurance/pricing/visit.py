@@ -4,7 +4,7 @@ from __future__ import annotations
 from copy import deepcopy
 from datetime import date
 
-from app.insurance import commercial, cpt_rules, identity
+from app.insurance import commercial, cpt_rules, fep_focus_diagnostics, identity
 from app.insurance import published_plan_benefits
 from app.insurance.network_participation import verified_out_of_network
 from app.insurance.stedi_benefits.linked import merge_linked_medical_oop
@@ -173,6 +173,8 @@ def price_lines(codes: list[dict], rates: list[dict], benefits: dict, rules: dic
             raw_benefits['network_evidence_ids'] = benefits.get('network_evidence_ids', [])
         raw_benefits = published_plan_benefits.apply_office_terms(
             raw_benefits, benefits, rules, service_date, code['code'])
+        fep_focus_diagnostics.apply(raw_benefits, benefits, rules, line_payload,
+                                    service_date, code['code'])
         stc = (raw_benefits.get('resolved_service_type') or stc) if stc else None
         # Name differences remain on the case for billing. They do not stop
         # arithmetic for an explicitly conditional estimate of this policy.
@@ -296,6 +298,8 @@ def price_lines(codes: list[dict], rates: list[dict], benefits: dict, rules: dic
                 'benefit_basis': applied.get('benefit_label') or f'Service category {stc}' if stc else 'Service category needs mapping',
                 'conditions': [],
                 'issues': [reason for reason in applied.get('review_reasons', []) if not _workflow_condition(reason)], 'calculation': None}
+        if applied.get('published_diagnostic_rule'):
+            line['benefit_source'] = applied['published_diagnostic_rule']['label']
         if name_difference:
             line['conditions'].append('Estimated using the returned policy; patient names differ between eCW and the payer.')
         if direct:

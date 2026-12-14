@@ -169,8 +169,14 @@ def build(result: dict, review: dict | None = None) -> dict:
           and (not unapproved_services or suggested_plan)):
         amount = price.get('patient_min_cents')
         medicare_schedule = any(line.get('allowed_basis') == 'medicare_fee_schedule' for line in lines)
+        focus_diagnostic_deductible = bool(lines) and all(
+            (line.get('benefits') or {}).get('published_diagnostic_rule')
+            and (line.get('calculation') or {}).get('coinsurance_base_cents') == 0
+            for line in lines)
         guidance.update(status='estimated', basis='anticipated_services',
-                        reason=('Estimated patient share using the clinic-approved Medicare fee schedule and member benefits. Apply Medicare member billing protections.'
+                        reason=('Refundable advance: the selected diagnostic fee references fall entirely within the remaining individual deductible. The published 30% coinsurance has no post-deductible base in this estimate. Reconcile against the processed FEP claim and refund any excess.'
+                                if focus_diagnostic_deductible else
+                                'Estimated patient share using the clinic-approved Medicare fee schedule and member benefits. Apply Medicare member billing protections.'
                                 if medicare_schedule else
                                 'Estimated patient share of the payer out-of-network allowed amount. Apply Medicare Advantage member billing protections.'
                                 if ma_plan and benefits.get('network_status') == 'out_of_network' else
