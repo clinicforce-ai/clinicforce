@@ -12,6 +12,7 @@ from app.api.routers.commercial_estimator import PrevisitInput, VisitReviewInput
 from app.api.routers.commercial_flow.commercial_previsit_pricing import _previsit_service_types, _payer_previsit_service_types, _reviewed_service_types
 from app.api.routers.commercial_flow.commercial_previsit_submit import same_member_and_medical_plan
 from app.api.routers.commercial_flow.commercial_previsit_reuse import retain_saved_group_binding, support_saved_card_conflict, telehealth_setting
+from app.api.routers.commercial_flow.commercial_recovery_cards import card_candidate_for_recovery
 
 
 class PrevisitFlowTest(unittest.IsolatedAsyncioTestCase):
@@ -318,6 +319,41 @@ class PrevisitFlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(_compare_card_hints(card, inputs, source)['office_visit_copay_pair'], '$25/$35')
         self.assertNotIn('office_visit_copay_pair', _compare_card_hints(
             {**card, 'fields': {**card['fields'], 'group_number': 'OTHER'}}, inputs, source))
+
+    def test_group_only_card_conflict_checks_payer_group_before_clearing(self):
+        from app.insurance.stedi_discovery import candidates, card_followup_confirms
+
+        fields = {'member_name': 'Pat Example', 'member_id': 'MEM-123',
+                  'group_number': 'CARD-GROUP'}  # The scanned card has no issuer or DOB field.
+        card = {'status': 'read', 'count': 1, 'fields': fields}
+        inputs = {'service_date': '2026-12-14', 'member_id': 'MEM-123',
+                  'group_number': 'ECW-GROUP', 'relationship': '18',
+                  'patient': {'patient_first_name': 'Pat', 'patient_last_name': 'Example',
+                              'patient_birth_date': '1984-09-10'},
+                  'subscriber': {'firstName': 'Pat', 'lastName': 'Example', 'birthDate': '1984-09-10'}}
+        source = {'payer': 'Blue Cross Blue Shield Tx', '_patient_id': 'patient-1',
+                  'coverage_id': 'policy-1', 'active_coverages': 1}
+        check = _compare_card_hints(card, inputs.copy(), source)
+        self.assertEqual(check['conflicts'], ['group_number'])
+        self.assertTrue(check['alternative_supported'])
+        self.assertTrue(check['group_only_alternative'])
+        candidate = card_candidate_for_recovery(fields, {'inputs': inputs, 'source': source,
+                                                           'result': {'card_check': check}})
+        self.assertEqual(candidate['payer']['name'], source['payer'])
+        self.assertEqual(candidate['subscriber']['groupNumber'], 'CARD-GROUP')
+        self.assertEqual(len(candidates({'items': [candidate]}, inputs, source)), 1)
+        response = {'tradingPartnerServiceId': 'TEST', 'subscriber': {
+            'firstName': 'Pat', 'lastName': 'Example', 'dateOfBirth': '1984-09-10',
+            'memberId': 'MEM-123', 'groupNumber': 'CARD-GROUP'}}
+        self.assertTrue(card_followup_confirms(candidate, response, inputs, 'TEST'))
+        response['subscriber']['groupNumber'] = 'ECW-GROUP'
+        self.assertFalse(card_followup_confirms(candidate, response, inputs, 'TEST'))
+        self.assertIsNone(card_candidate_for_recovery(fields, {'inputs': inputs, 'source': source,
+                                                               'result': {'card_check': {}}}))
+        for changed in ({'member_id': 'OTHER'}, {'member_name': 'Other Person'},
+                        {'birth_date': '1990-01-01'}):
+            self.assertFalse(_compare_card_hints({**card, 'fields': {**fields, **changed}},
+                                                  inputs.copy(), source).get('group_only_alternative'))
 
     def test_presbyterian_card_with_aetna_network_logo_starts_card_payer_review(self):
         from app.insurance.v1_sources import card_fields
