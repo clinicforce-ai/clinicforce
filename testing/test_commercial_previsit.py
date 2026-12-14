@@ -1407,3 +1407,27 @@ PCP $0 Specialist $50''')])
         self.assertEqual(result, {'recovery': 'started'})
         self.assertEqual(discovery.await_args.args[4]['rendering_npi'], '1234567890')
         self.assertEqual(discovery.await_args.args[4]['rendering_first'], 'Ada')
+
+    async def test_group_conflict_enters_discovery_with_the_ecw_provider(self):
+        session = {'practice_id': 'clinic', 'staff': {'practice_name': 'Clinic'},
+                   'intake': {'patient': {'given_name': 'Pat', 'family_name': 'Example',
+                                         'birth_date': '1980-01-01'}, 'fields': {}}}
+        inputs = {'service_date': date.today().isoformat(), 'lines': [],
+                  'patient': {}, 'subscriber': {},
+                  'rendering_provider': {'npi': '1234567890'}}
+        source = {'appointment_id': 'visit', 'active_coverages': 1,
+                  'rendering_provider': {'npi': '1234567890',
+                                         'first_name': 'Ada', 'last_name': 'Clinician'}}
+        check = {'status': 'conflict', 'conflicts': ['group_number'],
+                 'alternative_supported': True, 'group_only_alternative': True}
+        with patch('app.api.routers.commercial_estimator._session', AsyncMock(return_value=session)), \
+             patch('app.api.routers.commercial_estimator.ecw_backend.configured', return_value=True), \
+             patch('app.api.routers.commercial_estimator.ecw_backend.fetch_inputs', AsyncMock(return_value=(inputs, [], source))), \
+             patch('app.api.routers.commercial_estimator._ecw_practice_config', return_value={}), \
+             patch('app.api.routers.commercial_estimator._read_card_hints', AsyncMock(return_value={'status': 'read', 'count': 1, 'fields': {}})), \
+             patch('app.api.routers.commercial_estimator._compare_card_hints', return_value=check), \
+             patch('app.api.routers.commercial_estimator._begin_coverage_discovery', AsyncMock(return_value={'recovery': 'started'})) as discovery:
+            result = await previsit_estimate(PrevisitInput(appointment_id='visit'), MagicMock())
+        self.assertEqual(result, {'recovery': 'started'})
+        self.assertEqual(discovery.await_args.args[4]['rendering_npi'], '1234567890')
+        self.assertEqual(discovery.await_args.args[4]['rendering_first'], 'Ada')

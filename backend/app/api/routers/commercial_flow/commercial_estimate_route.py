@@ -379,6 +379,15 @@ async def previsit_estimate(value: _api.PrevisitInput, request: _api.Request, ba
     result['payer'] = source.get('payer')
     _api.collection_event('card_precheck', practice_id=session['practice_id'], intake_id=(session.get('intake') or {}).get('id'),
                      stage='before_eligibility', outcome=result['card_check']['status'], count=card.get('count', 0))
+    rendering = source.get("rendering_provider") or {}
+    billing = source.get("billing_provider") or {}
+    rendering_npi = str(rendering.get("npi") or (inputs.get("rendering_provider") or {}).get("npi") or "")
+    billing_npi = str(billing.get("npi") or "")
+    organization_name = str(billing.get("name") or session.get("staff", {}).get("practice_name") or "")
+    rendering_first, rendering_last = str(rendering.get("first_name") or ""), str(rendering.get("last_name") or "")
+    provider = {"rendering_npi": rendering_npi, "rendering_first": rendering_first,
+                "rendering_last": rendering_last, "billing_npi": billing_npi,
+                "organization_name": organization_name}
     card_member_conflict_only = _unique_ecw_member_conflict(result['card_check'], coverage)
     if card_member_conflict_only:
         result['issues'].append('The card member ID differs from eCW; checking the unique eCW policy without using the card number.')
@@ -401,15 +410,6 @@ async def previsit_estimate(value: _api.PrevisitInput, request: _api.Request, ba
     saved_result = None if setting else await reuse_saved_eligibility(_api, result, session, inputs, source, coverage)
     if saved_result is not None:
         return saved_result
-    rendering = source.get("rendering_provider") or {}
-    billing = source.get("billing_provider") or {}
-    rendering_npi = str(rendering.get("npi") or (inputs.get("rendering_provider") or {}).get("npi") or "")
-    billing_npi = str(billing.get("npi") or "")
-    organization_name = str(billing.get("name") or session.get("staff", {}).get("practice_name") or "")
-    rendering_first, rendering_last = str(rendering.get("first_name") or ""), str(rendering.get("last_name") or "")
-    provider = {"rendering_npi": rendering_npi, "rendering_first": rendering_first,
-                "rendering_last": rendering_last, "billing_npi": billing_npi,
-                "organization_name": organization_name}
     if not ((_api.re.fullmatch(r"\d{10}", rendering_npi) and rendering_first and rendering_last) or
             (_api.re.fullmatch(r"\d{10}", billing_npi) and organization_name)):
         result["issues"].append("eCW did not return a matched provider name and NPI needed for the payer check.")
