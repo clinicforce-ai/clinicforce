@@ -190,14 +190,19 @@ def _compare_card_hints(card: dict, inputs: dict, source: dict) -> dict:
     if (patient_bound and member_matches and name_matches and (not card_dob or dob_matches)
             and not result['conflicts'] and printed_copay):
         result['office_copay_cents'] = int(printed_copay[1]) * 100 + int(printed_copay[2] or 0)
+    group_only_alternative = bool(patient_bound and member_matches and name_matches
+        and (not card_dob or dob_matches) and result['conflicts'] == ['group_number']
+        and not result['differences'] and fields.get('group_number') and source.get('payer'))
     result['alternative_supported'] = bool(candidate and name_matches and
         (not card_dob or dob_matches) and not phcs_hpi_card and (
-            cigna_card_policy or alternate_ecw_policy or patient_bound and (
+            cigna_card_policy or alternate_ecw_policy or group_only_alternative or patient_bound and (
                 bool(result['conflicts']) and dob_matches and group_matches or
                 payer_difference and member_matches and (group_matches or dob_matches))))
     if result['alternative_supported']:
         result['alternative_fingerprint'] = _api.hashlib.sha256(_api.json.dumps(fields, sort_keys=True).encode()).hexdigest()
         result['cigna_card_policy'] = cigna_card_policy
+        if group_only_alternative:
+            result['group_only_alternative'] = True
     if result['conflicts']:
         result['status'] = 'conflict'
         return result
@@ -240,6 +245,15 @@ def _compare_card_hints(card: dict, inputs: dict, source: dict) -> dict:
     return result
 
 
+def card_candidate_for_recovery(fields: dict, context: dict) -> dict | None:
+    """For a sole group conflict, route an issuer-unlabeled card through its linked eCW payer."""
+    source = context['source']
+    check = (context.get('result') or {}).get('card_check') or {}
+    if check.get('group_only_alternative') is True:
+        fields = {**fields, 'payer': fields.get('payer') or source.get('payer')}
+    return _api.stedi_discovery.card_candidate(fields, context['inputs'], source)
+
+
 async def _recover_card(case: dict, session: dict, provider: dict) -> bool:
     """Read patient-bound stored/eCW cards once; OCR is never benefit evidence."""
     context, recovery = case['previsit_context'], case['previsit_discovery']
@@ -270,7 +284,7 @@ async def _recover_card(case: dict, session: dict, provider: dict) -> bool:
             _api._recovery_event(case, session, 'card_download', 'complete', count=count)
             _api._recovery_event(case, session, 'card_ocr', 'complete', count=len(fields))
             recovery['card_evidence'] = evidence
-            item = _api.stedi_discovery.card_candidate(fields, context['inputs'], context['source'])
+            item = card_candidate_for_recovery(fields, context)
             if item:
                 payload = {'items': [item]}
                 key = await _api.run_in_threadpool(_api.object_store.put_staff_document, session['practice_id'], case['id'],
