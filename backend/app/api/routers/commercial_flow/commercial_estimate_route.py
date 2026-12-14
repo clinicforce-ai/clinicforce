@@ -33,7 +33,7 @@ from app.api.routers.commercial_flow.commercial_previsit_appointment import load
     "until the home audio-video default or a saved/explicit setting has applicable telehealth benefits. Staff may submit "
     "telehealth_pos and telehealth_modality together to override the home audio-video default; the visit retains "
     "that setting and uses a separate payer inquiry slot. A fresh same-visit, patient-bound dependent "
-    "response can supply the verified policyholder identity for the new inquiry. Office-only fee "
+    "response can supply the verified policyholder identity for the new inquiry. Office-only insurer fee "
     "schedules do not price a telehealth visit. A skin-biopsy "
     "booking without a site count starts with editable CPT 11104 x1. An explicit established "
     "follow-up adds provisional CPT 99213; separate E/M needs documented evaluation and modifier review. A supported "
