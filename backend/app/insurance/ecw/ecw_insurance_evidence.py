@@ -13,11 +13,11 @@ import httpx
 import fitz
 
 from app.insurance import golden
-from app.insurance.ecw.ecw_card_packets import compact_card_packet, generic_priority
+from app.insurance.ecw.ecw_card_packets import (compact_card_packet, generic_priority,
+    insurance_document_hint, scanned_card_pages)
+from app.insurance.ecw.ecw_card_vision import visual_card_pages
 from app.insurance.ecw.ecw_fields import _concept_labels, _name, _norm, _reference
 from app.insurance.ecw.ecw_coverage import saved_eligibility_summary
-
-
 
 async def fetch_claim_identifiers(backend: ModuleType, source: dict, *, transport: httpx.AsyncBaseTransport | None = None) -> list[str]:
     """Correlate remittances to this eCW patient, including same-name dependents."""
@@ -303,20 +303,21 @@ async def insurance_cards(backend: ModuleType, patient_id: str, *, document_id: 
                 r'\btype\s+of\s+coverage\b', r'\bmedical\s+network\b',
                 r'\bpharmacy\s+plan\b', r'\brx\s*bin\b')) >= 2
 
-        def verified_generic_cards(mime: str, content: bytes) -> list[tuple[int | None, bytes]] | None:
+        def verified_generic_cards(mime: str, content: bytes, hint: bool) -> list[tuple[int | None, bytes]] | None:
             try:
+                visual = visual_card_pages(mime, content)
+                if visual:
+                    return visual
                 if mime != 'application/pdf':
                     return [(None, content)] if card_text(golden._image_text(content, local_mode='6')) else []
                 with fitz.open(stream=content, filetype='pdf') as document:
-                    if document.needs_pass or document.page_count > 20:
+                    if document.needs_pass or document.page_count > 40:
                         return None
-                    # eCW also files card scans as generic patient PDFs. Their
-                    # text often has "Medicare Number" or "Member ID" without
-                    # the group/name labels required by the older OCR matcher.
-                    # Require every page to contain a card-shaped image so a
-                    # clinical letter mentioning a member number stays hidden.
                     if compact_card_packet(document):
                         return [(None, content)]
+                    scanned = scanned_card_pages(document, content, hint=hint)
+                    if scanned is not None:
+                        return scanned
                     if document.page_count <= golden.MAX_PDF_PAGES:
                         text = '\n'.join(page.get_text(sort=True) for page in document)
                         if card_text(text):
@@ -405,6 +406,8 @@ async def insurance_cards(backend: ModuleType, patient_id: str, *, document_id: 
                 examined.add(key)
                 generic.append((row, attachment, key, mime))
 
+        hints = {key: insurance_document_hint(row, attachment) for row, attachment, key, _ in generic}
+        generic.sort(key=lambda item: not hints[item[2]])
         read_limit = asyncio.Semaphore(3)
 
         async def read_generic(item):
@@ -415,11 +418,10 @@ async def insurance_cards(backend: ModuleType, patient_id: str, *, document_id: 
                 except (backend.EcwBackendError, httpx.HTTPError):
                     return None
 
-        def inspect_generic(mime: str, data: bytes, size: str):
+        def inspect_generic(mime: str, data: bytes, size: str, hint: bool):
             with backend._stage('card_inspect', resource=size):
-                return verified_generic_cards(mime, data)
+                return verified_generic_cards(mime, data, hint)
 
-        # Defer long-packet OCR until all short candidates are checked.
         deferred_long = []
         found_generic = False
         for offset in range(0, len(generic), 6):
@@ -431,18 +433,18 @@ async def insurance_cards(backend: ModuleType, patient_id: str, *, document_id: 
                 if data is None:
                     unreadable = True
                 else:
-                    priority = generic_priority(mime, data)
+                    priority = generic_priority(mime, data, hint=hints[key])
                     if priority == 0:
                         deferred_long.append(item)
                     else:
                         candidates.append((priority, key, mime, data))
-            for priority in (3, 2, 1):
+            for priority in (4, 3, 2, 1):
                 ranked = [item for item in candidates if item[0] == priority]
                 for start in range(0, len(ranked), 3):
                     selected = ranked[start:start + 3]
                     inspected = await asyncio.gather(*(
-                        asyncio.to_thread(inspect_generic, mime, data, 'short')
-                        for _, _, mime, data in selected
+                        asyncio.to_thread(inspect_generic, mime, data, 'short', hints[key])
+                        for _, key, mime, data in selected
                     ))
                     for (_, key, mime, _), matches in zip(selected, inspected):
                         if matches is None:
@@ -461,7 +463,7 @@ async def insurance_cards(backend: ModuleType, patient_id: str, *, document_id: 
                                 card['_content'] = card_bytes
                             cards.append(card)
                             found_generic = True
-                if priority == 3 and found_generic and document_id is None:
+                if priority in (4, 3) and found_generic and document_id is None:
                     return cards
         if found_generic and document_id is None:
             return cards
@@ -472,7 +474,7 @@ async def insurance_cards(backend: ModuleType, patient_id: str, *, document_id: 
             selected = [(item[2], item[3], data) for item, data in zip(batch, downloaded) if data is not None]
             unreadable = unreadable or len(selected) != len(batch)
             inspected = await asyncio.gather(*(
-                asyncio.to_thread(inspect_generic, mime, data, 'long') for _, mime, data in selected
+                asyncio.to_thread(inspect_generic, mime, data, 'long', hints[key]) for key, mime, data in selected
             ))
             for (key, mime, _), matches in zip(selected, inspected):
                 if matches is None:
