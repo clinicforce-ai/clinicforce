@@ -122,6 +122,7 @@ def test_four_area_cash_booking_uses_full_study_package_without_guessing_cpts():
     inputs = {'service_date': '2026-11-16', 'visit_type': 'established',
               'reason': 'Reason: EMG 4 Areas', 'appointment_reason': 'EMG 4 Areas', 'lines': []}
     source = {'active_coverages': 0, 'coverage_retrieval': {'status': 'empty'},
+              'self_pay_recorded': True,
               'appointment_notes_status': 'not_exposed', 'appointment_fields': []}
     schedule = {'id': 'schedule', 'filename': 'synthetic-cash.docx', 'effective_from': '2026-09-04',
         'rows': [{'code': 'named:full-study', 'cash_cents': 130000, 'price_kind': 'named_package',
