@@ -1,28 +1,23 @@
-"""Reprice older saved visits whose completed empty eCW read was left in Insurance mode."""
+"""Keep saved cash options separate from verified insurance decisions."""
 import re
 
-from app.insurance import amount_explanation, ecw_billing, practice_prices
+from app.insurance import amount_explanation, ecw_billing
 
 
-def restore_empty_coverage_cash(result: dict, case: dict, practice_id: str | None) -> None:
+def restore_unverified_coverage_insurance(result: dict, case: dict) -> None:
+    """An empty eCW Coverage read alone is not a self-pay election."""
     source = case['previsit_context'].get('source') or {}
     review = case.get('visit_review') or {}
-    if (not practice_id or review.get('payment_mode') is not None
-            or result.get('payment_mode') != 'insurance'
+    if (review.get('payment_mode') is not None
+            or result.get('payment_mode') != 'cash'
             or not ecw_billing.cash_without_coverage(source)
-            or result.get('checked_at') or case.get('previsit_discovery')
-            or (result.get('benefits') or {}).get('active') is True
-            or (result.get('reference_benefits') or {}).get('active') is True):
+            or source.get('self_pay_recorded')
+            or (ecw_billing.collection_note(source.get('appointment_fields') or []) or {}).get('kind') == 'self_pay'
+            or case.get('previsit', {}).get('request_state') != 'not_requested'
+            or case.get('previsit_discovery')):
         return
-    result['payment_mode'] = 'cash'
-    for key in ('cash_quote', 'cash_schedule', 'practice_cash_source'):
-        result.pop(key, None)
-    price = result.setdefault('price_range', {})
-    price.update(cash_complete=False, cash_min_cents=None, cash_max_cents=None)
-    if (price.get('lines') and isinstance(result.get('available_codes'), list)
-            and (schedule := practice_prices.current(practice_id, result['service_date']))):
-        practice_prices.apply(result, schedule, review)
-    practice_prices.apply_visit_quote(result, review)
+    result['payment_mode'] = 'insurance'
+    result.pop('cash_fallback', None)
 
 
 def apply_unroutable_phcs_cash(result: dict, review: dict | None) -> bool:

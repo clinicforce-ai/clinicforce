@@ -31,6 +31,13 @@ def _four_area_booking(inputs: dict) -> bool:
     return bool(_api.re.fullmatch(r'EMG\s*4\s*Areas', reason, _api.re.I))
 
 
+def _cash_schedule_applicable(inputs: dict, codes: list[dict]) -> bool:
+    if not _api.visit_estimate.is_telehealth(inputs):
+        return True
+    return len(codes) == 1 and str(codes[0].get('code') or '') in {
+        '99202', '99203', '99204', '99205', '99212', '99213', '99214', '99215'}
+
+
 def _visit_context_changes(saved_inputs: dict, saved_source: dict, current_inputs: dict, current_source: dict) -> list[str]:
     saved, current = _visit_context_parts(saved_inputs, saved_source), _visit_context_parts(current_inputs, current_source)
     return [key for key in dict.fromkeys([*saved, *current]) if saved.get(key) != current.get(key)]
@@ -202,7 +209,7 @@ def _finish_previsit(result: dict, case: dict, inputs: dict, source: dict, paylo
     # eCW self-pay fields do not override a recorded Medicare or UHC policy.
     result['payment_mode'] = review.get('payment_mode',
         'insurance' if united_healthcare or original_medicare else
-        'cash' if source.get('self_pay_recorded') or note_self_pay or _api.ecw_billing.cash_without_coverage(source) else 'insurance')
+        'cash' if source.get('self_pay_recorded') or note_self_pay else 'insurance')
     result['ecw_saved_eligibility'] = {k: v for k, v in (source.get('saved_eligibility') or {}).items() if not k.startswith('_')}
     labels = {'refresh_context': 'Visit details', 'selected_ids': 'Services', 'confirmed_units': 'Service quantities', 'payment_mode': 'Payment method',
               'cash_selection': 'Cash package', 'cash_visit_quote': 'Visit cash quote',
@@ -321,7 +328,7 @@ def _finish_previsit(result: dict, case: dict, inputs: dict, source: dict, paylo
                 result.pop('mapping_candidate', None)
         except _api.HTTPException:
             result.pop('mapping_candidate', None)
-    if uploaded_cash and not _api.visit_estimate.is_telehealth(planning_inputs):
+    if uploaded_cash and _cash_schedule_applicable(planning_inputs, result.get('codes') or []):
         cash_review = review
         if (result['payment_mode'] == 'cash'
                 and (result.get('price_range') or {}).get('mode') in {'alternatives', 'services'}

@@ -21,7 +21,7 @@ from app.insurance.cpt_prompt_contract import (
     _PREBOOKING_SYSTEM,
 )
 from app.insurance import cpt_tic_policy, tic_web_evidence
-from app.insurance.cpt_history import prior_appointments as _prior_appointments, established_visit_for_planning
+from app.insurance.cpt_history import prior_appointments as _prior_appointments, established_visit_for_planning, historical_televisit as _historical_televisit
 
 def _matching_candidate_rates(context: str, rate_lines: list[dict[str, Any]]) -> list[dict[str, str]]:
     """Keep an oversized schedule within Bedrock limits without inventing a catalog."""
@@ -289,11 +289,11 @@ DBS follow-up alone supports no device code. Suggest 95970 only for documented a
         elif not choices and not tic_guidance:
             basis, method = 'One office consultation; E/M level awaits documented medical decision making or time.', 'appointment'
             baseline['assumptions'] = ['The displayed E/M levels are alternatives for one consultation, not separate charges.']
-    historical_televisit = (inputs.get('visit_type') is None and established_for_planning and
-        re.fullmatch(r'(?:visit type:\s*)?(?:televisit|telehealth|telemedicine|video visit|virtual visit)', reason.strip(), re.I))
+    historical_televisit, post_injection_followup = _historical_televisit(inputs, source, established_for_planning)
     if (not scheduled and not emg and not choices and '99213' in by_code and
             (inputs.get('visit_type') == 'established' and alternatives or historical_televisit)):
         choices = [{'code': '99213', 'units': 1}]
+        if post_injection_followup: baseline['kind'] = 'office'
         basis, method = ('Provisional established-patient televisit based on a completed same-clinic office visit.', 'history') if historical_televisit else (
             'Provisional established-patient follow-up visit for cost planning.', 'appointment')
         baseline['assumptions'] = [

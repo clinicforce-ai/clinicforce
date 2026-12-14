@@ -13,7 +13,7 @@ from app.api.routers.commercial_flow.commercial_previsit_appointment import load
     "candidate with an address conflict can trigger "
     "one automatic member-specific payer inquiry; only a matching active 271 supplies benefits. BCBSTX can reject a next-month visit date with AAA 62. For a single NMCT insured office E/M with one active eCW policy and no conflicting evidence, the clinic no-upfront hold returns amount_cents=0 and claim_after_service only until the visit month opens; it does not assert coverage, network or patient share. Recheck eligibility in the visit month before collection. "
     "A completed Stedi response uses its payer-returned patient name and member ID for visit-estimate identity; an eCW name difference does not trigger a second payer inquiry or block an otherwise supported collection amount. "
-    "A completed empty eCW Coverage read with no payer, insurance candidate or active saved eligibility selects Cash for NMCT and other eligible commercial visits and skips Stedi; a failed coverage read does not. A current saved view corrects an older Insurance result from the retained completed-empty read and reprices selected services from the active clinic cash schedule without changing historical snapshots or submitting another payer inquiry. This does not assert that the patient is uninsured. "
+    "An empty eCW Coverage read leaves payment mode in Insurance review and starts patient-bound card and discovery recovery; it does not establish a self-pay election. A saved view restores an older automatically selected Cash result to Insurance review when no payer recovery ran and staff did not choose Cash. An explicit self-pay preference or completed terminal recovery may use the clinic cash schedule after the selected services are priced. This does not assert that the patient is uninsured. "
     "Exactly two active visit-date Optum Care and UnitedHealthcare eCW records with the same nonempty member ID and no group conflict keep an unresolved saved visit in Insurance review; this does not verify benefits or an amount to collect. "
     "A dated eCW appointment note, general comment, or staff-recorded General Notes payment preference that explicitly records self-pay selects cash mode for non-UHC visits unless staff chose a payment mode; patient-entered healow comments are excluded. An exact EMG 4 Areas booking, including that reason in the eCW combined visit text when the separate reason is absent, automatically quotes the active full arms-and-legs cash package with NCS alternatives or compatible documented NCS/EMG codes; no staff package selection is required. Identical active source rows count as one package, but conflicting prices remain unresolved. An earlier manual package choice is replaced for this exact booking; the package and CPT edit controls are hidden for this matched visit, and available planning CPTs appear beside the amount. Confirm four-limb scope before collecting; planning CPTs are not performed codes. "
     "A booked EMG/NCS visit without a study count returns one provisional "
@@ -25,8 +25,8 @@ from app.api.routers.commercial_flow.commercial_previsit_appointment import load
     "final MDM or time and modifier need clinician review. An uncoded "
     "established-patient office visit without a supported level starts with provisional CPT 99213, "
     "which requires clinician review before billing. Established TIA follow-up with proposed CTA uses provisional 99214 when moderate MDM is assumed; final coding follows documented MDM or time. "
-    "A generic televisit with no eCW patient-status label may use a completed same-clinic office "
-    "visit to propose provisional CPT 99213 when the model returns no usable plan; the clinician "
+    "A generic televisit or one-month post-injection televisit with no eCW patient-status label "
+    "may use a completed same-clinic visit to propose provisional CPT 99213 when the model returns no usable plan; the clinician "
     "must confirm status, modality, patient location and E/M level before billing. A telehealth "
     "appointment inheriting office POS 11 cannot use that office rate or office-only authorization "
     "rule for collection. Its inquiry omits the inherited office POS and collection stays unresolved "
@@ -94,7 +94,7 @@ async def previsit_estimate(value: _api.PrevisitInput, request: _api.Request, ba
     separate scope is rejected; a successful Stedi 271 remains valid benefit
     evidence. Missing eligibility or secondary-benefit coordination does not
     imply zero liability.
-    A completed empty eCW Coverage read with no payer or candidate selects Cash without Stedi; an unavailable read does not. This does not declare the patient uninsured.
+    An empty eCW Coverage read starts card and policy discovery while the visit stays in Insurance review; it does not establish self-pay. Only an explicit preference or terminal recovery can select Cash without a staff payment choice.
     Explicit dated eCW notes can guide collection or select cash outside the UHC exception; patient-entered healow comments are excluded. Notes do not establish payer eligibility.
     An exact EMG 4 Areas booking automatically quotes the active full arms-and-legs package with NCS alternatives or compatible documented NCS/EMG codes, without staff package selection. It replaces an earlier package choice and shows available planning CPTs directly; confirm four-limb scope before collection.
     Patient-bound card OCR fills only matching missing eCW fields. An exact HPI card match replaces an eCW PHCS or MultiPlan network label for payer routing. If only the
@@ -344,13 +344,11 @@ async def previsit_estimate(value: _api.PrevisitInput, request: _api.Request, ba
                          stage='eligibility', reason_code='outside_check_window')
         return await incomplete_result()
     billing_note = _api.ecw_billing.collection_note(source.get('appointment_fields') or [])
-    no_ecw_coverage = _api.ecw_billing.cash_without_coverage(source)
-    if (source.get('self_pay_recorded') or (billing_note or {}).get('kind') == 'self_pay'
-            or no_ecw_coverage):
+    if source.get('self_pay_recorded') or (billing_note or {}).get('kind') == 'self_pay':
         if card_task:
             card_task.cancel()
         _api.collection_event('previsit_deferred', practice_id=session['practice_id'], intake_id=(session.get('intake') or {}).get('id'),
-                         stage='eligibility', reason_code='no_ecw_coverage' if no_ecw_coverage else 'self_pay_recorded')
+                         stage='eligibility', reason_code='self_pay_recorded')
         return await incomplete_result()
 
     try:

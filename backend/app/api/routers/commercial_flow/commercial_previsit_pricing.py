@@ -179,7 +179,7 @@ def _previsit_range(practice_id: str, inputs: dict, source: dict, payer_id: str,
     priced = _api.visit_estimate.price_lines(selected, rates, benefits, rules, payload=payload, service_date=inputs.get('service_date', ''), reviews=review.get('lines'), alternatives=alternatives)
     annotate_missing_rate_prompts(priced, payer_name, medicare_plan)
     if telehealth_pos_unresolved:
-        priced['service_issues'] = [*(priced.get('service_issues') or []), 'Confirm the patient telehealth location and obtain benefits for that place of service before collection.']
+        priced['telehealth_benefit_issue'] = 'Confirm the patient telehealth location and obtain benefits for that place of service before insured collection.'
     if options:
         priced['mode'] = 'options'
         priced['collection'] = {'action': 'choose_services', 'amount_cents': None,

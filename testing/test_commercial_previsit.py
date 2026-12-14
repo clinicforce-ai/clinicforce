@@ -16,6 +16,21 @@ from app.api.routers.commercial_flow.commercial_recovery_cards import card_candi
 
 
 class PrevisitFlowTest(unittest.IsolatedAsyncioTestCase):
+    def test_saved_empty_coverage_cash_without_election_reopens_in_insurance(self):
+        from app.api.routers.commercial_flow.commercial_saved_cash import restore_unverified_coverage_insurance
+        source = {'coverage_retrieval': {'status': 'empty'}, 'active_coverages': 0,
+                  'coverage_records': [], 'insurance_candidates': [], 'self_pay_recorded': False}
+        result = {'payment_mode': 'cash', 'cash_fallback': {'kind': 'no_ecw_coverage'}}
+        case = {'previsit_context': {'source': source}, 'previsit': {'request_state': 'not_requested'},
+                'visit_review': {}}
+        restore_unverified_coverage_insurance(result, case)
+        self.assertEqual(result['payment_mode'], 'insurance')
+        self.assertNotIn('cash_fallback', result)
+        result['payment_mode'] = 'cash'
+        case['visit_review'] = {'payment_mode': 'cash'}
+        restore_unverified_coverage_insurance(result, case)
+        self.assertEqual(result['payment_mode'], 'cash')
+
     def test_saved_optum_uhc_dual_policy_keeps_insurance_review_after_empty_discovery(self):
         source = {'active_coverages': 2, 'coverage_records': [
             {'status': 'active', 'payer': ['Optum Care'], 'member_id': 'M123', 'group_number': 'G9'},
@@ -690,29 +705,29 @@ PCP $0 Specialist $50''')])
     async def test_self_pay_billing_note_skips_paid_eligibility(self):
         await self._flow(date.today().isoformat(), billing_note='Self Pay')
 
-    async def test_empty_ecw_coverage_uses_four_area_cash_price_without_stedi(self):
-        await self._flow(date.today().isoformat(), empty_coverage=True)
+    async def test_explicit_self_pay_uses_four_area_cash_price_without_stedi(self):
+        await self._flow(date.today().isoformat(), empty_coverage=True, self_pay=True)
 
-    async def test_nmct_empty_ecw_coverage_uses_cash_without_stedi(self):
+    async def test_nmct_empty_ecw_coverage_starts_insurance_recovery(self):
         with patch('app.insurance.network_participation.is_nmct_practice', return_value=True):
             await self._flow(date.today().isoformat(), empty_coverage=True)
 
-    async def test_nmct_saved_empty_coverage_reprices_office_visit_as_cash(self):
+    async def test_nmct_saved_empty_coverage_keeps_insurance_until_recovery(self):
         with patch('app.insurance.network_participation.is_nmct_practice', return_value=True):
             await self._flow(date.today().isoformat(), empty_coverage=True, empty_office=True)
 
     async def test_four_area_cash_price_with_documented_ncs_emg_codes(self):
-        await self._flow(date.today().isoformat(), empty_coverage=True, scheduled_code='95908,95886')
+        await self._flow(date.today().isoformat(), empty_coverage=True, self_pay=True, scheduled_code='95908,95886')
 
     async def test_four_area_cash_replaces_stale_two_hand_package(self):
-        await self._flow(date.today().isoformat(), empty_coverage=True, scheduled_code='95908,95886', stale_cash_selection=True)
+        await self._flow(date.today().isoformat(), empty_coverage=True, self_pay=True, scheduled_code='95908,95886', stale_cash_selection=True)
 
     async def test_four_area_cash_from_composite_ecw_reason_without_reason_code(self):
-        await self._flow(date.today().isoformat(), empty_coverage=True, scheduled_code='95908,95886',
+        await self._flow(date.today().isoformat(), empty_coverage=True, self_pay=True, scheduled_code='95908,95886',
                          four_area_reason_only=True)
 
     async def test_four_area_cash_with_duplicate_active_package_rows(self):
-        await self._flow(date.today().isoformat(), empty_coverage=True, scheduled_code='95908,95886',
+        await self._flow(date.today().isoformat(), empty_coverage=True, self_pay=True, scheduled_code='95908,95886',
                          duplicate_full_study=True)
 
     async def test_saved_insurance_hold_prevents_paid_refresh(self):
@@ -1242,6 +1257,14 @@ PCP $0 Specialist $50''')])
                 self.assertEqual(refreshed['selected_ids'], [])
                 return
             if empty_coverage:
+                if not self_pay:
+                    self.assertEqual(result['payment_mode'], 'insurance')
+                    self.assertEqual(result['eligibility_failure']['kind'], 'coverage_identity_missing')
+                    self.assertEqual(result['card_check']['status'], 'not_found')
+                    self.assertTrue(case['previsit_discovery']['recovery_requested'])
+                    self.assertNotIn('cash_fallback', result)
+                    client.post.assert_not_awaited()
+                    return
                 if empty_office:
                     self.assertEqual(result['payment_mode'], 'cash')
                     self.assertEqual(result['collection_guidance']['amount_cents'], 25000)

@@ -5,7 +5,9 @@ import json
 from unittest.mock import MagicMock, patch
 
 from app.api.routers import commercial_estimator as api
-from app.insurance import amount_explanation, botox_review, commercial, cpt_suggester, visit_estimate
+from app.api.routers.commercial_flow.commercial_previsit_finish import _cash_schedule_applicable
+from app.api.routers.commercial_flow.commercial_previsit_saved_pricing import guard_unresolved_telehealth
+from app.insurance import amount_explanation, botox_review, commercial, cpt_suggester, practice_prices, visit_estimate
 from app.insurance import collection_guidance
 
 
@@ -64,6 +66,36 @@ def test_televisit_after_botox_is_an_office_follow_up_not_an_injection_booking()
     assert botox_review.is_botox_visit({**visit, 'reason': 'Repeat Botox injection after follow-up'})
     assert botox_review.is_botox_visit({**visit, 'lines': [
         {'code': '64615', 'service_status': 'scheduled', 'description': 'Botox injection'}]})
+
+
+def test_uncoded_post_injection_televisit_quotes_established_cash_visit_only_when_chosen():
+    visit = {'reason': 'Visit type: Televisit\nReason: 1 month after INJ.',
+             'appointment_type': 'Televisit', 'visit_type': None, 'lines': []}
+    source = {'recent_completed_appointments': [{'date': DAY, 'coded_services': []}]}
+    available = [{'id': 'cash:99213', 'code': '99213', 'units': 1,
+                  'source': 'Practice cash schedule', 'modifiers': []}]
+    with patch.object(cpt_suggester.boto3, 'client', side_effect=RuntimeError('offline')):
+        plan = cpt_suggester.recommend_visit_plan(visit, source, available)
+        no_history = cpt_suggester.recommend_visit_plan(visit, {}, available)
+        repeat = cpt_suggester.recommend_visit_plan(
+            {**visit, 'reason': 'Repeat INJ today'}, source, available)
+    assert plan['kind'] == 'office' and plan['recommended_ids'] == ['cash:99213']
+    assert no_history['recommended_ids'] == [] and repeat['recommended_ids'] == []
+    assert _cash_schedule_applicable(visit, [{'code': '99213', 'units': 1}])
+    assert not _cash_schedule_applicable(visit, [{'code': '64615', 'units': 1}])
+    assert not _cash_schedule_applicable(visit, [{'code': '99213'}, {'code': '64615'}])
+    result = {'payment_mode': 'cash', 'benefits': {}, 'available_codes': deepcopy(available),
+              'price_range': {'mode': 'services', 'lines': deepcopy(available), 'service_issues': []}}
+    practice_prices.apply(result, {'id': 'synthetic', 'filename': 'synthetic-approved-cash.csv',
+        'effective_from': DAY, 'rows': [{'code': '99213', 'cash_cents': 15000}]})
+    cash = collection_guidance.build(result)
+    assert result['cash_quote']['min_cents'] == 15000
+    assert cash['amount_cents'] == 15000 and cash['basis'] == 'practice_cash_price'
+    case = {'previsit_context': {'inputs': {**visit, 'place_of_service': '11'}}}
+    assert guard_unresolved_telehealth(result, case)
+    assert collection_guidance.build(result)['amount_cents'] == 15000
+    result['payment_mode'] = 'insurance'
+    assert collection_guidance.build(result)['amount_cents'] is None
 
 
 def test_saved_uncoded_post_botox_televisit_reprojects_office_zero_check_in():

@@ -362,8 +362,8 @@ def guard_unresolved_telehealth(result: dict, case: dict) -> bool:
         return False
     price = result.get('price_range') or {}
     result['price_range'] = price
-    price['service_issues'] = [*(price.get('service_issues') or []),
-        'Confirm the patient telehealth location and obtain benefits for that place of service before collection.']
+    price['telehealth_benefit_issue'] = (
+        'Confirm the patient telehealth location and obtain benefits for that place of service before insured collection.')
     price.update(complete=False, patient_min_cents=None, patient_max_cents=None,
                  allowed_min_cents=None, allowed_max_cents=None, plan_min_cents=None, plan_max_cents=None)
     for line in price.get('lines') or []:

@@ -8,7 +8,7 @@ from app.api.routers.commercial_flow.commercial_previsit_finish import _payer_pl
 from app.api.routers.commercial_flow.commercial_previsit_network_guard import recheck_saved_network_evidence, recheck_saved_payer_message
 from app.api.routers.commercial_flow.commercial_previsit_saved_pricing import guard_unresolved_telehealth, guard_telehealth_guidance, restore_active_blue_cross_insurance, restore_saved_part_a_office_coverage, restore_saved_published_product, restore_saved_humana_hmo_product, retain_conflicted_insurance, refresh_saved_aetna_identity, refresh_saved_cigna_office_benefits, refresh_saved_uhc_registration_benefits, refresh_saved_network_pricing, refresh_saved_year_to_date_oop_candidate, upgrade_saved_biopsy_preview, refresh_saved_cross_payer_planning, suppress_saved_ambiguous_combined_zero_oop
 from app.api.routers.commercial_flow.commercial_previsit_saved_identity import refresh_saved_stedi_identity
-from app.api.routers.commercial_flow.commercial_saved_cash import finalize_cash_fallback, restore_empty_coverage_cash
+from app.api.routers.commercial_flow.commercial_saved_cash import finalize_cash_fallback, restore_unverified_coverage_insurance
 from app.api.routers.commercial_flow.commercial_previsit_requirements import refresh_saved_requirements
 from app.api.routers.commercial_flow.commercial_previsit_enrollment import _enrollment_failure
 from app.api.routers.commercial_flow.commercial_previsit_medicare import restore_saved_cms_ip_rejection, apply_assumed_met_deductible_plan
@@ -432,7 +432,7 @@ def _previsit_result(case: dict, practice_id: str | None = None) -> dict:
             hint['sources'].append(row['source'])
     result['insurance_hints'] = list(hints.values())
     explicit_payment_mode = (case.get('visit_review') or {}).get('payment_mode')
-    restore_empty_coverage_cash(result, case, practice_id)
+    restore_unverified_coverage_insurance(result, case)
     if explicit_payment_mode in {'cash', 'insurance'}:
         result['payment_mode'] = explicit_payment_mode
         result.pop('cash_fallback', None)
