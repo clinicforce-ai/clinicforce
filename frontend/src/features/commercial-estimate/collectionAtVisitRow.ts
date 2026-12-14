@@ -273,7 +273,7 @@ export function collectionAtVisitRow(
                           : bluecardDeductible
                             ? `${money(bluecardDeductible.collect)} estimated · confirm before charging`
                             : diagnosticCopayReference != null
-                              ? `${money(diagnosticCopayReference)} once per day · verify before charging`
+                              ? `${money(diagnosticCopayReference)} once per visit · verify before charging`
                               : cignaFeeProxy
                                 ? `${money(feeProxy!.patient_share_cents)} planning estimate`
                                 : feeProxyCheckin != null
@@ -348,7 +348,7 @@ export function collectionAtVisitRow(
                                         : 'Provisional BCBS Texas fee proxy; collect only after clinic policy and Medicare billing-protection clearance.'
                                     }`
                                 : aetnaPlanning
-                                  ? `min((${money(aetnaPlanning.copay_cents / 2)} per test × 2) + ${money(aetnaPlanning.deductible_cents)} deductible + ${money(aetnaPlanning.coinsurance_cents)} coinsurance, ${money(aetnaPlanning.estimated_allowed_cents)} Aetna fee reference, ${money(aetnaPlanning.oop_remaining_cents)} remaining out-of-pocket) = ${money(aetnaPlanning.patient_share_cents)}${aetnaPaid ? `; less ${money(aetnaPaid)} already paid = ${money(aetnaBalance!)}` : ' before any prior payment'}. ${aetnaPlanning.message}`
+                                  ? `min((${money(aetnaPlanning.copay_cents)} once per visit) + ${money(aetnaPlanning.deductible_cents)} deductible + ${money(aetnaPlanning.coinsurance_cents)} coinsurance, ${money(aetnaPlanning.estimated_allowed_cents)} Aetna fee reference, ${money(aetnaPlanning.oop_remaining_cents)} remaining out-of-pocket) = ${money(aetnaPlanning.patient_share_cents)}${aetnaPaid ? `; less ${money(aetnaPaid)} already paid = ${money(aetnaBalance!)}` : ' before any prior payment'}. ${aetnaPlanning.message}`
                                   : aetnaCopayPlanning != null
                                     ? aetnaOtherCoverage
                                       ? `${money(aetnaCopayPlanning)} Aetna specialist office copay + ${money(0)} office deductible + 0% office coinsurance = ${money(aetnaCopayPlanning)} before secondary processing. ${medicareSecondary ? 'Medicare is reported as secondary; send the primary claim, then Medicare, and collect only any balance after its remittance.' : 'Collect after both plans’ payment responsibilities are established.'}`

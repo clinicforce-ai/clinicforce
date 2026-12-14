@@ -33,7 +33,8 @@ def _nmct_fixed_office_copay(result: dict, benefits: dict, price: dict,
                     and line['allowed_cents'] >= copay
                     and line.get('allowed_basis') in {'payer_fee_schedule', 'clinic_contract'}
                     and (line.get('rate_resolution') or {}).get('status') == 'RESOLVED')
-            or terms.get('active') is not True or terms.get('copay_period') != 'VISIT'
+            or terms.get('active') is not True
+            or terms.get('copay_period') not in {'', 'VISIT', '27', 'DAY', '7', 'SERVICE', 'PROCEDURE'}
             or type(copay) is not int or not 0 < copay <= 100_000 or amount > copay
             or terms.get('deductible_applies') is True
             or str(terms.get('coinsurance_percent')) not in {'0', '0.0', '0.00'}
@@ -55,7 +56,7 @@ def _nmct_fixed_office_copay(result: dict, benefits: dict, price: dict,
     return (row.get('amount_cents') == copay
             and row.get('service_type_code') == '98'
             and row.get('network') in {'IN_NETWORK', 'Y'}
-            and row.get('time_period') in {'VISIT', '27'}
+            and row.get('time_period') in {'', 'VISIT', '27', 'DAY', '7', 'SERVICE', 'PROCEDURE'}
             and row.get('coverage_level') in {'INDIVIDUAL', 'IND'}
             and not row.get('diagnosis_scoped')
             and (not row.get('places_of_service') or '11' in row['places_of_service'])
@@ -325,8 +326,11 @@ def diagnostic_day_copay_amount(price: dict, lines: list[dict], guidance: dict,
     amounts = {term.get('copay_cents') for term in terms}
     sources = {term.get('copay_id') for term in terms}
     periods = {term.get('copay_period') for term in terms}
-    if (len(amounts) != 1 or len(sources) != 1 or len(periods) != 1
-            or not next(iter(sources)) or next(iter(periods)) not in {'DAY', 'VISIT', '7', '27'}
+    nmct_visit = price.get('copay_application') == 'nmct_visit'
+    if (len(amounts) != 1 or len(sources) != 1
+            or nmct_visit and any(period not in {'', 'VISIT', '27', 'DAY', '7', 'SERVICE', 'PROCEDURE', 'EPISODE'} for period in periods)
+            or not nmct_visit and (len(periods) != 1 or next(iter(periods)) not in {'DAY', 'VISIT', '7', '27'})
+            or not next(iter(sources))
             or type(next(iter(amounts))) is not int or next(iter(amounts)) <= 0):
         return None
     source_id = next(iter(sources))
@@ -351,7 +355,8 @@ def diagnostic_day_copay_amount(price: dict, lines: list[dict], guidance: dict,
                   if type(term.get('oop_remaining_cents')) is int]
     if known_caps:
         amount = min(amount, *known_caps)
-    assumptions.append('The payer reported one diagnostic-medical copay per day. Deductible applicability and the final patient share remain unresolved; additional responsibility may follow the claim.')
+    assumptions.append('NMCT applies one diagnostic-medical copay to the visit. Deductible applicability and the final patient share remain unresolved; additional responsibility may follow the claim.' if nmct_visit else
+                       'The payer reported one diagnostic-medical copay per day. Deductible applicability and the final patient share remain unresolved; additional responsibility may follow the claim.')
     guidance.update(status='estimated', basis='diagnostic_day_copay',
                     reason='Collect one payer-reported diagnostic-medical copay for the selected testing today. Other patient responsibility follows the claim.')
     return amount

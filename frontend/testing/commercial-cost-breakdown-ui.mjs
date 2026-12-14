@@ -1123,7 +1123,7 @@ try {
         { id: 'ncs', code: '95908', units: 1, modifiers: [], unit_reference_cents: 11879 },
         { id: 'emg', code: '95886', units: 1, modifiers: [], unit_reference_cents: 9997 },
       ] },
-    // A planning scenario must agree with the headline and the final table row.
+    // A legacy per-test reference cannot become a visit collection quote.
     aetna_diagnostic_reference: { estimated_allowed_cents: 21876, copay_cents: 10000,
       deductible_cents: 0, coinsurance_cents: 0, coinsurance_percent: '0',
       oop_reduction_cents: 0, oop_remaining_cents: 639000,
@@ -1135,11 +1135,19 @@ try {
   const aetnaDiagnosticTable = renderToStaticMarkup(React.createElement(
     CommercialCostBreakdown, { model, result: aetnaDiagnosticResult },
   ))
+  assert(!aetnaDiagnosticTable.includes('$100.00 planning estimate'))
+  const aetnaVisitResult = { ...aetnaDiagnosticResult,
+    aetna_diagnostic_reference: { ...aetnaDiagnosticResult.aetna_diagnostic_reference,
+      copay_application: 'visit', copay_cents: 5000, patient_share_cents: 5000,
+      payer_share_cents: 16876 } }
+  const aetnaVisitTable = renderToStaticMarkup(React.createElement(
+    CommercialCostBreakdown, { model, result: aetnaVisitResult },
+  ))
   for (const value of ['$118.79 Aetna fee reference', '$99.97 Aetna fee reference',
-    '$218.76 total reference', '$50.00 per diagnostic test × 2 = $100.00',
-    'Estimated patient share</th><td><span>$100.00 planning estimate',
-    'Planned amount to collect at visit</th><td><span>$100.00 planning estimate']) {
-    assert(aetnaDiagnosticTable.includes(value), `Missing Aetna diagnostic value ${value}`)
+    '$218.76 total reference', '$50.00 once for the visit',
+    'Estimated patient share</th><td><span>$50.00 planning estimate',
+    'Planned amount to collect at visit</th><td><span>$50.00 planning estimate']) {
+    assert(aetnaVisitTable.includes(value), `Missing Aetna diagnostic value ${value}`)
   }
   assert(!aetnaDiagnosticTable.includes('BCBS Texas reference'))
   const humana = {
@@ -1200,14 +1208,14 @@ try {
   assert(!humanaPendingTable.includes('BCBS Texas reference'))
   assert(!humanaPendingTable.includes('Blue Cross fee reference'))
   assert(renderToStaticMarkup(React.createElement(PublishedPlanBenefit, { result: humana, show: true })).includes('Humana plan source'))
-  assert(aetnaDiagnosticTable.includes('min(($50.00 per test × 2) + $0.00 deductible + $0.00 coinsurance, $218.76 Aetna fee reference, $6,390.00 remaining out-of-pocket) = $100.00'))
+  assert(aetnaVisitTable.includes('min(($50.00 once per visit) + $0.00 deductible + $0.00 coinsurance, $218.76 Aetna fee reference, $6,390.00 remaining out-of-pocket) = $50.00'))
   const aetnaDiagnosticHeadline = renderToStaticMarkup(React.createElement(
     ArrivalAmountSummary, { model: { ...model, amountText: 'Insured amount unavailable' },
-      result: aetnaDiagnosticResult, partialCopay: null, visibleAmount: false },
+      result: aetnaVisitResult, partialCopay: null, visibleAmount: false },
   ))
   assert(aetnaDiagnosticHeadline.includes('Planned amount to collect at visit'))
-  assert(aetnaDiagnosticHeadline.includes('$100.00'))
-  const paidResult = { ...aetnaDiagnosticResult,
+  assert(aetnaDiagnosticHeadline.includes('$50.00'))
+  const paidResult = { ...aetnaVisitResult,
     encounter_summary: { payments_verified_cents: 2500 } }
   const paidTable = renderToStaticMarkup(React.createElement(
     CommercialCostBreakdown, { model, result: paidResult },
@@ -1216,9 +1224,9 @@ try {
     ArrivalAmountSummary, { model: { ...model, amountText: 'Insured amount unavailable' },
       result: paidResult, partialCopay: null, visibleAmount: false },
   ))
-  assert(paidTable.includes('Planned amount to collect at visit</th><td><span>$75.00 planning estimate'))
-  assert(paidTable.includes('less $25.00 already paid = $75.00'))
-  assert(paidHeadline.includes('<strong role="status">$75.00</strong>'))
+  assert(paidTable.includes('Planned amount to collect at visit</th><td><span>$25.00 planning estimate'))
+  assert(paidTable.includes('less $25.00 already paid = $25.00'))
+  assert(paidHeadline.includes('<strong role="status">$25.00</strong>'))
   const diagnosticCopayResult = {
     payer: 'Blue Cross Blue Shield Texas', service_date: '2026-10-30',
     reason: 'Synthetic EMG/NCS evaluation',
@@ -1237,8 +1245,8 @@ try {
   const bcbsDiagnosticTable = renderToStaticMarkup(React.createElement(
     CommercialCostBreakdown, { model, result: diagnosticCopayResult },
   ))
-  assert(bcbsDiagnosticTable.includes('Copay</th><td><span>$50.00 once per day'))
-  assert(bcbsDiagnosticTable.includes('Diagnostic copay · collection pending</th><td><span>$50.00 once per day · verify before charging'))
+  assert(bcbsDiagnosticTable.includes('Copay</th><td><span>$50.00 once per visit'))
+  assert(bcbsDiagnosticTable.includes('Diagnostic copay · collection pending</th><td><span>$50.00 once per visit · verify before charging'))
   assert(bcbsDiagnosticTable.includes('Estimated patient share</th><td><span>Not fully calculated'))
   const diagnosticHeadline = renderToStaticMarkup(React.createElement(
     ArrivalAmountSummary, { model: { ...model, amountText: 'Insured amount unavailable' },

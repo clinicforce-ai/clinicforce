@@ -92,6 +92,7 @@ export type UhcBiopsyCollectionTarget = {
 }
 
 export type AetnaDiagnosticReference = {
+  copay_application?: 'visit'
   estimated_allowed_cents: number
   copay_cents: number
   deductible_cents: number

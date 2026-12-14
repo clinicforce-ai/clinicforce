@@ -22,7 +22,7 @@ export function applyBotoxCopayRows(
   if (copayRow && copay != null) {
     copayRow.value = `${money(copay)} professional injection · payer-reported`
     copayRow.detail =
-      'One in-network professional injection copay per day; the advance is refundable after the processed claim. Surgical benefits may differ.'
+      'One in-network professional injection copay for the visit; the advance is refundable after the processed claim. Surgical benefits may differ.'
   }
   const coinsuranceRow = rows.find((row) => row.label === 'Coinsurance')
   if (coinsuranceRow) coinsuranceRow.value = '0% professional injection · surgical benefit separate'

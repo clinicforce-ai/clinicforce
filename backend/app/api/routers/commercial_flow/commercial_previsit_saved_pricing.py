@@ -280,6 +280,7 @@ def refresh_saved_cigna_office_benefits(result: dict, case: dict, practice_id: s
         if len(selected) != 1:
             return
         rules = {'office_service_types': _api._office_service_types(practice_id, source),
+                 'nmct_visit_copay': True,
                  **_api._benefit_context(inputs, source)}
         repriced = _api.visit_estimate.price_lines(selected, [], fresh, rules, payload=payload,
             service_date=inputs['service_date'], reviews=(case.get('visit_review') or {}).get('lines'))
