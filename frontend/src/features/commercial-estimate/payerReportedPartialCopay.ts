@@ -62,7 +62,10 @@ export function visibleAetnaDiagnosticPlanning(
   result: PrevisitEstimate,
   model: CommercialEstimateModel,
 ) {
-  return !model.cash && !model.previousEstimate && result.collection_guidance?.amount_cents == null
+  return !model.cash &&
+    !model.previousEstimate &&
+    result.collection_guidance?.amount_cents == null &&
+    result.aetna_diagnostic_reference?.copay_application === 'visit'
     ? result.aetna_diagnostic_reference
     : null
 }

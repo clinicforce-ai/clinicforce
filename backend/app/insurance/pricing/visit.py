@@ -123,6 +123,10 @@ def price_lines(codes: list[dict], rates: list[dict], benefits: dict, rules: dic
     deductible_used: dict[str, int] = {}
     oop_used: dict[str, int] = {}
     copays_applied: set[str] = set()
+    nmct_visit_copay = rules.get('nmct_visit_copay') is True and not alternatives
+    visit_copay_amount: int | None = None
+    visit_copay_paid = 0
+    visit_copay_conflict = False
     prior_unresolved = False
     name_difference = benefits.get('identity', {}).get('status') == 'review' and identity.name_difference_only(benefits.get('identity', {}))
     for index, code in enumerate(codes):
@@ -319,9 +323,18 @@ def price_lines(codes: list[dict], rates: list[dict], benefits: dict, rules: dic
             line['issues'].append('Saved payer evidence needs verification before pricing.')
         period = str(applied.get('copay_period') or '').upper()
         positive_copay = type(applied.get('copay_cents')) is int and applied['copay_cents'] > 0
-        if positive_copay and period not in {'', 'VISIT', '27', 'DAY', '7', 'SERVICE', 'PROCEDURE'}:
+        if positive_copay and nmct_visit_copay:
+            if visit_copay_amount is None:
+                visit_copay_amount = applied['copay_cents']
+            elif visit_copay_amount != applied['copay_cents']:
+                visit_copay_conflict = True
+                line['issues'].append('The selected services report different positive copays; confirm the one NMCT visit copay before pricing.')
+        supported_periods = {'', 'VISIT', '27', 'DAY', '7', 'SERVICE', 'PROCEDURE'}
+        if nmct_visit_copay:
+            supported_periods.add('EPISODE')
+        if positive_copay and period not in supported_periods:
             line['issues'].append('The returned copay period needs a supported calculation rule.')
-        if not alternatives and len(codes) > 1 and positive_copay and not period:
+        if not alternatives and not nmct_visit_copay and len(codes) > 1 and positive_copay and not period:
             line['issues'].append('Confirm whether this copay applies once per visit or to each service.')
         deductible_key = applied.get('deductible_id') or 'encounter'
         oop_key = applied.get('oop_id') or 'encounter'
@@ -347,7 +360,9 @@ def price_lines(codes: list[dict], rates: list[dict], benefits: dict, rules: dic
                 if calculation_benefits.get('oop_remaining_cents') is not None:
                     calculation_benefits['oop_remaining_cents'] = max(0, calculation_benefits['oop_remaining_cents'] - oop_used.get(oop_key, 0))
                 copay_key = applied.get('copay_id') or '|'.join(applied.get('selected_benefit_ids', [])) or 'visit'
-                if period in {'VISIT', '27', 'DAY', '7'} and copay_key in copays_applied:
+                if nmct_visit_copay and positive_copay:
+                    calculation_benefits['copay_cents'] = max(0, applied['copay_cents'] - visit_copay_paid)
+                elif period in {'VISIT', '27', 'DAY', '7'} and copay_key in copays_applied:
                     calculation_benefits['copay_cents'] = 0
             try:
                 if out_of_network:
@@ -359,6 +374,9 @@ def price_lines(codes: list[dict], rates: list[dict], benefits: dict, rules: dic
                 if not alternatives:
                     deductible_used[deductible_key] = deductible_used.get(deductible_key, 0) + min(calc['deductible_cents'], calc['patient_cents'])
                     oop_used[oop_key] = oop_used.get(oop_key, 0) + calc['patient_cents']
+                    if nmct_visit_copay and positive_copay:
+                        visit_copay_paid += min(calc['copay_cents'], max(0,
+                            calc['patient_cents'] - calc['deductible_cents'] - calc['coinsurance_cents']))
                     if period in {'VISIT', '27', 'DAY', '7'}:
                         copays_applied.add(copay_key)
             except commercial.CommercialError as exc:
@@ -366,11 +384,14 @@ def price_lines(codes: list[dict], rates: list[dict], benefits: dict, rules: dic
         lines.append(line)
         prior_unresolved = prior_unresolved or line['calculation'] is None
     service_issues = [] if alternatives else cpt_rules.service_selection_issues([line['code'] for line in lines])
+    if visit_copay_conflict:
+        service_issues.append('The selected services report different positive copays; confirm the one NMCT visit copay before collection.')
     if not alternatives and sum(line.get('units') or 0 for line in lines if line['code'] in {'95885', '95886'}) > 4:
         service_issues.append('Limited and complete needle examinations must cover at most four distinct limbs.')
     complete = bool(lines) and not service_issues and all(line['calculation'] is not None for line in lines)
     all_rates = bool(lines) and all(line['allowed_cents'] is not None for line in lines)
     result = {'mode': 'alternatives' if alternatives else 'services', 'lines': lines, 'complete': complete,
+              'copay_application': 'nmct_visit' if nmct_visit_copay else 'payer_period',
               'service_issues': service_issues,
               'conditional': any(line['conditions'] for line in lines),
               'collection': {'action': 'verify_before_collecting', 'amount_cents': None,

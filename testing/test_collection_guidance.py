@@ -457,6 +457,16 @@ def test_nmct_can_collect_sourced_stedi_office_copay_with_a_date_or_roster_misma
     assert summary['collect_today_cents'] == 2500
     assert summary['complete'] is False
 
+    for period in ('', 'SERVICE'):
+        visit_copay = deepcopy(result)
+        visit_copay['price_range']['lines'][0]['benefits']['copay_period'] = period
+        visit_copay['price_range']['lines'][0]['benefits']['reported_options'][0]['time_period'] = period
+        visit_copay['benefits']['reported_options'][0]['time_period'] = period
+        visit_guidance = arrival_zero_default.apply(
+            visit_copay, collection_guidance.build(visit_copay, review), review)
+        assert visit_guidance['amount_cents'] == 2500
+        assert visit_guidance['collection_rule']['mode'] == 'nmct_stedi_provisional_office_copay'
+
     no_roster = deepcopy(result)
     no_roster['benefits'].update(network_status='unknown', network_source=None)
     no_roster_guidance = arrival_zero_default.apply(no_roster, collection_guidance.build(no_roster, review), review)
@@ -581,7 +591,7 @@ def test_nmct_reports_potential_office_copay_with_exact_blockers():
     assert medicare['potential_office_collection']['amount_cents'] == 3000
     assert medicare['potential_office_collection']['office_code'] == '99213'
     assert 'medicare_protection_unknown' in {issue['code'] for issue in medicare['potential_office_collection']['issues']}
-    assert 'copay_period_unverified' in {issue['code'] for issue in medicare['potential_office_collection']['issues']}
+    assert 'copay_period_unverified' not in {issue['code'] for issue in medicare['potential_office_collection']['issues']}
 
     mismatched = deepcopy(result)
     mismatched['plan_details']['stedi']['names'] = ['BP Choice PPO']
@@ -1078,6 +1088,13 @@ def test_nmct_collects_matched_stedi_office_copay_without_cpt_rate():
     assert guidance['basis'] == 'office_copay'
     assert guidance['collection_rule']['mode'] == 'nmct_fixed_office_copay_advance'
     assert encounter_summary.build({**result, 'collection_guidance': guidance})['collect_today_cents'] == 1500
+    for period in ('', 'SERVICE'):
+        nmct = deepcopy(result)
+        nmct['price_range']['lines'][0]['benefits']['copay_period'] = period
+        nmct['price_range']['lines'][0]['benefits']['reported_options'][0]['time_period'] = period
+        visit_guidance = collection_guidance.build(nmct)
+        assert visit_guidance['amount_cents'] == 1500
+        assert visit_guidance['collection_rule']['mode'] == 'nmct_fixed_office_copay_advance'
     with_fee = deepcopy(result)
     with_fee['price_range']['lines'][0].update(allowed_cents=11362,
         allowed_basis='payer_fee_schedule', rate_resolution={'status': 'RESOLVED'},
@@ -1904,6 +1921,17 @@ def test_one_diagnostic_day_copay_is_a_partial_advance_when_full_share_is_unknow
     assert guidance['amount_cents'] == 2000
     assert guidance['basis'] == 'diagnostic_day_copay'
     assert encounter_summary.build({**result, 'collection_guidance': guidance})['estimated_total_patient_min_cents'] is None
+    nmct = deepcopy(result)
+    nmct['price_range']['copay_application'] = 'nmct_visit'
+    for line in nmct['price_range']['lines']:
+        line['benefits']['copay_period'] = ''
+    visit_guidance = collection_guidance.build(nmct)
+    assert visit_guidance['amount_cents'] == 2000
+    assert 'visit' in visit_guidance['assumptions'][-1]
+    annual = deepcopy(nmct)
+    for line in annual['price_range']['lines']:
+        line['benefits']['copay_period'] = 'CALENDAR_YEAR'
+    assert collection_guidance.build(annual)['amount_cents'] is None
     result.pop('collection_policy')
     pending = collection_guidance.build(result)
     assert pending['amount_cents'] is None

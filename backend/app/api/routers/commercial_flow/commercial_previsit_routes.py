@@ -78,7 +78,7 @@ async def saved_previsit(case_id: str, request: _api.Request) -> dict:
     checksum-verified protected 271; this saved read never submits a payer transaction. A BCBSTX AAA 62 next-month office rejection may show a $0 check-in hold until the visit month; it confirms no benefits or provider tier. Other missing
     collection inputs return guidance with a null
     amount, status action_required and basis missing_collection_inputs; the reason
-    names the next staff action. For NMCT, amount_cents=0 for an unsupported charge; potential_office_collection can show a conditional sourced Stedi office copay with caps and exact identity, QMB or unpriced-service blockers. A supported diagnostic per-day copay without an
+    names the next staff action. For NMCT, amount_cents=0 for an unsupported charge; potential_office_collection can show a conditional sourced Stedi office copay with caps and exact identity, QMB or unpriced-service blockers. A supported diagnostic per-visit copay without an
     approved positive-advance policy returns diagnostic_copay_reference_cents
     for UI display while amount_cents stays null. An administrator-approved
     policy can set a $0 claim-first advance without waiving later liability.
@@ -143,10 +143,10 @@ async def saved_previsit(case_id: str, request: _api.Request) -> dict:
     the returned individual deductible before coinsurance, then the reported
     remaining out-of-pocket cap; the UHC allowance remains unknown. Referral
     and authorization decisions are shown per CPT with current official sources.
-    The exact two-code Aetna diagnostic case also exposes a $100 planning share
-    from a likely published $50-per-test benefit, capped by the draft fee
-    reference and reported remaining out-of-pocket balance. This is not an
-    authorized collection amount; saved scenarios are recalculated on read.
+    A legacy two-code Aetna diagnostic planning reference that multiplies a
+    per-test copay is not shown as an NMCT visit collection amount. A current
+    visit-scoped reference must explicitly identify one copay for the visit;
+    saved scenarios are recalculated on read.
     botox_preview shows a sole priced BCBSTX injection candidate as a conditional
     planning amount; it never selects a billable CPT or authorizes collection.
     An uncoded PPO Medical Botox injection preview with patient-bound in-network 0%

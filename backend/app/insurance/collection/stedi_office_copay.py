@@ -77,7 +77,7 @@ def eligible(result: dict, review: dict | None = None) -> tuple[int, int, str] |
             or terms.get('source_errors') or terms.get('coverage_status_conflict')
             or terms.get('coverage_dates_invalid') or terms.get('has_secondary')
             or type(copay) is not int or not 0 < copay <= 100_000
-            or terms.get('copay_period') not in {'VISIT', '27'}
+            or terms.get('copay_period') not in {'', 'VISIT', '27', 'DAY', '7', 'SERVICE', 'PROCEDURE'}
             or type(terms.get('oop_remaining_cents')) is not int
             or terms.get('oop_remaining_cents') <= 0
             or any(not any(word in str(reason).lower()
@@ -93,7 +93,7 @@ def eligible(result: dict, review: dict | None = None) -> tuple[int, int, str] |
     if (row.get('amount_cents') != copay or row.get('service_type_code') != '98'
             or row.get('network') not in {'IN_NETWORK', 'Y'}
             or str(row.get('coverage_level') or '').upper() not in {'INDIVIDUAL', 'IND'}
-            or row.get('time_period') not in {'VISIT', '27'}
+            or row.get('time_period') not in {'', 'VISIT', '27', 'DAY', '7', 'SERVICE', 'PROCEDURE'}
             or row.get('places_of_service') and '11' not in row['places_of_service']
             or not re.search(r'\boffice\b', note, re.I)
             or not re.search(r'\b(?:specialist|primary care|pcp)\b', note, re.I)):
@@ -193,7 +193,10 @@ def potential(result: dict, review: dict | None = None) -> dict | None:
     if amount == 0:
         return None
     issues = []
-    if row.get('time_period') not in {'VISIT', '27'}:
+    nmct_visit = (result.get('nmct_fixed_office_copay_advance_enabled') is True
+                  or (result.get('price_range') or {}).get('copay_application') == 'nmct_visit')
+    if row.get('time_period') not in ({'', 'VISIT', '27', 'DAY', '7', 'SERVICE', 'PROCEDURE'}
+                                      if nmct_visit else {'VISIT', '27'}):
         issues.append({'code': 'copay_period_unverified'})
     identity = result.get('identity') or benefits.get('identity') or {}
     for difference in [*(identity.get('differences') or []),

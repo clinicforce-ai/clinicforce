@@ -9,6 +9,7 @@ import {
   aetnaOfficePlanningCopay,
   aetnaPendingOfficeCopay,
   aetnaPriorDateReferenceCopay,
+  visibleAetnaDiagnosticPlanning,
 } from './payerReportedPartialCopay'
 import { pendingBluecardOfficeCopay, pendingCignaOfficeCopay } from './collectionAtVisitRow'
 import { bluecardOfficeDeductibleScenario } from './bluecardOfficeDeductibleScenario'
@@ -193,10 +194,7 @@ export default function ArrivalAmountSummary({
       </>
     )
   if (dsnpOffice) return <DsnpOfficeArrival scenario={dsnpOffice} />
-  const aetnaPlanning =
-    !model.cash && !model.previousEstimate && result.collection_guidance?.amount_cents == null
-      ? result.aetna_diagnostic_reference
-      : null
+  const aetnaPlanning = visibleAetnaDiagnosticPlanning(result, model)
   const diagnosticCopayReference =
     !model.cash &&
     !model.previousEstimate &&
@@ -397,7 +395,7 @@ export default function ArrivalAmountSummary({
         </p>
       ) : aetnaPlanning ? (
         <p>
-          {money(aetnaPlanning.copay_cents / 2)} per diagnostic test × 2 ={' '}
+          {money(aetnaPlanning.copay_cents)} once per visit ={' '}
           {money(aetnaPlanning.patient_share_cents)} before payments
           {result.encounter_summary?.payments_verified_cents
             ? `; less ${money(result.encounter_summary.payments_verified_cents)} already paid = ${money(aetnaBalance!)}`
@@ -406,8 +404,8 @@ export default function ArrivalAmountSummary({
         </p>
       ) : diagnosticCopayReference != null ? (
         <p>
-          One payer-reported diagnostic copay per day. Approve the clinic collection policy and
-          check prior payments before charging.
+          One NMCT diagnostic copay per visit. Approve the clinic collection policy and check prior
+          payments before charging.
         </p>
       ) : officeBalance != null ? (
         <p>

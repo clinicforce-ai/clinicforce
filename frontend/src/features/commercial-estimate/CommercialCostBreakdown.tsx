@@ -131,7 +131,7 @@ export default function CommercialCostBreakdown({
         medicareShare != null
           ? 'No fixed office copay · 20% Part B coinsurance applies'
           : aetnaPlanning
-            ? `${money(aetnaPlanning.copay_cents / lines.length)} per diagnostic test × ${lines.length} = ${money(aetnaPlanning.copay_cents)}`
+            ? `${money(aetnaPlanning.copay_cents)} once for the visit`
             : bluecardDeductible
               ? bluecardDeductible.familyDeductible
                 ? '$0.00 office copay · payer-reported'
@@ -161,7 +161,7 @@ export default function CommercialCostBreakdown({
                           : humanaReferenceCopay != null
                             ? `${money(humanaReferenceCopay)} in-network specialist office visit · published plan reference`
                             : diagnosticCopay != null
-                              ? `${money(diagnosticCopay)} once per day`
+                              ? `${money(diagnosticCopay)} once per visit`
                               : calculated && components?.copay_cents != null
                                 ? money(components.copay_cents)
                                 : cignaTelevisit != null
@@ -448,7 +448,7 @@ export default function CommercialCostBreakdown({
                             : result.collection_guidance?.basis === 'out_of_pocket_limit'
                               ? 'Covered in-network share is capped by the applicable out-of-pocket limit'
                               : aetnaPlanning
-                                ? `min(${money(aetnaPlanning.copay_cents)} diagnostic copays + ${money(aetnaPlanning.deductible_cents)} deductible + ${money(aetnaPlanning.coinsurance_cents)} coinsurance, ${money(aetnaPlanning.estimated_allowed_cents)} fee reference, ${money(aetnaPlanning.oop_remaining_cents)} remaining out-of-pocket) = ${money(aetnaPlanning.patient_share_cents)} before prior payments. ${aetnaPlanning.message}`
+                                ? `min(${money(aetnaPlanning.copay_cents)} visit copay + ${money(aetnaPlanning.deductible_cents)} deductible + ${money(aetnaPlanning.coinsurance_cents)} coinsurance, ${money(aetnaPlanning.estimated_allowed_cents)} fee reference, ${money(aetnaPlanning.oop_remaining_cents)} remaining out-of-pocket) = ${money(aetnaPlanning.patient_share_cents)} before prior payments. ${aetnaPlanning.message}`
                                 : botoxPreview
                                   ? `One procedure unit at ${money(botoxPreview.allowed_cents)} from ${botoxPreview.rate_source}; ${botoxPreview.coinsurance_percent}% office-injection coinsurance from Stedi. Confirm coding and individual benefit limits before charging.`
                                   : feeProxy != null

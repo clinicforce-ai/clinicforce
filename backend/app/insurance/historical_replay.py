@@ -9,7 +9,7 @@ import json
 
 from app.insurance import (aetna_fees, amount_explanation, collection_guidance,
                            commercial, encounter_summary, insurance_product, inventory_certification,
-                           library_network_exclusions, medicare_fees, payer_allowance, payer_fees, stedi_discovery,
+                           library_network_exclusions, medicare_fees, network_participation, payer_allowance, payer_fees, stedi_discovery,
                            visit_estimate)
 from app.insurance.identity import compare as compare_identity, patient_benefits_bound
 
@@ -186,6 +186,7 @@ def replay(bundle: dict) -> dict:
                 rates.append({**rate, 'line_id': line['id'], 'units': line['units'],
                               'product_binding': payer_allowance.product_binding(product)})
     rules = {'cost_share': 'payer_returned', 'office_service_types': ['98'],
+             'nmct_visit_copay': network_participation.is_nmct_practice(practice_id),
              'aetna_schedule': is_aetna,
              'payer_schedule': bool(schedule_payer),
              'medicare_advantage': aetna_category == 'advantage' or product_family.startswith('medicare_advantage_'),
