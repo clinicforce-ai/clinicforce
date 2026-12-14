@@ -231,7 +231,9 @@ class StaffDeletionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(next(row for row in merged['appointments'] if row['appointment_id'] == 'older')['checks'], [])
         cached = next(row for row in staff_store.patient_dashboard('clinic-a')['patients'] if row['clinic_patient_id'] == 'patient-a')
         self.assertEqual([visit['date'] for visit in cached['ecw_visit_cache']], ['2020-01-02', '2010-01-02'])
+        self.assertEqual([visit['appointment_id'] for visit in cached['ecw_visit_cache']], ['morning', 'older'])
         self.assertTrue(cached['ecw_visit_cached_at'])
+        self.assertEqual(staff_store.get_patient('patient-a', 'clinic-a')['ecw_account_number'], '001234')
         with patch.object(ecw_backend, 'configured', return_value=True), \
              patch.object(ecw_backend, 'patient_appointment_history', AsyncMock(side_effect=ecw_backend.EcwBackendError('timeout'))):
             fallback = (await self.client.get(url + '?include_ecw=true')).json()
@@ -245,7 +247,7 @@ class StaffDeletionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.client.get(url)).status_code, 401)
         staff_store.save_ecw_account_number('patient-a', 'clinic-b', 'ecw-a', 'WRONG')
         staff_store.save_ecw_account_number('patient-a', 'clinic-a', 'ecw-b', 'WRONG')
-        self.assertIsNone(staff_store.get_patient('patient-a', 'clinic-a')['ecw_account_number'])
+        self.assertEqual(staff_store.get_patient('patient-a', 'clinic-a')['ecw_account_number'], '001234')
         staff_store.save_ecw_account_number('patient-a', 'clinic-a', 'ecw-a', '001234')
         self.assertEqual(staff_store.get_patient('patient-a', 'clinic-a')['ecw_account_number'], '001234')
         with staff_store._connection() as db:
