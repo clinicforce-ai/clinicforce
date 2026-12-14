@@ -175,8 +175,7 @@ def _previsit_range(practice_id: str, inputs: dict, source: dict, payer_id: str,
         issues.append('No telehealth POS 10 or 02 contract rate matched this visit; the clinic office rate is excluded.')
     from .commercial_previsit_rate_fallback import apply_missing_commercial_rates, annotate_missing_rate_prompts
     issues = apply_missing_commercial_rates(selected, rates, rules, issues, benefits, source, inputs, practice_id, payer_name, medicare_plan)
-    rules['aetna_payer_verified'] = str(payer_route_id or payer_id).upper() == 'HPQRS'
-    rules['nmct_visit_copay'] = _api.network_participation.is_nmct_practice(practice_id)
+    rules.update(aetna_payer_verified=str(payer_route_id or payer_id).upper() == 'HPQRS', nmct_visit_copay=_api.network_participation.is_nmct_practice(practice_id))
     priced = _api.visit_estimate.price_lines(selected, rates, benefits, rules, payload=payload, service_date=inputs.get('service_date', ''), reviews=review.get('lines'), alternatives=alternatives)
     annotate_missing_rate_prompts(priced, payer_name, medicare_plan)
     if telehealth_pos_unresolved:
@@ -413,8 +412,7 @@ def _attach_previsit_pricing(result: dict, practice_id: str, inputs: dict, sourc
             if not connections and len(draft) == 1 else
             "Clinic pricing: no single approved plan and provider contract is linked to this Stedi payer.")
         result['price_range'] = _api.visit_estimate.price_lines(result['codes'], [], benefits, {'cost_share': 'payer_returned',
-            'office_service_types': _api._office_service_types(practice_id, source),
-            'nmct_visit_copay': nmct,
+            'office_service_types': _api._office_service_types(practice_id, source), 'nmct_visit_copay': nmct,
             **_api._benefit_context(inputs, source)}, payload=payload,
             service_date=inputs.get('service_date', ''), reviews=(review or {}).get('lines'),
             alternatives=not (review or {}).get('selected_ids') and bool(result['codes']) and all(row.get('source') in {
