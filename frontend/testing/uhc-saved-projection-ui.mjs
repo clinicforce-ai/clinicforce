@@ -127,11 +127,11 @@ try {
   assert.equal(selectedRequirementIssue(unclearedDuplicateCpt), null)
   unclearedDuplicateCpt.price_range.lines[0].benefits.requirements.referral.status = 'denied'
   assert(selectedRequirementIssue(unclearedDuplicateCpt)?.includes('CPT 99203'))
-  const { default: CommercialCalculationDetail } = await server.ssrLoadModule(
-    '/src/features/commercial-estimate/CommercialCalculationDetail.tsx',
-  )
   const { default: CommercialCoverageDetail } = await server.ssrLoadModule(
     '/src/features/commercial-estimate/CommercialCoverageDetail.tsx',
+  )
+  const { default: CommercialEstimateView } = await server.ssrLoadModule(
+    '/src/features/commercial-estimate/CommercialEstimateView.tsx',
   )
   const { default: CoverageRecovery } = await server.ssrLoadModule(
     '/src/features/commercial-estimate/CoverageRecovery.tsx',
@@ -493,9 +493,6 @@ try {
           assert(conflictingOverview.includes('eCW visit type conflicts with the CPT alternatives'))
         }
       }
-      const calculation = renderToStaticMarkup(
-        React.createElement(CommercialCalculationDetail, { model, result }),
-      )
       const coverageDetail = renderToStaticMarkup(
         React.createElement(CommercialCoverageDetail, { model, result }),
       )
@@ -506,6 +503,30 @@ try {
       assert(serviceDetail.includes('<details id="visit-detail-services"'))
       assert(coverageDetail.includes('Detailed benefits, insurance &amp; card'))
       assert(serviceDetail.includes('Saved service plan'))
+      if (name === 'regional_ppo' && policy === 'unapproved') {
+        const fullView = renderToStaticMarkup(
+          React.createElement(CommercialEstimateView, { model: { ...model, result } }),
+        )
+        assert(fullView.includes('Saved service plan'))
+        assert(fullView.includes('Detailed benefits, insurance &amp; card'))
+        assert(!fullView.includes('<summary>Patient estimate</summary>'))
+        assert(!fullView.includes('<summary>Estimate changes and source details</summary>'))
+        const editableView = renderToStaticMarkup(
+          React.createElement(CommercialEstimateView, {
+            model: {
+              ...model,
+              result: { ...result, check_id: 'synthetic-check' },
+              readOnly: false,
+              appointments: [],
+              intakeId: 'synthetic-intake',
+              deleteCheck: () => {},
+              estimate: () => {},
+            },
+          }),
+        )
+        assert(editableView.includes('Delete saved check'))
+        assert(editableView.includes('Check again'))
+      }
       if (name === 'multiple_policies' && policy === 'unapproved') {
         const recovery = renderToStaticMarkup(
           React.createElement(CoverageRecovery, { model: { ...model, readOnly: false }, result }),
@@ -741,16 +762,6 @@ try {
         assert(!overview.includes('Follow the action above before deciding what to collect.'))
         assert(!overview.includes('The insurance estimate is not available yet.'))
       }
-      assert(
-        calculation.includes('<details id="visit-detail-calculation"'),
-        `${name}: calculation details are collapsed by default`,
-      )
-      if (policy === 'approved') {
-        assert(calculation.includes('Patient responsibility after claim'))
-      } else {
-        assert(calculation.includes('See collection action above'))
-        assert(!calculation.includes('Determined by processed claim'))
-      }
       const benefitDetail = renderToStaticMarkup(
         React.createElement(ApplicableBenefits, { result }),
       )
@@ -979,16 +990,12 @@ try {
   const failedOverview = renderToStaticMarkup(
     React.createElement(CommercialOverview, { model: failedUpdate, result: supported }),
   )
-  const failedCalculation = renderToStaticMarkup(
-    React.createElement(CommercialCalculationDetail, { model: failedUpdate, result: supported }),
-  )
   assert.equal(failedUpdate.amount, null)
   assert.equal(failedUpdate.amountText, 'Check visit details')
   assert.equal(failedUpdate.amountLabel, 'Previous estimate · needs recheck')
   assert(failedOverview.includes('The update failed. Recheck this visit before collecting.'))
   assert(failedOverview.includes('Amount to collect at visit'))
   assert(!failedOverview.includes('Planned CPTs and coverage requirements'))
-  assert(!failedCalculation.includes('What the patient may owe'))
   const failedCashResult = { ...supported, payment_mode: 'cash' }
   const failedCash = deriveCommercialEstimateView({
     result: failedCashResult,
@@ -999,15 +1006,8 @@ try {
     readOnly: true,
     recovering: false,
   })
-  const failedCashDetail = renderToStaticMarkup(
-    React.createElement(CommercialCalculationDetail, {
-      model: failedCash,
-      result: failedCashResult,
-    }),
-  )
   assert.equal(failedCash.amount, null)
   assert.equal(failedCash.amountLabel, 'Previous estimate · needs recheck')
-  assert(failedCashDetail.includes('Cash price · Needs recheck'))
   const documented = structuredClone(supported)
   const noRequirement = { status: 'Not required', reason: 'Synthetic payer rule', sources: [] }
   const required = { status: 'Required', reason: 'Synthetic payer rule', sources: [] }

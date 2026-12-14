@@ -1,5 +1,3 @@
-import CommercialSourcesDetail from './CommercialSourcesDetail'
-import CommercialCalculationDetail from './CommercialCalculationDetail'
 import CommercialCoverageDetail from './CommercialCoverageDetail'
 import CommercialServicesDetail from './CommercialServicesDetail'
 import CommercialOverview from './CommercialOverview'
@@ -12,6 +10,7 @@ import {
   Clock3,
   RefreshCw,
   ShieldCheck,
+  Trash2,
 } from 'lucide-react'
 import type { CommercialEstimateModel } from './useCommercialEstimateModel'
 import { range, visitDate, visitTime } from './format'
@@ -41,6 +40,7 @@ export default function CommercialEstimateView({
     busy,
     deleteError,
     cleanupPending,
+    deleteCheck,
     notice,
     recovering,
     load,
@@ -410,13 +410,6 @@ export default function CommercialEstimateView({
             <div className="visit-detail-sections">
               <CommercialServicesDetail model={model} result={result} expanded={featured} />
               <CommercialCoverageDetail model={model} result={result} expanded={featured} />
-              <CommercialCalculationDetail model={model} result={result} featured={featured} />
-              <CommercialSourcesDetail
-                model={model}
-                result={result}
-                featured={featured}
-                financials={financials}
-              />
             </div>
             <footer className="visit-result-footer">
               <span>
@@ -428,13 +421,25 @@ export default function CommercialEstimateView({
                     : 'Benefits not yet returned'}
               </span>
               {!readOnly && (
-                <button
-                  disabled={!!busy || cleanupPending || recovering}
-                  onClick={() => void estimate(true)}
-                >
-                  <RefreshCw size={16} />
-                  Check again
-                </button>
+                <div className="visit-result-actions">
+                  {model.intakeId && result.check_id && (
+                    <button
+                      className="visit-delete-button"
+                      disabled={!!busy || recovering}
+                      onClick={() => void deleteCheck()}
+                    >
+                      <Trash2 size={15} />
+                      {cleanupPending ? 'Retry file cleanup' : 'Delete saved check'}
+                    </button>
+                  )}
+                  <button
+                    disabled={!!busy || cleanupPending || recovering}
+                    onClick={() => void estimate(true)}
+                  >
+                    <RefreshCw size={16} />
+                    Check again
+                  </button>
+                </div>
               )}
             </footer>
           </>
