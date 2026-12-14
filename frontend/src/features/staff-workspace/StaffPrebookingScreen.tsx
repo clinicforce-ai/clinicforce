@@ -27,8 +27,10 @@ const empty: PrebookingDetails = {
 }
 export default function StaffPrebookingScreen({
   onBack,
+  onOpenIssues,
 }: {
   onBack: () => void
+  onOpenIssues: () => void
   practiceId: string
 }) {
   const [payers, setPayers] = useState<Payer[]>([])
@@ -240,7 +242,7 @@ export default function StaffPrebookingScreen({
             for active insurance, then estimate the planned visit.
           </p>
         </div>
-        <PrebookingIssueReport />
+        <PrebookingIssueReport onOpenIssues={onOpenIssues} />
       </header>
       {error && (
         <p className="staff-alert staff-error" role="alert">

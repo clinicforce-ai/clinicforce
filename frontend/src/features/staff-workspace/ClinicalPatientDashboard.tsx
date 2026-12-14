@@ -18,6 +18,7 @@ import ClinicalPatientFilters from './ClinicalPatientFilters'
 import ClinicalPatientListStatus from './ClinicalPatientListStatus'
 import ClinicalPatientDetail from './ClinicalPatientDetail'
 import ClinicalPatientSections from './ClinicalPatientSections'
+import type { ClinicalPatientDashboardProps } from './clinical-patient-dashboard-props'
 import { ecwVisitDays, localVisitDay } from './ecwVisitDates'
 import { name } from './clinical-patient-labels'
 import { useClinicalCardRefresh } from './useClinicalCardRefresh'
@@ -28,15 +29,6 @@ import {
   partitionPatientDates,
   type VisitResult,
 } from './clinical-patient-groups'
-interface Props {
-  visible: boolean
-  initialPatientId?: string
-  onOpenIntake: (id: string) => void
-  onRecheckEstimate: (intakeId: string, appointmentId: string) => void
-  onRequestCard: (patient?: ClinicalPatient) => void
-  onAddCard: () => void
-  onPullEcw: () => void
-}
 const CACHE_AGE_MS = 15 * 60_000
 export default function ClinicalPatientDashboard({
   visible,
@@ -46,7 +38,8 @@ export default function ClinicalPatientDashboard({
   onRequestCard,
   onAddCard,
   onPullEcw,
-}: Props) {
+  onOpenIssues,
+}: ClinicalPatientDashboardProps) {
   const [dashboard, setDashboard] = useState<ClinicalDashboard | null>(null)
   const [query, setQuery] = useState('')
   const [cardStatus, setCardStatus] = useState('')
@@ -384,6 +377,7 @@ export default function ClinicalPatientDashboard({
         onRecheckEstimate={onRecheckEstimate}
         onRequestCard={onRequestCard}
         onCardDeleted={() => refresh(false)}
+        onOpenIssues={onOpenIssues}
       />
     )
   return (

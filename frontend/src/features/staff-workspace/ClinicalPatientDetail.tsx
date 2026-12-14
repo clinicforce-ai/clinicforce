@@ -20,6 +20,7 @@ interface Props {
   onRecheckEstimate: (intakeId: string, appointmentId: string) => void
   onRequestCard: (patient: ClinicalPatient) => void
   onCardDeleted: () => Promise<void>
+  onOpenIssues: () => void
 }
 
 export default function ClinicalPatientDetail({
@@ -36,6 +37,7 @@ export default function ClinicalPatientDetail({
   onRecheckEstimate,
   onRequestCard,
   onCardDeleted,
+  onOpenIssues,
 }: Props) {
   const [estimateRefresh, setEstimateRefresh] = useState(0)
   return (
@@ -180,6 +182,7 @@ export default function ClinicalPatientDetail({
           patientId={selected.clinic_patient_id}
           patientName={name(selected)}
           onChecksChange={() => setEstimateRefresh((value) => value + 1)}
+          onOpenIssues={onOpenIssues}
         />
       )}
     </div>

@@ -26,7 +26,7 @@ STAFF = {"id": "staff-example", "practice_id": "practice-one", "role": "staff",
 DEVELOPER = {"id": "developer-example", "practice_id": "__clinicforce_developer__", "role": "developer"}
 REPORT = {"id": ISSUE_ID, "practice_id": "practice-one", "created_by": STAFF["id"],
           "subject": "Estimate did not load", "description": "Synthetic screen error", "status": "draft"}
-DETAIL = {"id": ISSUE_ID, "practice_id": "practice-one", "subject": REPORT["subject"],
+DETAIL = {"id": ISSUE_ID, "practice_id": "practice-one", "created_by": STAFF["id"], "subject": REPORT["subject"],
           "description": REPORT["description"], "created_at": "2026-01-01T00:00:00+00:00",
           "submitted_at": "2026-01-01T00:01:00+00:00", "reporter_name": "Example Staff",
           "reporter_login": "reporter@example.com"}
@@ -91,9 +91,11 @@ def test_developer_can_list_clinics_cases_and_files():
         return DEVELOPER
     async def run():
         with patch.object(staff_issues, "require_developer", side_effect=reviewer), \
+             patch.object(staff_issues, "issue_actor", return_value=(DEVELOPER, DETAIL)), \
              patch.object(staff_issues.store, "clinics", return_value=[{"practice_id": "practice-one", "practice_name": "One", "issue_count": 1}]), \
              patch.object(staff_issues.store, "list_submitted", return_value=(1, [DETAIL])) as listed, \
              patch.object(staff_issues.store, "detail", return_value=DETAIL), \
+             patch.object(staff_issues.store, "updates", return_value=[]), \
              patch.object(staff_issues.store, "files_page", return_value=(1, [FILE])):
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app()), base_url="http://test") as client:
                 assert (await client.get("/api/staff/prebooking-issues/clinics")).json()[0]["issue_count"] == 1
@@ -200,6 +202,15 @@ def test_submitted_cases_are_persisted_and_scoped_by_clinic():
             assert prebooking_issue_store.get(first_report["id"], second_clinic) is None
             assert prebooking_issue_store.list_submitted(first_clinic, 1)[1][0]["id"] == first_report["id"]
             assert prebooking_issue_store.list_submitted(second_clinic, 1)[1][0]["id"] == second_report["id"]
+            assert prebooking_issue_store.list_mine(first_clinic, first_id, 1)[1][0]["id"] == first_report["id"]
+            assert prebooking_issue_store.list_mine(first_clinic, second_id, 1)[0] == 0
+            added = prebooking_issue_store.add_update(first_report["id"], first_clinic, first_id,
+                                                       "Synthetic follow-up")
+            assert added and prebooking_issue_store.updates(first_report["id"])[0]["body"] == "Synthetic follow-up"
+            assert prebooking_issue_store.set_status(first_report["id"], "resolved", first_id)["status"] == "resolved"
+            assert prebooking_issue_store.add_update(first_report["id"], first_clinic, first_id,
+                                                     "Blocked while resolved") is None
+            assert prebooking_issue_store.set_status(first_report["id"], "submitted", first_id)["status"] == "submitted"
             assert prebooking_issue_store.detail(first_report["id"])["reporter_login"] == f"{first_id}@example.test"
             counts = {item["practice_id"]: item["issue_count"] for item in prebooking_issue_store.clinics()}
             assert counts[first_clinic] == counts[second_clinic] == 1
@@ -207,5 +218,6 @@ def test_submitted_cases_are_persisted_and_scoped_by_clinic():
             with staff_store._connection() as connection:
                 for report in (first_report, second_report):
                     if report:
+                        connection.execute("DELETE FROM prebooking_issue_updates WHERE issue_id=%s", (report["id"],))
                         connection.execute("DELETE FROM prebooking_issue_reports WHERE id=%s", (report["id"],))
                 connection.execute("DELETE FROM staff_members WHERE id IN (%s,%s)", (first_id, second_id))

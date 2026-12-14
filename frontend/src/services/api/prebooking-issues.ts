@@ -19,13 +19,36 @@ export type IssueSummary = {
   reporter_login: string
   status: 'submitted' | 'resolved' | 'deleting'
   resolved_at: string | null
+  patient_name: string | null
+  account_number: string | null
+  visit_at: string | null
 }
 export type IssueFile = { id: string; filename: string; content_type: string; size_bytes: number }
+export type IssueUpdate = { id: string; body: string; created_at: string; author_name: string }
 export type IssueDetail = IssueSummary & {
   practice_id: string
   file_count: number
   page: number
   files: IssueFile[]
+  updates: IssueUpdate[]
+}
+
+export type IssueVisitContext = {
+  patientId: string
+  appointmentId: string
+  patientName: string
+  accountNumber: string | null
+  visitAt: string
+}
+
+export function getMyIssues(page: number) {
+  return request<{ total: number; page: number; issues: IssueSummary[] }>(
+    `${base}/mine?page=${page}`,
+  )
+}
+
+export function addIssueUpdate(issueId: string, body: string) {
+  return request<IssueUpdate>(`${base}/${encodeURIComponent(issueId)}/updates`, json({ body }))
 }
 
 export function getIssueClinics() {
@@ -66,8 +89,19 @@ export function deleteIssue(issueId: string) {
   )
 }
 
-export function createPrebookingIssue(subject: string, description: string) {
-  return request<{ id: string; status: 'draft' }>(base, json({ subject, description }))
+export function createPrebookingIssue(
+  subject: string,
+  description: string,
+  visit?: IssueVisitContext,
+) {
+  return request<{ id: string; status: 'draft' }>(
+    base,
+    json({
+      subject,
+      description,
+      ...(visit ? { patient_id: visit.patientId, appointment_id: visit.appointmentId } : {}),
+    }),
+  )
 }
 
 function sendPart(url: string, part: Blob, onProgress: (loaded: number) => void) {

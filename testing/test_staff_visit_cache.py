@@ -12,7 +12,7 @@ def test_visit_cache_excludes_raw_encounter_and_scopes_update():
     with patch.object(staff_store, '_connection', return_value=connection):
         staff_store.save_ecw_visit_cache('patient-a', 'clinic-a', 'ecw-a', [
             {'from_ecw': True, 'date': '2026-11-07', 'start': '2026-11-07T09:00:00-05:00',
-             'status': 'finished', 'reason': 'private visit reason'},
+             'status': 'finished', 'appointment_id': 'visit-one', 'reason': 'private visit reason'},
             {'from_ecw': False, 'date': '2026-11-08', 'status': 'Saved visit'},
         ])
     query, params = connection.execute.call_args.args
@@ -20,6 +20,7 @@ def test_visit_cache_excludes_raw_encounter_and_scopes_update():
     assert "identity_status='confirmed'" in query
     assert json.loads(params[0]) == [{
         'date': '2026-11-07', 'start': '2026-11-07T09:00:00-05:00', 'status': 'finished',
+        'appointment_id': 'visit-one',
     }]
     assert params[1] == 'ecw-a'
     assert params[-3:] == ('patient-a', 'clinic-a', 'ecw-a')
