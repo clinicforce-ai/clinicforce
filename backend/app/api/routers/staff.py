@@ -61,7 +61,7 @@ class CardPreviewList(BaseModel):
     retryable: bool = False
     status: Literal['queued', 'running', 'ready', 'failed', 'unavailable'] | None = None
     checked_at: str | None = None
-
+    next_retry_at: str | None = Field(default=None, description="Scheduled automatic eCW retry, if a scan failed and retries remain.")
 
 class EcwCardStatus(BaseModel):
     cards: list[CardPreviewItem]
@@ -69,6 +69,7 @@ class EcwCardStatus(BaseModel):
     checked_at: str | None
     message: str
     retryable: bool
+    next_retry_at: str | None = Field(description="Scheduled automatic eCW retry; null after retries are exhausted.")
 
 
 def check_origin(request: Request) -> None:
@@ -317,7 +318,7 @@ async def patient_cards(intake_id: str, request: Request, saved_only: bool = Fal
     previews from shared storage, including multiple compact card PDFs filed as
     generic patient documents. Generic eCW previews retain their document title.
     An eCW refresh is queued outside this request;
-    poll /ecw-cards/status for its result. saved_only=true avoids even the
+    poll /ecw-cards/status for its result and scheduled retries. saved_only=true avoids even the
     refresh queue. Every card remains bound to this clinic and patient.
     """
     staff = await require_staff(request)
@@ -346,30 +347,36 @@ def _ecw_card_status(intake_id: str, row: dict | None) -> dict:
                 'url': f"/api/staff/intakes/{quote(intake_id, safe='')}/ecw-card?document_id={quote(card['id'], safe='')}"}
              for card in (row['cards'] if fresh else [])]
     state = row['status'] if row else 'unavailable'
+    next_retry_at = row.get('retry_at') if row and state == 'failed' else None
+    if row and state == 'failed' and row.get('retry_count', 0) == 0:
+        next_retry_at = next_retry_at or datetime.now(timezone.utc)
     message = ('eCW card search is running.' if state in ('queued', 'running') else
-               'The eCW card search is incomplete. Retry the eCW preview.' if state == 'failed' else
+               ('The eCW card search is incomplete. ClinicForce will retry automatically; you can retry now.'
+                if next_retry_at else 'Automatic eCW card retries finished. Retry the preview manually.') if state == 'failed' else
                'No insurance card was identified among the eCW FHIR documents returned for this patient.'
                if state == 'ready' and not cards else '')
     return {'cards': cards, 'status': state, 'checked_at': row['checked_at'].isoformat() if fresh else None,
-            'message': message, 'retryable': state == 'failed'}
+            'message': message, 'retryable': state == 'failed',
+            'next_retry_at': next_retry_at.isoformat() if next_retry_at else None}
 
 
 @router.get('/intakes/{intake_id}/ecw-cards/status', response_model=EcwCardStatus)
 async def ecw_cards_status(intake_id: str, request: Request):
-    """Start a deduplicated refresh if stale; poll only PostgreSQL, never eCW."""
+    """Read a deduplicated refresh; failed scans retry automatically with bounded backoff."""
     staff = await require_staff(request)
     intake = await owned_intake(intake_id, staff)
     patient_id = (intake.get('patient') or {}).get('ecw_patient_id') or intake.get('fields', {}).get('ecw_patient_id')
     if not patient_id or not ecw_backend.configured():
         return JSONResponse({'cards': [], 'status': 'unavailable', 'checked_at': None,
-                             'message': 'No eCW card connection is available.', 'retryable': False}, headers=NO_STORE)
+                             'message': 'No eCW card connection is available.', 'retryable': False,
+                             'next_retry_at': None}, headers=NO_STORE)
     row = await run_in_threadpool(ecw_card_refresh.current_or_enqueue, staff['practice_id'], str(patient_id))
     return JSONResponse(_ecw_card_status(intake_id, row), headers=NO_STORE)
 
 
 @router.post('/intakes/{intake_id}/ecw-cards/refresh', response_model=EcwCardStatus)
 async def refresh_ecw_cards(intake_id: str, request: Request):
-    """Queue one explicit retry; subsequent status reads do not repeat the scan."""
+    """Queue an immediate manual retry and reset the bounded automatic retry budget."""
     staff = await require_staff(request)
     intake = await owned_intake(intake_id, staff)
     patient_id = (intake.get('patient') or {}).get('ecw_patient_id') or intake.get('fields', {}).get('ecw_patient_id')

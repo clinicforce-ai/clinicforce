@@ -16,6 +16,8 @@ from fastapi import HTTPException
 from PIL import Image
 
 from app.insurance import ecw_backend as ecw, golden
+from app.insurance.ecw.ecw_card_packets import scanned_card_pages
+from app.insurance.ecw.ecw_card_vision import visual_card_pages
 from app.api.routers import commercial_estimator as api
 from app.logs.collection_audit import logger, request_id
 from app.main import app
@@ -420,6 +422,127 @@ def test_unlabeled_scanned_card_with_participant_and_group_ids_is_listed():
             content, mime = await ecw.insurance_cards('synthetic', document_id='scanned:0',
                                                        transport=httpx.MockTransport(handler))
             assert content == card_bytes and mime == 'application/pdf'
+    asyncio.run(run())
+
+
+def test_full_page_four_page_scan_returns_only_visually_confirmed_card_page():
+    image = io.BytesIO()
+    Image.new('RGB', (700, 900), 'white').save(image, format='PNG')
+    with fitz.open() as packet:
+        for _ in range(4):
+            page = packet.new_page(width=700, height=900)
+            page.insert_image(page.rect, stream=image.getvalue())
+        content = packet.tobytes()
+    with patch.dict('os.environ', {'INSURANCE_CARD_VISION': 'bedrock'}), \
+         patch('app.insurance.ecw.ecw_card_vision.boto3.client'), \
+         patch('app.insurance.ecw.ecw_card_vision._answer', side_effect=[
+             {'card_pages': [3]}, {'insurance_id_card': True, 'page_kind': 'card'}]):
+        found = visual_card_pages('application/pdf', content)
+    assert found and len(found) == 1 and found[0][0] == 2
+    with fitz.open(stream=found[0][1], filetype='pdf') as preview:
+        assert preview.page_count == 1
+
+
+def test_full_page_insurance_id_form_qualifies_but_eligibility_response_does_not():
+    image = io.BytesIO()
+    Image.new('RGB', (700, 900), 'white').save(image, format='PNG')
+    with fitz.open() as packet:
+        page = packet.new_page(width=700, height=900)
+        page.insert_image(page.rect, stream=image.getvalue())
+        content = packet.tobytes()
+    with fitz.open(stream=content, filetype='pdf') as packet, \
+         patch('app.insurance.golden._image_text', return_value='Insurance Card\nMember Number\nHealth Insurance'):
+        assert scanned_card_pages(packet, content, hint=False) == [(None, content)]
+    with fitz.open(stream=content, filetype='pdf') as packet, \
+         patch('app.insurance.golden._image_text', return_value='Eligibility Response\nMember Number\nHealth Insurance Card'):
+        assert scanned_card_pages(packet, content, hint=True) == []
+    with fitz.open(stream=content, filetype='pdf') as packet, \
+         patch('app.insurance.golden._image_text', return_value='Health Insurance Information'):
+        assert scanned_card_pages(packet, content, hint=True) == []
+    with patch.dict('os.environ', {'INSURANCE_CARD_VISION': 'bedrock'}), \
+         patch('app.insurance.ecw.ecw_card_vision.boto3.client'), \
+         patch('app.insurance.ecw.ecw_card_vision._answer', side_effect=[
+             {'card_pages': [1]}, {'insurance_id_card': False, 'page_kind': 'insurance_form'}]):
+        assert visual_card_pages('application/pdf', content) == []
+
+
+def test_full_page_image_can_be_an_insurance_id_preview():
+    image = io.BytesIO()
+    Image.new('RGB', (700, 900), 'white').save(image, format='JPEG')
+    with patch.dict('os.environ', {'INSURANCE_CARD_VISION': 'bedrock'}), \
+         patch('app.insurance.ecw.ecw_card_vision.boto3.client'), \
+         patch('app.insurance.ecw.ecw_card_vision._answer', side_effect=[
+             {'insurance_id_card': True, 'page_kind': 'card'},
+             {'insurance_id_card': False, 'page_kind': 'clinical'}]):
+        assert visual_card_pages('image/jpeg', image.getvalue()) == [(None, image.getvalue())]
+        assert visual_card_pages('image/jpeg', image.getvalue()) == []
+
+
+def test_scan_continues_after_ocr_timeout_on_unrelated_page():
+    image = io.BytesIO()
+    Image.new('RGB', (700, 900), 'white').save(image, format='PNG')
+    with fitz.open() as packet:
+        for _ in range(3):
+            page = packet.new_page(width=700, height=900)
+            page.insert_image(page.rect, stream=image.getvalue())
+        content = packet.tobytes()
+    with fitz.open(stream=content, filetype='pdf') as packet, \
+         patch('app.insurance.golden._image_text', side_effect=[
+             golden.OCRServiceError('synthetic timeout'), 'Clinical page',
+             'Name: SAMPLE PATIENT\nParticipant ID#: ABC123456\nGroup ID No.: G12345\n'
+             'Type of Coverage\nMedical Network\nPharmacy Plan']):
+        found = scanned_card_pages(packet, content, hint=False)
+    assert found and [index for index, _ in found] == [2]
+
+
+def test_image_only_long_packet_returns_only_late_visual_card_page():
+    image = io.BytesIO()
+    Image.new('RGB', (700, 900), 'white').save(image, format='PNG')
+    with fitz.open() as packet:
+        for _ in range(21):
+            page = packet.new_page(width=700, height=900)
+            page.insert_image(page.rect, stream=image.getvalue())
+        content = packet.tobytes()
+    with patch.dict('os.environ', {'INSURANCE_CARD_VISION': 'bedrock'}), \
+         patch('app.insurance.ecw.ecw_card_vision.boto3.client'), \
+         patch('app.insurance.ecw.ecw_card_vision._answer', side_effect=[
+             {'card_pages': [21]}, {'insurance_id_card': True, 'page_kind': 'card'}]):
+        found = visual_card_pages('application/pdf', content)
+    assert found and [index for index, _ in found] == [20]
+    with fitz.open(stream=found[0][1], filetype='pdf') as preview:
+        assert preview.page_count == 1
+
+
+def test_insurance_labeled_scan_is_checked_before_unrelated_image_documents():
+    image = io.BytesIO()
+    Image.new('RGB', (700, 900), 'white').save(image, format='PNG')
+    with fitz.open() as pdf:
+        page = pdf.new_page(width=700, height=900)
+        page.insert_image(page.rect, stream=image.getvalue())
+        content = base64.b64encode(pdf.tobytes()).decode()
+    rows = [
+        {'resourceType': 'DocumentReference', 'id': f'note-{index}', 'status': 'current',
+         'subject': {'reference': 'Patient/synthetic'},
+         'content': [{'attachment': {'contentType': 'application/pdf', 'data': content}}]}
+        for index in range(7)
+    ]
+    rows.append({**rows[0], 'id': 'card', 'description': 'Insurance scan'})
+
+    def handler(request):
+        found = [] if request.url.params.get('type') == '64290-0' else rows
+        return httpx.Response(200, json={'resourceType': 'Bundle',
+                                         'entry': [{'resource': row} for row in found]})
+
+    async def run():
+        with patch.object(ecw, 'settings', return_value=('client', 'https://ehr.example.test/fhir')), \
+             patch.object(ecw, '_access_token', AsyncMock(return_value='synthetic-token')), \
+             patch('app.insurance.golden._image_text', return_value='Member Number\nHealth Plan') as ocr, \
+             patch('app.insurance.ecw.ecw_insurance_evidence.visual_card_pages',
+                   side_effect=lambda mime, data: [(None, data)]) as visual:
+            cards = await ecw.insurance_cards('synthetic', transport=httpx.MockTransport(handler))
+        assert [card['id'] for card in cards] == ['card:0']
+        assert visual.call_count == 1
+        assert ocr.call_count == 0
     asyncio.run(run())
 
 

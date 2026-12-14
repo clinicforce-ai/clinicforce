@@ -15,10 +15,12 @@ type Cards = {
   message: string
   retryable?: boolean
   checked_at?: string | null
+  next_retry_at?: string | null
 }
 type EcwStatus = Cards & {
   status: 'queued' | 'running' | 'ready' | 'failed' | 'unavailable'
   checked_at: string | null
+  next_retry_at: string | null
 }
 export default function InsuranceCards({
   intakeId,
@@ -70,6 +72,7 @@ export default function InsuranceCards({
             message: current?.message || value.message,
             retryable: current?.retryable || value.retryable,
             checked_at: current?.checked_at,
+            next_retry_at: current?.next_retry_at,
           }))
       })
       .catch((caught) => {
@@ -95,9 +98,10 @@ export default function InsuranceCards({
           message: value.message,
           retryable: value.retryable,
           checked_at: value.checked_at,
+          next_retry_at: value.next_retry_at,
         }))
-        if (value.status === 'queued' || value.status === 'running')
-          timer = setTimeout(() => void poll(), 2_000)
+        if (value.status === 'queued' || value.status === 'running' || value.next_retry_at)
+          timer = setTimeout(() => void poll(), value.status === 'failed' ? 10_000 : 2_000)
       } catch (caught) {
         if (active)
           setError(

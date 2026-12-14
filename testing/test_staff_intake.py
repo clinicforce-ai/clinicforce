@@ -7,6 +7,7 @@ import json
 import os
 import asyncio
 import unittest
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
@@ -33,6 +34,17 @@ def card_pdf(text="Member Name: PAT EXAMPLE\nMember ID: MEM123\nGroup Number: GR
 
 
 class FileBoundaryTests(unittest.TestCase):
+    def test_card_status_distinguishes_scheduled_retry_from_exhausted_failure(self):
+        retry_at = datetime(2026, 12, 14, 15, tzinfo=timezone.utc)
+        row = {'status': 'failed', 'checked_at': None, 'cards': [],
+               'retry_count': 1, 'retry_at': retry_at}
+        scheduled = staff._ecw_card_status('synthetic-intake', row)
+        self.assertEqual(scheduled['next_retry_at'], retry_at.isoformat())
+        self.assertIn('retry automatically', scheduled['message'])
+        exhausted = staff._ecw_card_status('synthetic-intake', {**row, 'retry_count': 4, 'retry_at': None})
+        self.assertIsNone(exhausted['next_retry_at'])
+        self.assertIn('Retry the preview manually', exhausted['message'])
+
     def test_saved_only_card_read_does_not_wait_for_ecw(self):
         intake = {'id': 'synthetic-intake', 'patient': {'id': 'synthetic-patient',
             'ecw_patient_id': 'synthetic-ecw'}, 'fields': {}, 'documents': []}
@@ -233,12 +245,91 @@ class StaffDatabaseTests(unittest.IsolatedAsyncioTestCase):
         saved = ecw_card_refresh.status(practice, patient)
         self.assertEqual(saved['status'], 'failed')
         self.assertEqual(saved['cards'], [card])
+        self.assertEqual(saved['retry_count'], 1)
+        self.assertIsNotNone(saved['retry_at'])
+        with patch.object(ecw_card_refresh, 'MIN_SCAN_SPACING_SECONDS', 0):
+            self.assertIsNone(ecw_card_refresh.claim())
+        with patch.object(ecw_card_refresh, '_now', return_value=saved['retry_at'] + timedelta(seconds=1)), \
+             patch.object(ecw_card_refresh, 'MIN_SCAN_SPACING_SECONDS', 0):
+            automatic = ecw_card_refresh.claim()
+            self.assertEqual(automatic['ecw_patient_id'], patient)
+            ecw_card_refresh.complete(automatic, [card])
+        recovered = ecw_card_refresh.status(practice, patient)
+        self.assertEqual(recovered['status'], 'ready')
+        self.assertEqual(recovered['retry_count'], 0)
+        self.assertIsNone(recovered['retry_at'])
+
+    async def test_failed_card_refresh_exhausts_bounded_retries_until_manual_retry(self):
+        practice, patient = 'test-practice', 'synthetic-retry-patient'
+        ecw_card_refresh.enqueue(practice, patient)
+        with patch.object(ecw_card_refresh, 'MIN_SCAN_SPACING_SECONDS', 0):
+            job = ecw_card_refresh.claim()
+        moment = ecw_card_refresh._now()
+        for count in range(1, 5):
+            with patch.object(ecw_card_refresh, '_now', return_value=moment):
+                ecw_card_refresh.complete(job, [], failed=True)
+            state = ecw_card_refresh.status(practice, patient)
+            self.assertEqual(state['retry_count'], count)
+            if count < 4:
+                self.assertIsNotNone(state['retry_at'])
+                self.assertEqual(state['retry_at'], moment + timedelta(
+                    minutes=ecw_card_refresh.AUTO_RETRY_DELAYS_MINUTES[count - 1]))
+                moment = state['retry_at'] + timedelta(seconds=1)
+                with patch.object(ecw_card_refresh, '_now', return_value=moment), \
+                     patch.object(ecw_card_refresh, 'MIN_SCAN_SPACING_SECONDS', 0):
+                    job = ecw_card_refresh.claim()
+                    self.assertEqual(job['ecw_patient_id'], patient)
+            else:
+                self.assertIsNone(state['retry_at'])
+        with patch.object(ecw_card_refresh, 'MIN_SCAN_SPACING_SECONDS', 0):
+            self.assertIsNone(ecw_card_refresh.claim())
+        manual = ecw_card_refresh.enqueue(practice, patient, force=True)
+        self.assertEqual(manual['status'], 'queued')
+        self.assertEqual(manual['retry_count'], 0)
+
+    async def test_preexisting_failed_card_refresh_is_retried_after_upgrade(self):
+        practice, patient = 'test-practice', 'synthetic-legacy-failure'
+        ecw_card_refresh.enqueue(practice, patient)
+        job = ecw_card_refresh.claim()
+        ecw_card_refresh.complete(job, [], failed=True)
+        with staff_store._connection() as connection:
+            connection.execute("""UPDATE staff_ecw_card_refresh SET retry_count=0,retry_at=NULL
+                WHERE practice_id=%s AND ecw_patient_id=%s""", (practice, patient))
+        with patch.object(ecw_card_refresh, 'MIN_SCAN_SPACING_SECONDS', 0):
+            recovered = ecw_card_refresh.claim()
+        self.assertEqual(recovered['ecw_patient_id'], patient)
+
+    async def test_exhausted_card_refresh_reenters_next_day_warmup(self):
+        practice, patient = 'test-practice', 'synthetic-next-day-retry'
+        ecw_card_refresh.enqueue(practice, patient)
+        job = ecw_card_refresh.claim()
+        ecw_card_refresh.complete(job, [], failed=True)
+        old = datetime.now(timezone.utc) - timedelta(hours=25)
+        with staff_store._connection() as connection:
+            connection.execute("""UPDATE staff_ecw_card_refresh
+                SET retry_count=4,retry_at=NULL,updated_at=%s
+                WHERE practice_id=%s AND ecw_patient_id=%s""", (old, practice, patient))
+        ecw_card_refresh.enqueue_many(practice, {patient})
+        state = ecw_card_refresh.status(practice, patient)
+        self.assertEqual(state['status'], 'queued')
+        self.assertEqual(state['retry_count'], 0)
 
     async def test_opened_card_precedes_scheduled_prefetch(self):
         practice = 'test-practice'
         ecw_card_refresh.enqueue_many(practice, {'scheduled-one', 'scheduled-two'})
         self.assertEqual(ecw_card_refresh.enqueue(practice, 'scheduled-two')['priority'], 10)
         self.assertEqual(ecw_card_refresh.claim()['ecw_patient_id'], 'scheduled-two')
+
+    async def test_opened_failed_card_keeps_retry_schedule_and_gains_priority(self):
+        practice, patient = 'test-practice', 'synthetic-scheduled-failure'
+        ecw_card_refresh.enqueue_many(practice, {patient})
+        job = ecw_card_refresh.claim()
+        ecw_card_refresh.complete(job, [], failed=True)
+        before = ecw_card_refresh.status(practice, patient)
+        opened = ecw_card_refresh.current_or_enqueue(practice, patient)
+        self.assertEqual(opened['status'], 'failed')
+        self.assertEqual(opened['priority'], 10)
+        self.assertEqual(opened['retry_at'], before['retry_at'])
 
     async def upload(self):
         response = await self.client.post("/api/staff/intakes", files=[("files", ("card.pdf", card_pdf(), "application/pdf"))])

@@ -9,9 +9,10 @@ from app.core import staff_store
 
 
 FRESH_HOURS = 18  # S3 expires insurance-cases objects after one day.
-RETRY_MINUTES = 5
-LEASE_SECONDS = 180
+LEASE_SECONDS = 300
 MIN_SCAN_SPACING_SECONDS = 60
+AUTO_RETRY_DELAYS_MINUTES = (2, 5, 15)
+EXHAUSTED_RESCAN_HOURS = 24
 
 
 def _now() -> datetime:
@@ -43,15 +44,17 @@ def enqueue(practice_id: str, patient_id: str, *, force: bool = False, priority:
             WHERE practice_id=%s AND ecw_patient_id=%s FOR UPDATE""", (practice_id, patient_id)).fetchone()
         running = row['status'] == 'running' and row['lease_until'] and row['lease_until'] > moment
         queued = row['status'] == 'queued'
-        recent_failure = row['status'] == 'failed' and row['updated_at'] > moment - timedelta(minutes=RETRY_MINUTES)
-        if queued and row['priority'] < priority:
+        failed = row['status'] == 'failed'
+        if (queued or failed) and row['priority'] < priority:
             connection.execute("""UPDATE staff_ecw_card_refresh SET priority=%s
                 WHERE practice_id=%s AND ecw_patient_id=%s""", (priority, practice_id, patient_id))
             row = {**row, 'priority': priority}
-        if not (running or queued or (not force and (_fresh(row, moment) or recent_failure))):
-            connection.execute("""UPDATE staff_ecw_card_refresh SET status='queued',priority=%s,updated_at=%s,lease_until=NULL
+        if not (running or queued or (not force and (_fresh(row, moment) or failed))):
+            connection.execute("""UPDATE staff_ecw_card_refresh SET status='queued',priority=%s,updated_at=%s,
+                lease_until=NULL,retry_count=0,retry_at=NULL
                 WHERE practice_id=%s AND ecw_patient_id=%s""", (priority, moment, practice_id, patient_id))
-            row = {**row, 'status': 'queued', 'priority': priority, 'updated_at': moment}
+            row = {**row, 'status': 'queued', 'priority': priority, 'updated_at': moment,
+                   'retry_count': 0, 'retry_at': None}
     return dict(row)
 
 
@@ -64,12 +67,15 @@ def enqueue_many(practice_id: str, patient_ids: set[str]) -> None:
             connection.execute("""INSERT INTO staff_ecw_card_refresh AS current
                 (practice_id,ecw_patient_id,status,priority,updated_at) VALUES (%s,%s,'queued',0,%s)
                 ON CONFLICT (practice_id,ecw_patient_id) DO UPDATE
-                SET status='queued',priority=0,updated_at=EXCLUDED.updated_at,lease_until=NULL
+                SET status='queued',priority=0,updated_at=EXCLUDED.updated_at,lease_until=NULL,
+                    retry_count=0,retry_at=NULL
                 WHERE (current.status='ready' AND (current.checked_at IS NULL OR current.checked_at<%s))
-                   OR (current.status='failed' AND current.updated_at<%s)
+                   OR (current.status='failed' AND current.retry_at IS NULL AND current.retry_count>=%s
+                       AND current.updated_at<%s)
                    OR (current.status='running' AND current.lease_until<%s)""",
                 (practice_id, patient_id, moment, moment - timedelta(hours=FRESH_HOURS),
-                 moment - timedelta(minutes=RETRY_MINUTES), moment))
+                 len(AUTO_RETRY_DELAYS_MINUTES) + 1,
+                 moment - timedelta(hours=EXHAUSTED_RESCAN_HOURS), moment))
 
 
 def status(practice_id: str, patient_id: str) -> dict | None:
@@ -82,9 +88,10 @@ def status(practice_id: str, patient_id: str) -> dict | None:
 def current_or_enqueue(practice_id: str, patient_id: str) -> dict:
     row = status(practice_id, patient_id)
     moment = _now()
+    if row and row['status'] == 'failed':
+        return row if row['priority'] >= 10 else enqueue(practice_id, patient_id)
     if row and (_fresh(row, moment) or (row['status'] == 'queued' and row['priority'] >= 10) or
-                (row['status'] == 'running' and row['lease_until'] and row['lease_until'] > moment) or
-                (row['status'] == 'failed' and row['updated_at'] > moment - timedelta(minutes=RETRY_MINUTES))):
+                (row['status'] == 'running' and row['lease_until'] and row['lease_until'] > moment)):
         return row
     return enqueue(practice_id, patient_id)
 
@@ -104,7 +111,8 @@ def claim() -> dict | None:
             return None
         row = connection.execute("""SELECT * FROM staff_ecw_card_refresh
             WHERE status='queued' OR (status='running' AND lease_until<=%s)
-            ORDER BY priority DESC,updated_at LIMIT 1 FOR UPDATE SKIP LOCKED""", (moment,)).fetchone()
+               OR (status='failed' AND (retry_at<=%s OR (retry_at IS NULL AND retry_count=0)))
+            ORDER BY priority DESC,updated_at LIMIT 1 FOR UPDATE SKIP LOCKED""", (moment, moment)).fetchone()
         if not row:
             return None
         lease_until = moment + timedelta(seconds=LEASE_SECONDS)
@@ -118,18 +126,23 @@ def complete(job: dict, cards: list[dict], *, failed: bool = False) -> list[str]
     """Publish only completed scans and return replaced S3 keys for cleanup."""
     moment = _now()
     with staff_store._connection() as connection:
-        row = connection.execute("""SELECT cards FROM staff_ecw_card_refresh WHERE practice_id=%s AND ecw_patient_id=%s
+        row = connection.execute("""SELECT cards,retry_count FROM staff_ecw_card_refresh WHERE practice_id=%s AND ecw_patient_id=%s
             AND status='running' AND lease_until=%s FOR UPDATE""",
             (job['practice_id'], job['ecw_patient_id'], job['lease_until'])).fetchone()
         if not row:
             return [card['object_key'] for card in cards]
         if failed:
-            connection.execute("""UPDATE staff_ecw_card_refresh SET status='failed',updated_at=%s,finished_at=%s,lease_until=NULL
+            failures = row['retry_count'] + 1
+            delay = AUTO_RETRY_DELAYS_MINUTES[failures - 1] if failures <= len(AUTO_RETRY_DELAYS_MINUTES) else None
+            retry_at = moment + timedelta(minutes=delay) if delay else None
+            connection.execute("""UPDATE staff_ecw_card_refresh SET status='failed',updated_at=%s,finished_at=%s,
+                lease_until=NULL,retry_count=%s,retry_at=%s
                 WHERE practice_id=%s AND ecw_patient_id=%s AND lease_until=%s""",
-                (moment, moment, job['practice_id'], job['ecw_patient_id'], job['lease_until']))
+                (moment, moment, failures, retry_at, job['practice_id'], job['ecw_patient_id'], job['lease_until']))
             return [card['object_key'] for card in cards]
         old = [card['object_key'] for card in row['cards']]
         connection.execute("""UPDATE staff_ecw_card_refresh SET status='ready',cards=%s::jsonb,checked_at=%s,
-            updated_at=%s,finished_at=%s,lease_until=NULL WHERE practice_id=%s AND ecw_patient_id=%s AND lease_until=%s""",
+            updated_at=%s,finished_at=%s,lease_until=NULL,retry_count=0,retry_at=NULL
+            WHERE practice_id=%s AND ecw_patient_id=%s AND lease_until=%s""",
             (json.dumps(cards), moment, moment, moment, job['practice_id'], job['ecw_patient_id'], job['lease_until']))
     return old
