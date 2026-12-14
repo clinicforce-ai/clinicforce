@@ -70,6 +70,17 @@
   align-items: center;
 }
 
+.visit-result-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.visit-estimator .visit-result-actions .visit-delete-button {
+  margin-top: 0;
+}
+
 .visit-estimator .visit-result-footer button {
   font-size: 13px;
 }

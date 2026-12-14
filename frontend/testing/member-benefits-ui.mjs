@@ -769,9 +769,6 @@ try {
   assert(topBenefitTerms.includes('Individual deductible · CPT 99204'))
   assert(topBenefitTerms.includes('Does not apply'))
   assert(!topBenefitTerms.includes('Match this plan and rendering provider'))
-  const { default: CommercialCalculationDetail } = await server.ssrLoadModule(
-    '/src/features/commercial-estimate/CommercialCalculationDetail.tsx',
-  )
   const { default: PatientPolicy } = await server.ssrLoadModule(
     '/src/features/commercial-estimate/PatientPolicy.tsx',
   )
@@ -1636,15 +1633,6 @@ try {
   )
   assert(fixedCopayPage.includes('Copay</th><td><span>CPT 99203: $50.00'))
   assert(fixedCopayPage.includes('Already paid</th><td><span>−$20.00'))
-  const fixedCopayCalculation = renderToStaticMarkup(
-    React.createElement(CommercialCalculationDetail, {
-      model: fixedCopayModel,
-      result: fixedCopayResult,
-    }),
-  )
-  assert(fixedCopayCalculation.includes('Known office copay advance'))
-  assert(fixedCopayCalculation.includes('$30.00'))
-  assert(!fixedCopayCalculation.includes('See collection action above'))
   const amountTextFor = (staleResult) =>
     deriveCommercialEstimateView({
       result: staleResult,
@@ -2009,16 +1997,6 @@ try {
   )
   assert(oonAllowedPage.includes('40% of $100.00 after deductible'))
   assert(!oonAllowedPage.includes('Estimated later balance'))
-  const oonCalculation = renderToStaticMarkup(
-    React.createElement(CommercialCalculationDetail, {
-      model: oonAllowedModel,
-      result: oonAllowedResult,
-    }),
-  )
-  assert(oonCalculation.includes('Known out-of-network plan share'))
-  assert(oonCalculation.includes('$40.00'))
-  assert(!oonCalculation.includes('See collection action above'))
-  assert(oonCalculation.includes('Extra doctor charges are still unknown'))
   const unboundOverview = renderToStaticMarkup(
     React.createElement(CommercialOverview, {
       model: unboundModel,
@@ -2090,84 +2068,6 @@ try {
     }),
   )
   assert(!mismatchedLimits.includes('Applicable in-network plan limits'))
-  const claim = renderToStaticMarkup(
-    React.createElement(CommercialCalculationDetail, {
-      model: {
-        readOnly: true,
-        price: { complete: false, lines: [] },
-        calculationReasons: [],
-        cash: false,
-        guidance: { basis: 'claim_after_service', assumptions: [] },
-        amount: '$0.00',
-        deferred: false,
-        amountLabel: 'Insurance advance today',
-        amountText: '$0.00',
-        explanation: 'Collect $0 today under clinic policy.',
-      },
-      result: {
-        ...base,
-        benefits: { ...base.benefits, network_status: 'unknown' },
-        planning_estimate: {
-          basis: 'out_of_pocket_limit',
-          amount_cents: 0,
-          explanation: 'Old conditional estimate',
-        },
-        service_plan: { assumptions: [] },
-      },
-    }),
-  )
-  assert(claim.includes('Patient responsibility after claim'))
-  assert(!claim.includes('Out-of-pocket limit reached'))
-  assert(!claim.includes('Old conditional estimate'))
-  const staleTotal = renderToStaticMarkup(
-    React.createElement(CommercialCalculationDetail, {
-      model: {
-        readOnly: true,
-        price: {
-          complete: true,
-          mode: 'services',
-          patient_min_cents: 5000,
-          patient_max_cents: 5000,
-          lines: [{ calculation: { copay_cents: 5000 } }],
-        },
-        calculationReasons: [],
-        cash: false,
-        guidance: { basis: 'ecw_billing_note', assumptions: [] },
-        amount: '$0.00',
-        deferred: false,
-        amountLabel: 'Collect at arrival',
-        amountText: '$0.00',
-        explanation: 'No payment at arrival under the visit billing note.',
-      },
-      result: {
-        ...base,
-        benefits: { ...base.benefits, network_status: 'in_network' },
-        identity: currentIdentity,
-        recovery: { reason_code: 'multiple_active_policies' },
-        encounter_summary: { complete: false },
-        price_range: {
-          complete: true,
-          mode: 'services',
-          patient_min_cents: 5000,
-          patient_max_cents: 5000,
-          lines: [{ calculation: { patient_cents: 5000, copay_cents: 5000 } }],
-        },
-        planning_estimate: {
-          basis: 'patient_obligations',
-          amount_cents: 5000,
-          explanation: 'Old saved patient total',
-        },
-        service_plan: { assumptions: [] },
-      },
-    }),
-  )
-  assert(staleTotal.includes('Complete patient responsibility'))
-  assert(staleTotal.includes('See collection action above'))
-  assert(!staleTotal.includes('Determined by processed claim'))
-  assert(!staleTotal.includes('Old saved patient total'))
-  assert(!staleTotal.includes('Copay applied'))
-  assert(!staleTotal.includes('Estimated cost sharing'))
-  assert(!staleTotal.includes('calculation-summary'))
   const { PayerAllowanceEntry } = await server.ssrLoadModule(
     '/src/features/commercial-estimate/PayerAllowanceEntry.tsx',
   )

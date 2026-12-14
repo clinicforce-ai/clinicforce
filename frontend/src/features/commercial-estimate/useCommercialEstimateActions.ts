@@ -8,7 +8,6 @@ import {
   commercialAppointments,
   commercialAttachAvaility,
   commercialAttachEcwEligibility,
-  commercialHistory,
   commercialPrevisit,
   commercialSavedPrevisit,
   commercialSelectCoverageCandidate,
@@ -16,13 +15,11 @@ import {
   commercialVisitReview,
   type VisitReview,
   type CommercialAppointment,
-  type CommercialPastVisit,
   type PrevisitEstimate,
 } from '../../services/api/commercial-estimator'
 import { visitDate } from './format'
 import type { CommercialEstimatorProps } from './commercial-props'
 
-type DetailPanel = 'coverage' | 'notes' | 'calculation' | 'sources' | 'services'
 export function useCommercialEstimateActions({
   onBack,
   onResolvePatient,
@@ -38,12 +35,9 @@ export function useCommercialEstimateActions({
   const [session, setSession] = useState<StaffSession | null>(null)
   const [patient, setPatient] = useState<StaffPatient | null>(saved?.patient || null)
   const [appointments, setAppointments] = useState<CommercialAppointment[]>([])
-  const [history, setHistory] = useState<CommercialPastVisit[] | null>(null)
   const [result, setResult] = useState<PrevisitEstimate | null>(saved?.result || null)
   const [error, setError] = useState('')
   const [patientResolutionNeeded, setPatientResolutionNeeded] = useState(false)
-  const [historyError, setHistoryError] = useState('')
-  const [historyBusy, setHistoryBusy] = useState(false)
   const [selectedVisit, setSelectedVisit] = useState(initialAppointmentId || '')
   const [candidateSuggestion, setCandidateSuggestion] = useState('')
   const [payerSuggestion, setPayerSuggestion] = useState('')
@@ -54,7 +48,6 @@ export function useCommercialEstimateActions({
   const [deleteError, setDeleteError] = useState('')
   const [cleanupPending, setCleanupPending] = useState(false)
   const [notice, setNotice] = useState('')
-  const [panel, setPanel] = useState<DetailPanel | null>(null)
   const requestId = useRef(0)
   const automaticEstimate = useRef('')
   useEffect(() => {
@@ -326,7 +319,6 @@ export function useCommercialEstimateActions({
         )
       } else {
         setResult(null)
-        setHistory(null)
         setCleanupPending(false)
         setNotice('Insurance check deleted. The patient and scheduled visit are still available.')
       }
@@ -338,22 +330,8 @@ export function useCommercialEstimateActions({
       setBusy(null)
     }
   }
-  const loadHistory = async () => {
-    if (historyBusy) return
-    setHistoryBusy(true)
-    setHistoryError('')
-    try {
-      setHistory((await commercialHistory(intakeId)).visits)
-    } catch (caught) {
-      setHistoryError(caught instanceof Error ? caught.message : 'Past visits could not be loaded.')
-    } finally {
-      setHistoryBusy(false)
-    }
-  }
-
   const chooseVisit = (id: string) => {
     if (selectedVisit !== id) {
-      setPanel(null)
       setSelectedVisit(id)
       setResult(null)
       setError('')
@@ -374,12 +352,9 @@ export function useCommercialEstimateActions({
     session,
     patient,
     appointments,
-    history,
     result,
     error,
     patientResolutionNeeded,
-    historyError,
-    historyBusy,
     selectedVisit,
     candidateSuggestion,
     setCandidateSuggestion,
@@ -391,8 +366,6 @@ export function useCommercialEstimateActions({
     cleanupPending,
     notice,
     setNotice,
-    panel,
-    setPanel,
     recovering,
     load,
     estimate,
@@ -401,7 +374,6 @@ export function useCommercialEstimateActions({
     attachEcwEligibility,
     selectCoverage,
     deleteCheck,
-    loadHistory,
     chooseVisit,
   }
 }
