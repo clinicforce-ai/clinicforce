@@ -11,6 +11,7 @@ from app.insurance import identity as insurance_identity
 from app.insurance.identity import patient_benefits_bound, patient_plan_applies
 from app.api.routers.commercial_flow.commercial_previsit_tpa import cigna_primary_route
 from app.api.routers.commercial_flow.aetna_office_network_attestation import apply_nmct_aetna_office_attestation
+from app.api.routers.commercial_flow.commercial_previsit_nmct_contract import apply_nmct_library_contract
 from app.api.routers.commercial_flow.commercial_previsit_medicare import clear_commercial_network
 
 
@@ -59,31 +60,6 @@ def apply_admin_nonparticipation(result: dict, benefits: dict, row: dict | None)
     result['network_evidence'] = {'decision': 'out_of_network_confirmed_by_scoped_nonparticipation_record',
         'source': 'clinic_admin_attestation', 'reference': row['evidence_reference'],
         'reason': 'Clinic administrator attestation for this payer product, group, rendering provider and recorded visit scope; payer participation is not independently confirmed.'}
-    return True
-
-
-def apply_nmct_library_contract(result: dict, benefits: dict, document: dict | None) -> bool:
-    if not document or network_participation.participation_conflict(benefits):
-        return False
-    if (benefits.get('network_source') == 'payer_participation_message'
-            and benefits.get('network_status') == 'in_network'):
-        return False
-    if (benefits.get('network_status') == 'in_network'
-            and benefits.get('network_source') in {'clinic_library_contract', 'clinic_group_agreement'}
-            and (result.get('network_evidence') or {}).get('document_id')):
-        return False
-    payer_disagrees = (benefits.get('network_source') == 'payer_participation_message'
-                      and benefits.get('network_status') == 'out_of_network')
-    benefits.update(network_status='in_network', network_source='clinic_library_contract',
-                    network_evidence_ids=[document['id']], network_provider_npi=None)
-    if payer_disagrees:
-        benefits['network_conflict'] = True
-    result['network_evidence'] = {'decision': 'conflicting_network_evidence' if payer_disagrees else 'confirmed_participating',
-        'source': 'clinic_library_contract', 'document_id': document['id'],
-        'document_label': document.get('label'),
-        'reason': ('The payer reports this provider out of network despite NMCT’s current insurer contract; reconcile before collecting.'
-                   if payer_disagrees else
-                   'NMCT has a current Clinical Library contract for this insurer; its Medicare, HMO and PPO products are in network.')}
     return True
 
 
@@ -370,6 +346,10 @@ def recheck_saved_network_evidence(result: dict, case: dict, practice_id: str, p
         if not nmct_document:
             return
         _clear_saved_tier(result, 'NMCT has a current insurer contract. Recalculate the saved out-of-network amount.')
+    if (network_product_roster.defer_to_current_bluecard_contract(
+            result, benefits, nmct_document, attestation, exact['payer_plan_bound'])
+            and apply_nmct_library_contract(result, benefits, nmct_document)):
+        return
     if benefits.get('network_source') == 'clinic_product_roster' or benefits.get('network_status') == 'unknown':
         exact.update(payer_plan_names=names, payer_network_names=plan.get('network_names') or [])
         if network_product_roster.apply(result, benefits, practice_id, payer_name, context.get('inputs') or {}, exact): return
