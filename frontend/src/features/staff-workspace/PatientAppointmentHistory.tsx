@@ -118,6 +118,7 @@ export default function PatientAppointmentHistory({
             visit.appointment_id &&
             ['finished', 'completed'].includes(visit.status.toLowerCase()) && (
               <PrebookingIssueReport
+                triggerLabel="Report visit issue"
                 onOpenIssues={onOpenIssues}
                 visit={{
                   patientId,

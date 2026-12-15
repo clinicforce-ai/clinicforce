@@ -8,6 +8,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from smoke_issue_report import exercise as exercise_issue_report
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -75,6 +77,7 @@ def main():
                 raise RuntimeError("Clinic session unexpectedly enabled patient Swagger execution")
             if staff["practice_id"] != "release-qa":
                 raise RuntimeError("Smoke account must belong to the isolated release-qa practice")
+            exercise_issue_report(base, request)
         finally:
             request("/api/staff/logout", "POST", expected=204)
         try:

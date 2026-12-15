@@ -36,8 +36,8 @@ TYPES = {
 class IssueCreate(BaseModel):
     subject: str = Field(min_length=1, max_length=200, description="Short issue title shown in the developer inbox.")
     description: str = Field(min_length=1, max_length=10_000, description="What happened and what staff expected.")
-    patient_id: str | None = Field(default=None, max_length=200, description="Clinic patient ID for a completed eCW appointment report.")
-    appointment_id: str | None = Field(default=None, max_length=200, description="Completed eCW appointment ID from this patient's refreshed history.")
+    patient_id: str | None = Field(default=None, max_length=200, description="Optional confirmed clinic patient ID for a profile or completed-visit report. Patient identity is verified server-side.")
+    appointment_id: str | None = Field(default=None, max_length=200, description="Optional completed eCW appointment ID from this patient's refreshed history; requires patient_id.")
 
     @field_validator("subject", "description")
     @classmethod
@@ -227,24 +227,25 @@ async def issue_actor(request: Request, issue_id: UUID) -> tuple[dict, dict]:
 
 
 @router.post("/prebooking-issues", status_code=201, response_model=IssueDraftResponse,
-    description="Start a staff issue. Optional patient and appointment IDs must identify a completed eCW visit in the clinic's refreshed visit cache; patient name, account number and visit time are copied server-side. Submission saves it in the creator's list and developer inbox; no email is sent.")
+    description="Start a staff issue. An optional patient ID links a confirmed clinic profile; an appointment ID additionally requires a completed eCW visit in the refreshed cache. Patient name, account number and any visit time are copied server-side. The browser may upload its automatically captured page PDF through the file routes. Submission saves the issue in the creator's list and developer inbox; no email is sent.")
 async def create_issue(value: IssueCreate, request: Request):
     staff = await _staff.require_staff(request)
     patient_name = account_number = visit_at = None
-    if bool(value.patient_id) != bool(value.appointment_id):
-        raise HTTPException(422, "Choose both patient and completed appointment.")
+    if value.appointment_id and not value.patient_id:
+        raise HTTPException(422, "Choose a patient for the completed appointment.")
     if value.patient_id:
         patient = await run_in_threadpool(_staff.staff_store.get_patient, value.patient_id, staff["practice_id"])
         if not patient or patient.get("identity_status") != "confirmed":
             raise HTTPException(404, "Clinic patient not found.")
-        visits = patient.get("ecw_visit_cache") or []
-        visit = next((item for item in visits if str(item.get("appointment_id")) == value.appointment_id
-                      and str(item.get("status") or "").casefold() in {"finished", "completed"}), None)
-        if not visit:
-            raise HTTPException(422, "Refresh appointment history and choose a completed eCW visit.")
         patient_name = " ".join((patient["given_name"], patient["family_name"]))
         account_number = patient.get("ecw_account_number")
-        visit_at = visit.get("start") or visit.get("date")
+        if value.appointment_id:
+            visits = patient.get("ecw_visit_cache") or []
+            visit = next((item for item in visits if str(item.get("appointment_id")) == value.appointment_id
+                          and str(item.get("status") or "").casefold() in {"finished", "completed"}), None)
+            if not visit:
+                raise HTTPException(422, "Refresh appointment history and choose a completed eCW visit.")
+            visit_at = visit.get("start") or visit.get("date")
     report = await run_in_threadpool(store.create, staff["practice_id"], staff["id"],
                                      value.subject, value.description, patient_name, account_number, visit_at)
     return JSONResponse({"id": report["id"], "status": "draft"}, status_code=201, headers=_staff.NO_STORE)
