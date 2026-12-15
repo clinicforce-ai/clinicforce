@@ -193,9 +193,15 @@ def _compare_card_hints(card: dict, inputs: dict, source: dict) -> dict:
     group_only_alternative = bool(patient_bound and member_matches and name_matches
         and (not card_dob or dob_matches) and result['conflicts'] == ['group_number']
         and not result['differences'] and fields.get('group_number') and source.get('payer'))
+    umr_choice_plus_candidate = bool(patient_bound and member_matches and name_matches
+        and (not card_dob or dob_matches) and fields.get('payer') == 'UMR'
+        and _api.re.search(r'\b(?:united\s*health\s*care|uhc)\b', str(source.get('payer') or ''), _api.re.I)
+        and result['conflicts'] == ['group_number']
+        and result['differences'] == ['payer_name'] and fields.get('group_number'))
     result['alternative_supported'] = bool(candidate and name_matches and
         (not card_dob or dob_matches) and not phcs_hpi_card and (
-            cigna_card_policy or alternate_ecw_policy or group_only_alternative or patient_bound and (
+            cigna_card_policy or alternate_ecw_policy or group_only_alternative
+            or umr_choice_plus_candidate or patient_bound and (
                 bool(result['conflicts']) and dob_matches and group_matches or
                 payer_difference and member_matches and (group_matches or dob_matches))))
     if result['alternative_supported']:
@@ -203,6 +209,10 @@ def _compare_card_hints(card: dict, inputs: dict, source: dict) -> dict:
         result['cigna_card_policy'] = cigna_card_policy
         if group_only_alternative:
             result['group_only_alternative'] = True
+        if umr_choice_plus_candidate:
+            result['umr_choice_plus_candidate'] = True
+            if printed_copay:
+                result['card_specialist_copay_cents'] = int(printed_copay[1]) * 100 + int(printed_copay[2] or 0)
     if result['conflicts']:
         result['status'] = 'conflict'
         return result

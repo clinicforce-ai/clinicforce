@@ -674,6 +674,18 @@ def test_cash_fallback_names_verified_benefits_without_matching_clinic_prices():
     assert 'clinic pricing is not linked to this plan and provider' in explanation['sentence']
 
 
+def test_card_precheck_block_precedes_stale_clinic_pricing_notice():
+    result = {'payment_mode': 'insurance', 'payer': 'UMR',
+        'card_check': {'status': 'multiple_cards'},
+        'eligibility_failure': {'kind': 'multiple_cards'},
+        'issues': ['Clinic pricing: no single approved plan and provider contract is linked to this Stedi payer.'],
+        'price_range': {'lines': [{'code': '99203', 'calculation': None}]}}
+    explanation = amount_explanation.build(result, {'amount_cents': None, 'basis': 'missing_collection_inputs'})
+    assert explanation['reason_code'] == 'multiple_cards'
+    assert 'card documents could not be reconciled' in explanation['sentence']
+    assert 'clinic pricing is not linked' not in explanation['sentence']
+
+
 def test_draft_uhc_pricing_connection_keeps_payer_benefits_and_names_setup_action(monkeypatch):
     monkeypatch.setattr(api.commercial_store, 'list_connections', lambda _practice: [
         {'stedi_payer_id': 'synthetic-uhc-route', 'status': 'draft',

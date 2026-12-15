@@ -60,6 +60,9 @@ def card_fields(pages: list[tuple[int, str]]) -> tuple[dict, dict]:
             # OCR often flattens a card's three-column header into one label
             # row followed by one value row. Accept only the labeled layout.
             following = lines[index + 1] if index + 1 < len(lines) else ""
+            if match := re.search(r'\bMember\s+ID\s*:\s*([A-Z0-9-]{5,30})\s+Group\s+Number\s*:\s*([A-Z0-9-]{3,30})\b', line, re.I):
+                add('member_id', match[1], page, line)
+                add('group_number', match[2], page, line)
             if re.fullmatch(r"Member ID\s+Rx(?:BIN|[Il1]{2}N)", line, re.I):
                 member = re.fullmatch(r"(R\d{8})\s+\d{6}", following, re.I)
                 if member:
@@ -73,6 +76,12 @@ def card_fields(pages: list[tuple[int, str]]) -> tuple[dict, dict]:
                     match := re.fullmatch(r"(\$\d{1,3})\s*/\s*(\$\d{1,3})", following)):
                 add('office_visit_copay_pair', f'{match[1]}/{match[2]}', page,
                     line + '\n' + following)
+            if (re.match(r'Copay\s*:\s*Office\s*/\s*Spec\s*/\s*ER\s*/\s*Urg\b', line, re.I)
+                    and (match := re.match(r'\s*\$\s*\d+(?:\.\d{2})?\s*/\s*(\$\s*\d+(?:\.\d{2})?)\s*/', following))):
+                add('specialist_copay', match[1].replace(' ', ''), page, line + '\n' + following)
+            if (re.fullmatch(r'Member\s*:\s*[^A-Za-z0-9]*', line, re.I)
+                    and (match := re.match(r"([A-Z][A-Z .'-]{3,80}?)\s+00\s+MED\b", following, re.I))):
+                add('member_name', match[1], page, line + '\n' + following)
             if re.search(r'\bHumana\b', text, re.I) and re.match(r'Member\s+ID\s*:', line, re.I) and index:
                 printed = lines[index - 1]
                 if re.fullmatch(r"[A-Z][A-Z'-]+(?:\s+[A-Z])?\s+[A-Z][A-Z'-]+", printed):
@@ -204,6 +213,8 @@ def card_fields(pages: list[tuple[int, str]]) -> tuple[dict, dict]:
                 add("payer", "Blue Cross Blue Shield of Texas", page, blue[0])
             elif match := re.search(r"\bBCBSTX\b", joined, re.I):
                 add("payer", "Blue Cross Blue Shield of Texas", page, match[0])
+            elif (match := re.search(r"\bUMR\b", joined, re.I)) and re.search(r"\bUnited\s*Healthcare\b", joined, re.I):
+                add('payer', 'UMR', page, match[0])
             elif match := re.search(r"\bUnited\s*Healthcare\b", joined, re.I):
                 add("payer", "UnitedHealthcare", page, match[0])
             elif match := re.search(r"\bPresbyterian (?:Health Plan|Insurance Company)\b", joined, re.I):

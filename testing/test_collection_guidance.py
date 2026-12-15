@@ -620,6 +620,41 @@ def test_nmct_can_collect_sourced_stedi_office_copay_with_a_date_or_roster_misma
         assert (blocked.get('collection_rule') or {}).get('mode') != 'nmct_stedi_provisional_office_copay', change
 
 
+def test_umr_choice_plus_specialist_row_supports_card_matched_advance():
+    result = scenario()
+    result.pop('collection_policy')
+    result.update(payment_mode='insurance', payer='UMR', service_date='2026-12-15',
+                  appointment_context={'place_of_service': '11'},
+                  nmct_fixed_office_copay_advance_enabled=True,
+                  umr_choice_plus_pricing=True,
+                  card_check={'status': 'payer_verified', 'card_specialist_copay_cents': 4000},
+                  service_selection_status='preview',
+                  service_plan={'recommended_ids': ['office']},
+                  codes=[{'id': 'office', 'code': '99203', 'units': 1, 'source': 'LLM proposal'}])
+    result['benefits'].update(identity=result['identity'], service_date_matches=True,
+        returned_service_dates={'start': '2026-12-15'},
+        coverage_evidence={'status': 'ACTIVE', 'start': '2026-01-01'},
+        oop_remaining_cents=677577)
+    result['price_range'].update(complete=False, patient_min_cents=None, patient_max_cents=None)
+    row = {'id': 'specialist-copay', 'kind': 'copay', 'service_type_code': '98',
+           'network': 'IN_NETWORK', 'coverage_level': 'INDIVIDUAL',
+           'time_period': '', 'amount_cents': 4000,
+           'places_of_service': [], 'payer_note': 'Specialist'}
+    line = result['price_range']['lines'][0]
+    line.update(allowed_cents=10036, allowed_basis='payer_fee_schedule',
+                rate_resolution={'status': 'RESOLVED'}, calculation=None)
+    line['benefits'].update(active=True, network_status='in_network',
+        copay_cents=4000, copay_id='specialist-copay', copay_period='',
+        oop_remaining_cents=677577, reported_options=[row])
+    guidance = arrival_zero_default.apply(result, collection_guidance.build(result))
+    assert guidance['amount_cents'] == 4000
+    assert guidance['collection_rule']['mode'] == 'nmct_stedi_provisional_office_copay'
+    assert encounter_summary.build({**result, 'collection_guidance': guidance})['collect_today_cents'] == 4000
+    result['card_check']['card_specialist_copay_cents'] = 5000
+    blocked = arrival_zero_default.apply(result, collection_guidance.build(result))
+    assert (blocked.get('collection_rule') or {}).get('mode') != 'nmct_stedi_provisional_office_copay'
+
+
 def test_active_in_network_office_copay_is_collected_before_other_cost_sharing():
     result = scenario()
     result.pop('collection_policy')
