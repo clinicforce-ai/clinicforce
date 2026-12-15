@@ -29,6 +29,19 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(set(fields), {"member_name", "member_id"})
         self.assertEqual(set(fields), set(evidence))
 
+    def test_umr_administered_choice_plus_card_keeps_member_and_specialist_copay(self):
+        text = ('UMR ASPEN PLAN\nA UnitedHealthcare Company\n'
+                'Member ID: SYNTHETIC123 Group Number: GROUP-001\n'
+                'Member: —\nPAT EXAMPLE 00 MED Optum Rx\n'
+                'Copay: OFFICE/SPEC/ER/Urg extra OCR\n$0/$40/30%/$40 UnitedHealthcare')
+        fields, evidence = v1_sources.card_fields([(1, text)])
+        self.assertEqual(fields['payer'], 'UMR')
+        self.assertEqual(fields['member_name'], 'PAT EXAMPLE')
+        self.assertEqual(fields['member_id'], 'SYNTHETIC123')
+        self.assertEqual(fields['group_number'], 'GROUP-001')
+        self.assertEqual(fields['specialist_copay'], '$40')
+        self.assertIn('Copay:', evidence['specialist_copay']['quote'])
+
     def test_medicare_supplement_card_stays_separate_from_medicare_card(self):
         fields, evidence = v1_sources.card_fields([
             (1, 'Cigna Medicare Supplement Insurance\nMEDICARE SUPPLEMENT PLAN G\nNAME OF INSURED(S): PAT EXAMPLE'),

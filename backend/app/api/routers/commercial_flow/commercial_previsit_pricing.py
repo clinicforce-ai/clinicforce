@@ -9,6 +9,8 @@ from app.api.routers.commercial_flow.commercial_previsit_context import ecw_case
 from app.api.routers.commercial_flow.commercial_previsit_context import past_visit_with_saved_estimate as _past_visit_with_saved_estimate
 from app.api.routers.commercial_flow.commercial_previsit_context import benefit_context as _benefit_context
 from app.api.routers.commercial_flow.commercial_previsit_tpa import merge_administrator_benefits
+from app.api.routers.commercial_flow.commercial_previsit_umr import _verified_umr_choice_plus
+from app.api.routers.commercial_flow.commercial_previsit_contract_evidence import _network_contract_evidence, _product_mapping_evidence
 from app.insurance import aetna_fees, botox_review, cpt_rules, fep_preferred, insurance_product, inventory_certification, library_network_exclusions, group_contract_support, medicare_fees, payer_fees
 from app.insurance.stedi_benefits.payer_order import primary_secondary_order
 from app.insurance.stedi_benefits.linked import merge_linked_medical_oop
@@ -103,7 +105,8 @@ def _previsit_range(practice_id: str, inputs: dict, source: dict, payer_id: str,
         benefits, source, inputs, rules, network_evidence)
     if rules['provider_npi_conflict']:
         issues.append('The eCW rendering NPI conflicts with the selected visit provider; resolve it before pricing.')
-    medical_names = payer_fees.fee_schedule_products(payer_name, benefits.get('plan_details'))
+    medical_names = (['UnitedHealthcare Choice Plus'] if source.get('_verified_umr_choice_plus')
+                     else payer_fees.fee_schedule_products(payer_name, benefits.get('plan_details')))
     product_family = 'original_medicare' if benefits.get('original_medicare') else insurance_product.classify(medical_names, payer_id=payer_id)
     medicare_plan = product_family == 'original_medicare' or product_family.startswith('medicare_advantage_')
     rules.update(original_medicare=product_family == 'original_medicare',
@@ -254,52 +257,6 @@ def _previsit_benefits(payload: dict, coverage: dict, service_date: str | None =
             'Confirm patient identity: the payer-returned patient details differ from eCW.')
     return benefits
 
-def _network_contract_evidence(practice_id: str, network: dict, profile: dict, service_date: str = '') -> dict:
-    evidence = {key: network.get(key) for key in ('network_name', 'evidence_reference', 'effective_from', 'effective_to')}
-    def current(document: dict) -> bool:
-        return (document.get('kind') == 'contract' and document.get('content_type') == 'application/pdf'
-                and (not service_date or not document.get('effective_from') or document['effective_from'] <= service_date)
-                and (not service_date or not document.get('effective_to') or document['effective_to'] >= service_date))
-    library_source = (profile.get('rules') or {}).get('library_source') or {}
-    document_id = library_source.get('document_id')
-    if document_id and network.get('evidence_reference') == library_source.get('reference') == f'library:{document_id}':
-        document = _api.staff_store.get_library(document_id, practice_id)
-        if (document and current(document)
-                and (not service_date or not library_source.get('effective_from')
-                     or library_source['effective_from'] <= service_date)
-                and document.get('sha256') == library_source.get('sha256')):
-            evidence.update(document_id=document_id, document_label=document['label'],
-                            locator=library_source.get('locator'),
-                            origin=library_source.get('origin'))
-    if not evidence.get('document_id') and network.get('payer_connection_id'):
-        payer = _api.commercial_store.connection(practice_id, network['payer_connection_id'])
-        if payer and payer.get('display_name'):
-            contracts = [document for document in _api.staff_store.list_library(practice_id)
-                         if current(document)
-                         and document.get('payer')
-                         and _api.insurance_identity.normalized(document['payer']) == _api.insurance_identity.normalized(payer['display_name'])]
-            if len(contracts) == 1:
-                evidence.update(related_document_id=contracts[0]['id'], related_document_label=contracts[0]['label'])
-            elif len(contracts) > 1:
-                evidence['reason'] = 'Multiple current payer contracts are in the Clinical Library; none is linked to this plan.'
-    return evidence
-
-def _product_mapping_evidence(profile: dict, network: dict, source: dict, service_date: str) -> dict | None:
-    """Retain the administrator record used to alias a payer product."""
-    payer_names = source.get('payer_plan_names') or []
-    if not payer_names and source.get('payer_plan_bound'):
-        payer_names = [source.get('plan')]
-    product = _api.insurance_identity.normalized(payer_names[0]) if len(payer_names) == 1 else ''
-    if (not source.get('payer_plan_bound') or not product
-            or product == _api.insurance_identity.normalized(network.get('plan_matcher'))):
-        return None
-    row = _api._applicable_product_mapping(network, profile, source, service_date)
-    if row and product in {_api.insurance_identity.normalized(name) for name in row.get('products') or []}:
-        return {key: row.get(key) for key in ('reference', 'actor_id', 'verified_at',
-                                              'valid_from', 'valid_to', 'contract_product',
-                                              'rate_plan_matcher', 'network_identifiers')}
-    return None
-
 def _apply_inventory_tier(result: dict, benefits: dict, inventory: dict, exclusion: dict) -> None:
     """Use a certified clinic inventory as an operational, never payer-confirmed, tier."""
     if benefits.get('network_conflict'):
@@ -333,6 +290,12 @@ def _attach_previsit_pricing(result: dict, practice_id: str, inputs: dict, sourc
     connections = [row for row in route_connections if row.get('status') == 'staff_guidance_enabled']
     route_payer = route_connections[0] if len(route_connections) == 1 else None
     service_date, payer_name = str(inputs.get('service_date') or ''), str((route_payer or {}).get('display_name') or result.get('payer') or '')
+    umr_choice_plus = _verified_umr_choice_plus(result, benefits, practice_id, inputs, source, payload)
+    result['umr_choice_plus_pricing'] = umr_choice_plus
+    if umr_choice_plus:
+        payer_name = 'UnitedHealthcare'
+        source = {**source, '_verified_umr_choice_plus': True,
+                  'payer_plan_names': ['Choice Plus']}
     nmct_contract = (_api.network_participation.nmct_library_contract(
         _api.staff_store.list_library(practice_id), payer_name, service_date)
         if nmct and payer_name else None)
@@ -362,8 +325,9 @@ def _attach_previsit_pricing(result: dict, practice_id: str, inputs: dict, sourc
             r'blue cross|bcbstx|blue shield|aetna', rate_payer_name, _api.re.I):
         _attach_temporary_blue_cross_rates(result, practice_id, inputs, source, rate_payer_name)
     if benefits.get('original_medicare') is True: return price_original_medicare(result, practice_id, inputs, source, payer_id, benefits, payload, review, payer_name)
-    if payer_fees.schedule_for_service(payer_name, (payer_fees.fee_schedule_products(payer_name,
-        benefits.get('plan_details')) or source.get('payer_plan_names')), service_date):
+    schedule_products = (['UnitedHealthcare Choice Plus'] if umr_choice_plus else
+        (payer_fees.fee_schedule_products(payer_name, benefits.get('plan_details')) or source.get('payer_plan_names')))
+    if payer_fees.schedule_for_service(payer_name, schedule_products, service_date):
         if nmct_contract and source.get('payer_plan_bound') is True and not exclusion: apply_nmct_library_contract(result, benefits, nmct_contract)
         for key in ('temporary_rate_reference', 'cigna_clinic_rates', 'cigna_rate_conflict'):
             result.pop(key, None)

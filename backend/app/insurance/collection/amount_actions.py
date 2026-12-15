@@ -247,6 +247,8 @@ def _collection_action(code: str, result: dict, source_errors: list[dict] | None
         return 'verify the policyholder and birth date on the insurance card and with the payer, correct the eCW subscriber record, then rerun eligibility'
     if code == 'card_conflict':
         return 'compare the insurance card with the eCW policy record, correct the mismatched field, and rerun the payer check'
+    if code == 'multiple_cards':
+        return 'confirm the current card and its policy details, then run eligibility for this visit'
     if code == 'member_identity_unverified':
         return 'correct the rejected member or policyholder details with the payer and rerun the eligibility check'
     if code in {'referral_required', 'authorization_required', 'referral_authorization_required'}:
