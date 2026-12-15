@@ -9,7 +9,9 @@ from app.api.routers.commercial_flow.commercial_previsit_context import ecw_case
 from app.api.routers.commercial_flow.commercial_previsit_context import past_visit_with_saved_estimate as _past_visit_with_saved_estimate
 from app.api.routers.commercial_flow.commercial_previsit_context import benefit_context as _benefit_context
 from app.api.routers.commercial_flow.commercial_previsit_tpa import merge_administrator_benefits
-from app.insurance import aetna_fees, botox_review, cpt_rules, fep_preferred, insurance_product, inventory_certification, library_network_exclusions, group_contract_support, medicare_fees, network_product_roster, payer_fees
+from app.api.routers.commercial_flow.commercial_previsit_umr import _verified_umr_choice_plus
+from app.api.routers.commercial_flow.commercial_previsit_contract_evidence import _network_contract_evidence, _product_mapping_evidence
+from app.insurance import aetna_fees, botox_review, cpt_rules, fep_preferred, insurance_product, inventory_certification, library_network_exclusions, group_contract_support, medicare_fees, payer_fees
 from app.insurance.stedi_benefits.payer_order import primary_secondary_order
 from app.insurance.stedi_benefits.linked import merge_linked_medical_oop
 from app.api.routers.commercial_flow.commercial_previsit_medicare import bind as bind_medicare_part_b, price_original_medicare, apply_part_b_met_deductible
@@ -255,52 +257,6 @@ def _previsit_benefits(payload: dict, coverage: dict, service_date: str | None =
             'Confirm patient identity: the payer-returned patient details differ from eCW.')
     return benefits
 
-def _network_contract_evidence(practice_id: str, network: dict, profile: dict, service_date: str = '') -> dict:
-    evidence = {key: network.get(key) for key in ('network_name', 'evidence_reference', 'effective_from', 'effective_to')}
-    def current(document: dict) -> bool:
-        return (document.get('kind') == 'contract' and document.get('content_type') == 'application/pdf'
-                and (not service_date or not document.get('effective_from') or document['effective_from'] <= service_date)
-                and (not service_date or not document.get('effective_to') or document['effective_to'] >= service_date))
-    library_source = (profile.get('rules') or {}).get('library_source') or {}
-    document_id = library_source.get('document_id')
-    if document_id and network.get('evidence_reference') == library_source.get('reference') == f'library:{document_id}':
-        document = _api.staff_store.get_library(document_id, practice_id)
-        if (document and current(document)
-                and (not service_date or not library_source.get('effective_from')
-                     or library_source['effective_from'] <= service_date)
-                and document.get('sha256') == library_source.get('sha256')):
-            evidence.update(document_id=document_id, document_label=document['label'],
-                            locator=library_source.get('locator'),
-                            origin=library_source.get('origin'))
-    if not evidence.get('document_id') and network.get('payer_connection_id'):
-        payer = _api.commercial_store.connection(practice_id, network['payer_connection_id'])
-        if payer and payer.get('display_name'):
-            contracts = [document for document in _api.staff_store.list_library(practice_id)
-                         if current(document)
-                         and document.get('payer')
-                         and _api.insurance_identity.normalized(document['payer']) == _api.insurance_identity.normalized(payer['display_name'])]
-            if len(contracts) == 1:
-                evidence.update(related_document_id=contracts[0]['id'], related_document_label=contracts[0]['label'])
-            elif len(contracts) > 1:
-                evidence['reason'] = 'Multiple current payer contracts are in the Clinical Library; none is linked to this plan.'
-    return evidence
-
-def _product_mapping_evidence(profile: dict, network: dict, source: dict, service_date: str) -> dict | None:
-    """Retain the administrator record used to alias a payer product."""
-    payer_names = source.get('payer_plan_names') or []
-    if not payer_names and source.get('payer_plan_bound'):
-        payer_names = [source.get('plan')]
-    product = _api.insurance_identity.normalized(payer_names[0]) if len(payer_names) == 1 else ''
-    if (not source.get('payer_plan_bound') or not product
-            or product == _api.insurance_identity.normalized(network.get('plan_matcher'))):
-        return None
-    row = _api._applicable_product_mapping(network, profile, source, service_date)
-    if row and product in {_api.insurance_identity.normalized(name) for name in row.get('products') or []}:
-        return {key: row.get(key) for key in ('reference', 'actor_id', 'verified_at',
-                                              'valid_from', 'valid_to', 'contract_product',
-                                              'rate_plan_matcher', 'network_identifiers')}
-    return None
-
 def _apply_inventory_tier(result: dict, benefits: dict, inventory: dict, exclusion: dict) -> None:
     """Use a certified clinic inventory as an operational, never payer-confirmed, tier."""
     if benefits.get('network_conflict'):
@@ -318,40 +274,6 @@ def _apply_inventory_tier(result: dict, benefits: dict, inventory: dict, exclusi
         'document_id': exclusion['document_id'], 'page': exclusion.get('page'),
         'locator': exclusion.get('locator'),
         'reason': 'NMCT’s certified complete agreement inventory excludes this Regional or Local Medicare Advantage PPO product; out-of-network benefits are used for estimation, without claiming payer confirmation.'}
-
-def _verified_umr_choice_plus(result: dict, benefits: dict, practice_id: str, inputs: dict,
-                              source: dict, payload: dict | None) -> bool:
-    """Bind a UMR administered Choice Plus card to NMCT's UHC network evidence."""
-    card = result.get('card_check') or {}
-    scope = source.get('payer_plan_scope') or {}
-    identity = benefits.get('identity') or result.get('identity') or {}
-    payer_group = str(scope.get('group_number') or '')
-    network_names = {network_product_roster.product_key(name)
-                     for name in source.get('payer_network_names') or []}
-    rendering = str((inputs.get('rendering_provider') or {}).get('npi') or '')
-    clinic_rendering = str((source.get('rendering_provider') or {}).get('npi') or '')
-    returned = str(((payload or {}).get('provider') or {}).get('npi') or '')
-    billing = str((source.get('billing_provider') or {}).get('npi') or '')
-    return bool(_api.network_participation.is_nmct_practice(practice_id)
-        and str(result.get('payer') or '').strip().casefold() == 'umr'
-        and str((payload or {}).get('payerId') or '') == '39026'
-        and card.get('status') == 'payer_verified'
-        and card.get('umr_choice_plus_candidate') is True
-        and card.get('resolved_conflicts') == ['group_number']
-        and benefits.get('active') is True and benefits.get('service_date_matches') is not False
-        and not benefits.get('has_secondary') and not benefits.get('network_conflict')
-        and not benefits.get('source_errors') and not benefits.get('historical_only')
-        and not _api.network_participation.verified_out_of_network(benefits)
-        and _api.insurance_identity.patient_benefits_bound(identity)
-        and source.get('payer_plan_bound') is True
-        and network_names == {'unitedhealthcarechoiceplus'}
-        and payer_group
-        and str(inputs.get('place_of_service') or '') == '11'
-        and source.get('location_id') and rendering and rendering == clinic_rendering
-        and (not returned or returned in {rendering, billing})
-        and _api.commercial_store.matching_network_product(practice_id, 'uhc', 'choiceplus',
-                                                            str(inputs.get('service_date') or '')))
-
 
 def _attach_previsit_pricing(result: dict, practice_id: str, inputs: dict, source: dict,
                              payer_id: str, benefits: dict, *, payload: dict | None = None,
