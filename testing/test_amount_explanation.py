@@ -770,6 +770,32 @@ def test_subscriber_birth_date_rejection_precedes_empty_discovery():
     assert 'no policy' not in explanation['sentence']
 
 
+def test_rejected_member_id_precedes_empty_discovery_with_active_ecw_coverage():
+    result = {'payment_mode': 'insurance', 'payer': 'BCBS Texas',
+              'benefits': {'active': None, 'network_status': 'unknown'},
+              'coverage_records': [{'status': 'active', 'payer': ['BCBS Texas']}],
+              'eligibility_failure': {'kind': 'eligibility_rejected', 'codes': ['72']},
+              'recovery': {'reason_code': 'no_coverage_found', 'state': 'complete',
+                           'outcome': 'no_match', 'exhausted': True},
+              'price_range': {'lines': []}}
+    explanation = amount_explanation.build(result, {'amount_cents': None,
+                                                    'basis': 'missing_collection_inputs'})
+    assert explanation['reason_code'] == 'member_id_rejected'
+    assert 'member ID' in explanation['sentence']
+    assert 'no policy' not in explanation['sentence']
+
+
+def test_empty_discovery_without_payer_response_does_not_assert_uninsured():
+    result = {'payment_mode': 'insurance', 'benefits': {'active': None},
+              'recovery': {'reason_code': 'no_coverage_found', 'state': 'complete'},
+              'price_range': {'lines': []}}
+    explanation = amount_explanation.build(result, {'amount_cents': None,
+                                                    'basis': 'missing_collection_inputs'})
+    assert explanation['reason_code'] == 'no_policy_returned'
+    assert 'no electronic match' in explanation['sentence']
+    assert 'does not establish that the patient has no coverage' in explanation['sentence']
+
+
 @pytest.mark.parametrize(('state', 'expected'), [
     ('pending', 'check_pending'), ('complete', 'payer_route_ambiguous'),
 ])

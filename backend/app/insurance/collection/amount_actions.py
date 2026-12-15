@@ -242,9 +242,11 @@ def _collection_action(code: str, result: dict, source_errors: list[dict] | None
             return f'{next_step} for each booked service alternative'
         return next_step
     if code == 'no_policy_returned':
-        return 'reconcile the member and policy details with the payer before filing the claim'
+        return 'verify the current card or payer record against eCW and complete eligibility for this visit before setting an insured collection amount'
     if code == 'subscriber_birth_date_rejected':
         return 'verify the policyholder and birth date on the insurance card and with the payer, correct the eCW subscriber record, then rerun eligibility'
+    if code == 'member_id_rejected':
+        return 'compare the eCW member ID and insurer with the current card or payer record, correct the eCW policy, then rerun eligibility for the visit'
     if code == 'card_conflict':
         return 'compare the insurance card with the eCW policy record, correct the mismatched field, and rerun the payer check'
     if code == 'member_identity_unverified':
