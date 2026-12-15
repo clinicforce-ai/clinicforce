@@ -176,6 +176,46 @@ def test_conflicting_family_remaining_rows_do_not_fill_member_balance():
     assert priced_visit['lines'][0]['benefits'].get('oop_balance_scope') != 'family_fallback'
 
 
+def test_full_individual_deductible_prices_office_despite_conflicting_post_deductible_rates():
+    identity = {'status': 'matched', 'binding': 'synthetic-member', 'match_version': 2}
+    terms = {'active': True, 'service_date_matches': True, 'coverage_level': 'individual',
+             'network_status': 'in_network', 'network_source': 'clinic_library_contract',
+             'identity': identity, 'deductible_applies': True,
+             'deductible_default_source': 'clinic_in_network_policy',
+             'deductible_remaining_cents': 100000, 'deductible_id': 'synthetic-deductible',
+             'oop_remaining_cents': 78417, 'oop_id': 'synthetic-oop',
+             'copay_cents': None, 'coinsurance_percent': None,
+             'review_reasons': [
+                 'The insurer returned different coinsurance rows for this service. Their percentages or visit conditions differ, and the reply did not identify which one applies to this visit.',
+                 'Confirm which copay or coinsurance term applies, including any visit-count conditions.'],
+             'requires_review': True}
+    codes = [{'id': 'office', 'code': '99203', 'units': 1}]
+    rate = [{'code': '99203', 'allowed_cents': 10117,
+             'basis': 'clinic_contract', 'source_reference': 'library:synthetic-rate'}]
+    priced = visit_estimate.price_lines(codes, rate, terms, {'cost_share': 'payer_returned'},
+                                        service_date=DAY)
+    assert priced['complete'] is True
+    assert priced['patient_min_cents'] == priced['patient_max_cents'] == 10117
+    assert priced['lines'][0]['calculation']['coinsurance_base_cents'] == 0
+    assert priced['lines'][0]['calculation']['coinsurance_percent'] is None
+    assert priced['lines'][0]['benefits']['coinsurance_percent'] is None
+    result = {
+        'payer': 'Synthetic insurer', 'service_date': DAY, 'checked_at': DAY + 'T12:00:00Z',
+        'appointment_context': {'place_of_service': '11'}, 'payment_mode': 'insurance',
+        'benefits': terms, 'identity': identity, 'price_range': priced, 'codes': codes,
+        'collection_policy': ADVANCE_POLICY, 'service_selection_status': 'approved'}
+    guidance = collection_guidance.build(result)
+    assert guidance['amount_cents'] == 10117
+    assert 'Refundable advance' in guidance['reason']
+
+    for change in ({'deductible_remaining_cents': 10000}, {'oop_remaining_cents': 10000},
+                   {'deductible_applies': False},
+                   {'review_reasons': [*terms['review_reasons'], 'Confirm a benefit limit.']}):
+        unsafe = visit_estimate.price_lines(codes, rate, {**terms, **change},
+            {'cost_share': 'payer_returned'}, service_date=DAY)
+        assert unsafe['complete'] is False
+
+
 def test_bcbstx_epo_specialist_uses_deductible_then_coinsurance_only_without_copay():
     raw = payload()
     raw['payerId'] = 'QDTRP'

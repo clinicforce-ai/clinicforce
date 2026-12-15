@@ -54,6 +54,11 @@ export function nextStep(model: CommercialEstimateModel, result: PrevisitEstimat
       title: 'Recheck when payer date window opens',
       hint: result.collection_guidance?.reason || result.eligibility_failure.action,
     }
+  if (result.benefits?.active !== true && result.eligibility_failure?.codes?.includes('71'))
+    return {
+      title: 'Verify subscriber birth date',
+      hint: result.collection_guidance?.reason || result.eligibility_failure.action,
+    }
   if (result.benefits?.active !== true && result.card_check?.office_visit_copay_pair)
     return {
       title: `Card office visit ${result.card_check.office_visit_copay_pair}`,

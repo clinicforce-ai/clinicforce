@@ -756,6 +756,20 @@ def test_identity_mismatch_precedes_empty_follow_up_discovery():
     assert 'returned no policy' not in explanation['sentence']
 
 
+def test_subscriber_birth_date_rejection_precedes_empty_discovery():
+    result = {'payment_mode': 'insurance', 'payer': 'United Healthcare',
+              'benefits': {'active': None, 'network_status': 'unknown'},
+              'eligibility_failure': {'kind': 'member_identity_unverified', 'codes': ['71']},
+              'recovery': {'reason_code': 'no_coverage_found', 'state': 'complete',
+                           'outcome': 'no_match', 'exhausted': True},
+              'price_range': {'lines': []}}
+    explanation = amount_explanation.build(result, {'amount_cents': None,
+                                                    'basis': 'missing_collection_inputs'})
+    assert explanation['reason_code'] == 'subscriber_birth_date_rejected'
+    assert 'subscriber birth date' in explanation['sentence']
+    assert 'no policy' not in explanation['sentence']
+
+
 @pytest.mark.parametrize(('state', 'expected'), [
     ('pending', 'check_pending'), ('complete', 'payer_route_ambiguous'),
 ])

@@ -23,6 +23,27 @@ _EPO_COST_SHARE_ISSUES = {
 }
 
 
+def _full_deductible_covers_line(line: dict, terms: dict, codes: list[dict]) -> bool:
+    """A zero post-deductible base makes differing percentages immaterial."""
+    allowed = line.get('allowed_cents')
+    return (len(codes) == 1 and line.get('units') == 1 and not line.get('modifiers')
+            and line.get('allowed_basis') == 'clinic_contract'
+            and (line.get('rate_resolution') or {}).get('status') == 'RESOLVED'
+            and type(allowed) is int and allowed > 0
+            and terms.get('deductible_applies') is True
+            and terms.get('deductible_balance_scope') != 'family_fallback'
+            and terms.get('oop_balance_scope') != 'family_fallback'
+            and bool(terms.get('deductible_id') and terms.get('oop_id'))
+            and type(terms.get('deductible_remaining_cents')) is int
+            and terms['deductible_remaining_cents'] >= allowed
+            and type(terms.get('oop_remaining_cents')) is int
+            and terms['oop_remaining_cents'] >= allowed
+            and terms.get('copay_cents') is None
+            and terms.get('coinsurance_percent') is None
+            and bool(line['issues'])
+            and set(line['issues']) <= _EPO_COST_SHARE_ISSUES)
+
+
 def _apply_bcbstx_epo_office_terms(terms: dict, payload: dict, stc: str, code: str,
                                   rules: dict, service_date: str) -> None:
     """Use the EPO specialist share when the verified BCBS office has no copay."""
@@ -354,10 +375,16 @@ def price_lines(codes: list[dict], rates: list[dict], benefits: dict, rules: dic
                 'Confirm the remaining individual deductible that applies to this visit.',
                 'Confirm which copay or coinsurance term applies, including any visit-count conditions.',
             }]
+        full_deductible = _full_deductible_covers_line(line, applied, codes)
+        if full_deductible:
+            line['issues'] = []
         if not line['issues']:
             calculation_benefits = deepcopy(applied)
             calculation_benefits['review_reasons'] = []
             calculation_benefits['requires_review'] = False
+            if full_deductible:
+                calculation_benefits['coinsurance_percent'] = '0'
+                line_rules['cost_share'] = 'coinsurance'
             if not alternatives:
                 if calculation_benefits.get('deductible_remaining_cents') is not None:
                     calculation_benefits['deductible_remaining_cents'] = max(0, calculation_benefits['deductible_remaining_cents'] - deductible_used.get(deductible_key, 0))
@@ -374,6 +401,10 @@ def price_lines(codes: list[dict], rates: list[dict], benefits: dict, rules: dic
                 calc = commercial.estimate([{'code': code['code'], 'units': units,
                     'allowed_cents': rate['allowed_cents'], 'rate_id': rate.get('id'),
                     'allowed_source': rate.get('basis')}], calculation_benefits, line_rules)
+                if full_deductible:
+                    # Zero is used only on a zero-dollar post-deductible base.
+                    calc['coinsurance_percent'] = None
+                    calc['full_deductible_cost_share_invariant'] = True
                 line['calculation'] = calc
                 if not alternatives:
                     deductible_used[deductible_key] = deductible_used.get(deductible_key, 0) + min(calc['deductible_cents'], calc['patient_cents'])

@@ -28,6 +28,18 @@
   flex: 0 0 auto;
 }
 
+.share-requirement-link {
+  display: block;
+  margin-top: 6px;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: var(--blue-deep);
+  font: inherit;
+  text-align: left;
+  text-decoration: underline;
+}
+
 .item-list,
 .record-list,
 .summary-list {
