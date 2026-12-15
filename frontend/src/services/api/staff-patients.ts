@@ -1,4 +1,4 @@
-import { request } from './client'
+import { json, request } from './client'
 import { type SavedInsuranceCheck } from './staff-history'
 
 export interface ClinicalPatient {
@@ -41,6 +41,20 @@ export interface ClinicalDashboard {
 }
 
 export const getClinicalPatients = () => request<ClinicalDashboard>('/api/staff/patients/dashboard')
+
+export type CardEmailResult = {
+  status: 'accepted' | 'unknown' | 'failed' | 'sending'
+  recipient: string | null
+  link_id: string | null
+  detail: string
+}
+
+export const emailPatientCardRequest = (patientId: string, requestId: string) =>
+  request<CardEmailResult>(
+    `/api/staff/patients/${encodeURIComponent(patientId)}/request-insurance-card`,
+    json({ request_id: requestId }),
+    { timeoutMs: 60_000 },
+  )
 
 export type DateAppointments = {
   date: string

@@ -5,7 +5,7 @@ import os
 import unittest
 from hashlib import sha256
 from concurrent.futures import ThreadPoolExecutor
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import fitz
@@ -17,7 +17,8 @@ from psycopg.conninfo import make_conninfo
 
 from app.api import settings
 from app.api.routers import patient_uploads, staff
-from app.core import clinic_store, intake_links_store as links, object_store, patient_store, staff_schema, staff_store
+from app.core import clinic_gmail, clinic_store, intake_links_store as links, object_store, patient_store, staff_schema, staff_store
+from app.insurance import ecw_backend
 
 
 def card_pdf(text="Member Name: POLICY HOLDER\nMember ID: CARD123\nGroup Number: GROUP123"):
@@ -120,6 +121,47 @@ class PatientUploadTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.get(f"/api/staff/intakes/{row['intake_id']}")).status_code, 404)
         self.assertEqual((await self.client.get("/api/staff/upload-links")).json()["upload_links"], [])
         self.assertEqual((await self.client.post(f"/api/staff/upload-links/{link['id']}/revoke")).status_code, 404)
+
+    async def test_one_click_ecw_email_creates_one_link_and_one_gmail_send(self):
+        with staff_store._connection() as connection:
+            connection.execute("""INSERT INTO staff_patients(id,practice_id,given_name,family_name,birth_date,
+                identity_status,ecw_patient_id,created_at) VALUES ('email-patient',%s,'Alex','Example','1990-01-01',
+                'confirmed','ecw-synthetic-1',%s)""", (self.actor['practice_id'], staff_store.now()))
+        path = '/api/staff/patients/email-patient/request-insurance-card'
+        body = {'request_id': str(uuid4())}
+        with (patch.object(clinic_gmail, 'sender_for_staff', return_value='staff@clinicforce.ai'),
+              patch.object(ecw_backend, 'patient_email_for_card_request', new_callable=AsyncMock, return_value='alex@example.test') as lookup,
+              patch.object(clinic_gmail, 'send', return_value='synthetic-gmail-id') as send):
+            response = await self.client.post(path, json=body)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()['status'], 'accepted')
+            self.assertEqual(response.json()['recipient'], 'alex@example.test')
+            self.assertEqual(send.call_args.kwargs['sender'], 'staff@clinicforce.ai')
+            self.assertIn('/1234567893/', send.call_args.kwargs['link_url'])
+            repeated = await self.client.post(path, json=body)
+            self.assertEqual(repeated.json()['link_id'], response.json()['link_id'])
+            send.assert_called_once()
+            lookup.assert_awaited_once()
+        rows = links.list_links(self.actor['practice_id'])
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['expected_patient_id'], 'email-patient')
+        self.client.cookies.set(staff.STAFF_COOKIE, self.other_token)
+        self.assertEqual((await self.client.post(path, json={'request_id': str(uuid4())})).status_code, 404)
+
+    async def test_missing_ecw_email_creates_no_link(self):
+        with staff_store._connection() as connection:
+            connection.execute("""INSERT INTO staff_patients(id,practice_id,given_name,family_name,birth_date,
+                identity_status,ecw_patient_id,created_at) VALUES ('no-email',%s,'Alex','Example','1990-01-01',
+                'confirmed','ecw-synthetic-2',%s)""", (self.actor['practice_id'], staff_store.now()))
+        with (patch.object(clinic_gmail, 'sender_for_staff', return_value='staff@clinicforce.ai'),
+              patch.object(ecw_backend, 'patient_email_for_card_request', new_callable=AsyncMock,
+                           side_effect=ecw_backend.EcwBackendError('No current patient email is available in eCW.')),
+              patch.object(clinic_gmail, 'send') as send):
+            response = await self.client.post('/api/staff/patients/no-email/request-insurance-card',
+                                              json={'request_id': str(uuid4())})
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(links.list_links(self.actor['practice_id']), [])
+        send.assert_not_called()
 
     async def test_clinician_can_remove_wrong_card_and_request_replacement(self):
         with staff_store._connection() as connection:

@@ -4,7 +4,8 @@ import asyncio
 import logging
 from datetime import date
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
+from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, File, Form, HTTPException, Path as ApiPath, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
@@ -13,9 +14,9 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.api.routers import staff
 from app.api.settings import MAX_INSURANCE_CARD_BYTES, PUBLIC_BASE_URL
-from app.core import clinic_email, clinic_store, intake_links_store as links, object_store, staff_store
+from app.core import clinic_email, clinic_gmail, clinic_store, intake_links_store as links, object_store, staff_store
 from app.core.request_address import request_address
-from app.insurance import patient_card_extraction, v1_sources
+from app.insurance import ecw_backend, patient_card_extraction, v1_sources
 
 
 router = APIRouter(tags=["patient insurance upload"])
@@ -40,6 +41,19 @@ class Create(BaseModel):
         if self.patient_id and self.intake_id:
             raise ValueError("Choose one patient or intake for this request")
         return self
+
+
+class EmailCardRequest(BaseModel):
+    """One staff click and one email attempt; reuse the same key after a timeout."""
+    model_config = ConfigDict(extra="forbid")
+    request_id: UUID = Field(description="Client-generated idempotency UUID for this click. Reusing it never sends a second email.")
+
+
+class EmailCardResult(BaseModel):
+    status: Literal['accepted', 'unknown', 'failed', 'sending'] = Field(description="Accepted means Gmail accepted the message, not inbox delivery. Unknown means staff must check Sent before retrying.")
+    recipient: str | None = Field(default=None, description="Patient email read from the confirmed eCW Patient resource.")
+    link_id: str | None = Field(default=None, description="Patient-specific upload link ID; the private URL is delivered only in the email.")
+    detail: str
 
 
 class CardFieldSuggestions(BaseModel):
@@ -149,6 +163,63 @@ async def create_link(body: Create, request: Request):
             raise HTTPException(409, str(exc), headers=HEADERS) from None
     row, code = await call(links.create_link, value, actor, patient_id)
     return JSONResponse(created(row, code, for_staff=True), status_code=201, headers=HEADERS)
+
+
+@router.post("/api/staff/patients/{patient_id}/request-insurance-card", response_model=EmailCardResult)
+async def request_insurance_card(patient_id: str, body: EmailCardRequest, request: Request):
+    """Email a unique, patient-bound card link from the signed-in staff member's Workspace Gmail.
+
+    Reads only the exact confirmed eCW Patient. No email or link is created for
+    missing/ambiguous contact or identity mismatch. A repeated request_id
+    returns the first attempt's state and never attempts a second Gmail send.
+    """
+    actor = await staff.require_staff(request)
+    patient = await run_in_threadpool(staff_store.get_patient, patient_id, actor['practice_id'])
+    if not patient:
+        raise HTTPException(404, 'Clinic patient not found.', headers=HEADERS)
+    if patient.get('identity_status') != 'confirmed' or not patient.get('ecw_patient_id'):
+        raise HTTPException(409, 'Confirm this patient in eCW before emailing a card request.', headers=HEADERS)
+    key = str(body.request_id)
+    previous = await call(links.email_request, actor['practice_id'], key)
+    if previous:
+        if previous['created_by'] != actor['id'] or previous['expected_patient_id'] != patient_id:
+            raise HTTPException(409, 'This request ID was already used.', headers=HEADERS)
+        return JSONResponse({'status': previous['email_status'], 'recipient': previous['email_recipient'],
+                             'link_id': previous['id'], 'detail': 'This request was already processed; no second email was sent.'}, headers=HEADERS)
+    try:
+        sender = clinic_gmail.sender_for_staff(actor['username'])
+    except clinic_gmail.GmailSendError as exc:
+        raise HTTPException(503, str(exc), headers=HEADERS) from None
+    if not await run_in_threadpool(clinic_store.allow_action, 'card-email-staff', actor['id'], 20, 3600):
+        raise HTTPException(429, 'Too many card emails from this staff account. Try again later.', headers=HEADERS)
+    if not await run_in_threadpool(clinic_store.allow_action, 'card-email-patient', actor['practice_id'] + ':' + patient_id, 3, 86400):
+        raise HTTPException(429, 'Too many card emails for this patient today. Try again later.', headers=HEADERS)
+    try:
+        recipient = await ecw_backend.patient_email_for_card_request(patient)
+    except ecw_backend.EcwBackendError as exc:
+        raise HTTPException(409, str(exc), headers=HEADERS) from None
+    clinic_value = await run_in_threadpool(clinic_store.get_for_practice, actor['practice_id'], actor['practice_name'])
+    row, code = await call(links.create_email_link, clinic_value, actor, patient_id, recipient, key)
+    if code is None:
+        return JSONResponse({'status': row['email_status'], 'recipient': row['email_recipient'],
+                             'link_id': row['id'], 'detail': 'This request was already processed; no second email was sent.'}, headers=HEADERS)
+    url = created(row, code, for_staff=True)['url']
+    try:
+        message_id = await run_in_threadpool(clinic_gmail.send, sender=sender, recipient=recipient,
+                                              clinic_name=clinic_value['name'], link_url=url)
+    except clinic_gmail.GmailSendError as exc:
+        outcome = 'unknown' if exc.uncertain else 'failed'
+        await call(links.finish_email_request, row['id'], actor['practice_id'], outcome)
+        return JSONResponse({'status': outcome, 'recipient': recipient, 'link_id': row['id'], 'detail': str(exc)},
+                            status_code=202 if exc.uncertain else 200, headers=HEADERS)
+    except Exception:
+        await call(links.finish_email_request, row['id'], actor['practice_id'], 'unknown')
+        return JSONResponse({'status': 'unknown', 'recipient': recipient, 'link_id': row['id'],
+                             'detail': "The Gmail send result could not be confirmed. Check the staff Sent folder before trying again."},
+                            status_code=202, headers=HEADERS)
+    await call(links.finish_email_request, row['id'], actor['practice_id'], 'accepted', message_id)
+    return JSONResponse({'status': 'accepted', 'recipient': recipient, 'link_id': row['id'],
+                         'detail': 'Gmail accepted the card request. Delivery to the inbox is not yet confirmed.'}, headers=HEADERS)
 
 
 @router.get("/api/staff/patients/dashboard")

@@ -25,7 +25,7 @@ export default function ClinicalPatientHeader({
       </div>
       <div className="staff-inbox-actions">
         <button onClick={onRequestCard}>
-          <Mail size={18} /> Request insurance by email
+          <Mail size={18} /> Create upload request
         </button>
         <button onClick={onPullEcw}>Pull patient from eCW</button>
         <button className="staff-primary" onClick={onAddCard}>

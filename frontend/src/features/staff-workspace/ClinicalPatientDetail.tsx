@@ -1,5 +1,5 @@
 import { useState, type RefObject } from 'react'
-import { ArrowLeft, ChevronRight, Mail, Trash2 } from 'lucide-react'
+import { ArrowLeft, ChevronRight, Link2, Mail, Trash2 } from 'lucide-react'
 import { type ClinicalPatient } from '../../services/api/staff-patients'
 import PatientAppointmentHistory from './PatientAppointmentHistory'
 import PrebookingIssueReport from './PrebookingIssueReport'
@@ -13,6 +13,7 @@ interface Props {
   heading: RefObject<HTMLHeadingElement | null>
   deleting: boolean
   cleanupPending: boolean
+  cardRequesting: boolean
   error: string
   notice: string
   onBack: () => void
@@ -20,6 +21,7 @@ interface Props {
   onOpenIntake: (id: string) => void
   onRecheckEstimate: (intakeId: string, appointmentId: string) => void
   onRequestCard: (patient: ClinicalPatient) => void
+  onCreateLink: (patient: ClinicalPatient) => void
   onCardDeleted: () => Promise<void>
   onOpenIssues: () => void
 }
@@ -30,6 +32,7 @@ export default function ClinicalPatientDetail({
   heading,
   deleting,
   cleanupPending,
+  cardRequesting,
   error,
   notice,
   onBack,
@@ -37,6 +40,7 @@ export default function ClinicalPatientDetail({
   onOpenIntake,
   onRecheckEstimate,
   onRequestCard,
+  onCreateLink,
   onCardDeleted,
   onOpenIssues,
 }: Props) {
@@ -96,11 +100,25 @@ export default function ClinicalPatientDetail({
           )}
           <button
             className="staff-primary"
-            disabled={deleting || cleanupPending}
+            disabled={deleting || cleanupPending || cardRequesting}
             onClick={() => onRequestCard(selected)}
           >
-            <Mail size={18} /> Request insurance card
+            <Mail size={18} />{' '}
+            {cardRequesting
+              ? 'Sending card request…'
+              : selected.ecw_linked
+                ? 'Email card request'
+                : 'Request insurance card'}
           </button>
+          {selected.ecw_linked && (
+            <button
+              className="staff-text-button"
+              disabled={deleting || cleanupPending || cardRequesting}
+              onClick={() => onCreateLink(selected)}
+            >
+              <Link2 size={17} /> Create private link instead
+            </button>
+          )}
         </div>
       </header>
       {error && (

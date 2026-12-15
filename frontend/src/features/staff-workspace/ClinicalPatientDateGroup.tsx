@@ -14,6 +14,7 @@ export default function ClinicalPatientDateGroup({
   onShowMore,
   onOpen,
   onRequestCard,
+  cardRequestingId,
 }: {
   day: string
   patients: ClinicalPatient[]
@@ -23,6 +24,7 @@ export default function ClinicalPatientDateGroup({
   onShowMore: () => void
   onOpen: (patient: ClinicalPatient) => void
   onRequestCard: (patient: ClinicalPatient) => void
+  cardRequestingId: string | null
 }) {
   return (
     <details className="clinical-visit-group" open={expanded}>
@@ -70,8 +72,13 @@ export default function ClinicalPatientDateGroup({
               </span>
               <ChevronRight size={19} aria-hidden="true" />
             </button>
-            <button onClick={() => onRequestCard(patient)}>
-              <Mail size={17} /> Request insurance card
+            <button disabled={cardRequestingId !== null} onClick={() => onRequestCard(patient)}>
+              <Mail size={17} />{' '}
+              {cardRequestingId === patient.id
+                ? 'Sending…'
+                : patient.ecw_linked && patient.identity_status === 'confirmed'
+                  ? 'Email card request'
+                  : 'Request insurance card'}
             </button>
           </article>
         ))}

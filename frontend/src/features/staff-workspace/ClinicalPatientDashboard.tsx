@@ -22,6 +22,7 @@ import type { ClinicalPatientDashboardProps } from './clinical-patient-dashboard
 import { ecwVisitDays, localVisitDay } from './ecwVisitDates'
 import { name } from './clinical-patient-labels'
 import { useClinicalCardRefresh } from './useClinicalCardRefresh'
+import { useCardEmailRequest } from './useCardEmailRequest'
 import {
   filterClinicalPatients,
   formatVisitDay,
@@ -50,6 +51,7 @@ export default function ClinicalPatientDashboard({
   const [deleting, setDeleting] = useState(false)
   const [cleanupPending, setCleanupPending] = useState(false)
   const [notice, setNotice] = useState('')
+  const { cardRequestingId, requestCard } = useCardEmailRequest(onRequestCard, setError, setNotice)
   const [visitResults, setVisitResults] = useState<Record<string, VisitResult[]>>({})
   const [visitProgress, setVisitProgress] = useState({ done: 0, total: 0, failed: 0 })
   const [todaySnapshot, setTodaySnapshot] = useState<DateAppointments | null>(null)
@@ -350,7 +352,8 @@ export default function ClinicalPatientDashboard({
         setNotice('')
         setCleanupPending(false)
       }}
-      onRequestCard={onRequestCard}
+      onRequestCard={(patient) => void requestCard(patient)}
+      cardRequestingId={cardRequestingId}
     />
   )
   if (selected)
@@ -365,6 +368,7 @@ export default function ClinicalPatientDashboard({
         heading={heading}
         deleting={deleting}
         cleanupPending={cleanupPending}
+        cardRequesting={cardRequestingId === selected.id}
         error={error}
         notice={notice}
         onBack={() => {
@@ -375,7 +379,8 @@ export default function ClinicalPatientDashboard({
         onDelete={() => void deletePatient()}
         onOpenIntake={onOpenIntake}
         onRecheckEstimate={onRecheckEstimate}
-        onRequestCard={onRequestCard}
+        onRequestCard={(patient) => void requestCard(patient)}
+        onCreateLink={onRequestCard}
         onCardDeleted={() => refresh(false)}
         onOpenIssues={onOpenIssues}
       />
