@@ -10,6 +10,13 @@ const compiled = await bundle.generate({ format: 'esm' })
 const { collectionAtVisitRow } = await import(
   `data:text/javascript;base64,${Buffer.from(compiled.output[0].code).toString('base64')}`
 )
+const nextStepBundle = await rolldown({
+  input: new URL('../frontend/src/features/commercial-estimate/arrivalNextStep.ts', import.meta.url).pathname,
+})
+const nextStepCompiled = await nextStepBundle.generate({ format: 'esm' })
+const { nextStep } = await import(
+  `data:text/javascript;base64,${Buffer.from(nextStepCompiled.output[0].code).toString('base64')}`
+)
 const scenarioBundle = await rolldown({
   input: new URL('../frontend/src/features/commercial-estimate/bluecardOfficeDeductibleScenario.ts', import.meta.url).pathname,
 })
@@ -58,7 +65,7 @@ const values = { combinedPlan: null, feeProxy: null, aetnaPlanning: null,
   bluecardDeductible: scenario }
 const row = collectionAtVisitRow(result, model, values)
 assert.equal(row.label, 'Amount to collect at visit')
-assert.equal(row.value, '$101.17 estimated')
+assert.equal(row.value, '$101.17 estimated · confirm before charging')
 assert.match(row.detail, /min\(\$101\.17, \$4,000\.00\) = \$101\.17/)
 assert.match(row.detail, /20% × \(\$101\.17 − \$101\.17\) = \$0\.00/)
 assert.doesNotMatch(row.value + row.detail, /pending confirmation/i)
@@ -86,4 +93,29 @@ assert.equal(bluecardOfficeDeductibleScenario({ ...result,
 const paid = bluecardOfficeDeductibleScenario({ ...result,
   encounter_summary: { payments_verified_cents: 2000 } })
 assert.equal(paid?.collect, 8117)
+const individual = structuredClone(result)
+individual.service_date = '2026-12-15'
+individual.plan_details.stedi.names = ['EXCELLUS BLUE PPO SIGNATURE DEDUCTIBLE 3']
+individual.card_check = { status: 'conflict', conflicts: ['member_id'] }
+individual.benefits.deductible_remaining_cents = 289252
+individual.benefits.oop_remaining_cents = 619252
+individual.price_range.lines[0].benefits.deductible_applies = true
+individual.collection_guidance = {
+  amount_cents: 10117, status: 'estimated', basis: 'bcbstx_refundable_advance',
+  clinic_fee_reference_cents: 10117, reference_total_cents: 10117,
+  collection_rule: { mode: 'bluecard_individual_office_refundable_deposit' },
+  reason: 'Refundable BlueCard office deposit: min($101.17, $2,892.52) = $101.17; 20% of the remaining fee = $0.00; capped by $6,192.52; less $0.00 payments.',
+}
+individual.encounter_summary = { collect_today_cents: 10117 }
+const individualModel = { ...model, supportedAmount: true }
+const individualRow = collectionAtVisitRow(individual, individualModel, {
+  ...values, bluecardDeductible: null,
+})
+assert.equal(individualRow.label, 'Refundable deposit at visit')
+assert.equal(individualRow.value, '$101.17')
+assert.match(individualRow.detail, /\$2,892\.52/)
+assert.equal(nextStep(individualModel, individual).title, 'Collect $101.17 refundable deposit')
+assert.match(renderToStaticMarkup(React.createElement(CommercialCostBreakdown, {
+  model: { ...individualModel, networkLabel: 'In network', cashPrice: '$250.00' }, result: individual,
+})), /Refundable deposit at visit/)
 console.log('BlueCard deductible office scenario: $101.17 estimate, formula and safety gates passed')

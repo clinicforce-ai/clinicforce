@@ -14,7 +14,7 @@ from app.api.routers.commercial_flow.commercial_previsit_enrollment import _enro
 from app.api.routers.commercial_flow.commercial_previsit_medicare import restore_saved_cms_ip_rejection, apply_assumed_met_deductible_plan
 from app.insurance.collection import medicare_assumed_office, medicare_verified_office
 from app.api.routers.commercial_flow.commercial_previsit_service_scope import retain_incomplete_service_evidence as _retain_incomplete_service_evidence, upgrade_saved_post_botox_followup
-from app.api.routers.commercial_flow.commercial_previsit_benefits import case_benefits as _case_benefits, refresh_saved_expired_inactive_coverage
+from app.api.routers.commercial_flow.commercial_previsit_benefits import case_benefits as _case_benefits, refresh_saved_bluecard_office_benefits, refresh_saved_expired_inactive_coverage
 @_api.router.get("/configuration")
 async def configuration(request: _api.Request) -> dict:
     session = await _api._session(request)
@@ -321,7 +321,7 @@ def _previsit_result(case: dict, practice_id: str | None = None) -> dict:
     restore_saved_cms_ip_rejection(result, case)
     refresh_saved_expired_inactive_coverage(result, case)
     upgrade_saved_post_botox_followup(result, case)
-    stedi_identity_refreshed = refresh_saved_stedi_identity(result, case)
+    stedi_identity_refreshed = refresh_saved_bluecard_office_benefits(result, case) or refresh_saved_stedi_identity(result, case)
     refresh_saved_aetna_identity(result, case)
     suppress_saved_ambiguous_combined_zero_oop(result)
     refresh_saved_year_to_date_oop_candidate(result, case)

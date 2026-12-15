@@ -85,12 +85,12 @@ async def saved_previsit(case_id: str, request: _api.Request) -> dict:
     Saved reads use current policy. Active, patient-bound Original Medicare EMG
     with unmodified NCS alternatives and no selected CPT leaves final coding,
     allowance and liability unresolved.
-    For one active, patient-bound 2026-27 BCBSTX TRS-ActiveCare HD office
-    CPT 99203 visit with 30% coinsurance and no returned copay or remaining
-    deductible/out-of-pocket balance, collection_guidance may return the
-    scoped clinic fee reference less recorded payments as a refundable deposit
-    with basis bcbstx_refundable_advance. Patient responsibility remains
-    unresolved until claim adjudication.
+    TRS-ActiveCare HD CPT 99203 can use the scoped fee for a refundable deposit
+    when the active member response omits remaining balances and copay.
+    The approved Excellus Blue PPO Signature Deductible 3 office rule uses an
+    independently matched eCW policy, current Stedi individual benefits, and
+    the scoped fee for a refundable deposit despite a card OCR member-ID conflict.
+    collection_rule.mode is bluecard_individual_office_refundable_deposit; card review and claim reconciliation remain required.
     For one NMCT Texas Blue PPO POS 11 office E/M and/or selected 95908/95886
     diagnostic pair with matched clinic pricing, family remaining deductible/OOP,
     and 20% coinsurance on each CPT but no individual balances, saved reads may

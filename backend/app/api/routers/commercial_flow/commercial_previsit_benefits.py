@@ -1,7 +1,7 @@
 """Build payer benefit evidence for one saved commercial visit."""
 from app.api.routers import commercial_estimator as _api
 from app.api.routers.commercial_flow.commercial_previsit_service_scope import retain_incomplete_service_evidence
-from app.insurance.identity import patient_benefits_bound
+from app.insurance.identity import patient_benefits_bound, patient_plan_applies
 
 
 def case_benefits(payload: dict, inputs: dict, source: dict, case: dict) -> dict:
@@ -19,6 +19,51 @@ def case_benefits(payload: dict, inputs: dict, source: dict, case: dict) -> dict
     if recovered:
         benefits['normalization_notes'].append('Coverage was selected from Stedi discovery for this estimate. eCW was not changed.')
     return retain_incomplete_service_evidence(benefits, case)
+
+
+def refresh_saved_bluecard_office_benefits(result: dict, case: dict) -> bool:
+    """Reparse the retained 271 for a previously missed BlueCard office status."""
+    context = case.get('previsit_context') or {}
+    inputs, source = context.get('inputs') or {}, context.get('source') or {}
+    plan = ((result.get('plan_details') or {}).get('stedi') or {})
+    old = result.get('benefits') or {}
+    identity = result.get('identity') or {}
+    codes = result.get('codes') or []
+    if (plan.get('names') != ['EXCELLUS BLUE PPO SIGNATURE DEDUCTIBLE 3']
+            or old.get('active') is True or old.get('active') is False
+            or source.get('active_coverages') != 1
+            or identity.get('status') != 'matched' or not identity.get('binding')
+            or len(codes) != 1 or codes[0].get('code') != '99203'
+            or codes[0].get('units') != 1 or codes[0].get('modifiers')
+            or inputs.get('service_date') != result.get('service_date')
+            or case.get('previsit', {}).get('request_state') != 'complete'
+            or not case.get('previsit_raw_object_key')
+            or not case.get('previsit_raw_sha256')):
+        return False
+    try:
+        raw = _api.object_store.get_object_bytes(case['previsit_raw_object_key'])
+        if _api.hashlib.sha256(raw).hexdigest() != case['previsit_raw_sha256']:
+            return False
+        payload = _api.json.loads(raw)
+        if payload.get('_ecw_response'):
+            return False
+        fresh = case_benefits(payload, inputs, source, case)
+    except Exception:
+        return False
+    matched = fresh.get('identity') or {}
+    if (fresh.get('active') is not True
+            or fresh.get('service_date_matches') is False
+            or fresh.get('source_errors') or fresh.get('coverage_status_conflict')
+            or fresh.get('coverage_dates_invalid')
+            or matched.get('status') != 'matched'
+            or matched.get('binding') != identity['binding']
+            or not patient_benefits_bound(matched)
+            or not patient_plan_applies(fresh, matched, inputs['service_date'])):
+        return False
+    result['benefits'] = fresh
+    result['identity'] = matched
+    result['ecw_active_coverage_count'] = 1
+    return True
 
 
 def refresh_saved_expired_inactive_coverage(result: dict, case: dict) -> None:

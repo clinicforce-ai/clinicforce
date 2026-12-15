@@ -25,6 +25,7 @@ import ProvisionalOfficeArrival from './ProvisionalOfficeArrival'
 import { isProvisionalOfficeArrival } from './arrivalEvidence'
 import { BotoxCopayArrival } from './BotoxCopayAdvance'
 import OfficeOnlyArrival from './OfficeOnlyArrival'
+import BluecardIndividualArrival from './BluecardIndividualArrival'
 
 export default function ArrivalAmountSummary({
   model,
@@ -48,6 +49,12 @@ export default function ArrivalAmountSummary({
     return <BotoxCopayArrival result={result} />
   if (model.supportedAmount && result.collection_guidance?.scope === 'office_only')
     return <OfficeOnlyArrival guidance={result.collection_guidance} />
+  if (
+    model.supportedAmount &&
+    result.collection_guidance?.collection_rule?.mode ===
+      'bluecard_individual_office_refundable_deposit'
+  )
+    return <BluecardIndividualArrival guidance={result.collection_guidance} />
   const lppo =
     !model.cash && !model.previousEstimate && !model.calculating
       ? uhcLppoOfficeScenario(result)

@@ -91,9 +91,11 @@ export function commercialAllowedTotalRow(
     }
   }
   if (
-    ['blue_ppo_family_deductible_quote', 'cigna_ppo_deductible_quote'].includes(
-      result.collection_guidance?.collection_rule?.mode || '',
-    ) &&
+    [
+      'blue_ppo_family_deductible_quote',
+      'cigna_ppo_deductible_quote',
+      'bluecard_individual_office_refundable_deposit',
+    ].includes(result.collection_guidance?.collection_rule?.mode || '') &&
     lineAllowedTotal == null
   ) {
     return {

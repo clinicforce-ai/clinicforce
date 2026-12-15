@@ -8,6 +8,7 @@ from app.insurance import amount_explanation, arrival_zero_default, collection_g
 from app.api.routers import commercial_estimator as api
 from app.api.routers.commercial_flow.commercial_previsit_reuse import saved_benefits_for_review
 from app.api.routers.commercial_flow.commercial_previsit_benefits import refresh_saved_expired_inactive_coverage
+from app.api.routers.commercial_flow.commercial_previsit_benefits import refresh_saved_bluecard_office_benefits
 from app.api.routers.commercial_flow.commercial_saved_cash import apply_unroutable_phcs_cash
 from test_visit_estimate import DAY, payload as synthetic_271
 from testing.synthetic_policy import ADVANCE_POLICY, COPAY_POLICY
@@ -22,6 +23,126 @@ def scenario(amount=3800):
                 'lines': [{'id': 'office', 'code': '99203', 'units': 1,
                     'calculation': {'patient_cents': amount}, 'benefits': {'active': True,
                     'requirements': {kind: {'required': 'unknown', 'cleared': False} for kind in ('referral', 'authorization')}}}]}}
+
+
+def matched_bluecard_individual_office():
+    result = scenario()
+    result.update(payment_mode='insurance', payer='Blue Cross Blue Shield Tx',
+        service_date='2026-12-15', checked_at='2026-12-15T14:05:59Z',
+        stedi_payer={'id': 'QDTRP'}, ecw_active_coverage_count=1,
+        nmct_bcbstx_refundable_advance_enabled=True,
+        plan_details={'stedi': {'names': ['EXCELLUS BLUE PPO SIGNATURE DEDUCTIBLE 3'],
+                                'verification_payer': {'evidence_path': 'synthetic:home-plan'}}},
+        network_evidence={'decision': 'confirmed_participating'},
+        appointment_context={'place_of_service': '11'},
+        selected_ids=['office'],
+        codes=[{'id': 'office', 'code': '99203', 'units': 1, 'modifiers': []}],
+        card_check={'status': 'conflict', 'conflicts': ['member_id']},
+        temporary_rate_reference={'complete': True, 'source': 'NMCT Clinical Library Blue Cross fee schedule',
+            'lines': [{'id': 'office', 'code': '99203', 'units': 1, 'modifiers': [],
+                       'unit_reference_cents': 10117, 'source_reference': 'library:synthetic-fee'}]})
+    result['identity']['status'] = 'matched'
+    result['collection_policy'] = {**ADVANCE_POLICY, 'allow_bluecard_office_refundable_deposit': True}
+    result['benefits'].update(service_date_matches=True, has_secondary=False,
+        deductible_remaining_cents=289252, oop_remaining_cents=619252,
+        reported_options=[
+            {'id': 'ded', 'kind': 'deductible', 'service_type_code': '30',
+             'coverage_level': 'INDIVIDUAL', 'network': 'IN_NETWORK',
+             'plan_association': 'medical', 'plan_index': 0,
+             'time_period': 'REMAINING', 'amount_cents': 289252},
+            {'id': 'oop', 'kind': 'out_of_pocket', 'service_type_code': '30',
+             'coverage_level': 'INDIVIDUAL', 'network': 'IN_NETWORK',
+             'plan_association': 'medical', 'plan_index': 0,
+             'time_period': 'REMAINING', 'amount_cents': 619252},
+            {'id': 'office-coin', 'kind': 'coinsurance', 'service_type_code': '98',
+             'coverage_level': 'INDIVIDUAL', 'network': 'IN_NETWORK',
+             'plan_association': 'medical', 'plan_index': 0,
+             'percent': '20.0', 'payer_note': 'OFFICE VISITS'}])
+    result['price_range'].update(complete=False, patient_min_cents=None, patient_max_cents=None)
+    line = result['price_range']['lines'][0]
+    line.update(calculation=None, allowed_cents=None, modifiers=[],
+                rate_resolution={'status': 'RATE_UNAVAILABLE'})
+    line['benefits'].update(network_status='in_network', service_date_matches=True,
+        deductible_applies=True, deductible_remaining_cents=289252,
+        oop_remaining_cents=619252, coinsurance_percent='20.0',
+        coinsurance_id='office-coin', copay_cents=None)
+    return result
+
+
+def test_independently_matched_bluecard_office_uses_refundable_deposit_despite_card_ocr_conflict():
+    result = matched_bluecard_individual_office()
+    result['benefits']['service_date_matches'] = None
+    result['benefits']['coverage_evidence'] = {'status': 'ACTIVE', 'start': '2026-04-01'}
+    guidance = collection_guidance.build(result)
+    assert guidance['amount_cents'] == 10117
+    assert guidance['collection_rule']['mode'] == 'bluecard_individual_office_refundable_deposit'
+    assert guidance['clinic_fee_reference_cents'] == 10117
+    assert encounter_summary.build({**result, 'collection_guidance': guidance})['collect_today_cents'] == 10117
+    assert collection_guidance.build(result, {'payments': {'reference': 'synthetic-receipt',
+        'amount_cents': 2000}})['amount_cents'] == 8117
+    without_card = deepcopy(result)
+    without_card['card_check'] = {'status': 'not_found'}
+    assert collection_guidance.build(without_card)['amount_cents'] == 10117
+    repriced = deepcopy(result)
+    repriced['temporary_rate_reference'] = {}
+    repriced['price_range']['lines'][0].update(
+        allowed_cents=10117, allowed_basis='bcbstx_rate_fallback',
+        rate_source='library:synthetic-fee', rate_resolution={'status': 'RESOLVED'})
+    assert collection_guidance.build(repriced)['amount_cents'] == 10117
+
+
+def test_saved_bluecard_office_reparses_only_checksum_verified_patient_bound_271():
+    result = matched_bluecard_individual_office()
+    result['benefits']['active'] = None
+    result['codes'][0]['modifiers'] = []
+    raw = b'{"plans": []}'
+    case = {'previsit': {'request_state': 'complete'},
+            'previsit_raw_object_key': 'synthetic-protected-response',
+            'previsit_raw_sha256': hashlib.sha256(raw).hexdigest(),
+            'previsit_context': {'inputs': {'service_date': '2026-12-15'},
+                                 'source': {'active_coverages': 1}}}
+    fresh = {**result['benefits'], 'active': True, 'service_date_matches': None,
+             'coverage_evidence': {'status': 'ACTIVE', 'start': '2026-04-01'},
+             'identity': result['identity']}
+    with patch.object(api.object_store, 'get_object_bytes', return_value=raw), \
+         patch('app.api.routers.commercial_flow.commercial_previsit_benefits.case_benefits',
+               return_value=fresh):
+        assert refresh_saved_bluecard_office_benefits(result, case) is True
+    assert result['benefits']['active'] is True
+    tampered = matched_bluecard_individual_office()
+    tampered['benefits']['active'] = None
+    with patch.object(api.object_store, 'get_object_bytes', return_value=b'changed'):
+        assert refresh_saved_bluecard_office_benefits(tampered, case) is False
+    assert tampered['benefits']['active'] is None
+
+
+@pytest.mark.parametrize('change', [
+    lambda r: r.update(ecw_active_coverage_count=2),
+    lambda r: r['identity'].update(status='review'),
+    lambda r: r['benefits'].update(active=False),
+    lambda r: r['benefits'].update(service_date_matches=False),
+    lambda r: r['benefits'].update(has_secondary=True),
+    lambda r: r['benefits'].update(network_status='unknown'),
+    lambda r: r['benefits'].update(oop_remaining_cents=1000),
+    lambda r: r['card_check'].update(conflicts=['member_id', 'group_number']),
+    lambda r: r['collection_policy'].update(allow_bluecard_office_refundable_deposit=False),
+    lambda r: r.update(checked_at='2026-12-14T14:05:59Z'),
+    lambda r: r['temporary_rate_reference']['lines'][0].update(code='99204'),
+    lambda r: (r.update(temporary_rate_reference={}),
+               r['price_range']['lines'][0].update(allowed_cents=10117,
+                   allowed_basis='bcbstx_rate_fallback', rate_source='unverified',
+                   rate_resolution={'status': 'RESOLVED'})),
+    lambda r: r['price_range']['lines'][0]['benefits'].update(deductible_applies=False),
+    lambda r: r['price_range']['lines'][0]['benefits']['requirements']['authorization'].update(status='denied'),
+    lambda r: r['benefits']['reported_options'].append({
+        'kind': 'copay', 'service_type_code': '98', 'network': 'IN_NETWORK',
+        'plan_association': 'medical', 'plan_index': 0, 'amount_cents': 3000,
+        'payer_note': 'OFFICE VISITS'}),
+])
+def test_bluecard_individual_deposit_requires_matching_policy_benefits_and_rate(change):
+    result = matched_bluecard_individual_office()
+    change(result)
+    assert (collection_guidance.build(result).get('collection_rule') or {}).get('mode') != 'bluecard_individual_office_refundable_deposit'
 
 
 def family_zero_office_result():

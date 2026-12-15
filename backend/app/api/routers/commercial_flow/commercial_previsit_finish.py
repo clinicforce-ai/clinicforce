@@ -356,6 +356,7 @@ def _finish_previsit(result: dict, case: dict, inputs: dict, source: dict, paylo
             result['provisional_collection_target'] = target
     result['nmct_bcbstx_refundable_advance_enabled'] = _api.network_participation.is_nmct_practice(session['practice_id'])
     result['nmct_fixed_office_copay_advance_enabled'] = result['nmct_bcbstx_refundable_advance_enabled']
+    result['ecw_active_coverage_count'] = source.get('active_coverages')
     if (result['benefits'].get('network_status') == 'unknown'):
         apply_nmct_aetna_office_attestation(result, result['benefits'], session['practice_id'],
             inputs, pricing_source or source, (result.get('plan_details') or {}).get('stedi') or {})

@@ -78,6 +78,7 @@ def test_unknown_tier_active_coverage_and_office_only_coinsurance_rows():
         office_visit=True, service_date="2026-12-15", place_of_service="11",
         office_service_types=["98", "BY", "1"], provider_specialties=["Neurology"])
     assert benefits["active"] is True
+    assert benefits["coverage_evidence"]["status"] == "ACTIVE"
     assert benefits["coinsurance_percent"] == "20"
     assert benefits["coinsurance_id"] == "plans[0].benefits.coInsurance[1]"
     assert not any("different coinsurance rows" in reason for reason in benefits["review_reasons"])
