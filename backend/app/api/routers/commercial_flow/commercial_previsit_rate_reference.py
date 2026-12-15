@@ -71,8 +71,37 @@ def attach_blue_cross_reference_if_unpriced(result: dict, practice_id: str, inpu
         return
     try:
         _attach_temporary_blue_cross_rates(result, practice_id, inputs, source, payer_name)
+        clarify_blue_cross_reference(result)
     except Exception as exc:
         log_warning('Blue Cross fee reference', 'Optional reference unavailable (%s).', type(exc).__name__)
+
+
+def clarify_blue_cross_reference(result: dict) -> None:
+    """A scoped clinic fee exists even when member-specific allowance is unresolved."""
+    if not _api.re.search(r'blue cross|bcbstx|blue shield', str(result.get('payer') or ''), _api.re.I):
+        return
+    reference = result.get('temporary_rate_reference') or {}
+    rows = reference.get('lines') or []
+    price = result.get('price_range') or {}
+    for line in price.get('lines') or []:
+        if (line.get('rate_resolution') or {}).get('status') != 'RATE_UNAVAILABLE':
+            continue
+        matched = [row for row in rows if row.get('id') == line.get('id')
+                   and row.get('code') == line.get('code')
+                   and row.get('units') == line.get('units')
+                   and (row.get('modifiers') or []) == (line.get('modifiers') or [])
+                   and str(row.get('source_reference') or '').startswith('library:')]
+        if len(matched) != 1 or type(matched[0].get('unit_reference_cents')) is not int:
+            continue
+        prompt = f"Please enter rate for CPT {line['code']} from the "
+        clarification = ('The clinic Blue Cross fee for this CPT is available as a provisional reference. '
+                         'Confirm the member product and applicable BlueCard allowance before using it as an insured price.')
+        line['issues'] = [issue for issue in line.get('issues') or []
+                          if not issue.startswith(prompt)
+                          and issue != 'Verify the active clinic contract rate and exact plan mapping for this code, modifier and visit.']
+        if clarification not in line['issues']:
+            line['issues'].insert(0, clarification)
+        result['issues'] = [issue for issue in result.get('issues') or [] if not issue.startswith(prompt)]
 
 def _attach_temporary_blue_cross_rates(result: dict, practice_id: str, inputs: dict, source: dict,
                                        payer_name: str) -> None:

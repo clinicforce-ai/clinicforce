@@ -35,6 +35,11 @@ const row = collectionAtVisitRow(result, model, {})
 assert.equal(row.value, '$0 authorized now')
 assert.match(row.detail, /Confirm eligibility and the specialist copay before collecting/)
 assert.equal(nextStep(model, { ...result, card_check: undefined }).title, 'Coverage inactive for visit')
+const mismatchedCard = {
+  ...result, benefits: { active: null }, card_check: { status: 'conflict', conflicts: ['member_id'] },
+}
+assert.equal(nextStep(model, mismatchedCard).title, 'Reconcile insurance card')
+assert.match(nextStep(model, mismatchedCard).hint, /confirm the correct member ID/i)
 const rejectedSubscriber = {
   payment_mode: 'insurance', payer: 'United Healthcare', benefits: { active: null },
   eligibility_failure: { codes: ['71'], action: 'Verify the subscriber birth date.' },

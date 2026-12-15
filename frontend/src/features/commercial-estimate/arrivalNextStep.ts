@@ -87,6 +87,11 @@ export function nextStep(model: CommercialEstimateModel, result: PrevisitEstimat
       title: 'Identify plan administrator',
       hint: `PHCS identifies the network, not the benefit payer. Obtain the insurance card and check the plan administrator. The clinic cash option is ${model.cashPrice} for the planned care; select Cash after confirming no other active coverage.`,
     }
+  if (result.card_check?.status === 'conflict')
+    return {
+      title: 'Reconcile insurance card',
+      hint: 'The card and eCW policy disagree. Verify that the card belongs to this patient and confirm the correct member ID with the payer before collecting.',
+    }
   if (result.benefits?.active !== true)
     return {
       title: 'Check coverage',

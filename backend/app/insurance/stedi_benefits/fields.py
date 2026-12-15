@@ -393,7 +393,7 @@ def coverage_evidence(payload: dict, service_date: str | None, entries: list[dic
     """Preserve payer status independently of date-filtered cost-sharing rows."""
     rows = [row for row in _stedi_entries(payload) if not row.get('serviceTypeCodes') or '30' in row['serviceTypeCodes']] if entries is None else entries
     statuses = [row for row in rows if row.get('code') in {'status', '1', '2', '3', '4', '5', '6', '7', '8', 'I'}]
-    text = ' '.join(str(row.get('status') or '') for row in statuses).lower()
+    text = ' '.join(str(row.get('status') or '').replace('_', ' ') for row in statuses).lower()
     inactive = any(row.get('code') in {'6', '7', '8', 'I'} for row in statuses) or bool(re.search(r'\b(inactive|ineligible|terminated|cancelled|canceled|expired)\b', text))
     active = any(row.get('code') in {'1', '2', '3', '4', '5'} for row in statuses) or bool(re.search(r'\b(active|eligible)\b', text))
     reported = 'CONFLICT' if active and inactive else 'INACTIVE' if inactive else 'ACTIVE' if active else 'UNKNOWN'
