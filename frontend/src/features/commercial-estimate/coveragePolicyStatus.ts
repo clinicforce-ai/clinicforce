@@ -104,6 +104,8 @@ export function coveragePolicyStatus({
                   ? result?.coverage_status === 'NOT_FOUND'
                     ? result?.eligibility_failure?.codes?.includes('71')
                       ? `${result.payer || 'Payer'} eligibility rejected · subscriber birth date`
+                      : result?.eligibility_failure?.codes?.includes('72')
+                        ? `${result.payer || 'Payer'} eligibility rejected · member ID`
                       : 'Coverage not found electronically'
                     : 'No matching policy found in discovery'
                   : result?.recovery?.state === 'rejected' ||
