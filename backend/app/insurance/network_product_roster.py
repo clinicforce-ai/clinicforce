@@ -7,6 +7,18 @@ from app.insurance import commercial_store, network_participation
 from app.insurance.identity import generic_plan_label, normalized, patient_plan_applies, patient_plan_without_response_day
 
 
+def defer_to_current_bluecard_contract(result: dict, benefits: dict, document: dict | None,
+                                       attestation: dict | None, plan_bound: bool) -> bool:
+    """Prefer a current signed contract over a shared-word roster for this exact saved plan."""
+    plan = ((result.get('plan_details') or {}).get('stedi') or {})
+    return (not attestation and bool(document)
+            and (result.get('stedi_payer') or {}).get('id') == 'QDTRP'
+            and plan.get('names') == ['EXCELLUS BLUE PPO SIGNATURE DEDUCTIBLE 3']
+            and plan_bound is True and benefits.get('active') is True
+            and benefits.get('service_date_matches') is not False
+            and benefits.get('network_status') == 'unknown')
+
+
 def payer_key(name: str, network_names: list[str] | None = None) -> str:
     value = str(name or '').casefold()
     if re.search(r'\bcigna\b', value):

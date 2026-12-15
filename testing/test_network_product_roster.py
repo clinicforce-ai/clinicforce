@@ -159,6 +159,32 @@ def test_saved_aetna_plan_uses_shared_word_even_with_payer_date_echo(monkeypatch
     assert benefits['network_status'] == 'unknown'
 
 
+def test_saved_bluecard_office_prefers_current_contract_over_shared_word_roster(monkeypatch):
+    result, benefits, inputs, source = case()
+    product = 'EXCELLUS BLUE PPO SIGNATURE DEDUCTIBLE 3'
+    source['payer_plan_names'] = [product]
+    result.update(stedi_payer={'id': 'QDTRP'}, plan_details={'stedi': {'names': [product]}},
+                  benefits=benefits)
+    saved = {'previsit_context': {'inputs': inputs, 'source': source}}
+    document = {'id': 'synthetic-current-contract', 'label': 'Current signed Blue contract'}
+    monkeypatch.setattr(guard.staff_store, 'list_library', lambda *_: [document])
+    monkeypatch.setattr(guard.network_participation, 'nmct_library_contract', lambda *_: document)
+    monkeypatch.setattr(guard, 'scoped_admin_nonparticipation', lambda *_: None)
+    roster_calls = []
+    def shared_word_roster(*_args):
+        roster_calls.append(True)
+        return True
+    monkeypatch.setattr(guard.network_product_roster, 'apply', shared_word_roster)
+
+    guard.recheck_saved_network_evidence(result, saved, network_participation.NMCT_PRACTICE_ID, None)
+
+    assert not roster_calls
+    assert benefits['network_status'] == 'in_network'
+    assert benefits['network_source'] == 'clinic_library_contract'
+    assert result['network_evidence']['decision'] == 'confirmed_participating'
+    assert result['network_evidence']['document_id'] == document['id']
+
+
 def test_saved_roster_tier_is_cleared_when_product_is_revoked(monkeypatch):
     monkeypatch.setattr(guard.staff_store, 'list_library', lambda *_: [])
     monkeypatch.setattr(guard, 'scoped_admin_nonparticipation', lambda *_: None)
