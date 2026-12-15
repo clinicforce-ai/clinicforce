@@ -12,6 +12,7 @@ let copayOnly = false
 let plans = 0
 let multipleContexts = false
 let newOfficeCode = '99204'
+let memberOnly = false
 
 await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
   const url = new URL(route.request().url())
@@ -44,6 +45,11 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
     checks++
     const inquiry = route.request().postDataJSON()
     assert.equal(inquiry.member_id.startsWith('SYNTHETIC'), true)
+    if (memberOnly) {
+      assert.equal(inquiry.payer_id, 'EXAMPLE')
+      assert.equal(inquiry.given_name, '')
+      assert.equal(inquiry.family_name, '')
+    }
     assert.equal(inquiry.network_context_id, multipleContexts ? 'context-2' : 'context-1')
     const officeCode = inquiry.visit_type === 'established' ? '99213' : newOfficeCode
     assert.equal(inquiry.selected_services.some((service) => service.code === officeCode && service.units === 1), true)
@@ -200,7 +206,7 @@ try {
   await page.setViewportSize({ width: 390, height: 844 })
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true)
   await page.getByLabel('Insurance company').fill('Unlisted Insurer')
-  await page.getByText(/No matching insurer found. Stedi discovery will search/).waitFor()
+  await page.getByText(/No matching insurer found. Enter the patient first and last name/).waitFor()
   assert.equal(await page.getByText('Collect on arrival').count(), 0)
   await page.getByLabel('Insurance company').fill('PHCS')
   await page.getByText(/Search for the benefits administrator printed on the card, such as SBMA/).waitFor()
@@ -227,6 +233,22 @@ try {
   await page.getByText('Refundable clinic deposit', { exact: true }).waitFor()
   assert.match(await page.getByText('Collect on arrival').locator('..').innerText(), /\$250\.00/)
   assert.match(await page.getByText('What remains unverified for insurance').locator('..').innerText(), /Insured patient share/)
+  multipleContexts = false
+  memberOnly = true
+  await page.reload()
+  await page.getByRole('button', { name: 'Check before booking' }).click()
+  await page.getByLabel("Patient's birth date").fill('1980-01-01')
+  await page.getByLabel('Member ID').fill('SYNTHETIC-MEMBER-ONLY')
+  const beforeInsurer = checks
+  await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
+  assert.equal(checks, beforeInsurer)
+  await page.getByLabel('Insurance company').fill('Example')
+  await page.getByRole('option', { name: 'Example Health (EXAMPLE)' }).click()
+  await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
+  await page.getByText('Pat Example · Example Health', { exact: false }).waitFor()
+  assert.equal(checks, beforeInsurer + 1)
+  assert.equal(await page.getByLabel("Patient's first name").inputValue(), 'Pat')
+  assert.equal(await page.getByLabel("Patient's last name").inputValue(), 'Example')
   console.log('PASS: prebooking review and priced totals reconcile in responsive staff UI')
 } finally {
   await browser.close()

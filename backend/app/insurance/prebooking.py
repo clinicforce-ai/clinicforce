@@ -87,8 +87,11 @@ def _person_matches(returned: dict, first: str, last: str, birth_date: str | Non
     if not isinstance(returned, dict) or not isinstance(returned.get("name") or {}, dict):
         return False
     person = commercial.payer_person(returned)
-    return (identity.normalized(person.get("firstName")) == identity.normalized(first)
-            and identity.normalized(person.get("lastName")) == identity.normalized(last)
+    returned_first, returned_last = (identity.normalized(person.get("firstName")),
+                                     identity.normalized(person.get("lastName")))
+    return (bool(returned_first and returned_last)
+            and returned_first == identity.normalized(first)
+            and returned_last == identity.normalized(last)
             and (not birth_date or identity.birth_date(person.get("dateOfBirth")) == birth_date))
 
 
