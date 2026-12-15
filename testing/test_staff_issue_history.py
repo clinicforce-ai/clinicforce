@@ -82,3 +82,32 @@ def test_completed_visit_context_is_copied_from_owned_cache():
                 assert (await client.post("/api/staff/prebooking-issues", json=body)).status_code == 422
                 assert create.call_count == 1
     asyncio.run(run())
+
+
+def test_profile_issue_context_requires_owned_confirmed_patient():
+    async def staff(_request):
+        return STAFF
+
+    patient = {"identity_status": "confirmed", "given_name": "Example", "family_name": "Person",
+               "ecw_account_number": "EXAMPLE"}
+
+    async def run():
+        with patch.object(staff_issues._staff, "require_staff", side_effect=staff), \
+             patch.object(staff_issues._staff.staff_store, "get_patient", return_value=patient) as lookup, \
+             patch.object(staff_issues.store, "create", return_value={"id": ISSUE}) as create:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app()), base_url="http://test") as client:
+                body = {"subject": "Profile error", "description": "Synthetic visible error",
+                        "patient_id": "patient-one"}
+                assert (await client.post("/api/staff/prebooking-issues", json=body)).status_code == 201
+                lookup.assert_called_once_with("patient-one", "clinic-one")
+                create.assert_called_once_with("clinic-one", "staff-one", "Profile error", "Synthetic visible error",
+                                               "Example Person", "EXAMPLE", None)
+                lookup.return_value = None
+                assert (await client.post("/api/staff/prebooking-issues", json=body)).status_code == 404
+                lookup.return_value = {**patient, "identity_status": "unconfirmed"}
+                assert (await client.post("/api/staff/prebooking-issues", json=body)).status_code == 404
+                assert (await client.post("/api/staff/prebooking-issues", json={
+                    "subject": "Visit error", "description": "Synthetic", "appointment_id": "visit-one"
+                })).status_code == 422
+                assert create.call_count == 1
+    asyncio.run(run())

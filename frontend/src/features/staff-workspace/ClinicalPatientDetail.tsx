@@ -2,6 +2,7 @@ import { useState, type RefObject } from 'react'
 import { ArrowLeft, ChevronRight, Mail, Trash2 } from 'lucide-react'
 import { type ClinicalPatient } from '../../services/api/staff-patients'
 import PatientAppointmentHistory from './PatientAppointmentHistory'
+import PrebookingIssueReport from './PrebookingIssueReport'
 import LatestSavedEstimate from './LatestSavedEstimate'
 import InsuranceCards from '../insurance-card/InsuranceCards'
 import { name, accountLabel, stateLabel } from './clinical-patient-labels'
@@ -58,6 +59,17 @@ export default function ClinicalPatientDetail({
           </p>
         </div>
         <div className="staff-actions">
+          {selected.clinic_patient_id && selected.identity_status === 'confirmed' && (
+            <PrebookingIssueReport
+              patient={{
+                patientId: selected.clinic_patient_id,
+                patientName: name(selected),
+                accountNumber: selected.ecw_account_number || null,
+              }}
+              disabled={deleting || cleanupPending}
+              onOpenIssues={onOpenIssues}
+            />
+          )}
           {selected.latest_intake_id && (
             <button
               disabled={deleting || cleanupPending}

@@ -1,16 +1,26 @@
 // Synthetic browser check. All API calls are intercepted; no patient or reviewer account is used.
 import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
+
+const requireFrontend = createRequire(new URL('../frontend/package.json', import.meta.url))
+const { PDFDocument } = requireFrontend('pdf-lib')
 
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
 const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME_PATH })
 const page = await browser.newPage({ viewport: { width: 1280, height: 900 } })
 const issueId = 'de9c5441-af72-489f-9814-aef74d06f8e3'
 const visitIssueId = 'f19c37f4-5357-4bfe-85b4-625bb3cc0de1'
+const profileIssueId = 'f19c37f4-5357-4bfe-85b4-625bb3cc0de2'
+const visitPageFileId = '6d2df478-7298-456d-997e-c38f12c5a59e'
+const profilePageFileId = '6d2df478-7298-456d-997e-c38f12c5a59f'
 let status = 'resolved'
 let deleted = false
 let update = ''
 let deleteCalls = 0
 let visitSubmitted = false
+let profileSubmitted = false
+let visitPagePdf
+let profilePagePdf
 const patient = {
   id: 'patient-one', clinic_patient_id: 'patient-one', given_name: 'Example', family_name: 'Person',
   birth_date: '2000-01-01', ecw_account_number: 'EXAMPLE-001', ecw_linked: true,
@@ -65,15 +75,35 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
   } else if (path === '/api/staff/prebooking-issues' && method === 'POST') {
     const value = route.request().postDataJSON()
     assert.equal(value.patient_id, 'patient-one')
-    assert.equal(value.appointment_id, 'visit-one')
-    body = { id: visitIssueId, status: 'draft' }
+    if (value.appointment_id) assert.equal(value.appointment_id, 'visit-one')
+    body = { id: value.appointment_id ? visitIssueId : profileIssueId, status: 'draft' }
+  } else if ([visitIssueId, profileIssueId].some((id) => path === `/api/staff/prebooking-issues/${id}/files`)) {
+    assert.equal(route.request().postDataJSON().filename, 'patient-profile.pdf')
+    body = { id: path.includes(visitIssueId) ? visitPageFileId : profilePageFileId,
+      part_size: 8 * 1024 * 1024, part_count: 1 }
+  } else if ([visitPageFileId, profilePageFileId].some((id) => path.endsWith(`/files/${id}/parts/1`))) {
+    body = { url: new URL(`/fake-visit-upload?kind=${path.includes(visitPageFileId) ? 'visit' : 'profile'}`, url).href }
+  } else if ([visitPageFileId, profilePageFileId].some((id) => path.endsWith(`/files/${id}/complete`))) {
+    body = { id: path.includes(visitPageFileId) ? visitPageFileId : profilePageFileId, status: 'ready' }
   } else if (path === `/api/staff/prebooking-issues/${visitIssueId}/submit` && method === 'POST') {
     visitSubmitted = true
     body = { id: visitIssueId, status: 'submitted' }
+  } else if (path === `/api/staff/prebooking-issues/${profileIssueId}/submit` && method === 'POST') {
+    profileSubmitted = true
+    body = { id: profileIssueId, status: 'submitted' }
   } else {
     throw new Error(`Unexpected API request: ${method} ${path}`)
   }
   await route.fulfill({ json: body })
+})
+
+await page.route('**/fake-visit-upload?*', async (route) => {
+  if (new URL(route.request().url()).searchParams.get('kind') === 'visit') {
+    visitPagePdf = route.request().postDataBuffer()
+  } else {
+    profilePagePdf = route.request().postDataBuffer()
+  }
+  await route.fulfill({ status: 200, headers: { ETag: '"0123456789abcdef0123456789abcdef"' }, body: '' })
 })
 
 try {
@@ -103,14 +133,38 @@ try {
   await page.getByRole('button', { name: 'Back to clinical patients' }).click()
   await page.getByLabel('Find a clinical patient').fill('Example Person')
   await page.locator('.clinical-patient-open').filter({ hasText: 'Example Person' }).click()
-  await page.getByRole('button', { name: 'Report issue' }).click()
+  await page.evaluate(() => {
+    const embedded = document.createElement('iframe')
+    embedded.title = 'Synthetic insurance-card preview'
+    embedded.srcdoc = '<p>Synthetic embedded document</p>'
+    document.querySelector('.staff-narrow')?.appendChild(embedded)
+    const tail = document.createElement('div')
+    tail.style.height = '1600px'
+    tail.textContent = 'End of synthetic patient profile'
+    document.querySelector('.staff-narrow')?.appendChild(tail)
+  })
+  await page.getByRole('button', { name: 'Report issue', exact: true }).click()
+  const profileDialog = page.getByRole('dialog', { name: 'Report a patient profile issue' })
+  await profileDialog.getByText('patient-profile.pdf').waitFor()
+  await profileDialog.getByLabel('Subject').fill('Synthetic profile issue')
+  await profileDialog.getByLabel('Description').fill('A synthetic profile report.')
+  await profileDialog.getByRole('button', { name: 'Submit issue' }).click()
+  await profileDialog.getByText('Issue submitted').waitFor()
+  await profileDialog.getByRole('button', { name: 'Done' }).click()
+  await page.getByRole('button', { name: 'Report visit issue' }).click()
   const dialog = page.getByRole('dialog', { name: 'Report a visit issue' })
+  await dialog.getByText('patient-profile.pdf').waitFor()
   await dialog.getByText('EXAMPLE-001').waitFor()
   await dialog.getByLabel('Subject').fill('Synthetic completed visit issue')
   await dialog.getByLabel('Description').fill('A synthetic visit report.')
   await dialog.getByRole('button', { name: 'Submit issue' }).click()
   await dialog.getByText('Issue submitted').waitFor()
   assert.equal(visitSubmitted, true)
+  assert.equal(profileSubmitted, true)
+  assert.ok(profilePagePdf)
+  assert.ok(visitPagePdf)
+  assert.ok((await PDFDocument.load(profilePagePdf)).getPageCount() >= 3)
+  assert.ok((await PDFDocument.load(visitPagePdf)).getPageCount() >= 3)
   console.log('Staff history, pending update, confirmation, removal, mobile layout and completed-visit report passed.')
 } finally {
   await browser.close()

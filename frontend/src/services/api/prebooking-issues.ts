@@ -33,11 +33,13 @@ export type IssueDetail = IssueSummary & {
   updates: IssueUpdate[]
 }
 
-export type IssueVisitContext = {
+export type IssuePatientContext = {
   patientId: string
-  appointmentId: string
   patientName: string
   accountNumber: string | null
+}
+export type IssueVisitContext = IssuePatientContext & {
+  appointmentId: string
   visitAt: string
 }
 
@@ -92,14 +94,15 @@ export function deleteIssue(issueId: string) {
 export function createPrebookingIssue(
   subject: string,
   description: string,
-  visit?: IssueVisitContext,
+  context?: IssuePatientContext | IssueVisitContext,
 ) {
   return request<{ id: string; status: 'draft' }>(
     base,
     json({
       subject,
       description,
-      ...(visit ? { patient_id: visit.patientId, appointment_id: visit.appointmentId } : {}),
+      ...(context ? { patient_id: context.patientId } : {}),
+      ...(context && 'appointmentId' in context ? { appointment_id: context.appointmentId } : {}),
     }),
   )
 }

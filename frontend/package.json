@@ -15,9 +15,11 @@
   "dependencies": {
     "@radix-ui/react-dialog": "^1.1.23",
     "animejs": "^4.5.0",
+    "html2canvas": "^1.4.1",
     "html5-qrcode": "^2.3.8",
     "jsqr": "^1.4.0",
     "lucide-react": "^1.30.0",
+    "pdf-lib": "^1.17.1",
     "pdfjs-dist": "6.5.438",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",

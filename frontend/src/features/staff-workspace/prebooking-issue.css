@@ -170,12 +170,18 @@
 
 .prebooking-issue-files li {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   padding: 5px 0;
   border-bottom: 1px solid #dce4ef;
   overflow-wrap: anywhere;
+}
+
+.prebooking-issue-files li > span {
+  flex: 1 1 180px;
+  min-width: 0;
 }
 
 .prebooking-issue-files li small {
@@ -186,6 +192,26 @@
   flex-shrink: 0;
   width: 44px;
   padding: 9px;
+}
+
+.prebooking-issue-files li .prebooking-issue-preview {
+  width: auto;
+  padding: 6px 10px;
+}
+
+.prebooking-issue-capture-context {
+  margin: 14px 0;
+  color: #52637b;
+  font-size: 14px;
+}
+
+.prebooking-issue-capture-context summary {
+  cursor: pointer;
+  font-weight: 650;
+}
+
+.prebooking-issue-capture-context p {
+  overflow-wrap: anywhere;
 }
 
 .prebooking-issue-progress,
