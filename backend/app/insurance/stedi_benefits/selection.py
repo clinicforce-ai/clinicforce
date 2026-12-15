@@ -93,7 +93,7 @@ def select_benefit_rows(payload: dict[str, Any], service_type_code: str,
         office_provider_role = office_role(provider_specialties or [])
         if office_provider_role:
             opposite = 'PCP' if office_provider_role == 'specialist' else 'Specialist'
-            entries = [row for row in entries if row.get('code') != 'B' or not any(
+            entries = [row for row in entries if row.get('code') not in {'A', 'B'} or not any(
                 re.fullmatch(opposite, note.strip(), re.I)
                 for note in _benefit_notes([row.get('messages'), row.get('additionalInformation')]))]
         named_roles = {
@@ -187,7 +187,9 @@ def select_benefit_rows(payload: dict[str, Any], service_type_code: str,
             entries = [row for row in entries if row['evidence_path'] not in exceptions]
         # Explicitly different services sometimes share an office STC. Retain
         # every raw row in reported_options, but exclude these from office math.
-        unrelated = r'(?:injections?|diagnostic medical procedure|diagnostic lab(?:oratory)?|laboratory|cat scan|mri|psa tests?|sleep stud(?:y|ies)|(?:diagnostic )?x[ -]?ray|acupuncture|applied behavior analysis|chemotherapy)(?:\s*-\s*professional)?|(?:lifetime )?travel expenses?(?: for covered services)?(?: over| more than) \d+ miles.*'
+        unrelated = (r'(?:injections?|diagnostic medical procedure|diagnostic lab(?:oratory)?|laboratory|cat scan|mri|psa tests?|sleep stud(?:y|ies)|(?:diagnostic )?x[ -]?ray|acupuncture|applied behavior analysis|chemotherapy)(?:\s*-\s*professional)?'
+                     r'|diagnostic/physician\s*-\s*non face to face\s*-\s*ip|diabetic education\s*-\s*office'
+                     r'|(?:lifetime )?travel expenses?(?: for covered services)?(?: over| more than) \d+ miles.*')
         def other_services_only(row: dict) -> bool:
             # A shared accumulator can list office visits alongside injections
             # and lab work. Discard only a list entirely naming other services.
@@ -267,6 +269,7 @@ def select_benefit_rows(payload: dict[str, Any], service_type_code: str,
     cms_unqualified = original_medicare_271(payload)
     entries = [row for row in entries if relevant_service(row)
                and (_network_indicator(row) in accepted_networks or
+                    (_network_indicator(row) == 'U' and row.get('code') == 'status') or
                     not _network_indicator(row) and (cms_unqualified or
                         row.get('code') in {'status', '1', '2', '3', '4', '5', '6', '7', '8', 'I', 'R', 'D'}))]
     return BenefitRows(entries, service_type_code, excluded_service_ids, office,

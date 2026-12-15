@@ -7,6 +7,15 @@ export function nextStep(model: CommercialEstimateModel, result: PrevisitEstimat
   const lines = result.price_range?.mode === 'services' ? result.price_range.lines || [] : []
   const guidance = result.collection_guidance
   if (
+    guidance?.collection_rule?.mode === 'bluecard_individual_office_refundable_deposit' &&
+    guidance.amount_cents != null &&
+    result.encounter_summary?.collect_today_cents === guidance.amount_cents
+  )
+    return {
+      title: `Collect ${money(guidance.amount_cents)} refundable deposit`,
+      hint: guidance.reason,
+    }
+  if (
     guidance &&
     [
       'original_medicare_assumed_office_advance',
@@ -86,6 +95,11 @@ export function nextStep(model: CommercialEstimateModel, result: PrevisitEstimat
     return {
       title: 'Identify plan administrator',
       hint: `PHCS identifies the network, not the benefit payer. Obtain the insurance card and check the plan administrator. The clinic cash option is ${model.cashPrice} for the planned care; select Cash after confirming no other active coverage.`,
+    }
+  if (result.card_check?.status === 'conflict')
+    return {
+      title: 'Reconcile insurance card',
+      hint: 'The card and eCW policy disagree. Verify that the card belongs to this patient and confirm the correct member ID with the payer before collecting.',
     }
   if (result.benefits?.active !== true)
     return {

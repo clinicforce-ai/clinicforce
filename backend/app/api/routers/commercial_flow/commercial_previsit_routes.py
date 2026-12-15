@@ -7,7 +7,7 @@ from app.api.routers import commercial_estimator as _api
 from app.api.routers.commercial_flow.commercial_previsit_reuse import (
     SAVED_RESPONSE_UNAVAILABLE, saved_benefits_for_review,
 )
-@_api.router.get('/cases/{case_id}/previsit', description='Read and reprice the saved insured visit from retained payer evidence and current clinic fees without a new eligibility request. A verified UMR Choice Plus office result retains its guarded UHC Commercial fee mapping only while the protected payer response, patient-bound group, provider, date and current clinic roster still match. A missing commercial insurer CPT fee uses a matching scoped BCBSTX Clinical Library fee as a labeled provisional calculation basis; when neither fee exists, the response names the CPT and insurer schedule needing an entry. A positive in-network individual deductible remaining defaults to applying to each CPT only when payer applicability is unstated; explicit exceptions and conditional benefits take precedence and the assumption is labeled. For a complete Stedi response, the estimate uses the payer-returned patient, member, group and subscriber values without comparing them with eCW; a checksum-verified saved response can refresh a prior identity review. For exact patient-bound 2026 FEP Blue Focus diagnostic CPT 95908 or 95886, the published Preferred 30% after-deductible term can resolve matching payer diagnostic rows only with scoped Blue Choice PPO participation; fallback fees are provisional. A saved single-CPT office price may refresh its matched clinic rate and use the full-individual-deductible invariant for a refundable advance when approved collection policy and other guards pass; the calculation leaves the disputed coinsurance percentage unresolved. Collection remains subject to applicable payer benefits and billing protections.')
+@_api.router.get('/cases/{case_id}/previsit', description='Read and reprice the saved insured visit from retained payer evidence and current clinic fees without a new eligibility request. A verified UMR Choice Plus office result retains its guarded UHC Commercial fee mapping only while the protected payer response, patient-bound group, provider, date and current clinic roster still match. A missing commercial insurer CPT fee uses a matching scoped BCBSTX Clinical Library fee as a labeled provisional calculation basis; when neither fee exists, the response names the CPT and insurer schedule needing an entry. A scoped Blue Cross clinic fee shown only as a provisional reference replaces a duplicate fee-entry prompt with a product and BlueCard allowance confirmation. A card member-ID discrepancy remains visible but does not by itself block the approved exact-match BlueCard office refundable deposit. A positive in-network individual deductible remaining defaults to applying to each CPT only when payer applicability is unstated; explicit exceptions and conditional benefits take precedence and the assumption is labeled. For a complete Stedi response, the estimate uses the payer-returned patient, member, group and subscriber values without comparing them with eCW; a checksum-verified saved response can refresh a prior identity review. For exact patient-bound 2026 FEP Blue Focus diagnostic CPT 95908 or 95886, the published Preferred 30% after-deductible term can resolve matching payer diagnostic rows only with scoped Blue Choice PPO participation; fallback fees are provisional. A saved single-CPT office price may refresh its matched clinic rate and use the full-individual-deductible invariant for a refundable advance when approved collection policy and other guards pass; the calculation leaves the disputed coinsurance percentage unresolved. Collection remains subject to applicable payer benefits and billing protections.')
 async def saved_previsit(case_id: str, request: _api.Request) -> dict:
     """Read saved recovery without submitting or retrying a paid transaction.
 
@@ -85,12 +85,12 @@ async def saved_previsit(case_id: str, request: _api.Request) -> dict:
     Saved reads use current policy. Active, patient-bound Original Medicare EMG
     with unmodified NCS alternatives and no selected CPT leaves final coding,
     allowance and liability unresolved.
-    For one active, patient-bound 2026-27 BCBSTX TRS-ActiveCare HD office
-    CPT 99203 visit with 30% coinsurance and no returned copay or remaining
-    deductible/out-of-pocket balance, collection_guidance may return the
-    scoped clinic fee reference less recorded payments as a refundable deposit
-    with basis bcbstx_refundable_advance. Patient responsibility remains
-    unresolved until claim adjudication.
+    TRS-ActiveCare HD CPT 99203 can use the scoped fee for a refundable deposit
+    when the active member response omits remaining balances and copay.
+    The approved Excellus Blue PPO Signature Deductible 3 office rule uses an
+    independently matched eCW policy, current Stedi individual benefits, and
+    the scoped fee for a refundable deposit despite a card OCR member-ID conflict.
+    collection_rule.mode is bluecard_individual_office_refundable_deposit; card review and claim reconciliation remain required.
     For one NMCT Texas Blue PPO POS 11 office E/M and/or selected 95908/95886
     diagnostic pair with matched clinic pricing, family remaining deductible/OOP,
     and 20% coinsurance on each CPT but no individual balances, saved reads may

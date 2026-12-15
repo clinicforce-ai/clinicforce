@@ -1,6 +1,6 @@
 """Derive advance collection from visit evidence and approved clinic policy."""
 from __future__ import annotations
-from app.insurance.collection import cash, office_only, zero_oop, bcbstx_botox_copay, secondary_order, medicare_dbs_advance, blue_advantage_hmo_deposit, bluecard_family_deposit, bluecard_mri_deposit, uhc_qmb_office, aetna_televisit_assumption
+from app.insurance.collection import cash, office_only, zero_oop, bcbstx_botox_copay, secondary_order, medicare_dbs_advance, blue_advantage_hmo_deposit, bluecard_family_deposit, bluecard_individual_deposit, bluecard_mri_deposit, uhc_qmb_office, aetna_televisit_assumption
 from app.insurance.collection.options import emg_option as _emg_option
 from app.insurance.collection.requirements import summarize_requirements
 from app.insurance.collection.refundable_advance import apply as apply_refundable_advance, advance_patient_message
@@ -484,6 +484,9 @@ def build(result: dict, review: dict | None = None) -> dict:
     apply_aetna_televisit_oop_deferral(result, guidance, member_bound=member_bound, source_errors=source_errors, adverse=bool(adverse), same_policy_conflict=same_policy_conflict)
     apply_trs_hd_office_refundable_deposit(result, guidance, member_bound=member_bound, source_errors=source_errors, adverse=bool(adverse), same_policy_conflict=same_policy_conflict, review=review)
     bluecard_family_deposit.apply(result, guidance, review, safe=bool(safe), qmb_protected=bool(qmb_protected), qmb_unresolved=bool(qmb_unresolved))
+    bluecard_individual_deposit.apply(result, guidance, review, blocked=bool(
+        adverse or source_errors or line_blocker or unresolved_order or same_policy_conflict
+        or qmb_protected or qmb_unresolved or note))
     bluecard_mri_deposit.apply(result, guidance, review, safe=bool(safe))
     blue_advantage_hmo_deposit.apply(result, guidance, review, safe=bool(safe))
     apply_blue_ppo_family_quote(result, guidance, review, assumptions, safe=bool(safe))
