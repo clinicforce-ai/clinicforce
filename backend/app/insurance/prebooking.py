@@ -128,6 +128,20 @@ def fill_payer_name(payload: dict, details: dict) -> dict:
     return details
 
 
+def explain_missing_name(payload: dict, details: dict, outcome: str | None, coverage: dict) -> None:
+    """Ask for card names when a shorter member inquiry cannot bind one person."""
+    if details["given_name"] or details["family_name"]:
+        return
+    if outcome == "complete" and coverage["status"] == "needs_review":
+        coverage["message"] = (
+            "The insurer did not return one patient with the entered member ID and birth date. "
+            "Enter the patient's first and last name from the insurance card and check again.")
+    elif (coverage["status"] == "payer_rejected"
+          and {str(row.get(key) or "") for row in commercial.eligibility_errors(payload)
+               for key in ("code", "errorCode", "industryCode")} & {"15", "33", "73", "75", "76"}):
+        coverage["message"] += " Enter the patient's first and last name from the insurance card and check again."
+
+
 def matches_identity(payload: dict, details: dict) -> bool:
     """Bind every paid response to the entered person and policy."""
     subscriber = payload.get("subscriber") if isinstance(payload.get("subscriber"), dict) else {}
