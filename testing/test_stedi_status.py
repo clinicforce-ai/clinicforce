@@ -71,7 +71,9 @@ def test_unknown_tier_active_coverage_and_office_only_coinsurance_rows():
                         term("OFFICE VISITS"), term("DIABETIC EDUCATION - OFFICE"),
                         term("OFFICE VISIT PCP", stc="BY")]}}]}
 
-    assert coverage_evidence(payload, "2026-12-15")["status"] == "ACTIVE"
+    # A network-unknown medical status is selected as enrollment by the visit
+    # normalizer; this broad evidence reader does not establish it on its own.
+    assert coverage_evidence(payload, "2026-12-15")["status"] == "UNKNOWN"
     benefits = normalize_stedi_271(payload, "98", True, procedure_code="99203",
         office_visit=True, service_date="2026-12-15", place_of_service="11",
         office_service_types=["98", "BY", "1"], provider_specialties=["Neurology"])
