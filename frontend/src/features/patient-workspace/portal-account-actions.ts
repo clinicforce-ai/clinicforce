@@ -265,7 +265,10 @@ export function createPortalAccountActions(state: PortalState) {
       setError('Choose a four-digit passcode for the clinician.')
       return
     }
-    if (!session.documents.length && !session.records.length && !epicRecord?.bundle.entry.length) {
+    const hasEpicClinicalResource = epicRecord?.bundle.entry.some(
+      (entry) => entry.resource && entry.resource.resourceType !== 'Patient',
+    )
+    if (!session.documents.length && !session.records.length && !hasEpicClinicalResource) {
       setError(
         'Add a PDF report or health detail, or connect MyChart, before creating a share link.',
       )

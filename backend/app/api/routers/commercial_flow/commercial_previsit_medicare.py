@@ -133,7 +133,9 @@ def bind(payload: dict, coverage: dict, service_date: str, benefits: dict) -> di
     comparison_coverage = ({**coverage, 'active_coverages': 1}
         if reported and coverage.get('active_coverages', 0) > 1 and coverage.get('coverage_id')
         else coverage)
-    comparison = identity.compare(payload, comparison_coverage)
+    comparison = (identity.compare(payload, comparison_coverage)
+                  if payload.get('_ecw_response') else
+                  identity.stedi_response_identity(payload, comparison_coverage))
     benefits['identity'] = comparison
     if identity.patient_benefits_bound(comparison):
         if named := reported_secondary_payer(payload, service_date):

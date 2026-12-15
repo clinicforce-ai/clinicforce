@@ -9,7 +9,7 @@ from fastapi import FastAPI, HTTPException
 from app.api.routers import staff
 from app.api.routers.staff_flow import staff_prebooking
 from app.api.schemas.staff import PrebookingEstimateResponse
-from app.insurance import commercial, network_participation, prebooking, prebooking_reason, stedi, stedi_payers, visit_estimate
+from app.insurance import commercial, cpt_rules, network_participation, prebooking, prebooking_reason, stedi, stedi_payers, visit_estimate
 
 
 PAYER = {"stediId": "EXAMPLE", "displayName": "Example Health", "transactionSupport": {"eligibilityCheck": "SUPPORTED"}}
@@ -521,12 +521,29 @@ def test_prospective_plan_selects_only_office_baseline_and_never_prices_ai_ideas
 def test_prebooking_headache_reason_produces_a_usable_office_visit_baseline():
     plan = prebooking.plan("headache", "new", {"groups": [], "notes": ["No separate test is established."]})
     assert len(plan["groups"]) == 1
-    assert plan["groups"][0]["codes"] == [{
-        "code": "99203", "label": "Office visit",
-        "reason": "Planning baseline for a new-patient office visit; the billed level can differ.",
-        "role": "consultation", "service_type": "98", "selected_by_default": True,
-    }]
+    assert [row["code"] for row in plan["groups"][0]["codes"]] == ["99202", "99203", "99204", "99205"]
+    assert [row["code"] for row in plan["groups"][0]["codes"] if row["selected_by_default"]] == ["99204"]
     assert "No separate test" in plan["notes"][0]
+
+
+def test_explicit_emg_codes_remain_selectable_when_ai_omits_nerve_conduction():
+    assert cpt_rules.documented_ncs_code("CPT 95911 with needle EMG") == "95911"
+    plan = prebooking.plan("EMG planned; CPT codes: 95911 and 95886", "new", {
+        "groups": [{"label": "Needle EMG", "codes": [{"code": "95886"}]}], "notes": []})
+    optional = [row["code"] for group in plan["groups"][1:] for row in group["codes"]]
+    assert "95911" in optional and "95886" in optional
+    assert {row["code"] for group in plan["groups"][1:] for row in group["codes"]
+            if row["selected_by_default"]} == {"95911", "95886"}
+    without_ai = prebooking.plan("EMG planned; CPT codes: 95911 and 95886", "new", {"groups": []})
+    assert {row["code"] for group in without_ai["groups"][1:] for row in group["codes"]
+            if row["selected_by_default"]} == {"95911", "95886"}
+    assert prebooking.validate_services([{"code": "99204", "units": 1},
+                                         {"code": "95911", "units": 1},
+                                         {"code": "95886", "units": 1}],
+                                        "new", "EMG planned; CPT codes: 95911 and 95886")
+    prior = prebooking.plan("History of prior CPT codes: 95911 and 95886; possible repeat EMG",
+                            "new", {"groups": [], "notes": []})
+    assert "95911" not in [row["code"] for group in prior["groups"] for row in group["codes"]]
 
 
 def test_plan_api_keeps_office_baseline_when_ai_has_no_procedure_code():
@@ -542,8 +559,7 @@ def test_plan_api_keeps_office_baseline_when_ai_has_no_procedure_code():
                 result = await client.post("/api/staff/prebooking-estimate/plan",
                                            json={"reason": "headache", "visit_type": "new"})
                 assert result.status_code == 200
-                assert result.json()["groups"][0]["codes"][0]["code"] == "99203"
-                assert result.json()["groups"][0]["codes"][0]["selected_by_default"] is True
+                assert [row["code"] for row in result.json()["groups"][0]["codes"] if row["selected_by_default"]] == ["99204"]
                 assert suggest.call_count == 1
                 check.assert_not_called()
     asyncio.run(run())
@@ -564,6 +580,38 @@ def test_estimate_requires_member_id_before_a_payer_inquiry():
                     })
                     assert result.status_code == 422
                 check.assert_not_called()
+    asyncio.run(run())
+
+
+def test_original_medicare_enrollment_error_names_hets_action():
+    payer = {"stediId": "CMS", "primaryPayerId": "CMS"}
+    assert stedi_payers.enrollment_required(payer)
+    message = stedi_payers.enrollment_error(payer)
+    assert "CMS HETS enrollment" in message and "attestation" in message
+    assert "in network" not in message
+
+
+def test_medicare_prebooking_stops_before_payer_when_hets_enrollment_missing():
+    async def run():
+        app = FastAPI()
+        app.include_router(staff.router)
+        payer = {"stediId": "CMS", "primaryPayerId": "CMS", "displayName": "Original Medicare"}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test",
+                                     headers={"Origin": "http://test"}) as client:
+            with patch.object(staff, "require_staff", AsyncMock(return_value={"practice_id": "primary", "practice_name": "Clinic"})), \
+                 patch.object(staff_prebooking.stedi_financial, "credentials", return_value="synthetic-key"), \
+                 patch.object(staff_prebooking.clinic_store, "get_for_practice", return_value=PROVIDER), \
+                 patch.object(staff_prebooking.commercial_store, "list_networks", return_value=[]), \
+                 patch.object(staff_prebooking.stedi_payers, "search_payer", AsyncMock(return_value=payer)), \
+                 patch.object(staff_prebooking.stedi_payers, "eligibility_enrolled", AsyncMock(return_value=False)), \
+                 patch.object(stedi.Client, "check", AsyncMock()) as check, \
+                 patch.dict(os.environ, {"STEDI_EXECUTION_MODE": "commercial_pilot", "STEDI_LIVE_ELIGIBILITY_ENABLED": "true"}):
+                result = await client.post("/api/staff/prebooking-estimate/check", json={**PERSON,
+                    "payer_id": "CMS", "reason": "Office consultation", "visit_type": "new",
+                    "selected_services": [{"code": "99204", "units": 1}]})
+        assert result.status_code == 503
+        assert "CMS HETS enrollment" in result.json()["detail"]
+        check.assert_not_called()
     asyncio.run(run())
 
 

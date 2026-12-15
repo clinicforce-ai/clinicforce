@@ -1,6 +1,7 @@
 import type { PortalState } from '../portal-state'
 import type { createPortalAccountActions } from '../portal-account-actions'
 import {
+  FileText,
   KeyRound,
   LoaderCircle,
   QrCode,
@@ -30,6 +31,7 @@ export function PortalShare({
     setEcwCompatibilityConfirmOpen,
     epicRecord,
     workspaceTab,
+    setWorkspaceTab,
     busy,
   } = state
   const { generateLink } = account
@@ -37,7 +39,7 @@ export function PortalShare({
   const recordsAvailable = session.documents.length + session.records.length
   const epicResources = (epicRecord?.bundle.entry ?? [])
     .map((entry) => entry.resource)
-    .filter(Boolean)
+    .filter((resource) => resource && resource.resourceType !== 'Patient')
   const canCreateShare = recordsAvailable > 0 || epicResources.length > 0
   const demographicProfileComplete = profileIsComplete(profile)
   return (
@@ -64,6 +66,22 @@ export function PortalShare({
             the receiving EHR can match the patient safely.
           </p>
         )}
+        {!canCreateShare && (
+          <div className="share-requirement" id="share-content-requirement">
+            <FileText aria-hidden="true" />
+            <span>
+              Add a PDF report or health detail before generating a QR code. Demographics alone do
+              not contain a clinical record to share.
+              <button
+                className="share-requirement-link"
+                type="button"
+                onClick={() => setWorkspaceTab('records')}
+              >
+                Open Reports &amp; details
+              </button>
+            </span>
+          </div>
+        )}
         <label htmlFor="share-passcode">Four-digit passcode</label>
         <div className="passcode-field">
           <KeyRound aria-hidden="true" />
@@ -83,6 +101,7 @@ export function PortalShare({
           type="button"
           onClick={() => void generateLink()}
           disabled={busy === 'share' || !canCreateShare || !demographicProfileComplete}
+          aria-describedby={!canCreateShare ? 'share-content-requirement' : undefined}
         >
           {busy === 'share' ? (
             <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />
@@ -100,6 +119,7 @@ export function PortalShare({
           type="button"
           onClick={() => setEcwCompatibilityConfirmOpen(true)}
           disabled={busy === 'share' || !canCreateShare || !demographicProfileComplete}
+          aria-describedby={!canCreateShare ? 'share-content-requirement' : undefined}
         >
           {busy === 'share' ? (
             <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />

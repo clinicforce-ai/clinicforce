@@ -9,11 +9,12 @@ type Props = {
 }
 
 export default function StaffPrebookingPlan({ plan, selected, busy, onToggle, onUnits }: Props) {
-  const baseline = plan.groups
-    .flatMap((group) => group.codes)
-    .find((code) => code.selected_by_default)
+  const officeGroup = plan.groups.find((group) =>
+    group.codes.some((code) => code.selected_by_default),
+  )
+  const baseline = officeGroup?.codes.find((code) => code.code in selected)
   const extras = plan.groups
-    .map((group) => ({ ...group, codes: group.codes.filter((code) => !code.selected_by_default) }))
+    .filter((group) => group !== officeGroup)
     .filter((group) => group.codes.length || group.description)
 
   return (
@@ -23,6 +24,22 @@ export default function StaffPrebookingPlan({ plan, selected, busy, onToggle, on
         <div className="prebooking-baseline">
           <strong>Office visit · {baseline.code}</strong>
           <span>{baseline.reason}</span>
+          {officeGroup && officeGroup.codes.length > 1 && (
+            <label className="staff-field">
+              <span>Office visit CPT for this estimate</span>
+              <select
+                value={baseline.code}
+                disabled={busy}
+                onChange={(event) => onToggle(event.target.value, officeGroup)}
+              >
+                {officeGroup.codes.map((candidate) => (
+                  <option key={candidate.code} value={candidate.code}>
+                    {candidate.code}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
         </div>
       )}
       {extras.length > 0 && (

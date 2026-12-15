@@ -197,7 +197,7 @@ try {
   const unresolvedTable = renderToStaticMarkup(
     React.createElement(CommercialCostBreakdown, { model: unresolvedModel, result: unresolved }),
   )
-  assert(unresolvedTable.includes('Amount to collect at visit</th><td><span>Confirm the missing rate or benefit before collection'))
+  assert(unresolvedTable.includes('Amount to collect at visit</th><td><span>Review the listed estimate items before collection'))
 
   const bluecardBenefits = {
     ...benefits,

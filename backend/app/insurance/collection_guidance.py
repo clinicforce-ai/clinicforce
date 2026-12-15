@@ -169,8 +169,12 @@ def build(result: dict, review: dict | None = None) -> dict:
           and (not unapproved_services or suggested_plan)):
         amount = price.get('patient_min_cents')
         medicare_schedule = any(line.get('allowed_basis') == 'medicare_fee_schedule' for line in lines)
+        full_deductible = any((line.get('calculation') or {}).get('full_deductible_cost_share_invariant')
+                              for line in lines)
         guidance.update(status='estimated', basis='anticipated_services',
-                        reason=('Estimated patient share using the clinic-approved Medicare fee schedule and member benefits. Apply Medicare member billing protections.'
+                        reason=('Refundable advance: the clinic rate is entirely within the reported remaining individual deductible and out-of-pocket balance. Clinic policy assumes the deductible applies to this visit; the differing post-deductible percentages do not change this amount. Reconcile the claim and refund any excess.'
+                                if full_deductible else
+                                'Estimated patient share using the clinic-approved Medicare fee schedule and member benefits. Apply Medicare member billing protections.'
                                 if medicare_schedule else
                                 'Estimated patient share of the payer out-of-network allowed amount. Apply Medicare Advantage member billing protections.'
                                 if ma_plan and benefits.get('network_status') == 'out_of_network' else
@@ -422,7 +426,7 @@ def build(result: dict, review: dict | None = None) -> dict:
                                   'Confirm those conditions before collecting.')
         elif any('remaining individual deductible' in reason.lower() or 'remaining individual out-of-pocket' in reason.lower()
                  for reason in benefits.get('review_reasons', [])):
-            guidance['reason'] = 'The payer did not return the individual deductible or out-of-pocket balance needed for these services. Check the member-specific benefits or a payer cost estimate.'
+            guidance['reason'] = 'No applicable remaining deductible or out-of-pocket balance is established for these services. Check the payer benefit rows or a cost estimate.'
         elif missing_rates := [f"CPT {line['code']}" for line in lines
                                if line.get('code') and line.get('allowed_cents') is None]:
             guidance['reason'] = ('No applicable clinic rate is linked for '

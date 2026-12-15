@@ -16,16 +16,16 @@ from test_automatic_estimate_prerequisites import appointment
 from test_result_first_estimate import response
 
 
-def test_subscriber_conflict_keeps_registration_difference_with_patient_match():
+def test_subscriber_conflict_uses_stedi_identity_for_visit_estimate():
     case, _, _, item = setup()
     inputs, source = case['previsit_context']['inputs'], case['previsit_context']['source']
     inputs['member_id'] = item['subscriber']['memberId']
     item['dependent'] = {**item['subscriber'], 'relationToSubscriber': '01'}
     item['subscriber'] = {'firstName': 'Sam', 'lastName': 'Example', 'memberId': inputs['member_id']}
     benefits = api._previsit_benefits(item, api._coverage_snapshot(inputs, source), inputs['service_date'])
-    assert benefits['identity']['status'] == 'warning'
-    assert benefits['identity']['reconciliation_rule'] == 'payer_matched_patient'
-    assert benefits['identity']['policy_differences']
+    assert benefits['identity']['status'] == 'matched'
+    assert benefits['identity']['reconciliation_rule'] == 'stedi_payer_response'
+    assert not benefits['identity']['policy_differences']
     assert not benefits['identity']['can_confirm']  # A name acknowledgement cannot change a policyholder.
 
 
@@ -132,7 +132,7 @@ def test_surname_typo_needs_matching_dob_member_and_independent_address():
     inputs['patient']['patient_last_name'] = 'Exmple'
     assert stedi_discovery.automatic_match(item, inputs, source)
     benefits = api._previsit_benefits(item, api._coverage_snapshot(inputs, source), inputs['service_date'], inputs=inputs, source=source)
-    assert benefits['identity']['status'] == 'warning'
+    assert benefits['identity']['status'] == 'matched'
     assert not benefits['identity']['policy_differences']
     item['dependent'].pop('address')
     assert not stedi_discovery.automatic_match(item, inputs, source)
@@ -188,7 +188,7 @@ def test_automatic_dependent_match_reaches_real_pricing_without_clinician_input(
     result = {'issues': [], 'codes': api._previsit_codes(inputs), 'checked_at': api._now(),
         'benefits': api._previsit_benefits(payload, api._coverage_snapshot(inputs, source), inputs['service_date'], inputs=inputs, source=source)}
     api._finish_previsit(result, case, inputs, source, payload, {'practice_id': 'clinic-a', 'intake': {'patient': {}}}, payer['stedi_payer_id'])
-    assert result['identity']['status'] == 'warning'
+    assert result['identity']['status'] == 'matched'
     assert result['benefits']['policy_match']['status'] == 'verified'
     assert result['collection_guidance']['amount_cents'] == 4000
     assert inputs['lines'] == []

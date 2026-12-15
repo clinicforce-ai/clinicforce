@@ -11,6 +11,7 @@ let unexplained = false
 let copayOnly = false
 let plans = 0
 let multipleContexts = false
+let newOfficeCode = '99204'
 
 await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
   const url = new URL(route.request().url())
@@ -22,7 +23,7 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
   } else if (url.pathname === '/api/staff/patients/today-appointments') {
     body = { date: '2026-10-29', visits: [] }
   } else if (url.pathname === '/api/staff/prebooking-eligibility/options') {
-    body = { payers: url.searchParams.get('query')?.includes('Unlisted') ? [] : [{ id: 'EXAMPLE', name: 'Example Health' }] }
+    body = { payers: /Unlisted|PHCS/i.test(url.searchParams.get('query') || '') ? [] : [{ id: 'EXAMPLE', name: 'Example Health' }] }
   } else if (url.pathname === '/api/staff/prebooking-estimate/contexts') {
     body = { contexts: [
       { id: 'context-1', label: 'Example Clinic · location 1 · provider 1234567893 · POS 11' },
@@ -31,9 +32,9 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
   } else if (url.pathname === '/api/staff/prebooking-estimate/plan') {
     plans++
     const isEmg = route.request().postDataJSON().reason.includes('EMG')
-    const code = isEmg ? '99213' : '99203'
+    const code = isEmg ? '99213' : '99204'
     body = { groups: [
-      { label: 'Office visit included in estimate', description: 'Starting visit scenario.', selection_mode: 'single', codes: [{ code, label: 'Office visit', reason: 'Office visit planning baseline; the billed level can differ.', role: 'consultation', service_type: '98', selected_by_default: true }] },
+      { label: 'Office visit included in estimate', description: 'Starting visit scenario.', selection_mode: 'single', codes: (isEmg ? [code] : ['99202', '99203', '99204', '99205']).map((candidate) => ({ code: candidate, label: 'Office visit', reason: 'Office visit planning baseline; the billed level can differ.', role: 'consultation', service_type: '98', selected_by_default: candidate === code })) },
       ...(isEmg ? [{ label: 'Possible testing', description: 'Confirm the planned nerve study count.', selection_mode: 'multiple', codes: [{ code: '95909', label: 'Nerve study', reason: 'Nerve study explicitly mentioned in the visit reason.', role: 'diagnostic', service_type: '73', selected_by_default: false }] }] : []),
     ], notes: isEmg ? [] : ['No separate test is established.'], message: 'Starting estimate.' }
   } else if (url.pathname === '/api/staff/prebooking-estimate/check') {
@@ -41,7 +42,7 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
     const inquiry = route.request().postDataJSON()
     assert.equal(inquiry.member_id.startsWith('SYNTHETIC'), true)
     assert.equal(inquiry.network_context_id, multipleContexts ? 'context-2' : 'context-1')
-    const officeCode = inquiry.visit_type === 'established' ? '99213' : '99203'
+    const officeCode = inquiry.visit_type === 'established' ? '99213' : newOfficeCode
     assert.equal(inquiry.selected_services.some((service) => service.code === officeCode && service.units === 1), true)
     const addedEmg = inquiry.selected_services.some((service) => service.code === '95909')
     assert.equal(inquiry.selected_services.length, addedEmg ? 2 : 1)
@@ -124,6 +125,9 @@ try {
   assert.equal(await page.getByLabel('Add a clinician-confirmed CPT/HCPCS code').count(), 0)
   assert.equal(await page.getByText('Why other services were not included').count(), 0)
   assert.equal(await page.getByText('No separate test is established.').count(), 0)
+  assert.match(await page.locator('.prebooking-baseline').innerText(), /99204/)
+  await page.getByLabel('Office visit CPT for this estimate').selectOption('99203')
+  newOfficeCode = '99203'
   assert.match(await page.locator('.prebooking-baseline').innerText(), /99203/)
 
   unexplained = true
@@ -189,8 +193,11 @@ try {
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true)
   await page.getByLabel('Insurance company').fill('Unlisted Insurer')
   await page.getByText(/Stedi did not list an insurer matching this search/).waitFor()
-  assert.match(await page.getByText('Collect on arrival').locator('..').innerText(), /\$0\.00/)
+  assert.match(await page.getByText('Collect on arrival').locator('..').innerText(), /Pending/)
+  await page.getByLabel('Insurance company').fill('PHCS')
+  await page.getByText(/for an SBMA card, verify the covered service/).waitFor()
   multipleContexts = true
+  newOfficeCode = '99204'
   await page.reload()
   await page.getByRole('button', { name: 'Check before booking' }).click()
   await page.getByLabel('Clinic provider and office').waitFor()

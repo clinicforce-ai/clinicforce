@@ -12,7 +12,8 @@ class PayerReferenceInput(_api.BaseModel):
 
 
 def _person(payload: dict) -> dict:
-    return (((payload.get('subscriber') or {}).get('name') or {}).get('person') or {})
+    subscriber = payload.get('subscriber') or {}
+    return ((subscriber.get('name') or {}).get('person') or subscriber)
 
 
 def _same_person_for_reference(request_body: dict, response: dict, coverage: dict) -> bool:
@@ -29,13 +30,18 @@ def _same_person_for_reference(request_body: dict, response: dict, coverage: dic
     request_birth = _api.insurance_identity.birth_date(requested.get('dateOfBirth'))
     response_birth = _api.insurance_identity.birth_date(returned.get('dateOfBirth'))
     member = str(requested.get('memberId') or '')
-    return bool(expected_first and expected_last and birth and member
-        and request_last == response_last == expected_last
+    returned_member = str(returned.get('memberId') or '')
+    first_edits = sum(left != right for left, right in zip(response_first, expected_first))
+    first_variant = (len(request_first) == len(response_first) == len(expected_first)
+        and request_first == expected_first and first_edits <= 1)
+    last_variant = _api.insurance_identity.one_name_edit(response_last, expected_last)
+    return bool(expected_first and expected_last and birth and returned_member
+        and request_last == response_last
         and request_birth == response_birth == birth
-        and len(request_first) == len(response_first) == len(expected_first)
-        and sum(left != right for left, right in zip(request_first, expected_first)) <= 1
-        and sum(left != right for left, right in zip(response_first, expected_first)) <= 1
-        and member == str(returned.get('memberId') or ''))
+        and (not member or member == returned_member)
+        and ((response_first == expected_first and
+              (response_last == expected_last or last_variant))
+             or (response_last == expected_last and first_variant)))
 
 
 def _reference_check_matches(request_body: dict, response: dict, case: dict) -> bool:
@@ -43,14 +49,16 @@ def _reference_check_matches(request_body: dict, response: dict, case: dict) -> 
     inputs, source = context['inputs'], context['source']
     coverage = _api._coverage_snapshot(inputs, source)
     provider = source.get('rendering_provider') or {}
-    service = ((request_body.get('encounter') or {}).get('dates') or {}).get('service') or {}
-    requested_date = service.get('start') if isinstance(service, dict) else service
+    encounter = request_body.get('encounter') or {}
+    service = (encounter.get('dates') or {}).get('service') or {}
+    requested_date = encounter.get('dateOfService') or (service.get('start') if isinstance(service, dict) else service)
     payer_id = context.get('payer_id')
-    return bool(payer_id == 'HPQRS'
-        and request_body.get('payerId') == payer_id
-        and response.get('payerId') in {payer_id, '60054'}
+    return bool(payer_id in {'HPQRS', '87726'}
+        and (request_body.get('payerId') or request_body.get('tradingPartnerServiceId')) == payer_id
+        and (response.get('payerId') or response.get('tradingPartnerServiceId')) in
+            ({'HPQRS', '60054'} if payer_id == 'HPQRS' else {'87726'})
         and str((request_body.get('provider') or {}).get('npi') or '') == str(provider.get('npi') or '')
-        and requested_date == inputs.get('service_date')
+        and _api.insurance_identity.birth_date(requested_date) == _api.insurance_identity.birth_date(inputs.get('service_date'))
         and not response.get('errors')
         and _same_person_for_reference(request_body, response, coverage))
 

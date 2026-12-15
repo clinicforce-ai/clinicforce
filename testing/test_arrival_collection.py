@@ -112,7 +112,7 @@ def test_ceo_deductible_then_coinsurance_examples_use_allowed_amount():
     assert result['patient_cents'] == 24078 and result['coinsurance_cents'] == 0
 
 
-def test_payer_dependent_details_and_identity_mismatch_are_preserved():
+def test_payer_dependent_details_control_visit_identity():
     from app.insurance.commercial import payer_person, plan_details
     subscriber = {'name': {'person': {'firstName': 'Parent', 'lastName': 'Person'}}, 'memberId': 'ABC'}
     dependent = {'name': {'person': {'firstName': 'Pat', 'lastName': 'Different'}}, 'dateOfBirth': '1980-01-01',
@@ -122,7 +122,7 @@ def test_payer_dependent_details_and_identity_mismatch_are_preserved():
     assert plan_details(payload)['group_number'] == 'GROUP' and plan_details(payload)['plan_number'] == 'PLAN'
     benefits = api._previsit_benefits(payload, {'member_id': 'ABC', 'active_coverages': 1,
         'patient_first': 'Pat', 'patient_last': 'Example', 'patient_birth_date': '1980-01-01'})
-    assert benefits['identity']['status'] == 'warning'
+    assert benefits['identity']['status'] == 'matched'
     assert not any('identity' in reason for reason in benefits['review_reasons'])
 
 

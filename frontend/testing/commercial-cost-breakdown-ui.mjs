@@ -114,6 +114,34 @@ try {
     policyStatus: 'Active',
     supportedAmount: false,
   }
+  const epoResult = {
+    payer: 'Blue Cross Blue Shield Tx', payment_mode: 'insurance',
+    service_date: '2026-12-03', eligibility_request_state: 'complete',
+    identity: { status: 'matched', binding: 'synthetic-member', match_version: 2 },
+    benefits: { active: true, service_date_matches: true, network_status: 'in_network',
+      network_source: 'clinic_library_contract' },
+    codes: [{ id: 'office', code: '99203', units: 1 }],
+    price_range: { mode: 'services', complete: true, patient_min_cents: 10117,
+      patient_max_cents: 10117, allowed_min_cents: 10117, allowed_max_cents: 10117,
+      lines: [{ id: 'office', code: '99203', units: 1, allowed_cents: 10117,
+        allowed_basis: 'clinic_contract', rate_resolution: { status: 'RESOLVED' },
+        benefits: { active: true, network_status: 'in_network',
+          deductible_remaining_cents: 100000, oop_remaining_cents: 78417,
+          deductible_applies: true, coinsurance_percent: '15.00' },
+        calculation: { patient_cents: 10117, deductible_cents: 10117,
+          coinsurance_cents: 0, coinsurance_percent: '15.00', coinsurance_base_cents: 0 } }] },
+    collection_guidance: { amount_cents: 10117, status: 'estimated',
+      basis: 'anticipated_services', reason: 'Deductible first, then EPO coinsurance.', services: [] },
+    encounter_summary: { collect_today_cents: 10117 },
+  }
+  const epoModel = deriveCommercialEstimateView({ result: epoResult,
+    appointments: [], selectedVisit: '', busy: null, error: null,
+    readOnly: false, recovering: false })
+  assert.equal(epoModel.supportedAmount, true)
+  const epoTable = renderToStaticMarkup(React.createElement(CommercialCostBreakdown,
+    { model: epoModel, result: epoResult }))
+  assert(epoTable.includes('Amount to collect at visit</th><td><span>$101.17'))
+  assert(!epoTable.includes('Confirm the missing rate or benefit'))
   for (const amount of [4000, 0]) {
     const multiplePolicies = {
       payer: 'Example Payer', payment_mode: 'insurance', service_date: '2026-12-03',
@@ -226,7 +254,7 @@ try {
   }
   assert(!markup.includes('Cash alternative'))
   assert(markup.includes('not used as a verified calculation input'))
-  assert(markup.includes('Confirm the missing rate or benefit before collection'))
+  assert(markup.includes('Review the listed estimate items before collection'))
 
   const ehrReferenceMarkup = renderToStaticMarkup(
     React.createElement(CommercialCostBreakdown, {
@@ -574,7 +602,7 @@ try {
   }))
   assert(priorDateTable.includes('$119.60 Aetna fee reference'))
   assert(priorDateTable.includes('Estimated patient share</th><td><span>Not fully calculated'))
-  assert(priorDateTable.includes('Amount to collect at visit</th><td><span>Confirm the missing rate or benefit before collection'))
+  assert(priorDateTable.includes('Amount to collect at visit</th><td><span>Review the listed estimate items before collection'))
   assert(priorDateTable.includes('published PPO says no PCP referral; verify member plan'))
   assert(priorDateTable.includes('absent from Aetna precert list; verify member terms'))
   const payerRequirementTable = renderToStaticMarkup(React.createElement(CommercialCostBreakdown, {
@@ -590,7 +618,7 @@ try {
     model, result: { ...priorDateSignature, encounter_summary: { payments_verified_cents: 2000 } },
   }))
   assert(paidPriorDateTable.includes('Estimated patient share</th><td><span>Not fully calculated'))
-  assert(paidPriorDateTable.includes('Amount to collect at visit</th><td><span>Confirm the missing rate or benefit before collection'))
+  assert(paidPriorDateTable.includes('Amount to collect at visit</th><td><span>Review the listed estimate items before collection'))
   const paidPriorDateHeadline = renderToStaticMarkup(React.createElement(ArrivalAmountSummary, {
     model, result: { ...priorDateSignature, encounter_summary: { payments_verified_cents: 2000 } },
     partialCopay: null, visibleAmount: false,
@@ -869,7 +897,7 @@ try {
     }),
   )
   assert(rejected.includes('Coverage</th>') && rejected.includes('Coinsurance</th>'))
-  assert(rejected.includes('Amount to collect at visit</th><td><span>Confirm the missing rate or benefit before collection'))
+  assert(rejected.includes('Amount to collect at visit</th><td><span>Review the listed estimate items before collection'))
   assert(!rejected.includes('$40.00 specialist office visit'))
 
   const conflictingCopay = renderToStaticMarkup(

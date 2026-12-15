@@ -66,7 +66,7 @@ async def prebooking_check(value: PrebookingEligibility, request: Request):
     if not payer or payer.get("stediId") != value.payer_id:
         raise HTTPException(422, "Choose an insurance company from the search results.")
     if stedi_payers.enrollment_required(payer) and not await stedi_payers.eligibility_enrolled(value.payer_id, provider["npi"], api_key):
-        raise HTTPException(503, "This insurer requires a live clinic enrollment before coverage can be checked.")
+        raise HTTPException(503, stedi_payers.enrollment_error(payer))
     details = value.model_dump(mode="json")
     body = prebooking.request_body(details, payer, provider)
     response = await stedi.Client(stedi.Settings("production", api_key)).check(body)
@@ -106,7 +106,7 @@ async def prebooking_estimate_contexts(request: Request):
     return JSONResponse({"contexts": choices}, headers=_staff.NO_STORE)
 
 
-@router.post("/prebooking-estimate/plan", response_model=PrebookingPlanResponse, description="Build an unsaved office-visit planning baseline from new or returning patient status and ask the AI for optional CPT/HCPCS ideas from the visit reason. The baseline code is selected by default; optional ideas are not. Plain-language groups may contain no code when the clinical detail needed for a specific procedure is missing. This makes no Stedi request and creates no patient, case or appointment. A planning code is not a diagnosis, order, final billed level or price.")
+@router.post("/prebooking-estimate/plan", response_model=PrebookingPlanResponse, description="Build an unsaved office-visit planning baseline from new or returning patient status and ask the AI for optional CPT/HCPCS ideas from the visit reason. New-patient planning defaults to CPT 99204 and offers 99202–99205 as single-choice alternatives; returning-patient planning defaults to 99213. Optional ideas remain unselected unless the reason explicitly names planned nerve-conduction and needle EMG CPTs. Plain-language groups may contain no code when the clinical detail needed for a specific procedure is missing. This makes no Stedi request and creates no patient, case or appointment. A planning code is not a diagnosis, order, final billed level or price.")
 async def prebooking_estimate_plan(value: PrebookingPlanRequest, request: Request):
     await _staff.require_staff(request)
     suggestions = await run_in_threadpool(cpt_suggester.suggest_preliminary_cpt_codes,
@@ -366,7 +366,7 @@ async def prebooking_estimate_check(value: PrebookingEstimateRequest, request: R
     if not payer or payer.get("stediId") != value.payer_id:
         raise HTTPException(422, "Choose an insurance company from the search results.")
     if stedi_payers.enrollment_required(payer) and not await stedi_payers.eligibility_enrolled(value.payer_id, provider["npi"], api_key):
-        raise HTTPException(503, "This insurer requires a live clinic enrollment before coverage can be checked.")
+        raise HTTPException(503, stedi_payers.enrollment_error(payer))
     client = stedi.Client(stedi.Settings("production", api_key))
     inquiry_date = service_date if service_date != today else None
     response = await client.check(prebooking.request_body(details, payer, provider, service_date=inquiry_date))

@@ -52,6 +52,8 @@ def _cash_cause(result: dict, failure: dict, recovery: dict, card: dict, network
     fep_product = ((result.get('plan_details') or {}).get('stedi') or {}).get('identified_product')
     if fep_product in {'FEP Blue Basic PSHB', 'FEP Blue Standard FEHB'} and active_benefits and network == 'unknown':
         return f'{fep_product} is identified, but this rendering provider has no supported FEP Preferred participation for the visit', 'fep_preferred_unresolved'
+    if not active_benefits and '71' in (failure.get('codes') or []):
+        return 'the payer rejected the submitted subscriber birth date', 'subscriber_birth_date_rejected'
     if reason in {'no_coverage_found', 'upstream_no_policies'} and not active_benefits:
         return 'the completed insurance search returned no policy for this patient', 'no_policy_returned'
     line_blocker = selected_service_blocker(network, identity, lines)
@@ -325,6 +327,10 @@ def build(result: dict, guidance: dict, review: dict | None = None) -> dict:
                     sentence = 'No payment is due now because the recorded payment covers the calculated patient share'
                 elif amount == 0 and sum(row.get('oop_adjustment_cents', 0) for row in calculations):
                     sentence = 'No payment is due now because the plan limits the patient share for this care to zero'
+                elif any(row.get('full_deductible_cost_share_invariant') for row in calculations):
+                    sentence = (f'Collect {_money(amount)} as a refundable advance: the matched clinic rate is within '
+                                'the reported remaining individual deductible and out-of-pocket balance. '
+                                'Clinic policy assumes this visit uses the deductible; reconcile the claim and refund any excess')
                 elif parts:
                     pieces = parts[0] if len(parts) == 1 else ', '.join(parts[:-1]) + ' and ' + parts[-1]
                     sentence = f'Collect {_money(amount)} now: the patient owes {pieces}'
@@ -395,7 +401,6 @@ def build(result: dict, guidance: dict, review: dict | None = None) -> dict:
             sentence, code = 'The patient share is estimated, but this payer route has no approved policy for that check-in advance', 'collection_policy_approval_required'
         elif guidance.get('unconfirmed_zero_oop') or basis == 'calculation_conflict':
             sentence, code = guidance.get('reason', 'Recalculate the insured estimate before collecting').rstrip('.'), ('individual_oop_unresolved' if guidance.get('unconfirmed_zero_oop') else 'calculation_conflict')
-        elif guidance.get('family_balance_confirmation_required'): sentence, code = guidance['reason'].rstrip('.'), 'family_balance_confirmation_required'
         elif recovery.get('state') in {'pending', 'indeterminate'}:
             sentence, code = 'No amount is ready because the insurance check has not finished', 'check_pending'
         elif cause_code == 'clinic_product_mismatch' and benefits.get('active') is True:
@@ -414,6 +419,7 @@ def build(result: dict, guidance: dict, review: dict | None = None) -> dict:
                             'service_inactive', 'service_date_mismatch', 'payer_service_date_mismatch', 'service_benefits_historical',
                             'service_secondary_coverage', 'service_identity_mismatch', 'service_network_conflict',
                             'no_policy_returned', 'card_conflict', 'member_identity_unverified',
+                            'subscriber_birth_date_rejected',
                             'clinic_product_mismatch', 'clinic_contract_missing', 'clinic_payer_connection_draft',
                             'clinic_agreement_exclusion',
                             'qmb_status_unresolved',

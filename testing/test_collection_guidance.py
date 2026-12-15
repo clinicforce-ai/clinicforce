@@ -90,7 +90,7 @@ def test_family_zero_deferral_requires_sourced_zero_terms_and_safe_coverage(chan
     assert (guidance.get('collection_rule') or {}).get('mode') != 'family_balance_zero_cost_share_deferral'
 
 
-def test_positive_family_balance_proxy_is_estimated_but_not_collected_as_member_cap():
+def test_positive_family_balance_proxy_uses_approved_advance():
     result = scenario(2500)
     result.update(payment_mode='insurance', payer='UnitedHealthcare', service_date='2026-12-02',
         appointment_context={'place_of_service': '11'}, service_selection_status='approved',
@@ -106,9 +106,9 @@ def test_positive_family_balance_proxy_is_estimated_but_not_collected_as_member_
         requirements={kind: {'required': 'not_required', 'cleared': True}
                       for kind in ('referral', 'authorization')})
     guidance = collection_guidance.build(result)
-    assert guidance['amount_cents'] is None
-    assert guidance['basis'] == 'missing_collection_inputs'
-    assert 'member-specific remaining limit' in guidance['reason']
+    assert guidance['amount_cents'] == 2500
+    assert guidance['basis'] == 'anticipated_services'
+    assert 'family' in guidance['reason'].lower()
 
 
 def test_aetna_emg_without_service_terms_collects_zero_at_check_in():
@@ -1370,6 +1370,34 @@ def test_successful_saved_database_reprice_clears_old_draft_pricing_notice():
     assert result['issues'] == []
 
 
+def test_complete_saved_bcbstx_reprice_clears_obsolete_rate_and_plan_blockers():
+    import hashlib
+    from app.api.routers.commercial_flow import commercial_previsit_saved_pricing as saved
+    raw = b'{"synthetic":true}'
+    result = {'payer': 'Blue Cross Blue Shield Tx', 'service_date': '2026-12-03',
+              'benefits': {'active': True}, 'identity': {'status': 'matched'},
+              'codes': [{'id': 'office', 'code': '99203', 'units': 1}],
+              'price_range': {'lines': [{'code': '99203'}]},
+              'issues': ['The clinic fee schedule is not matched to the exact payer product.',
+                         'Please enter rate for CPT 99203 from the Blue Cross Blue Shield Tx fee schedule.',
+                         'Verify the visit referral requirement.']}
+    case = {'previsit_context': {'inputs': {'service_date': '2026-12-03'},
+                                 'source': {}, 'payer_id': 'QDTRP'},
+            'previsit_raw_object_key': 'synthetic-key',
+            'previsit_raw_sha256': hashlib.sha256(raw).hexdigest()}
+    current = {'complete': True, 'lines': [{'code': '99203', 'allowed_cents': 10117,
+               'calculation': {'patient_cents': 10117}}]}
+    with patch.object(saved.payer_fees, 'schedule_for_result', return_value=None), \
+         patch.object(saved._api.object_store, 'get_object_bytes', return_value=raw), \
+         patch.object(saved._api, '_previsit_range', return_value=(current, [])), \
+         patch.object(saved, 'patient_plan_applies', return_value=True), \
+         patch.object(saved, '_payer_plan_pricing_source', return_value={}):
+        saved._reprice_saved_new_network(result, case, 'synthetic-practice',
+                                        {'id': 'route', 'display_name': 'Blue Cross Blue Shield Tx'})
+    assert result['price_range'] == current
+    assert result['issues'] == ['Verify the visit referral requirement.']
+
+
 def test_cigna_calculated_share_defers_deductible_and_coinsurance_collection():
     result = scenario(22910)
     result['payer'] = 'Cigna'
@@ -1959,7 +1987,7 @@ def test_family_only_accumulators_do_not_become_individual_collection():
     result['benefits']['review_reasons'] = ['Confirm the remaining individual deductible that applies to this visit.']
     value = collection_guidance.build(result)
     assert value['amount_cents'] is None
-    assert 'individual deductible' in value['reason']
+    assert 'No applicable remaining deductible' in value['reason']
 
 
 def test_case_specific_amount_changes_and_payments_are_deducted_once():

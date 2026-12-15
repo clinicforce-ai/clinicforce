@@ -36,14 +36,16 @@ def tia_cta_office_scenario(inputs: dict, choices: list[dict], scheduled_office:
 
 
 def documented_ncs_code(reason: str) -> str | None:
-    """Use only an explicit current study count, never an anatomical guess."""
+    """Use a stated study count or one explicit planned CPT, never an anatomical guess."""
     match = re.search(r'\b(\d{1,2})\s+(?:nerve[ -]?conduction|ncs)\s+stud(?:y|ies)\b', reason, re.I)
-    if not match or re.search(r'\b(?:possible|consider|history|prior|previous)\b', reason[:match.start()].split(';')[-1], re.I):
-        return None
-    count = int(match[1])
-    if count < 1:
-        return None
-    return str(95907 + min((count - 1) // 2, 6))
+    if match and not re.search(r'\b(?:possible|consider|history|prior|previous)\b', reason[:match.start()].split(';')[-1], re.I):
+        count = int(match[1])
+        return str(95907 + min((count - 1) // 2, 6)) if count > 0 else None
+    explicit = re.search(r'\bCPT(?:\s+codes?)?\s*[:#-]?\s*([^.;\n]{0,70})', reason, re.I)
+    if explicit and not re.search(r'\b(?:possible|consider|history|prior|previous)\b', reason[:explicit.start()].split(';')[-1], re.I):
+        codes = set(re.findall(r'\b(?:9590[7-9]|9591[0-3])\b', explicit[1]))
+        return next(iter(codes)) if len(codes) == 1 else None
+    return None
 
 # Versioned clinical planning metadata. This classifies services; it never
 # supplies a payer benefit, covered status, allowance, or billable quantity.

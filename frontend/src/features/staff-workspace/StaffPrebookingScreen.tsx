@@ -51,6 +51,14 @@ export default function StaffPrebookingScreen({
   const nmct = ['primary', 'f378bc13-af1d-4ea5-bfbd-8cd102e42ddc'].includes(practiceId)
   const payerNotListed =
     optionsState === 'ready' && payers.length === 0 && insurer.trim().length >= 2
+  const sbmaCard = /\b(phcs|multiplan|sbma)\b/i.test(insurer)
+  const payerLookupHint = sbmaCard
+    ? 'PHCS/MultiPlan is a provider network. Check the card for its benefit administrator; for an SBMA card, verify the covered service and copay with SBMA using the provider contact on the card. Stedi did not list a matching eligibility route. '
+    : 'Stedi did not list an insurer matching this search, so no payer benefit amount was obtained. '
+  const visitHint =
+    visitType === 'new'
+      ? 'Starts at CPT 99204; choose another new-patient level in the service plan if needed.'
+      : 'Starts at CPT 99213; the final billed level may differ.'
   useEffect(() => {
     getPrebookingContexts()
       .then(({ contexts: choices }) => {
@@ -223,9 +231,7 @@ export default function StaffPrebookingScreen({
             <span>Collect on arrival</span>
             <strong>Pending</strong>
             <small>
-              {payerNotListed
-                ? 'Stedi did not list an insurer matching this search, so no payer benefit amount was obtained. '
-                : ''}
+              {payerNotListed ? payerLookupHint : ''}
               {clinicFallbackReason}
             </small>
           </div>
@@ -343,9 +349,7 @@ export default function StaffPrebookingScreen({
               <option value="new">New to NMCT</option>
               <option value="established">Returning to NMCT</option>
             </select>
-            <small>
-              Starts with a common office-visit level; the final billed level may differ.
-            </small>
+            <small>{visitHint}</small>
           </label>
         </div>
         <label className="staff-field">

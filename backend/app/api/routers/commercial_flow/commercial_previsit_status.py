@@ -7,6 +7,7 @@ from app.insurance import aetna_office_planning, evidence_resolution, group_cont
 from app.api.routers.commercial_flow.commercial_previsit_finish import _payer_plan_pricing_source
 from app.api.routers.commercial_flow.commercial_previsit_network_guard import recheck_saved_network_evidence, recheck_saved_payer_message
 from app.api.routers.commercial_flow.commercial_previsit_saved_pricing import guard_unresolved_telehealth, guard_telehealth_guidance, restore_active_blue_cross_insurance, restore_saved_part_a_office_coverage, restore_saved_published_product, restore_saved_humana_hmo_product, retain_conflicted_insurance, refresh_saved_aetna_identity, refresh_saved_cigna_office_benefits, refresh_saved_uhc_registration_benefits, refresh_saved_network_pricing, refresh_saved_year_to_date_oop_candidate, upgrade_saved_biopsy_preview, refresh_saved_cross_payer_planning, suppress_saved_ambiguous_combined_zero_oop
+from app.api.routers.commercial_flow.commercial_previsit_saved_identity import refresh_saved_stedi_identity
 from app.api.routers.commercial_flow.commercial_saved_cash import finalize_cash_fallback, restore_empty_coverage_cash
 from app.api.routers.commercial_flow.commercial_previsit_requirements import refresh_saved_requirements
 from app.api.routers.commercial_flow.commercial_previsit_enrollment import _enrollment_failure
@@ -319,6 +320,7 @@ def _previsit_result(case: dict, practice_id: str | None = None) -> dict:
     restore_saved_cms_ip_rejection(result, case)
     refresh_saved_expired_inactive_coverage(result, case)
     upgrade_saved_post_botox_followup(result, case)
+    stedi_identity_refreshed = refresh_saved_stedi_identity(result, case)
     refresh_saved_aetna_identity(result, case)
     suppress_saved_ambiguous_combined_zero_oop(result)
     refresh_saved_year_to_date_oop_candidate(result, case)
@@ -373,7 +375,8 @@ def _previsit_result(case: dict, practice_id: str | None = None) -> dict:
         prior_network = ((result.get('benefits') or {}).get('network_status'),
                          (result.get('benefits') or {}).get('network_source'))
         recheck_saved_network_evidence(result, case, practice_id, route_payer)
-        refresh_saved_network_pricing(result, case, practice_id, route_payer, prior_network, uhc_identity_refreshed)
+        refresh_saved_network_pricing(result, case, practice_id, route_payer, prior_network,
+                                      stedi_identity_refreshed or uhc_identity_refreshed)
         _recheck_saved_payer_allowance(result, case, practice_id)
         refresh_saved_requirements(_api, result, case, practice_id)
         refresh_saved_cross_payer_planning(result, case, practice_id, route_payer)

@@ -797,6 +797,7 @@ try {
   )
   assert(missingUhcCard.includes('UHC Provider Portal access'))
   assert(missingUhcCard.includes('digital ID card'))
+  assert(missingUhcCard.includes('card may still be in eCW registration'))
   const missingOtherCard = renderToStaticMarkup(
     React.createElement(PatientPolicy, {
       model: {

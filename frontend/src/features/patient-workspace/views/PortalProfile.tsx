@@ -108,7 +108,7 @@ export function PortalProfile({
           </button>
           {demographicProfileComplete && (
             <span className="demographics-complete">
-              <CheckCircle2 aria-hidden="true" /> Ready for EHR QR sharing
+              <CheckCircle2 aria-hidden="true" /> Demographics ready for EHR matching
             </span>
           )}
         </div>

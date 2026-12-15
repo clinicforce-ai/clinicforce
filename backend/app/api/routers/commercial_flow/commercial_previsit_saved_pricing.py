@@ -427,11 +427,13 @@ def _reprice_saved_new_network(result: dict, case: dict, practice_id: str, payer
         # clinic pricing configuration is temporarily unavailable.
         return
     result['price_range'] = price
-    if (is_schedule_payer and (price.get('complete') or price.get('lines')
+    if ((price.get('complete') and not issues)
+            or is_schedule_payer and (price.get('complete') or price.get('lines')
             and all((line.get('rate_resolution') or {}).get('status') == 'RESOLVED'
                     for line in price['lines']))):
         result['issues'] = [issue for issue in result.get('issues') or []
-                            if not (str(issue).startswith('Clinic pricing:') or
+                            if not (str(issue).startswith(('Clinic pricing:', 'Please enter rate for CPT ')) or
+                                    issue == 'The clinic fee schedule is not matched to the exact payer product.' or
                                     'clinic contract or cpt rate changed' in str(issue).lower() or
                                     'single enabled clinic connection' in str(issue).lower())]
 
@@ -450,8 +452,9 @@ def refresh_saved_network_pricing(result: dict, case: dict, practice_id: str,
         'clinic_attested_phcs_roster'})
     payer_name = str((route_payer or {}).get('display_name') or result.get('payer') or '')
     is_schedule_payer = aetna_fees.is_aetna_payer(payer_name) or bool(payer_fees.schedule_for_result({**result, 'payer': payer_name}))
+    service_date = str(((case.get('previsit_context') or {}).get('inputs') or {}).get('service_date') or '')
     rate_needs_refresh = (benefits.get('network_status') == 'in_network'
-        and (case.get('previsit_context') or {}).get('source', {}).get('payer_plan_bound') is True
+        and patient_plan_applies(benefits, result.get('identity') or benefits.get('identity'), service_date)
         and any((line.get('rate_resolution') or {}).get('status') == 'RATE_UNAVAILABLE'
                 or line.get('allowed_basis') == 'bcbstx_rate_fallback'
                 for line in (result.get('price_range') or {}).get('lines') or []))

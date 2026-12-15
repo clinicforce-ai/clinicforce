@@ -59,12 +59,12 @@ try {
   const unpricedHtml = renderToStaticMarkup(React.createElement(ArrivalAmountSummary,
     { result: unpriced, model: { ...model, networkLabel: 'In network', requirementIssue: false,
       guidance: unpriced.collection_guidance }, partialCopay: null, visibleAmount: false }))
-  assert.match(unpricedHtml, /Confirm missing rate or benefit/)
+  assert.match(unpricedHtml, /Review estimate/)
   assert.doesNotMatch(unpricedHtml, /Approve collection policy/)
   const blocked = renderToStaticMarkup(React.createElement(ArrivalAmountSummary,
     { result: { ...result, identity: { status: 'review' } }, model,
       partialCopay: null, visibleAmount: false }))
-  assert.match(blocked, /Reconcile patient and policy/)
+  assert.match(blocked, /Check payer response/)
   const metLimit = { ...result, price_range: { ...result.price_range,
     lines: [{ ...result.price_range.lines[0], benefits: {
       ...result.price_range.lines[0].benefits, oop_remaining_cents: 0,
@@ -228,7 +228,7 @@ try {
     'Recheck on the visit date')
   const identityReviewVisit = { ...priorDateVisit, identity: { status: 'review' } }
   assert.equal(nextStep({ ...rosterModel, networkLabel: 'Provider network tier missing' }, identityReviewVisit).title,
-    'Reconcile patient and policy')
+    'Check payer response')
   const ppoRequirements = commercialRequirementRows(ppoVisit, false, false)
   assert.equal(ppoRequirements.find((row) => row.label === 'Referral').value, 'CPT 99214: not required')
   assert.equal(ppoRequirements.find((row) => row.label === 'Prior authorization').value, 'CPT 99214: not required')
