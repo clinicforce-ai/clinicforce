@@ -26,7 +26,9 @@ _EPO_COST_SHARE_ISSUES = {
 def _full_deductible_covers_line(line: dict, terms: dict, codes: list[dict]) -> bool:
     """A zero post-deductible base makes differing percentages immaterial."""
     allowed = line.get('allowed_cents')
-    return (len(codes) == 1 and line.get('units') == 1 and not line.get('modifiers')
+    office_codes = {str(n) for n in (*range(99202, 99206), *range(99212, 99216))}
+    return (len(codes) == 1 and line.get('code') in office_codes
+            and line.get('units') == 1 and not line.get('modifiers')
             and line.get('allowed_basis') == 'clinic_contract'
             and (line.get('rate_resolution') or {}).get('status') == 'RESOLVED'
             and type(allowed) is int and allowed > 0

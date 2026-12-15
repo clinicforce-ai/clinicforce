@@ -10,7 +10,7 @@ from app.insurance.collection.pricing_actions import priced_line_issue, priced_p
 from app.insurance.collection.requirements import requirement_blocker
 from app.insurance.library_network_exclusions import product_kind
 from app.insurance.insurance_product import is_medicare_advantage
-from app.insurance.amount_explanation_terms import choice_plus_reported_terms as _choice_plus_reported_terms, identity_or_date_cause, identity_or_date_reason, missing_planned_cpt, medicare_primary_sentence, medicare_dbs_sentence, aetna_assumed_sentence, _money
+from app.insurance.amount_explanation_terms import choice_plus_reported_terms as _choice_plus_reported_terms, identity_or_date_cause, identity_or_date_reason, missing_planned_cpt, medicare_primary_sentence, medicare_dbs_sentence, aetna_assumed_sentence, selected_service_summary, _money
 def _cash_cause(result: dict, failure: dict, recovery: dict, card: dict, network: str, benefits: dict, unpriced: list[str], missing: str, source_errors: list[dict] | None = None) -> tuple[str, str]:
     reason = recovery.get('reason_code')
     identity = result.get('identity') or benefits.get('identity') or {}
@@ -52,8 +52,7 @@ def _cash_cause(result: dict, failure: dict, recovery: dict, card: dict, network
     fep_product = ((result.get('plan_details') or {}).get('stedi') or {}).get('identified_product')
     if fep_product in {'FEP Blue Basic PSHB', 'FEP Blue Standard FEHB'} and active_benefits and network == 'unknown':
         return f'{fep_product} is identified, but this rendering provider has no supported FEP Preferred participation for the visit', 'fep_preferred_unresolved'
-    if not active_benefits and '71' in (failure.get('codes') or []):
-        return 'the payer rejected the submitted subscriber birth date', 'subscriber_birth_date_rejected'
+    if not active_benefits and '71' in (failure.get('codes') or []): return 'the payer rejected the submitted subscriber birth date', 'subscriber_birth_date_rejected'
     if reason in {'no_coverage_found', 'upstream_no_policies'} and not active_benefits:
         return 'the completed insurance search returned no policy for this patient', 'no_policy_returned'
     line_blocker = selected_service_blocker(network, identity, lines)
@@ -490,13 +489,7 @@ def build(result: dict, guidance: dict, review: dict | None = None) -> dict:
             'network_source': benefits.get('network_source'),
             'contract_evidence': {key: inventory.get(key) for key in
                                   ('document_id', 'page', 'locator', 'scope') if inventory.get(key) is not None},
-            'selected_services': [{'line_id': line.get('id'), 'code': line.get('code'),
-                                   'units': line.get('units'), 'allowed_cents': line.get('allowed_cents'),
-                                   'allowed_basis': line.get('allowed_basis'),
-                                   'rate_source': line.get('rate_source'),
-                                   'rate_version': line.get('rate_version'),
-                                   'benefit_ids': (line.get('benefits') or {}).get('selected_benefit_ids') or []}
-                                  for line in lines],
+            'selected_services': selected_service_summary(lines),
             'payments_verified_cents': summary.get('payments_verified_cents'),
             'estimated_liability_cents': summary.get('estimated_total_patient_max_cents'),
             'collect_now_cents': amount, 'collection_policy_basis': basis,
