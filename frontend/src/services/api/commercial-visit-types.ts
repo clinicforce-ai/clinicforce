@@ -227,8 +227,9 @@ export type VisitPricedLine = VisitCode & {
     deductible_cents: number
     copay_cents: number
     coinsurance_base_cents?: number
-    coinsurance_percent?: string
+    coinsurance_percent?: string | null
     coinsurance_cents: number
+    full_deductible_cost_share_invariant?: boolean
     allowed_cap_adjustment_cents?: number
     oop_adjustment_cents: number
   }

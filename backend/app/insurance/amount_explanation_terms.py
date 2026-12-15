@@ -6,6 +6,16 @@ def _money(cents: int) -> str:
     return f'${cents // 100:,}.{cents % 100:02d}'
 
 
+def selected_service_summary(lines: list[dict]) -> list[dict]:
+    return [{'line_id': line.get('id'), 'code': line.get('code'),
+             'units': line.get('units'), 'allowed_cents': line.get('allowed_cents'),
+             'allowed_basis': line.get('allowed_basis'),
+             'rate_source': line.get('rate_source'),
+             'rate_version': line.get('rate_version'),
+             'benefit_ids': (line.get('benefits') or {}).get('selected_benefit_ids') or []}
+            for line in lines]
+
+
 def missing_planned_cpt(result: dict, benefits: dict) -> bool:
     plan = result.get('service_plan') or {}
     return (benefits.get('active') is True and not plan.get('selected_codes') and not plan.get('alternatives')

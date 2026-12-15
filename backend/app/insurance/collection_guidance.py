@@ -173,8 +173,12 @@ def build(result: dict, review: dict | None = None) -> dict:
             (line.get('benefits') or {}).get('published_diagnostic_rule')
             and (line.get('calculation') or {}).get('coinsurance_base_cents') == 0
             for line in lines)
+        full_deductible = any((line.get('calculation') or {}).get('full_deductible_cost_share_invariant')
+                              for line in lines)
         guidance.update(status='estimated', basis='anticipated_services',
-                        reason=('Refundable advance: the selected diagnostic fee references fall entirely within the remaining individual deductible. The published 30% coinsurance has no post-deductible base in this estimate. Reconcile against the processed FEP claim and refund any excess.'
+                        reason=('Refundable advance: the clinic rate is entirely within the reported remaining individual deductible and out-of-pocket balance. Clinic policy assumes the deductible applies to this visit; the differing post-deductible percentages do not change this amount. Reconcile the claim and refund any excess.'
+                                if full_deductible else
+                                'Refundable advance: the selected diagnostic fee references fall entirely within the remaining individual deductible. The published 30% coinsurance has no post-deductible base in this estimate. Reconcile against the processed FEP claim and refund any excess.'
                                 if focus_diagnostic_deductible else
                                 'Estimated patient share using the clinic-approved Medicare fee schedule and member benefits. Apply Medicare member billing protections.'
                                 if medicare_schedule else

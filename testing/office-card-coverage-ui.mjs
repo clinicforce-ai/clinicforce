@@ -12,13 +12,14 @@ const bundle = await rolldown({
     load(id) {
       if (id === 'virtual:card-office') return [
         `export { nextStep } from ${JSON.stringify(root + 'arrivalNextStep.ts')}`,
+        `export { coveragePolicyStatus } from ${JSON.stringify(root + 'coveragePolicyStatus.ts')}`,
         `export { collectionAtVisitRow } from ${JSON.stringify(root + 'collectionAtVisitRow.ts')}`,
       ].join('\n')
     },
   }],
 })
 const compiled = await bundle.generate({ format: 'es' })
-const { nextStep, collectionAtVisitRow } = await import(
+const { nextStep, coveragePolicyStatus, collectionAtVisitRow } = await import(
   `data:text/javascript;base64,${Buffer.from(compiled.output[0].code).toString('base64')}`
 )
 const result = {
@@ -34,6 +35,17 @@ const row = collectionAtVisitRow(result, model, {})
 assert.equal(row.value, '$0 authorized now')
 assert.match(row.detail, /Confirm eligibility and the specialist copay before collecting/)
 assert.equal(nextStep(model, { ...result, card_check: undefined }).title, 'Coverage inactive for visit')
+const rejectedSubscriber = {
+  payment_mode: 'insurance', payer: 'United Healthcare', benefits: { active: null },
+  eligibility_failure: { codes: ['71'], action: 'Verify the subscriber birth date.' },
+  recovery: { state: 'complete', reason_code: 'no_coverage_found' },
+  collection_guidance: { amount_cents: null, reason: 'Verify the subscriber birth date.' },
+  price_range: { mode: 'services', lines: [] },
+}
+assert.equal(nextStep(model, rejectedSubscriber).title, 'Verify subscriber birth date')
+assert.equal(coveragePolicyStatus({ result: { ...rejectedSubscriber, coverage_status: 'NOT_FOUND',
+  recovery: { ...rejectedSubscriber.recovery, outcome: 'no_match' } }, tooEarly: false,
+  readOnly: true, busy: null, patientBenefitsBound: false }), 'United Healthcare eligibility rejected · subscriber birth date')
 const active = {
   ...result,
   benefits: { active: true, network_status: 'in_network' },
