@@ -53,7 +53,7 @@ export const emailPatientCardRequest = (patientId: string, requestId: string) =>
   request<CardEmailResult>(
     `/api/staff/patients/${encodeURIComponent(patientId)}/request-insurance-card`,
     json({ request_id: requestId }),
-    { timeoutMs: 60_000 },
+    { timeoutMs: 100_000 },
   )
 
 export type DateAppointments = {
