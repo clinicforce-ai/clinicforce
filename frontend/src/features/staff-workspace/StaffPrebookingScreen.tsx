@@ -114,8 +114,16 @@ export default function StaffPrebookingScreen({
   async function check(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (busy) return
-    if (!form.given_name.trim() || !form.family_name.trim() || !form.birth_date) {
-      setError('Enter the patient first name, last name and birth date to search for insurance.')
+    if (!form.birth_date || !form.member_id.trim()) {
+      setError('Enter the patient birth date and member ID.')
+      return
+    }
+    if (Boolean(form.given_name.trim()) !== Boolean(form.family_name.trim())) {
+      setError('Enter both patient name fields or leave both blank.')
+      return
+    }
+    if (!form.payer_id && (!form.given_name.trim() || !form.family_name.trim())) {
+      setError('Select the insurance company or enter the patient first and last name to find it.')
       return
     }
     setBusy(plan ? 'checking' : 'planning')
@@ -145,7 +153,7 @@ export default function StaffPrebookingScreen({
       let resolvedInsurer = insurer.trim()
       let resolvedRelationship = relationship
       let resolvedSubscriber = subscriber
-      if (!form.payer_id || !form.member_id.trim()) {
+      if (!form.payer_id) {
         let discoveryId: string | null = null
         let discovery = await discoverPrebookingInsurance({
           given_name: form.given_name.trim(),
@@ -216,6 +224,19 @@ export default function StaffPrebookingScreen({
         selected_services: Object.entries(included).map(([code, units]) => ({ code, units })),
       })
       setResult(estimate)
+      if (
+        !resolved.given_name.trim() &&
+        !resolved.family_name.trim() &&
+        estimate.coverage.status === 'active_today' &&
+        estimate.patient_given_name &&
+        estimate.patient_family_name
+      ) {
+        setForm((current) => ({
+          ...current,
+          given_name: estimate.patient_given_name,
+          family_name: estimate.patient_family_name,
+        }))
+      }
     } catch (caught) {
       setError(
         caught instanceof ApiError && [0, 408].includes(caught.status)
@@ -238,8 +259,8 @@ export default function StaffPrebookingScreen({
           <div className="staff-eyebrow">Prospective patient</div>
           <h1>Check insurance before booking</h1>
           <p className="staff-muted">
-            Enter the patient's first name, last name and birth date. ClinicForce will search Stedi
-            for active insurance, then estimate the planned visit.
+            Enter the patient's birth date and member ID. Select the insurer or enter the patient's
+            first and last name so ClinicForce can find it, then estimate the planned visit.
           </p>
         </div>
         <PrebookingIssueReport onOpenIssues={onOpenIssues} />
@@ -253,27 +274,6 @@ export default function StaffPrebookingScreen({
         <h2>Patient and insurance</h2>
         <div className="staff-two-columns">
           <label className="staff-field">
-            <span>Patient's first name *</span>
-            <input
-              value={form.given_name}
-              required
-              maxLength={100}
-              disabled={Boolean(busy)}
-              onChange={(event) => change('given_name', event.target.value)}
-            />
-          </label>
-          <label className="staff-field">
-            <span>Patient's last name *</span>
-            <input
-              value={form.family_name}
-              required
-              maxLength={100}
-              disabled={Boolean(busy)}
-              onChange={(event) => change('family_name', event.target.value)}
-            />
-            <small>Use the patient's legal name for the best Stedi match.</small>
-          </label>
-          <label className="staff-field">
             <span>Patient's birth date *</span>
             <input
               type="date"
@@ -285,8 +285,19 @@ export default function StaffPrebookingScreen({
               onChange={(event) => change('birth_date', event.target.value)}
             />
           </label>
+          <label className="staff-field">
+            <span>Member ID *</span>
+            <input
+              value={form.member_id}
+              required
+              maxLength={80}
+              disabled={Boolean(busy)}
+              onChange={(event) => change('member_id', event.target.value)}
+            />
+            <small>Enter the complete ID from the insurance card.</small>
+          </label>
           <div className="staff-field">
-            <label htmlFor="prebooking-insurer">Insurance company (auto-filled when found)</label>
+            <label htmlFor="prebooking-insurer">Insurance company (optional with full name)</label>
             <input
               id="prebooking-insurer"
               value={insurer}
@@ -340,10 +351,10 @@ export default function StaffPrebookingScreen({
                 : optionsState === 'loading'
                   ? 'Searching insurance companies…'
                   : optionsState === 'ready' && !payers.length
-                    ? 'No matching insurer found. Stedi discovery will search using the patient name and birth date.'
+                    ? 'No matching insurer found. Enter the patient first and last name to search with Stedi discovery.'
                     : optionsState === 'failed'
-                      ? 'Payer search is unavailable. Stedi discovery will search using the patient name and birth date.'
-                      : 'Leave blank to discover the insurer automatically. Enter it from the card if known.'}
+                      ? 'Payer search is unavailable. Enter the patient first and last name to search with Stedi discovery.'
+                      : 'Select an insurer from this list, or enter both patient names to discover it.'}
             </small>
             {/\b(?:phcs|multiplan)\b/i.test(insurer) && !/\bsbma\b/i.test(insurer) && (
               <small>
@@ -353,13 +364,33 @@ export default function StaffPrebookingScreen({
             )}
           </div>
           <label className="staff-field">
-            <span>Member ID (auto-filled when found)</span>
+            <span>
+              Patient's first name{!form.payer_id || relationship === 'dependent' ? ' *' : ''}
+            </span>
             <input
-              value={form.member_id}
-              maxLength={80}
+              value={form.given_name}
+              required={
+                !form.payer_id || relationship === 'dependent' || Boolean(form.family_name.trim())
+              }
+              maxLength={100}
               disabled={Boolean(busy)}
-              onChange={(event) => change('member_id', event.target.value)}
+              onChange={(event) => change('given_name', event.target.value)}
             />
+          </label>
+          <label className="staff-field">
+            <span>
+              Patient's last name{!form.payer_id || relationship === 'dependent' ? ' *' : ''}
+            </span>
+            <input
+              value={form.family_name}
+              required={
+                !form.payer_id || relationship === 'dependent' || Boolean(form.given_name.trim())
+              }
+              maxLength={100}
+              disabled={Boolean(busy)}
+              onChange={(event) => change('family_name', event.target.value)}
+            />
+            <small>Use the name on the insurance card when available.</small>
           </label>
           <label className="staff-field">
             <span>Office visit type</span>

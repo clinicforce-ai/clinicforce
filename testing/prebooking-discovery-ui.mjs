@@ -27,7 +27,7 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
     assert.equal(request.given_name, 'Pat')
     assert.equal(request.family_name, 'Example')
     assert.equal(request.birth_date, '1980-01-01')
-    assert.equal(request.member_id, '')
+    assert.equal(request.member_id, 'SYNTHETIC-1')
     body = discovery === 'multiple' ? { status: 'multiple', message: 'Stedi found more than one active policy.' }
       : { status: 'matched', message: 'One active policy matched.', payer_id: 'EXAMPLE',
         payer_name: 'Example Health', member_id: 'SYNTHETIC-1', relationship: discovery === 'dependent' ? 'dependent' : 'self',
@@ -38,7 +38,7 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
     checks++
     const request = route.request().postDataJSON()
     assert.equal(request.payer_id, discovery === 'multiple' ? '' : 'EXAMPLE')
-    assert.equal(request.member_id, discovery === 'multiple' ? '' : 'SYNTHETIC-1')
+    assert.equal(request.member_id, 'SYNTHETIC-1')
     assert.equal(request.given_name, 'Pat')
     assert.equal(request.selected_services[0].code, '99204')
     if (discovery === 'dependent') {
@@ -69,6 +69,7 @@ try {
   await page.getByLabel("Patient's first name").fill('Pat')
   await page.getByLabel("Patient's last name").fill('Example')
   await page.getByLabel("Patient's birth date").fill('1980-01-01')
+  await page.getByLabel('Member ID').fill('SYNTHETIC-1')
   await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
   await page.getByText('Refundable clinic deposit', { exact: true }).waitFor()
   assert.equal(await page.getByLabel('Member ID').inputValue(), 'SYNTHETIC-1')
@@ -80,6 +81,7 @@ try {
   await page.getByLabel("Patient's first name").fill('Pat')
   await page.getByLabel("Patient's last name").fill('Example')
   await page.getByLabel("Patient's birth date").fill('1980-01-01')
+  await page.getByLabel('Member ID').fill('SYNTHETIC-1')
   await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
   await page.getByRole('alert').getByText(/more than one active policy/).waitFor()
   await page.getByText('Refundable clinic deposit', { exact: true }).waitFor()
@@ -91,6 +93,7 @@ try {
   await page.getByLabel("Patient's first name").fill('Pat')
   await page.getByLabel("Patient's last name").fill('Example')
   await page.getByLabel("Patient's birth date").fill('1980-01-01')
+  await page.getByLabel('Member ID').fill('SYNTHETIC-1')
   await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
   await page.getByText('Refundable clinic deposit', { exact: true }).waitFor()
   assert.equal(checks, 3)

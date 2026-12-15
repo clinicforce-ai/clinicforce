@@ -1784,6 +1784,48 @@ def test_estimate_route_fills_name_after_member_dob_only_payer_check():
     asyncio.run(run())
 
 
+def test_estimate_route_asks_for_name_when_member_dob_reply_cannot_bind_one_person():
+    async def run():
+        app = FastAPI()
+        app.include_router(staff.router)
+        body = {**PERSON, "given_name": "", "family_name": "",
+                "reason": "Office consultation", "visit_type": "new",
+                "selected_services": [{"code": "99204", "units": 1}]}
+        incomplete = response()
+        incomplete["subscriber"]["name"] = {"person": {}}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test",
+                                     headers={"Origin": "http://test"}) as client:
+            with patch.object(staff, "require_staff", AsyncMock(return_value={
+                    "practice_id": "clinic-1", "practice_name": "Example Clinic"})), \
+                 patch.object(staff_prebooking.clinic_store, "get_for_practice", return_value=PROVIDER), \
+                 patch.object(staff_prebooking.commercial_store, "list_networks", return_value=[]), \
+                 patch.object(staff_prebooking, "_today", return_value="2026-10-27"), \
+                 patch.object(staff_prebooking.stedi_financial, "credentials", return_value="synthetic-key"), \
+                 patch.object(staff_prebooking.stedi_payers, "search_payer", AsyncMock(return_value=PAYER)), \
+                 patch.object(stedi.Client, "check", AsyncMock(return_value={
+                     "outcome": "complete", "payload": incomplete})) as check, \
+                 patch.object(staff_prebooking, "_estimate_from_payer") as estimate, \
+                 patch.dict(os.environ, {"STEDI_EXECUTION_MODE": "commercial_pilot",
+                                      "STEDI_LIVE_ELIGIBILITY_ENABLED": "true"}):
+                reply = await client.post("/api/staff/prebooking-estimate/check", json=body)
+                assert reply.status_code == 200, reply.text
+                assert reply.json()["coverage"]["status"] == "needs_review"
+                assert "Enter the patient's first and last name" in reply.json()["coverage"]["message"]
+                assert reply.json()["patient_given_name"] == ""
+                assert reply.json()["collection"]["amount_cents"] is None
+                assert check.await_count == 1
+                estimate.assert_not_called()
+                check.return_value = {"outcome": "payer_error", "payload": {
+                    "errors": [{"code": "73", "description": "Subscriber name required"}]}}
+                rejected = await client.post("/api/staff/prebooking-estimate/check", json=body)
+                assert rejected.status_code == 200, rejected.text
+                assert rejected.json()["coverage"]["status"] == "payer_rejected"
+                assert "Enter the patient's first and last name" in rejected.json()["coverage"]["message"]
+                assert rejected.json()["collection"]["amount_cents"] is None
+                estimate.assert_not_called()
+    asyncio.run(run())
+
+
 def test_payer_birth_date_rejection_is_explicit_and_stops_before_pricing():
     async def search(name, ids, key, *, candidates=None):
         return PAYER

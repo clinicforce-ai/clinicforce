@@ -87,8 +87,11 @@ def _person_matches(returned: dict, first: str, last: str, birth_date: str | Non
     if not isinstance(returned, dict) or not isinstance(returned.get("name") or {}, dict):
         return False
     person = commercial.payer_person(returned)
-    return (identity.normalized(person.get("firstName")) == identity.normalized(first)
-            and identity.normalized(person.get("lastName")) == identity.normalized(last)
+    returned_first, returned_last = (identity.normalized(person.get("firstName")),
+                                     identity.normalized(person.get("lastName")))
+    return (bool(returned_first and returned_last)
+            and returned_first == identity.normalized(first)
+            and returned_last == identity.normalized(last)
             and (not birth_date or identity.birth_date(person.get("dateOfBirth")) == birth_date))
 
 
@@ -123,6 +126,20 @@ def fill_payer_name(payload: dict, details: dict) -> dict:
             and not any(ord(char) < 32 for char in first + last)):
         return {**details, "given_name": first.strip(), "family_name": last.strip()}
     return details
+
+
+def explain_missing_name(payload: dict, details: dict, outcome: str | None, coverage: dict) -> None:
+    """Ask for card names when a shorter member inquiry cannot bind one person."""
+    if details["given_name"] or details["family_name"]:
+        return
+    if outcome == "complete" and coverage["status"] == "needs_review":
+        coverage["message"] = (
+            "The insurer did not return one patient with the entered member ID and birth date. "
+            "Enter the patient's first and last name from the insurance card and check again.")
+    elif (coverage["status"] == "payer_rejected"
+          and {str(row.get(key) or "") for row in commercial.eligibility_errors(payload)
+               for key in ("code", "errorCode", "industryCode")} & {"15", "33", "73", "75", "76"}):
+        coverage["message"] += " Enter the patient's first and last name from the insurance card and check again."
 
 
 def matches_identity(payload: dict, details: dict) -> bool:
