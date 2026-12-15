@@ -102,6 +102,29 @@ def test_verified_umr_choice_plus_requires_card_payer_and_scoped_clinic_roster()
                                               benefits, 'primary', inputs, source, response)
 
 
+def test_umr_choice_plus_specialist_benefit_outranks_generic_zero_copay():
+    response = {'payerId': '39026', 'provider': {'npi': '1234567890'},
+        'plans': [{'name': 'Medical', 'benefits': {
+            'statuses': [{'service': {'system': 'STC', 'value': '98'},
+                          'network': {'indicator': 'IN_NETWORK'}, 'status': 'ACTIVE'}],
+            'coPayment': [
+                {'service': {'system': 'STC', 'value': '98'},
+                 'network': {'indicator': 'IN_NETWORK'}, 'amount': '0',
+                 'coverageLevel': 'INDIVIDUAL'},
+                {'service': {'system': 'STC', 'value': '98'},
+                 'network': {'indicator': 'IN_NETWORK'}, 'amount': '40',
+                 'coverageLevel': 'INDIVIDUAL', 'messages': ['SPECIALIST']}]}}]}
+    benefits = commercial.normalize_stedi_271(
+        response, '98', True, service_date='2026-12-15', office_visit=True,
+        place_of_service='11', provider_npi='1234567890',
+        provider_specialties=['Neurology'],
+        office_service_types=['98', 'BQ', 'BY', '1'])
+    assert benefits['active'] is True
+    assert benefits['network_status'] == 'in_network'
+    assert benefits['copay_cents'] == 4000
+    assert benefits['copay_id'].endswith('coPayment[1]')
+
+
 def test_recovered_route_replaces_stale_directory_payer_identity():
     case, session, _, item = setup()
     case['previsit_context']['result']['stedi_payer'] = {'name': 'UnitedHealthcare', 'id': 'old-route'}
