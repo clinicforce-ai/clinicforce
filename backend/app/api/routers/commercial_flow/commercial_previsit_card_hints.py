@@ -53,7 +53,39 @@ async def _read_card_hints(session: dict, patient_id: str | None, *, allow_pendi
             source = 'ecw_card'
             cards = await _api.asyncio.wait_for(_api.ecw_backend.insurance_cards(patient_id, include_bytes=True), timeout=35)
             if len(cards) > 2:
-                return {'status': 'multiple_cards', 'fields': {}, 'count': 0}
+                if len(cards) > 4:
+                    return {'status': 'multiple_cards', 'fields': {}, 'count': len(cards)}
+                prepared = []
+                for item in cards:
+                    data = item.get('_content')
+                    if not isinstance(data, bytes) or len(data) > 10_000_000:
+                        return {'status': 'unavailable', 'fields': {}, 'count': len(cards),
+                                'failure_reason': 'card_unavailable'}
+                    await _api.run_in_threadpool(inspect_file, data)
+                    pages = await _api.asyncio.to_thread(v1_sources.read_pages, data, 2)
+                    fields, evidence = v1_sources.card_fields(pages)
+                    prepared.append((data, fields, evidence))
+                complete = [(data, fields, evidence) for data, fields, evidence in prepared
+                            if all(fields.get(key) for key in ('member_name', 'member_id', 'group_number', 'payer'))]
+                if len(complete) != 1:
+                    return {'status': 'multiple_cards', 'fields': {}, 'count': len(cards)}
+                selected, fields, evidence = complete[0]
+                norm = _api.stedi_discovery.normalized
+                for data, other, _ in prepared:
+                    if data is selected:
+                        continue
+                    if any(other.get(key) and norm(other[key]) != norm(fields[key])
+                           for key in ('member_id', 'group_number', 'member_name')):
+                        return {'status': 'multiple_cards', 'fields': {}, 'count': len(cards)}
+                    payer = str(other.get('payer') or '').casefold()
+                    if payer and payer != str(fields['payer']).casefold() and not (
+                            fields['payer'] == 'UMR' and payer == 'unitedhealthcare'):
+                        return {'status': 'multiple_cards', 'fields': {}, 'count': len(cards)}
+                    if (other.get('specialist_copay') and fields.get('specialist_copay')
+                            and other['specialist_copay'] != fields['specialist_copay']):
+                        return {'status': 'multiple_cards', 'fields': {}, 'count': len(cards)}
+                return {'status': 'read', 'fields': fields, 'evidence': evidence, 'count': 1,
+                        'source': 'ecw_card', 'source_document_count': len(cards)}
             for card in cards:
                 data = card.get('_content')
                 if not isinstance(data, bytes):

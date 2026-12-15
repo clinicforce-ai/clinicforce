@@ -9,7 +9,7 @@ from app.api.routers.commercial_flow.commercial_previsit_context import ecw_case
 from app.api.routers.commercial_flow.commercial_previsit_context import past_visit_with_saved_estimate as _past_visit_with_saved_estimate
 from app.api.routers.commercial_flow.commercial_previsit_context import benefit_context as _benefit_context
 from app.api.routers.commercial_flow.commercial_previsit_tpa import merge_administrator_benefits
-from app.insurance import aetna_fees, botox_review, cpt_rules, fep_preferred, insurance_product, inventory_certification, library_network_exclusions, group_contract_support, medicare_fees, payer_fees
+from app.insurance import aetna_fees, botox_review, cpt_rules, fep_preferred, insurance_product, inventory_certification, library_network_exclusions, group_contract_support, medicare_fees, network_product_roster, payer_fees
 from app.insurance.stedi_benefits.payer_order import primary_secondary_order
 from app.insurance.stedi_benefits.linked import merge_linked_medical_oop
 from app.api.routers.commercial_flow.commercial_previsit_medicare import bind as bind_medicare_part_b, price_original_medicare, apply_part_b_met_deductible
@@ -103,7 +103,8 @@ def _previsit_range(practice_id: str, inputs: dict, source: dict, payer_id: str,
         benefits, source, inputs, rules, network_evidence)
     if rules['provider_npi_conflict']:
         issues.append('The eCW rendering NPI conflicts with the selected visit provider; resolve it before pricing.')
-    medical_names = payer_fees.fee_schedule_products(payer_name, benefits.get('plan_details'))
+    medical_names = (['UnitedHealthcare Choice Plus'] if source.get('_verified_umr_choice_plus')
+                     else payer_fees.fee_schedule_products(payer_name, benefits.get('plan_details')))
     product_family = 'original_medicare' if benefits.get('original_medicare') else insurance_product.classify(medical_names, payer_id=payer_id)
     medicare_plan = product_family == 'original_medicare' or product_family.startswith('medicare_advantage_')
     rules.update(original_medicare=product_family == 'original_medicare',
@@ -318,6 +319,40 @@ def _apply_inventory_tier(result: dict, benefits: dict, inventory: dict, exclusi
         'locator': exclusion.get('locator'),
         'reason': 'NMCT’s certified complete agreement inventory excludes this Regional or Local Medicare Advantage PPO product; out-of-network benefits are used for estimation, without claiming payer confirmation.'}
 
+def _verified_umr_choice_plus(result: dict, benefits: dict, practice_id: str, inputs: dict,
+                              source: dict, payload: dict | None) -> bool:
+    """Bind a UMR administered Choice Plus card to NMCT's UHC network evidence."""
+    card = result.get('card_check') or {}
+    scope = source.get('payer_plan_scope') or {}
+    identity = benefits.get('identity') or result.get('identity') or {}
+    payer_group = str(scope.get('group_number') or '')
+    network_names = {network_product_roster.product_key(name)
+                     for name in source.get('payer_network_names') or []}
+    rendering = str((inputs.get('rendering_provider') or {}).get('npi') or '')
+    clinic_rendering = str((source.get('rendering_provider') or {}).get('npi') or '')
+    returned = str(((payload or {}).get('provider') or {}).get('npi') or '')
+    billing = str((source.get('billing_provider') or {}).get('npi') or '')
+    return bool(_api.network_participation.is_nmct_practice(practice_id)
+        and str(result.get('payer') or '').strip().casefold() == 'umr'
+        and str((payload or {}).get('payerId') or '') == '39026'
+        and card.get('status') == 'payer_verified'
+        and card.get('umr_choice_plus_candidate') is True
+        and card.get('resolved_conflicts') == ['group_number']
+        and benefits.get('active') is True and benefits.get('service_date_matches') is not False
+        and not benefits.get('has_secondary') and not benefits.get('network_conflict')
+        and not benefits.get('source_errors') and not benefits.get('historical_only')
+        and not _api.network_participation.verified_out_of_network(benefits)
+        and _api.insurance_identity.patient_benefits_bound(identity)
+        and source.get('payer_plan_bound') is True
+        and network_names == {'unitedhealthcarechoiceplus'}
+        and payer_group
+        and str(inputs.get('place_of_service') or '') == '11'
+        and source.get('location_id') and rendering and rendering == clinic_rendering
+        and (not returned or returned in {rendering, billing})
+        and _api.commercial_store.matching_network_product(practice_id, 'uhc', 'choiceplus',
+                                                            str(inputs.get('service_date') or '')))
+
+
 def _attach_previsit_pricing(result: dict, practice_id: str, inputs: dict, source: dict,
                              payer_id: str, benefits: dict, *, payload: dict | None = None,
                              review: dict | None = None) -> None:
@@ -333,6 +368,12 @@ def _attach_previsit_pricing(result: dict, practice_id: str, inputs: dict, sourc
     connections = [row for row in route_connections if row.get('status') == 'staff_guidance_enabled']
     route_payer = route_connections[0] if len(route_connections) == 1 else None
     service_date, payer_name = str(inputs.get('service_date') or ''), str((route_payer or {}).get('display_name') or result.get('payer') or '')
+    umr_choice_plus = _verified_umr_choice_plus(result, benefits, practice_id, inputs, source, payload)
+    result['umr_choice_plus_pricing'] = umr_choice_plus
+    if umr_choice_plus:
+        payer_name = 'UnitedHealthcare'
+        source = {**source, '_verified_umr_choice_plus': True,
+                  'payer_plan_names': ['Choice Plus']}
     nmct_contract = (_api.network_participation.nmct_library_contract(
         _api.staff_store.list_library(practice_id), payer_name, service_date)
         if nmct and payer_name else None)
@@ -362,8 +403,9 @@ def _attach_previsit_pricing(result: dict, practice_id: str, inputs: dict, sourc
             r'blue cross|bcbstx|blue shield|aetna', rate_payer_name, _api.re.I):
         _attach_temporary_blue_cross_rates(result, practice_id, inputs, source, rate_payer_name)
     if benefits.get('original_medicare') is True: return price_original_medicare(result, practice_id, inputs, source, payer_id, benefits, payload, review, payer_name)
-    if payer_fees.schedule_for_service(payer_name, (payer_fees.fee_schedule_products(payer_name,
-        benefits.get('plan_details')) or source.get('payer_plan_names')), service_date):
+    schedule_products = (['UnitedHealthcare Choice Plus'] if umr_choice_plus else
+        (payer_fees.fee_schedule_products(payer_name, benefits.get('plan_details')) or source.get('payer_plan_names')))
+    if payer_fees.schedule_for_service(payer_name, schedule_products, service_date):
         if nmct_contract and source.get('payer_plan_bound') is True and not exclusion: apply_nmct_library_contract(result, benefits, nmct_contract)
         for key in ('temporary_rate_reference', 'cigna_clinic_rates', 'cigna_rate_conflict'):
             result.pop(key, None)

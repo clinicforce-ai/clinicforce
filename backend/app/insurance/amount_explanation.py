@@ -16,6 +16,8 @@ def _cash_cause(result: dict, failure: dict, recovery: dict, card: dict, network
     identity = result.get('identity') or benefits.get('identity') or {}
     active_benefits = benefits.get('active') is True and benefits.get('service_date_matches') is not False
     payer_response_present = bool(result.get('checked_at') or benefits.get('active') is not None)
+    if card.get('status') == 'multiple_cards' and not payer_response_present:
+        return 'the eCW card documents could not be reconciled to one current card', 'multiple_cards'
     if reason == 'same_policy_evidence_conflict':
         return 'the same medical policy returned conflicting subscriber, date or office benefit evidence', 'same_policy_evidence_conflict'
     if not active_benefits and (failure.get('kind') == 'provider_enrollment' or reason in {'provider_enrollment_missing', 'enrollment_required'}):
@@ -418,7 +420,7 @@ def build(result: dict, guidance: dict, review: dict | None = None) -> dict:
                             'coverage_status_conflict', 'coverage_date_invalid',
                             'service_inactive', 'service_date_mismatch', 'payer_service_date_mismatch', 'service_benefits_historical',
                             'service_secondary_coverage', 'service_identity_mismatch', 'service_network_conflict',
-                            'no_policy_returned', 'card_conflict', 'member_identity_unverified',
+                            'no_policy_returned', 'card_conflict', 'multiple_cards', 'member_identity_unverified',
                             'subscriber_birth_date_rejected',
                             'clinic_product_mismatch', 'clinic_contract_missing', 'clinic_payer_connection_draft',
                             'clinic_agreement_exclusion',

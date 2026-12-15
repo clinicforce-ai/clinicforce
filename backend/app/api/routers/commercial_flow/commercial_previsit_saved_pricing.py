@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from app.api.routers import commercial_estimator as _api
 from app.api.routers.commercial_flow.commercial_previsit_finish import _payer_plan_pricing_source
+from app.api.routers.commercial_flow.commercial_previsit_pricing import _verified_umr_choice_plus
 from app.api.routers.commercial_flow.commercial_previsit_rate_reference import refresh_saved_temporary_rates
 from app.api.routers.commercial_flow import commercial_previsit_epo
 from app.insurance import aetna_fees, blue_cross_proxy, bluecard_mri_planning, choice_plus_emg_proxy, cigna_clinic_quote, group_contract_support, identity as insurance_identity, payer_fees, published_plan_benefits, uhc_dsnp_office_proxy
@@ -413,7 +414,13 @@ def _reprice_saved_new_network(result: dict, case: dict, practice_id: str, payer
                                              str(inputs.get('service_date') or '')),
                  'payer_plan_bound': patient_plan_applies(benefits, identity, str(inputs.get('service_date') or '')),
                  'payer_plan_names': [plan['identified_product']] if plan.get('identified_product') else plan.get('names') or [],
-                 'payer_network_names': plan.get('network_names') or []}
+                 'payer_network_names': plan.get('network_names') or [],
+                 'payer_plan_scope': {'group_number': plan.get('group_number')}}
+        umr_choice_plus = (result.get('umr_choice_plus_pricing') is True
+            and _verified_umr_choice_plus(result, benefits, practice_id, inputs, exact, payload))
+        result['umr_choice_plus_pricing'] = umr_choice_plus
+        if umr_choice_plus:
+            exact.update(_verified_umr_choice_plus=True, payer_plan_names=['Choice Plus'])
         if (exact['payer_plan_bound'] and plan.get('medicare_hmo_evidence')
                 and (benefits.get('plan_details') or {}).get('names') == plan.get('names')):
             benefits['plan_details']['medicare_hmo_evidence'] = plan['medicare_hmo_evidence']
@@ -423,7 +430,8 @@ def _reprice_saved_new_network(result: dict, case: dict, practice_id: str, payer
                                        review=case.get('visit_review'),
                                        payer_route_id=context.get('payer_id'),
                                        network_evidence=result.get('network_evidence'),
-                                       payer_name=str((payer or {}).get('display_name') or result.get('payer') or ''))
+                                       payer_name='UnitedHealthcare' if umr_choice_plus else
+                                           str((payer or {}).get('display_name') or result.get('payer') or ''))
     except Exception:
         # A saved view must not fail when its protected response or current
         # clinic pricing configuration is temporarily unavailable.

@@ -78,6 +78,30 @@ def test_card_followup_requires_same_route_and_subscriber_identity():
     assert not discovery.card_followup_confirms(card, current_response, inputs, 'RMOUC')
 
 
+def test_verified_umr_choice_plus_requires_card_payer_and_scoped_clinic_roster():
+    from app.api.routers.commercial_flow.commercial_previsit_pricing import _verified_umr_choice_plus
+    result = {'payer': 'UMR', 'card_check': {'status': 'payer_verified',
+        'umr_choice_plus_candidate': True, 'resolved_conflicts': ['group_number']},
+        'insurance_details': {'group_number': 'NEWGROUP'}}
+    benefits = {'active': True, 'service_date_matches': True,
+        'identity': {'status': 'matched', 'binding': 'synthetic-binding', 'match_version': 2}}
+    inputs = {'service_date': '2026-12-15', 'place_of_service': '11',
+              'rendering_provider': {'npi': '1234567890'}}
+    source = {'payer_plan_scope': {'group_number': 'NEWGROUP'},
+        'payer_network_names': ['UNITEDHEALTHCARE CHOICE PLUS'], 'payer_plan_bound': True,
+        'rendering_provider': {'npi': '1234567890'}, 'billing_provider': {'npi': '1234567890'},
+        'location_id': 'synthetic-office'}
+    response = {'payerId': '39026', 'provider': {'npi': '1234567890'}}
+    with patch.object(api.commercial_store, 'matching_network_product', return_value={'product_name': 'Choice Plus'}):
+        assert _verified_umr_choice_plus(result, benefits, 'primary', inputs, source, response)
+        assert not _verified_umr_choice_plus(result, benefits, 'primary', inputs,
+                                              {**source, 'payer_network_names': ['OTHER NETWORK']}, response)
+        assert not _verified_umr_choice_plus(result, benefits, 'primary', inputs, source,
+                                              {**response, 'payerId': 'OTHER'})
+        assert not _verified_umr_choice_plus({**result, 'card_check': {'status': 'multiple_cards'}},
+                                              benefits, 'primary', inputs, source, response)
+
+
 def test_recovered_route_replaces_stale_directory_payer_identity():
     case, session, _, item = setup()
     case['previsit_context']['result']['stedi_payer'] = {'name': 'UnitedHealthcare', 'id': 'old-route'}
@@ -844,6 +868,53 @@ class RecoveryTest(IsolatedAsyncioTestCase):
         assert card['fields']['member_id'] == 'SYNTHETIC-123'
         assert download.call_count == 2
         ocr.assert_called_once_with([b'card'])
+
+    async def test_umr_card_pdf_is_selected_from_three_consistent_ecw_items(self):
+        from app.insurance import v1_sources
+        from app.api.routers import staff
+        case, session, _, _ = setup()
+        inputs = case['previsit_context']['inputs']
+        source = case['previsit_context']['source']
+        inputs.update(member_id='SYNTHETIC123', group_number='OLDGROUP')
+        source.update(payer='UnitedHealthcare', _patient_id='synthetic-patient')
+        front = b'Card image without readable fields'
+        back = b'UnitedHealthcare\nMember ID: SYNTHETIC123 Group Number: NEWGROUP'
+        pdf = (b'UMR ASPEN PLAN\nA UnitedHealthcare Company\n'
+               b'Member ID: SYNTHETIC123 Group Number: NEWGROUP\n'
+               b'Member: --\nPAT EXAMPLE 00 MED\n'
+               b'Copay: OFFICE/SPEC/ER/Urg\n$0/$40/30%/$40')
+        cards = [{'_content': value} for value in (front, back, pdf)]
+        with patch.object(api.staff_store, 'patient_card_intakes', return_value=[]), \
+             patch.object(api.ecw_backend, 'insurance_cards', AsyncMock(return_value=cards)), \
+             patch.object(staff, 'inspect_file'), \
+             patch.object(v1_sources, 'read_pages', side_effect=lambda data, _limit: [(1, data.decode())]):
+            card = await api._read_card_hints(session, 'synthetic-patient')
+        assert card['status'] == 'read'
+        assert card['source_document_count'] == 3
+        assert card['fields']['payer'] == 'UMR'
+        assert card['fields']['specialist_copay'] == '$40'
+        comparison = api._compare_card_hints(card, inputs, source)
+        assert comparison['status'] == 'conflict'
+        assert comparison['conflicts'] == ['group_number']
+        assert comparison['differences'] == ['payer_name']
+        assert comparison['alternative_supported'] is True
+        assert comparison['umr_choice_plus_candidate'] is True
+        assert comparison['card_specialist_copay_cents'] == 4000
+
+    async def test_three_ecw_items_with_different_members_stay_blocked(self):
+        from app.insurance import v1_sources
+        from app.api.routers import staff
+        _, session, _, _ = setup()
+        cards = [{'_content': data} for data in (
+            b'Unclear front',
+            b'UnitedHealthcare\nMember ID: OTHER123 Group Number: NEWGROUP',
+            b'UMR\nA UnitedHealthcare Company\nMember ID: SYNTHETIC123 Group Number: NEWGROUP\nMember: --\nPAT EXAMPLE 00 MED')]
+        with patch.object(api.staff_store, 'patient_card_intakes', return_value=[]), \
+             patch.object(api.ecw_backend, 'insurance_cards', AsyncMock(return_value=cards)), \
+             patch.object(staff, 'inspect_file'), \
+             patch.object(v1_sources, 'read_pages', side_effect=lambda data, _limit: [(1, data.decode())]):
+            card = await api._read_card_hints(session, 'synthetic-patient')
+        assert card['status'] == 'multiple_cards'
 
     async def test_identical_card_bytes_with_different_members_still_block(self):
         _, session, _, _ = setup()

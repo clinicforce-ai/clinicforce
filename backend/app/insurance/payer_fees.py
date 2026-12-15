@@ -90,6 +90,9 @@ def schedule_for_service(payer_name: str, plan_names: list[str] | None,
 
 
 def schedule_for_result(result: dict) -> tuple[str, str] | None:
+    if result.get('umr_choice_plus_pricing') is True:
+        return schedule_for_service('UnitedHealthcare', ['UnitedHealthcare Choice Plus'],
+                                    str(result.get('service_date') or ''))
     plan = (result.get('plan_details') or {}).get('stedi') or {}
     names = [plan['identified_product']] if plan.get('identified_product') else fee_schedule_products(str(result.get('payer') or ''), plan)
     if not names:

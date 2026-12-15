@@ -90,12 +90,16 @@ def eligible(result: dict, review: dict | None = None) -> tuple[int, int, str] |
         return None
     row = rows[0]
     note = str(row.get('payer_note') or '')
+    umr_specialist_card = (result.get('umr_choice_plus_pricing') is True
+        and (result.get('card_check') or {}).get('status') == 'payer_verified'
+        and (result.get('card_check') or {}).get('card_specialist_copay_cents') == copay
+        and re.fullmatch(r'\s*specialist\s*', note, re.I))
     if (row.get('amount_cents') != copay or row.get('service_type_code') != '98'
             or row.get('network') not in {'IN_NETWORK', 'Y'}
             or str(row.get('coverage_level') or '').upper() not in {'INDIVIDUAL', 'IND'}
             or row.get('time_period') not in {'', 'VISIT', '27', 'DAY', '7', 'SERVICE', 'PROCEDURE'}
             or row.get('places_of_service') and '11' not in row['places_of_service']
-            or not re.search(r'\boffice\b', note, re.I)
+            or not (re.search(r'\boffice\b', note, re.I) or umr_specialist_card)
             or not re.search(r'\b(?:specialist|primary care|pcp)\b', note, re.I)):
         return None
     caps = [copay]
