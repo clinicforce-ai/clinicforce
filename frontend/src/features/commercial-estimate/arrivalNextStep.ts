@@ -124,6 +124,16 @@ export function nextStep(model: CommercialEstimateModel, result: PrevisitEstimat
     result.encounter_summary?.collect_today_cents === 0
   )
     return { title: 'Collect $0 at check-in', hint: guidance.reason }
+  if (
+    guidance?.collection_rule?.mode === 'bcbstx_specialist_tier_floor' &&
+    model.supportedAmount &&
+    guidance.amount_cents != null &&
+    result.encounter_summary?.collect_today_cents === guidance.amount_cents
+  )
+    return {
+      title: `Collect ${money(guidance.amount_cents)} refundable office advance`,
+      hint: guidance.reason,
+    }
   if (!lines.length && result.service_plan?.method === 'unavailable')
     return {
       title: 'CPT suggestion unavailable',

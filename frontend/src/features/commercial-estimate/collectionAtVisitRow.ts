@@ -13,7 +13,6 @@ import { medicareDbsCollectionRow } from './medicareDbsRows'
 import { medicareOfficeRow } from './medicareOfficeRow'
 import { pricedOfficeCopayDetail } from './pricedOfficeCopayDetail'
 import { namedCollectionActionFor, pendingCollectionActionFor } from './pendingCollectionAction'
-
 export { pendingBluecardOfficeCopay, pendingCignaOfficeCopay } from './pendingOfficeCopays'
 import { pendingCignaOfficeCopay } from './pendingOfficeCopays'
 import {
@@ -419,6 +418,13 @@ export function collectionAtVisitRow(
   }
   if (model.supportedAmount && result.collection_guidance?.basis === 'injection_copay_advance') {
     row.label = 'Amount to collect at visit · refundable injection advance'
+    row.detail = result.collection_guidance.reason
+  }
+  if (
+    model.supportedAmount &&
+    result.collection_guidance?.basis === 'bcbstx_specialist_tier_floor'
+  ) {
+    row.label = 'Amount to collect at visit · refundable office advance'
     row.detail = result.collection_guidance.reason
   }
   if (result.collection_guidance?.basis === 'bcbstx_refundable_advance') {
