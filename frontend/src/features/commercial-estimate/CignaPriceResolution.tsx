@@ -60,22 +60,6 @@ export default function CignaPriceResolution({ result }: { result: PrevisitEstim
         )}
       </ul>
       <p>{resolution.missing.map((item) => missingText[item] || item).join(' ')}</p>
-      <details>
-        <summary>Last resort: call Cigna for the missing visit terms</summary>
-        <p>
-          Cigna Provider Services:{' '}
-          <a href={`tel:${resolution.contact.phone}`}>{resolution.contact.phone}</a>{' '}
-          <a href={resolution.contact.source_url} target="_blank" rel="noopener noreferrer">
-            (Cigna source)
-          </a>
-          . Use the provider number on this member’s card if it differs.
-        </p>
-        <ol>
-          {resolution.contact.questions.map((question) => (
-            <li key={question}>{question}</li>
-          ))}
-        </ol>
-      </details>
     </section>
   )
 }

@@ -26,6 +26,13 @@ def card_fields(pages: list[tuple[int, str]]) -> tuple[dict, dict]:
 
     def add(key: str, value: str, page: int, quote: str):
         value = value.strip()
+        if key == 'provider_service_phone':
+            digits = re.sub(r'\D', '', value)
+            if len(digits) == 11 and digits.startswith('1'):
+                digits = digits[1:]
+            if len(digits) != 10 or digits[0] in '01' or digits[3] in '01':
+                return
+            value = f'{digits[:3]}-{digits[3:6]}-{digits[6:]}'
         if not value or key in conflicts:
             return
         if key in fields and fields[key] != value:
@@ -46,6 +53,7 @@ def card_fields(pages: list[tuple[int, str]]) -> tuple[dict, dict]:
         "coverage_date": r"(?:coverage|effective)\s*date",
         "coinsurance": r"coinsurance",
         "specialist_copay": r"specialist(?:\s+(?:office|visit))?(?:\s+copay)?",
+        "provider_service_phone": r"(?:provider|physician)\s+(?:services?|relations?|care)|for\s+providers?",
     }
     for page, text in pages:
         lines = [" ".join(line.split()) for line in text.splitlines() if line.strip()]

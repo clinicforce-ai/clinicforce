@@ -1,6 +1,7 @@
 import type { PrevisitEstimate } from '../../services/api/commercial-estimator'
 import { money } from './format'
 import CignaPriceResolution from './CignaPriceResolution'
+import PayerCallResolution from './PayerCallResolution'
 
 export default function TemporaryRateReference({ result }: { result: PrevisitEstimate }) {
   const reference = result.temporary_rate_reference
@@ -37,6 +38,7 @@ export default function TemporaryRateReference({ result }: { result: PrevisitEst
         </details>
       )}
       <CignaPriceResolution result={result} />
+      <PayerCallResolution result={result} />
     </>
   )
 }

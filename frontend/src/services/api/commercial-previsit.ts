@@ -24,6 +24,7 @@ import type {
   EcwEligibilityReference,
   StediPlanDetails,
   CignaPriceResolution,
+  PayerCallResolution,
   EligibilityTiming,
 } from './commercial-visit-types'
 import type { PrevisitBenefits } from './commercial-benefits'
@@ -47,6 +48,7 @@ export type PrevisitEstimate = {
   cpt_authorization?: CptAuthorizationContext
   cash_fallback?: { kind?: string; reason: string }
   cigna_price_resolution?: CignaPriceResolution | null
+  payer_call_resolution?: PayerCallResolution | null
   temporary_rate_reference?: TemporaryRateReference
   cigna_office_fee_scenarios?: CignaOfficeFeeScenarios
   aetna_diagnostic_reference?: AetnaDiagnosticReference
