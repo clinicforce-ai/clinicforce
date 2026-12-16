@@ -120,7 +120,7 @@ def select_benefit_rows(payload: dict[str, Any], service_type_code: str,
             if classes:
                 return 'BQ' not in priorities or classes != ['SPECIALIST']
             unrelated = [bool(re.fullmatch(
-                r'(?:telemedicine|telehealth|e-?visit|doctor on demand|hinge health|retail clinic|preventive (?:adult )?care)\b.*'
+                r'(?:(?:teladoc\s+)?virtual\s+(?:primary care|visit)|telemedicine|telehealth|e-?visit|doctor on demand|hinge health|retail clinic|preventive (?:adult )?care)\b.*'
                 r'|physician office doctor on demand not covered'
                 r'|(?:prediabetes|diabetes management)\b.*\bomada health only'
                 r'|applied behavior analysis\b.*|agents, drugs and/or supplies administered or obtained in connection with care',
@@ -233,6 +233,26 @@ def select_benefit_rows(payload: dict[str, Any], service_type_code: str,
             entries = [row for row in entries if row.get('code') not in {'A', 'B', 'F'}
                        or [note.strip().upper() for note in _benefit_notes(row.get('messages'))]
                            not in [[label] for label in other_office_labels]]
+        if (place_of_service == '11' and str(payload.get('payerId') or '') == '60054'
+                and len(payload.get('plans') or []) == 1
+                and isinstance(payload['plans'][0], dict)
+                and re.sub(r'[^a-z0-9]', '', str(payload['plans'][0].get('name') or '').casefold())
+                    == 'openaccessmc'
+                and office_role(provider_specialties or []) == 'specialist'):
+            # Aetna can return specialist, PCP, walk-in and virtual schedules
+            # together under STC 98. Keep one explicitly named in-person
+            # specialist row per benefit kind when it is unambiguous.
+            for kind in ('A', 'B'):
+                in_network = [row for row in entries if row.get('code') == kind
+                    and not _procedure(row) and '98' in (row.get('serviceTypeCodes') or [])
+                    and _network_indicator(row) in {'Y', 'YES', 'IN_NETWORK'}]
+                specialist = [row for row in in_network
+                    if any(str(pos.get('code') or '') == '11'
+                           for pos in row.get('placesOfService') or [] if isinstance(pos, dict))
+                    and any(re.match(r'^Specialist Visit or Evaluation(?:,|$)', note.strip(), re.I)
+                            for note in _benefit_notes(row.get('messages')))]
+                if len(specialist) == 1:
+                    entries = [row for row in entries if row not in in_network or row in specialist]
     def relevant_service(row: dict) -> bool:
         procedure = _procedure(row)
         if procedure:

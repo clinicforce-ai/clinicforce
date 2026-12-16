@@ -82,3 +82,80 @@ def test_unknown_tier_active_coverage_and_office_only_coinsurance_rows():
     assert benefits["coinsurance_percent"] == "20"
     assert benefits["coinsurance_id"] == "plans[0].benefits.coInsurance[1]"
     assert not any("different coinsurance rows" in reason for reason in benefits["review_reasons"])
+
+
+def test_in_person_office_status_ignores_separate_virtual_care_exclusion():
+    payload = {"plans": [{"name": "Example Commercial POS", "benefits": {
+        "statuses": [
+            {"status": "ACTIVE_COVERAGE", "service": {"system": "STC", "value": "30"}},
+            {"status": "ACTIVE_COVERAGE", "service": {"system": "STC", "value": "98"}},
+        ],
+        "coPayment": [{"service": {"system": "STC", "value": "98"},
+                       "coverageLevel": "FAMILY", "network": {"indicator": "Y"},
+                       "amount": "50", "messages": ["Specialist Visit or Evaluation"]}],
+        "nonCovered": [{"service": {"system": "STC", "value": "98"},
+                        "messages": ["Teladoc Virtual Primary Care General Medicine/EXCLUSION"]}],
+    }}]}
+
+    office = normalize_stedi_271(payload, "98", False, procedure_code="99204",
+        office_visit=True, service_date="2026-12-15", place_of_service="11",
+        provider_specialties=["Neurology"])
+
+    assert office["active"] is True
+    assert office["coverage_status_conflict"] is False
+    assert office["copay_cents"] == 5000
+
+    from copy import deepcopy
+    broad_exclusion = deepcopy(payload)
+    broad_exclusion["plans"][0]["benefits"]["nonCovered"][0]["messages"] = ["Office Visits Excluded"]
+    blocked = normalize_stedi_271(broad_exclusion, "98", False,
+        procedure_code="99204", office_visit=True, service_date="2026-12-15",
+        place_of_service="11", provider_specialties=["Neurology"])
+    assert blocked["active"] is not True
+
+
+def test_aetna_in_person_specialist_rows_do_not_mix_with_primary_or_virtual_visits():
+    def term(value, notes, *, kind, office=True):
+        row = {"service": {"system": "STC", "value": "98"},
+               "coverageLevel": "FAMILY", "network": {"indicator": "Y"},
+               "messages": notes}
+        if office:
+            row["placesOfService"] = [{"code": "11"}]
+        row["amount" if kind == "copay" else "percent"] = value
+        return row
+
+    payload = {"payerId": "60054", "plans": [{"name": "Open Access MC", "benefits": {
+        "statuses": [{"status": "ACTIVE_COVERAGE",
+                      "service": {"system": "STC", "value": "98"}}],
+        "coPayment": [
+            term("50", ["All Other In-Network Providers",
+                        "Specialist Visit or Evaluation,COPAY INCLUDED IN OOP"], kind="copay"),
+            term("25", ["Patient's Primary Care Physician"], kind="copay"),
+            term("25", ["All Other In-Network Providers", "Walk In Clinic Visit"],
+                 kind="copay", office=False),
+            term("25", ["Primary Care Visit or Evaluation"], kind="copay"),
+            term("50", ["Telemedicine Specialist Visit"], kind="copay", office=False),
+        ],
+        "coInsurance": [
+            term("0", ["All Other In-Network Providers", "Specialist Visit or Evaluation"],
+                 kind="coinsurance"),
+            term("0", ["All Other In-Network Providers", "Telemedicine Specialist Visit"],
+                 kind="coinsurance", office=False),
+        ],
+    }}]}
+
+    specialist = normalize_stedi_271(payload, "98", True, procedure_code="99204",
+        office_visit=True, service_date="2026-12-15", place_of_service="11",
+        provider_specialties=["Neurology"])
+    unknown_role = normalize_stedi_271(payload, "98", True, procedure_code="99204",
+        office_visit=True, service_date="2026-12-15", place_of_service="11")
+
+    assert specialist["copay_cents"] == 5000
+    assert specialist["coinsurance_percent"] == "0"
+    assert unknown_role["copay_cents"] is None
+    from copy import deepcopy
+    other_product = deepcopy(payload)
+    other_product["plans"][0]["name"] = "Different POS"
+    assert normalize_stedi_271(other_product, "98", True, procedure_code="99204",
+        office_visit=True, service_date="2026-12-15", place_of_service="11",
+        provider_specialties=["Neurology"])["copay_cents"] is None
