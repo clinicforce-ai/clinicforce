@@ -209,6 +209,32 @@ def test_retry_recovers_definite_failure_but_holds_uncertain_case(monkeypatch):
     assert ('retry', 'estimated') in states and ('uncertain', 'manual_review') in states
 
 
+def test_interrupted_workflow_without_saved_case_is_held_for_review(monkeypatch):
+    monkeypatch.setattr(ecw_next_day, '_config', lambda: ('clinic', 'https://ehr.test/fhir', {'office-1'}, 'America/Denver'))
+    monkeypatch.setattr(ecw_backend, 'practice_booked_appointments', AsyncMock(return_value=[visit('interrupted')]))
+    monkeypatch.setattr(ecw_backend, 'appointment_patient', AsyncMock(return_value={
+        'id': 'ecw-1', 'given_name': 'Synthetic', 'family_name': 'Test', 'birth_date': '1980-01-01'}))
+    monkeypatch.setattr(ecw_next_day_store, 'import_visit', lambda *_: {
+        'patient_id': 'patient', 'intake_id': 'intake', 'created': True, 'state': 'imported'})
+    monkeypatch.setattr(ecw_next_day_store, 'reconcile_missing', lambda *_: 0)
+    states = []
+    monkeypatch.setattr(ecw_next_day_store, 'set_visit_state', lambda _p, _i, _v, state, **_kw: states.append(state))
+    monkeypatch.setattr(ecw_next_day, '_saved_visit', lambda *_: None)
+    monkeypatch.setattr(ecw_next_day, '_estimate', AsyncMock(side_effect=RuntimeError('synthetic interruption')))
+
+    class Lock:
+        def execute(self, *_):
+            pass
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(ecw_next_day, '_lock', lambda *_: Lock())
+    summary = asyncio.run(ecw_next_day.run(DAY))
+    assert summary['result'] == 'partial_failure'
+    assert states == ['processing', 'manual_review']
+
+
 @pytest.mark.skipif(not os.getenv('STAFF_TEST_DATABASE_URL'), reason='Disposable PostgreSQL required')
 def test_import_receipts_are_idempotent_and_authoritatively_linked():
     database = os.environ['STAFF_TEST_DATABASE_URL']

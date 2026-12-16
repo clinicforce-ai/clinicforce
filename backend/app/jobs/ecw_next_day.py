@@ -179,13 +179,17 @@ async def run(day_value: str | None = None, *, dry_run: bool = False) -> dict:
                         else 'manual_review'] += 1
             except Exception:
                 try:
-                    has_saved_case = await run_in_threadpool(
+                    saved_after_error = await run_in_threadpool(
                         _saved_visit, practice_id, imported['patient_id'], visit)
                 except Exception:
-                    has_saved_case = True
+                    saved_after_error = None
+                # The absence of a saved case cannot prove that an outbound
+                # payer request never started. Hold the visit instead of
+                # automatically repeating a potentially paid transaction.
                 await run_in_threadpool(ecw_next_day_store.set_visit_state, practice_id, issuer, visit['id'],
-                                        'manual_review' if has_saved_case else 'failed',
-                                        reason_code='processing_interrupted' if has_saved_case else 'processing_failed')
+                                        'manual_review',
+                                        case_id=saved_after_error[1] if saved_after_error else None,
+                                        reason_code='processing_interrupted')
                 summary['failed'] += 1
         summary['result'] = 'complete' if not summary['failed'] else 'partial_failure'
         return summary
