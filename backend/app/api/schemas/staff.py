@@ -152,6 +152,26 @@ class PrebookingDiscoveryRequest(Model):
         return value
 
 
+class PrebookingRecoveryRequest(Model):
+    """One bounded identity-recovery 270; each call makes at most one payer inquiry."""
+
+    payer_id: str = Field(min_length=1, max_length=100)
+    given_name: str = Field(min_length=1, max_length=100)
+    family_name: str = Field(min_length=1, max_length=100)
+    birth_date: date
+    member_id: str = Field(min_length=1, max_length=80)
+    variant: Literal['full', 'without_member', 'without_birth_date'] = 'full'
+
+
+class PrebookingRecoveryResponse(Model):
+    status: Literal['matched', 'unresolved', 'unavailable']
+    check_id: str | None = None
+    error_codes: list[str] = Field(default_factory=list)
+    given_name: str | None = None
+    family_name: str | None = None
+    message: str
+
+
 class PrebookingDiscoveryResponse(Model):
     status: Literal["matched", "no_match", "multiple", "pending", "unavailable"]
     message: str

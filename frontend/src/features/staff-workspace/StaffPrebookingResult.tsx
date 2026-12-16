@@ -3,6 +3,7 @@ import type {
   PrebookingPlan,
   PrebookingTerms,
 } from '../../services/api/prebooking-eligibility'
+import InsuranceCards from '../insurance-card/InsuranceCards'
 
 const money = (cents: number | null | undefined) =>
   cents == null
@@ -64,9 +65,15 @@ function BenefitTerms({ terms }: { terms: PrebookingTerms }) {
 export default function StaffPrebookingResult({
   result,
   plan,
+  ecwIntakeId,
+  ecwStatus,
+  cardRefresh,
 }: {
   result: PrebookingEstimate
   plan: PrebookingPlan
+  ecwIntakeId?: string | null
+  ecwStatus?: 'loading' | 'found' | 'unavailable'
+  cardRefresh?: number
 }) {
   const address = result.patient_address
   const registration = result.patient_registration
@@ -192,6 +199,24 @@ export default function StaffPrebookingResult({
           <p>
             The insurer did not return one patient matching this member ID and birth date.
             Registration details are unavailable.
+          </p>
+        )}
+      </section>
+      <section className="prebooking-card-result" aria-label="Insurance card preview">
+        {ecwStatus === 'loading' && (
+          <p role="status">Checking NMCT eCW for an existing insurance card…</p>
+        )}
+        {ecwIntakeId && (
+          <InsuranceCards
+            key={`${ecwIntakeId}:${cardRefresh || 0}`}
+            intakeId={ecwIntakeId}
+            background
+            inline
+          />
+        )}
+        {ecwStatus === 'unavailable' && (
+          <p className="staff-small staff-muted">
+            No matching NMCT eCW card is available. Staff can request a card from the caller below.
           </p>
         )}
       </section>

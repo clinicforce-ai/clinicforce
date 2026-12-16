@@ -185,8 +185,8 @@ def create_intake(intake_id: str, staff: dict, documents: list[dict], source: st
 
 def find_ecw_intake(practice_id: str, ecw_patient_id: str) -> dict | None:
     with _connection() as connection:
-        row = connection.execute("""SELECT i.id FROM staff_intakes i JOIN staff_patients p ON p.id=i.patient_id AND p.practice_id=i.practice_id
-            WHERE i.practice_id=%s AND p.ecw_patient_id=%s ORDER BY i.updated_at DESC LIMIT 1""", (practice_id, ecw_patient_id)).fetchone()
+        row = connection.execute("""SELECT i.id FROM staff_intakes i LEFT JOIN staff_patients p ON p.id=i.patient_id AND p.practice_id=i.practice_id WHERE i.practice_id=%s AND (p.ecw_patient_id=%s OR (i.source='ecw_lookup' AND i.patient_id IS NULL AND i.fields->>'ecw_patient_id'=%s)) ORDER BY CASE WHEN p.ecw_patient_id=%s THEN 0 ELSE 1 END, i.updated_at DESC LIMIT 1""",
+            (practice_id, ecw_patient_id, ecw_patient_id, ecw_patient_id)).fetchone()
     return get_intake(row['id'], practice_id) if row else None
 
 

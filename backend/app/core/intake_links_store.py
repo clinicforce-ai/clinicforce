@@ -49,6 +49,11 @@ def _connection():
                         submission_hash TEXT, submission_id TEXT, events JSONB NOT NULL DEFAULT '[]'
                     )""")
                     connection.execute("CREATE INDEX IF NOT EXISTS insurance_upload_links_practice_idx ON insurance_upload_links (practice_id,created_at DESC)")
+                    connection.execute("ALTER TABLE insurance_upload_links ADD COLUMN IF NOT EXISTS send_request_key TEXT")
+                    connection.execute("ALTER TABLE insurance_upload_links ADD COLUMN IF NOT EXISTS email_recipient TEXT")
+                    connection.execute("ALTER TABLE insurance_upload_links ADD COLUMN IF NOT EXISTS email_status TEXT")
+                    connection.execute("ALTER TABLE insurance_upload_links ADD COLUMN IF NOT EXISTS email_message_id TEXT")
+                    connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS insurance_upload_links_send_key_idx ON insurance_upload_links(practice_id,send_request_key) WHERE send_request_key IS NOT NULL")
                     connection.execute("""CREATE TABLE IF NOT EXISTS insurance_upload_limits (
                         key_hash TEXT PRIMARY KEY, attempts INTEGER NOT NULL, window_started TEXT NOT NULL
                     )""")
@@ -96,6 +101,52 @@ def create_link(clinic: dict, actor: dict | None = None, patient_id: str | None 
              patient_id, stamp.isoformat(), (stamp + timedelta(hours=72 if actor else 1)).isoformat(),
              json.dumps([staff_store._event("Patient upload link created", actor or "Patient upload")]))).fetchone()
     return dict(row), code
+
+
+def email_request(practice_id: str, request_key: str) -> dict | None:
+    with _connection() as connection:
+        row = connection.execute("SELECT id,created_by,expected_patient_id,email_recipient,email_status FROM insurance_upload_links WHERE practice_id=%s AND send_request_key=%s",
+                                 (practice_id, request_key)).fetchone()
+    return dict(row) if row else None
+
+
+def create_email_link(clinic: dict, actor: dict, patient_id: str | None, recipient: str,
+                      request_key: str) -> tuple[dict, str | None]:
+    """Reserve one link and one SES attempt for an idempotency key."""
+    if not clinic.get('npi'):
+        raise UploadLinkError("A clinic administrator must set the clinic's NPI before requesting a card.")
+    stamp = datetime.now(timezone.utc)
+    code = secrets.token_urlsafe(32)
+    with _connection() as connection:
+        patient = (connection.execute("SELECT id FROM staff_patients WHERE id=%s AND practice_id=%s AND identity_status='confirmed' AND ecw_patient_id IS NOT NULL",
+                                     (patient_id, actor['practice_id'])).fetchone() if patient_id else None)
+        if (patient_id and not patient) or clinic['id'] != actor['practice_id']:
+            raise UploadLinkError('Confirmed eCW patient not found for this clinic.', 404)
+        row = connection.execute("""INSERT INTO insurance_upload_links
+            (id,token_hash,clinic_code,practice_id,clinic_name,created_by,expected_patient_id,status,created_at,expires_at,events,
+             send_request_key,email_recipient,email_status)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,'pending',%s,%s,%s::jsonb,%s,%s,'sending')
+            ON CONFLICT DO NOTHING RETURNING *""",
+            (str(uuid4()), _hash(code), clinic['npi'], clinic['id'], clinic['name'], actor['id'], patient_id,
+             stamp.isoformat(), (stamp + timedelta(hours=72)).isoformat(),
+             json.dumps([staff_store._event('Patient upload link email requested', actor)]), request_key, recipient)).fetchone()
+        if not row:
+            existing = connection.execute("SELECT * FROM insurance_upload_links WHERE practice_id=%s AND send_request_key=%s",
+                                          (actor['practice_id'], request_key)).fetchone()
+            if not existing or existing['created_by'] != actor['id'] or existing['expected_patient_id'] != patient_id:
+                raise UploadLinkError('This request key was already used.', 409)
+            return dict(existing), None
+    return dict(row), code
+
+
+def finish_email_request(link_id: str, practice_id: str, status: str, message_id: str | None = None) -> None:
+    if status not in {'accepted', 'failed', 'unknown'}:
+        raise ValueError('Invalid email status')
+    with _connection() as connection:
+        connection.execute("""UPDATE insurance_upload_links SET email_status=%s,email_message_id=%s,
+            status=CASE WHEN %s='failed' THEN 'revoked' ELSE status END
+            WHERE id=%s AND practice_id=%s AND email_status='sending'""",
+            (status, message_id, status, link_id, practice_id))
 
 
 def _usable(row: dict | None) -> dict:

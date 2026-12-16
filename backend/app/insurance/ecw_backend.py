@@ -394,6 +394,14 @@ from app.insurance.ecw.ecw_coverage_fields import (
 from app.insurance.ecw.ecw_patients import _patient_for_profile as _resolve_patient_for_profile, _patient_suggestions, patient_account_number
 
 
+from app.insurance.ecw.ecw_patient_contact import patient_email_for_card_request as _read_patient_email_for_card_request
+
+
+async def patient_email_for_card_request(clinic_patient: dict, *,
+                                         transport: httpx.AsyncBaseTransport | None = None) -> str:
+    return await _read_patient_email_for_card_request(sys.modules[__name__], clinic_patient, transport=transport)
+
+
 async def _patient_for_profile(client: httpx.AsyncClient, issuer: str, token: str, profile: dict[str, Any],
                                *, allow_suggestions: bool = False) -> tuple[dict, str, str | None]:
     # Resolve transport attributes at call time so existing test and operator patch points keep working.

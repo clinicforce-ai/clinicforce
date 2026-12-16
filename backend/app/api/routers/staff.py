@@ -28,7 +28,6 @@ from app.core.request_address import request_address
 from app.insurance import commercial, commercial_store, ecw_backend, era835, golden, missing_rates, network_participation, store, v1_sources
 from app.logs.collection_audit import collection_event
 
-
 router = APIRouter(prefix="/api/staff", tags=["staff"])
 STAFF_COOKIE = "clinicforce_staff_session"
 NO_STORE = {"Cache-Control": "no-store", "Pragma": "no-cache", "Referrer-Policy": "no-referrer"}
@@ -259,6 +258,7 @@ def manual_card_fields(full_name: str, member_id: str, birth_date: str) -> dict:
 from app.api.routers.staff_flow.staff_cards import create_ecw_lookup, upload_cards
 from app.api.routers.staff_flow.staff_prebooking import prebooking_options, prebooking_check
 from app.api.routers.staff_flow.staff_prebooking_discovery import prebooking_estimate_discover
+from app.api.routers.staff_flow.staff_prebooking_recovery import prebooking_recovery_check
 from app.api.routers.staff_flow import staff_issues as _staff_issues
 
 

@@ -4,7 +4,8 @@ import asyncio
 import logging
 from datetime import date
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
+from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, File, Form, HTTPException, Path as ApiPath, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
@@ -13,9 +14,9 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.api.routers import staff
 from app.api.settings import MAX_INSURANCE_CARD_BYTES, PUBLIC_BASE_URL
-from app.core import clinic_email, clinic_store, intake_links_store as links, object_store, staff_store
+from app.core import clinic_card_email, clinic_email, clinic_store, intake_links_store as links, object_store, staff_store
 from app.core.request_address import request_address
-from app.insurance import patient_card_extraction, v1_sources
+from app.insurance import ecw_backend, patient_card_extraction, v1_sources
 
 
 router = APIRouter(tags=["patient insurance upload"])
@@ -60,6 +61,26 @@ class LinkMetadata(BaseModel):
 
 class CardReadResult(BaseModel):
     fields: CardFieldSuggestions = Field(description="Available patient identity and member ID from the clinic record and card PDF/image.")
+
+
+class PrebookingCardRequest(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    request_id: UUID = Field(description='Client-generated idempotency UUID for one staff click. Reusing it never sends another email.')
+    recipient: str | None = Field(default=None, max_length=254, description='Caller-confirmed email for a new patient without an NMCT eCW record.')
+    intake_id: str | None = Field(default=None, max_length=100, description='Automatically matched eCW intake whose current Patient email is re-read.')
+
+    @model_validator(mode='after')
+    def one_source(self):
+        if bool(self.recipient) == bool(self.intake_id):
+            raise ValueError('Provide either a caller-confirmed email or an eCW intake')
+        return self
+
+
+class CardEmailResult(BaseModel):
+    status: Literal['accepted', 'unknown', 'failed', 'sending'] = Field(description='Accepted means SES accepted the message, not inbox delivery. Unknown must be checked in SES activity before another request.')
+    recipient: str | None = None
+    link_id: str | None = None
+    detail: str
 
 
 async def call(function, *args, **kwargs):
@@ -151,6 +172,71 @@ async def create_link(body: Create, request: Request):
     return JSONResponse(created(row, code, for_staff=True), status_code=201, headers=HEADERS)
 
 
+@router.post('/api/staff/prebooking/request-insurance-card', response_model=CardEmailResult,
+             description='Send one optional insurance-card request from the signed-in staff email through SES. For an automatic unique eCW match, re-read the current Patient email. For a new caller without an NMCT record, staff provide a confirmed email. The one-use upload link needs no appointment; repeated request IDs never resend. A generic upload remains unverified until staff review.')
+async def request_prebooking_card(body: PrebookingCardRequest, request: Request):
+    actor = await staff.require_staff(request)
+    key = str(body.request_id)
+    previous = await call(links.email_request, actor['practice_id'], key)
+    if previous:
+        if (previous['created_by'] != actor['id'] or
+                (body.recipient and previous['email_recipient'].casefold() != body.recipient.casefold())):
+            raise HTTPException(409, 'This request ID was already used.', headers=HEADERS)
+        return JSONResponse({'status': previous['email_status'], 'recipient': previous['email_recipient'],
+                             'link_id': previous['id'], 'detail': 'This request was already processed; no second email was sent.'}, headers=HEADERS)
+    try:
+        sender = clinic_card_email.staff_sender(actor['username'])
+    except clinic_card_email.CardEmailError as exc:
+        raise HTTPException(503, str(exc), headers=HEADERS) from None
+    if not await run_in_threadpool(clinic_store.allow_action, 'card-email-staff', actor['id'], 20, 3600):
+        raise HTTPException(429, 'Too many card requests from this staff account. Try again later.', headers=HEADERS)
+    patient_id = None
+    if body.intake_id:
+        intake = await staff.owned_intake(body.intake_id, actor)
+        fields = intake.get('fields') or {}
+        if intake.get('source') != 'ecw_lookup' or not all(fields.get(k) for k in ('ecw_patient_id', 'given_name', 'family_name', 'birth_date')):
+            raise HTTPException(409, 'No unique eCW Patient is linked to this pre-booking intake.', headers=HEADERS)
+        try:
+            recipient = await ecw_backend.patient_email_for_card_request({
+                'identity_status': 'confirmed', 'ecw_patient_id': fields['ecw_patient_id'],
+                'given_name': fields['given_name'], 'family_name': fields['family_name'],
+                'birth_date': fields['birth_date'], 'ecw_account_number': fields.get('ecw_account_number')})
+        except ecw_backend.EcwBackendError as exc:
+            raise HTTPException(409, str(exc), headers=HEADERS) from None
+        patient = intake.get('patient') or {}
+        if patient.get('identity_status') == 'confirmed' and patient.get('ecw_patient_id') == fields['ecw_patient_id']:
+            patient_id = patient['id']
+    else:
+        try:
+            recipient = clinic_email._address(body.recipient or '')
+        except ValueError as exc:
+            raise HTTPException(422, str(exc), headers=HEADERS) from None
+    if not await run_in_threadpool(clinic_store.allow_action, 'card-email-recipient', actor['practice_id'] + ':' + recipient.casefold(), 3, 86400):
+        raise HTTPException(429, 'Too many card requests to this address today. Try again later.', headers=HEADERS)
+    clinic_value = await run_in_threadpool(clinic_store.get_for_practice, actor['practice_id'], actor['practice_name'])
+    row, code = await call(links.create_email_link, clinic_value, actor, patient_id, recipient, key)
+    if code is None:
+        return JSONResponse({'status': row['email_status'], 'recipient': row['email_recipient'],
+                             'link_id': row['id'], 'detail': 'This request was already processed; no second email was sent.'}, headers=HEADERS)
+    url = created(row, code, for_staff=True)['url']
+    try:
+        message_id = await run_in_threadpool(clinic_card_email.send, sender=sender, recipient=recipient,
+                                              clinic_name=clinic_value['name'], link_url=url)
+    except clinic_card_email.CardEmailError as exc:
+        outcome = 'unknown' if exc.uncertain else 'failed'
+        await call(links.finish_email_request, row['id'], actor['practice_id'], outcome)
+        return JSONResponse({'status': outcome, 'recipient': recipient, 'link_id': row['id'], 'detail': str(exc)},
+                            status_code=202 if exc.uncertain else 200, headers=HEADERS)
+    except Exception:
+        await call(links.finish_email_request, row['id'], actor['practice_id'], 'unknown')
+        return JSONResponse({'status': 'unknown', 'recipient': recipient, 'link_id': row['id'],
+                             'detail': 'The SES result is unknown. Check SES activity before trying again.'},
+                            status_code=202, headers=HEADERS)
+    await call(links.finish_email_request, row['id'], actor['practice_id'], 'accepted', message_id)
+    return JSONResponse({'status': 'accepted', 'recipient': recipient, 'link_id': row['id'],
+                         'detail': 'SES accepted the card request. Inbox delivery is not confirmed.'}, headers=HEADERS)
+
+
 @router.get("/api/staff/patients/dashboard")
 async def patient_dashboard(request: Request):
     """List practice-owned patients, card availability, and verified eCW visit dates.
@@ -170,6 +256,16 @@ async def get_links(request: Request):
     actor = await staff.require_staff(request)
     rows = await call(links.list_links, actor["practice_id"])
     return JSONResponse({"upload_links": [public_link(row) for row in rows]}, headers=HEADERS)
+
+
+@router.get('/api/staff/upload-links/{link_id}',
+            description='Read a practice-owned card request status and receipt intake without returning the private upload URL.')
+async def get_link(link_id: str, request: Request):
+    actor = await staff.require_staff(request)
+    row = await call(links.owned_request, link_id, actor['practice_id'])
+    if not row:
+        raise HTTPException(404, 'Upload request not found.', headers=HEADERS)
+    return JSONResponse(public_link(row), headers=HEADERS)
 
 
 @router.post("/api/staff/upload-links/{link_id}/revoke")

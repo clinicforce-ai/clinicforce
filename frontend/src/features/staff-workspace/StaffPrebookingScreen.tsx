@@ -1,10 +1,14 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { ArrowLeft } from 'lucide-react'
 import { ApiError } from '../../services/api/client'
 import StaffPrebookingResult from './StaffPrebookingResult'
 import StaffPrebookingPlan from './StaffPrebookingPlan'
 import { visitTypeHint } from './prebookingHints'
 import PrebookingIssueReport from './PrebookingIssueReport'
+import PrebookingCardRequest from './PrebookingCardRequest'
+import PrebookingRecovery from './PrebookingRecovery'
+import { createStaffEcwLookup } from '../../services/api/staff-intake'
+import type { StaffIntake } from '../../services/api/staff-contracts'
 import {
   checkPrebookingEstimate,
   getPrebookingContexts,
@@ -12,6 +16,7 @@ import {
   planPrebookingServices,
   type PrebookingDetails,
   type PrebookingEstimate,
+  type PrebookingDiscovery,
   type PrebookingPlan,
 } from '../../services/api/prebooking-eligibility'
 type Payer = Awaited<ReturnType<typeof getPrebookingOptions>>['payers'][number]
@@ -44,7 +49,61 @@ export default function StaffPrebookingScreen({
   const [plan, setPlan] = useState<PrebookingPlan | null>(null)
   const [selected, setSelected] = useState<Record<string, number>>({})
   const [result, setResult] = useState<PrebookingEstimate | null>(null)
+  const [ecwIntake, setEcwIntake] = useState<StaffIntake | null>(null)
+  const [ecwStatus, setEcwStatus] = useState<'loading' | 'found' | 'unavailable'>('unavailable')
+  const [cardRefresh, setCardRefresh] = useState(0)
+  const [cardSession, setCardSession] = useState(0)
+  const onCardReceived = useCallback(() => setCardRefresh((value) => value + 1), [])
   const today = new Date().toLocaleDateString('en-CA')
+  useEffect(() => {
+    let active = true
+    if (
+      !result?.patient_registration ||
+      !result.patient_given_name ||
+      !result.patient_family_name
+    ) {
+      return () => {
+        active = false
+      }
+    }
+    void createStaffEcwLookup({
+      given_name: result.patient_given_name,
+      middle_initial: '',
+      family_name: result.patient_family_name,
+      birth_date: result.patient_birth_date,
+    })
+      .then((match) => {
+        if (!active) return
+        if ('status' in match && match.status === 'selection_required') {
+          setEcwStatus('unavailable')
+        } else if ('id' in match) {
+          setEcwIntake(match)
+          setEcwStatus('found')
+        }
+      })
+      .catch(() => {
+        if (active) setEcwStatus('unavailable')
+      })
+    return () => {
+      active = false
+    }
+  }, [result])
+  function clearResult() {
+    setCardSession((value) => value + 1)
+    setResult(null)
+    setEcwIntake(null)
+    setEcwStatus('unavailable')
+  }
+  function showResult(estimate: PrebookingEstimate) {
+    setCardSession((value) => value + 1)
+    setEcwIntake(null)
+    setEcwStatus(
+      estimate.patient_registration && estimate.patient_given_name && estimate.patient_family_name
+        ? 'loading'
+        : 'unavailable',
+    )
+    setResult(estimate)
+  }
   useEffect(() => {
     getPrebookingContexts()
       .then(({ contexts: choices }) => {
@@ -82,14 +141,14 @@ export default function StaffPrebookingScreen({
       [key]: value,
       ...(key === 'payer_id' && !value ? { payer_eligibility_support: null } : {}),
     }))
-    setResult(null)
+    clearResult()
     setError('')
   }
   function changeReason(value: string) {
     setReason(value)
     setPlan(null)
     setSelected({})
-    setResult(null)
+    clearResult()
   }
   function toggle(code: string, group?: PrebookingPlan['groups'][number]) {
     setSelected((current) => {
@@ -104,7 +163,7 @@ export default function StaffPrebookingScreen({
       }
       return next
     })
-    setResult(null)
+    clearResult()
   }
   async function check(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -118,7 +177,7 @@ export default function StaffPrebookingScreen({
       return
     }
     setBusy(plan ? 'checking' : 'planning')
-    setResult(null)
+    clearResult()
     setError('')
     try {
       const planned = plan || (await planPrebookingServices(reason.trim(), visitType))
@@ -153,7 +212,7 @@ export default function StaffPrebookingScreen({
         subscriber_birth_date: null,
         selected_services: Object.entries(included).map(([code, units]) => ({ code, units })),
       })
-      setResult(estimate)
+      showResult(estimate)
     } catch (caught) {
       setError(
         caught instanceof ApiError && [0, 408].includes(caught.status)
@@ -162,6 +221,43 @@ export default function StaffPrebookingScreen({
             ? caught.message
             : 'The insurer check could not be completed.',
       )
+    } finally {
+      setBusy(null)
+    }
+  }
+  async function checkRecovered({
+    details,
+    payerName,
+    discovery,
+  }: {
+    details: PrebookingDetails
+    payerName: string
+    discovery?: PrebookingDiscovery
+  }) {
+    if (!plan || !Object.keys(selected).length)
+      throw new Error('The visit plan is unavailable. Start a new check.')
+    setBusy('checking')
+    setError('')
+    try {
+      const estimate = await checkPrebookingEstimate({
+        ...details,
+        insurer_text: payerName,
+        reason: reason.trim(),
+        visit_type: visitType,
+        service_date: null,
+        network_context_id: contextId || null,
+        relationship: discovery?.relationship === 'dependent' ? 'dependent' : 'self',
+        subscriber_given_name: discovery?.subscriber_given_name || '',
+        subscriber_family_name: discovery?.subscriber_family_name || '',
+        subscriber_birth_date: discovery?.subscriber_birth_date || null,
+        selected_services: Object.entries(selected).map(([code, units]) => ({ code, units })),
+      })
+      setForm(details)
+      setInsurer(payerName)
+      showResult(estimate)
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'The corrected insurer check failed.')
+      throw caught
     } finally {
       setBusy(null)
     }
@@ -320,7 +416,7 @@ export default function StaffPrebookingScreen({
             onToggle={toggle}
             onUnits={(code, units) => {
               setSelected({ ...selected, [code]: units })
-              setResult(null)
+              clearResult()
             }}
           />
         )}
@@ -338,7 +434,32 @@ export default function StaffPrebookingScreen({
           save this check or create a patient record.
         </p>
       </form>
-      {result && plan && <StaffPrebookingResult result={result} plan={plan} />}
+      {result && plan && (
+        <StaffPrebookingResult
+          result={result}
+          plan={plan}
+          ecwIntakeId={ecwIntake?.id}
+          ecwStatus={ecwStatus}
+          cardRefresh={cardRefresh}
+        />
+      )}
+      {result && !result.patient_registration && result.check_ids.length > 0 && (
+        <PrebookingRecovery
+          key={result.check_ids.join(':')}
+          result={result}
+          details={form}
+          payerName={insurer}
+          networkContextId={contextId || null}
+          onResolved={checkRecovered}
+        />
+      )}
+      <PrebookingCardRequest
+        key={cardSession}
+        ecwIntakeId={ecwIntake?.id || null}
+        ecwLoading={ecwStatus === 'loading'}
+        suggestedEmail={result?.patient_registration?.email || ''}
+        onCardReceived={onCardReceived}
+      />
     </div>
   )
 }
