@@ -1,6 +1,7 @@
 """Commercial estimate route workflow."""
 from __future__ import annotations
 from app.api.routers import commercial_estimator as _api
+from app.insurance import cpt_policy
 from app.api.routers.commercial_flow.commercial_previsit_saved import reuse_saved_eligibility
 from app.api.routers.commercial_flow.commercial_previsit_reuse import reuse_previsit_case, retain_saved_group_binding, support_saved_card_conflict, saved_visit_cases, saved_visit_review_date, telehealth_inquiry_coverage, telehealth_setting
 from app.api.routers.commercial_flow.commercial_previsit_submit import submit_previsit_eligibility
@@ -480,7 +481,7 @@ async def previsit_estimate(value: _api.PrevisitInput, request: _api.Request, ba
         result["suggestions"] = await _api.run_in_threadpool(
             _api.cpt_suggester.suggest_preliminary_cpt_codes,
             str(inputs["reason"])[:8000] + f"\nPatient visit status from eCW: {inputs.get('visit_type') or 'unknown'}.",
-            source.get("recent_completed_appointments"))
+            source.get("recent_completed_appointments"), policy=await _api.run_in_threadpool(cpt_policy.load_for_request, session['practice_id']))
     reused_result = await reuse_previsit_case(
         _api, case=case, result=result, inputs=inputs, source=source,
         session=session, coverage=coverage, provider=provider,

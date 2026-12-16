@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 import base64
-
 from app.api.routers import commercial_estimator as _api
+from app.insurance import cpt_policy
 from app.api.routers.commercial_flow.commercial_previsit_reuse import (
     SAVED_RESPONSE_UNAVAILABLE, saved_benefits_for_review,
 )
@@ -416,7 +416,7 @@ async def _begin_coverage_discovery(result: dict, session: dict, inputs: dict, s
     elif inputs.get('reason'):
         result['suggestions'] = await _api.run_in_threadpool(_api.cpt_suggester.suggest_preliminary_cpt_codes,
             str(inputs['reason'])[:8000] + f"\nPatient visit status from eCW: {inputs.get('visit_type') or 'unknown'}.",
-            source.get('recent_completed_appointments'))
+            source.get('recent_completed_appointments'), policy=await _api.run_in_threadpool(cpt_policy.load_for_request, session['practice_id']))
     saved = case.get('previsit') or {}
     if case.get('previsit_discovery', {}).get('request_state') in {'pending', 'indeterminate'}:
         return await _api._start_previsit_recovery(case, session, provider, background_tasks)
