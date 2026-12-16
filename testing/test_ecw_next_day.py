@@ -141,6 +141,28 @@ def test_saved_case_deduplicates_paid_work():
         assert ecw_next_day._saved_visit('clinic', 'patient', {'id': 'visit-2'}) is None
 
 
+def test_job_uses_existing_previsit_flow_and_waits_for_saved_result():
+    completed = []
+    intake = {'id': 'intake', 'patient': {'id': 'patient', 'ecw_patient_id': 'ecw-1'},
+              'fields': {}, 'updated_at': '2026-12-16T12:00:00Z'}
+
+    async def previsit(value, session, _request, background):
+        assert value.appointment_id == 'visit-1'
+        assert session['practice_id'] == 'clinic' and session['patient_id'] == 'patient'
+        background.add_task(lambda: completed.append('finished'))
+        return {'check_id': 'case-1'}
+
+    with patch.object(staff_store, 'get_intake', return_value=intake), \
+         patch('app.api.routers.commercial_flow.commercial_estimate_route.previsit_for_session', side_effect=previsit), \
+         patch.object(ecw_next_day.store, 'get_case', return_value={'id': 'case-1', 'source_mode': 'commercial_previsit'}), \
+         patch('app.api.routers.commercial_estimator._previsit_result', return_value={
+             'collection_guidance': {'amount_cents': 1800}}):
+        result = asyncio.run(ecw_next_day._estimate('clinic', 'synthetic-issuer',
+            {'id': 'visit-1'}, {'patient_id': 'patient', 'intake_id': 'intake'}))
+    assert completed == ['finished']
+    assert result == ('estimated', 'case-1', 1800, None)
+
+
 def test_retry_recovers_definite_failure_but_holds_uncertain_case(monkeypatch):
     monkeypatch.setattr(ecw_next_day, '_config', lambda: ('clinic', 'https://ehr.test/fhir', {'office-1'}, 'America/New_York'))
     monkeypatch.setattr(ecw_backend, 'practice_booked_appointments', AsyncMock(return_value=[visit('retry'), visit('uncertain')]))
