@@ -35,12 +35,16 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
     ] }
   } else if (url.pathname === '/api/staff/prebooking-estimate/plan') {
     plans++
-    const isEmg = route.request().postDataJSON().reason.includes('EMG')
-    const code = isEmg ? '99213' : '99204'
-    body = { groups: [
-      { label: 'Office visit included in estimate', description: 'Starting visit scenario.', selection_mode: 'single', codes: (isEmg ? [code] : ['99202', '99203', '99204', '99205']).map((candidate) => ({ code: candidate, label: 'Office visit', reason: 'Office visit planning baseline; the billed level can differ.', role: 'consultation', service_type: '98', selected_by_default: candidate === code })) },
-      ...(isEmg ? [{ label: 'Possible testing', description: 'Confirm the planned nerve study count.', selection_mode: 'multiple', codes: [{ code: '95909', label: 'Nerve study', reason: 'Nerve study explicitly mentioned in the visit reason.', role: 'diagnostic', service_type: '73', selected_by_default: false }] }] : []),
-    ], notes: isEmg ? [] : ['No separate test is established.'], message: 'Starting estimate.' }
+    const planReason = route.request().postDataJSON().reason
+    const isEmg = planReason.includes('EMG')
+    body = !planReason.trim() ? { groups: [], notes: [], message: 'Describe the planned service.',
+      planning: { kind: 'unknown', source: 'question', question: 'What service is planned?', assumptions: [] } }
+      : { groups: isEmg ? [
+      { label: 'Nerve-conduction study count', description: 'Provisional scope.', selection_mode: 'single', codes: ['95907', '95909'].map((code) => ({ code, label: 'Nerve study', reason: 'Provisional level.', role: 'diagnostic_test', service_type: '73', selected_by_default: code === (planReason.includes('5 NCS studies') ? '95909' : '95907'), default_units: 1 })) },
+      { label: 'Planned needle EMG', description: 'Provisional one-limb scope.', selection_mode: 'multiple', codes: [{ code: '95886', label: 'Needle EMG', reason: 'Provisional needle exam.', role: 'diagnostic_test', service_type: '73', selected_by_default: true, default_units: 1 }] },
+    ] : [{ label: 'Office visit included in estimate', description: 'Starting visit scenario.', selection_mode: 'single', codes: ['99202', '99203', '99204', '99205'].map((code) => ({ code, label: 'Office visit', reason: 'Office visit planning baseline; the billed level can differ.', role: 'consultation', service_type: '98', selected_by_default: code === '99204', default_units: 1 })) }],
+      notes: isEmg ? [] : ['No separate test is established.'], message: isEmg ? 'Provisional EMG/NCS plan.' : 'Starting estimate.',
+      planning: isEmg ? { kind: 'emg_ncs', source: 'bedrock_provisional', question: 'Do you know the study count?', assumptions: ['Provisional testing scope.'] } : { kind: 'other', source: 'reason', question: '', assumptions: [] } }
   } else if (url.pathname === '/api/staff/prebooking-estimate/check') {
     checks++
     const inquiry = route.request().postDataJSON()
@@ -51,11 +55,16 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
       assert.equal(inquiry.family_name, '')
     }
     assert.equal(inquiry.network_context_id, multipleContexts ? null : 'context-1')
+    const isEmg = inquiry.reason.includes('EMG')
     const officeCode = inquiry.visit_type === 'established' ? '99213' : newOfficeCode
-    assert.equal(inquiry.selected_services.some((service) => service.code === officeCode && service.units === 1), true)
-    const addedEmg = inquiry.selected_services.some((service) => service.code === '95909')
-    assert.equal(inquiry.selected_services.length, addedEmg ? 2 : 1)
-    if (addedEmg) assert.equal(inquiry.selected_services.find((service) => service.code === '95909').units, 1)
+    assert.equal(inquiry.selected_services.some((service) => service.code === officeCode && service.units === 1), !isEmg)
+    const ncsCode = inquiry.selected_services.find((service) => /^959(0[7-9]|1[0-3])$/.test(service.code))?.code
+    assert.equal(inquiry.selected_services.length, isEmg ? 2 : 1)
+    if (isEmg) {
+      assert.ok(ncsCode)
+      assert.equal(inquiry.selected_services.find((service) => service.code === '95886')?.units, 1)
+      assert.equal(inquiry.planning_source, inquiry.reason.includes('Front desk confirmed') ? 'front_desk_correction' : 'bedrock_provisional')
+    }
     body = inquiry.payer_eligibility_support === 'NOT_SUPPORTED' ? {
       coverage: { status: 'needs_review', message: 'Stedi has no eligibility route.', coverage_start: null, coverage_end: null },
       payer: 'Example Administrator', checked_at: '2026-10-29T12:00:00Z', checked_on: '2026-10-29', check_ids: [],
@@ -84,13 +93,16 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
       network_status: 'in_network', network_evidence: { source: 'clinic_product_roster', reason: 'Synthetic NMCT participation.' }, plan_name: 'Example PPO', plan_type: 'PPO',
       benefits: { copay_cents: 2500, coinsurance_percent: '0', deductible_annual_cents: partial ? null : 100000, deductible_remaining_cents: partial ? null : 40000,
         oop_annual_cents: 300000, oop_remaining_cents: 120000 },
-      lines: [{ code: officeCode, units: 1, role: 'visit', service_type: '98', allowed_cents: 10000, patient_cents: partial ? null : 2500,
-        rate_source: 'Synthetic signed rate', benefits: { copay_cents: 2500 }, issues: [], conditions: [] },
-        ...(addedEmg ? [{ code: '95909', units: 1, role: 'diagnostic', service_type: '73', allowed_cents: 20000, patient_cents: 5000,
-          rate_source: 'Synthetic EMG rate', benefits: { coinsurance_percent: '25' }, issues: [], conditions: [] }] : [])],
-      allowed_total_cents: addedEmg ? 30000 : 10000, plan_total_cents: partial ? null : addedEmg ? 22500 : 7500,
-      patient_min_cents: partial ? null : addedEmg ? 7500 : 2500, patient_max_cents: partial ? null : addedEmg ? 7500 : 2500,
-      collection: { amount_cents: partial ? null : addedEmg ? 7500 : 2500, basis: partial ? 'needs_review' : 'anticipated_services', reason: partial ? 'The amount to collect has not been calculated.' : 'Synthetic approved advance.', components: null },
+      lines: isEmg ? [{ code: ncsCode, units: 1, role: 'nerve', service_type: '73', allowed_cents: 20000, patient_cents: 5000,
+        rate_source: 'Synthetic NCS rate', benefits: { coinsurance_percent: '25' }, issues: [], conditions: [] },
+        { code: '95886', units: 1, role: 'muscle', service_type: '73', allowed_cents: 10000, patient_cents: 2500,
+          rate_source: 'Synthetic EMG rate', benefits: { coinsurance_percent: '25' }, issues: [], conditions: [] }]
+        : [{ code: officeCode, units: 1, role: 'visit', service_type: '98', allowed_cents: 10000, patient_cents: partial ? null : 2500,
+          rate_source: 'Synthetic signed rate', benefits: { copay_cents: 2500 }, issues: [], conditions: [] }],
+      allowed_total_cents: isEmg ? 30000 : 10000, plan_total_cents: partial ? null : isEmg ? 22500 : 7500,
+      patient_min_cents: partial ? null : isEmg ? 7500 : 2500, patient_max_cents: partial ? null : isEmg ? 7500 : 2500,
+      collection: { amount_cents: isEmg ? null : partial ? null : 2500, basis: isEmg ? 'provisional_service_plan' : partial ? 'needs_review' : 'anticipated_services', reason: isEmg ? 'Do not collect from a provisional scope.' : partial ? 'The amount to collect has not been calculated.' : 'Synthetic approved advance.', components: null },
+      planning_provisional: isEmg,
       estimate_status: partial ? 'needs_review' : 'priced', issues: partial ? ['The insurer did not return enough applicable benefit terms to calculate the patient share.', 'Confirm the remaining individual deductible that applies to this visit.'] : [],
       next_steps: partial ? [{ why: 'The office benefit is incomplete.', action: 'Review the Stedi office rows.', value_to_check: 'Remaining individual deductible and out-of-pocket balance.' }] : [] }
       : { coverage: { status: 'payer_rejected', message: unexplained ? 'Insurer rejection code 99. Likely explanation (AI inference): the payer could not match the submitted policy.' : 'The insurer rejected the birth date. Check the subscriber birth date on the policy.', coverage_start: null, coverage_end: null },
@@ -189,14 +201,18 @@ try {
   await page.getByLabel('Patient visit type').selectOption('established')
   await page.getByLabel('Reason for visit').fill('hand numbness; EMG planned')
   await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
-  await page.getByText('Possible additions from the visit reason').waitFor()
+  await page.getByText('Synthetic EMG rate').waitFor()
   assert.equal(plans, 2)
   assert.equal(checks, 6)
-  assert.match(await page.locator('.prebooking-baseline').innerText(), /99213/)
-  await page.getByLabel(/Nerve study.*CPT 95909/).check()
+  assert.equal(await page.locator('.prebooking-baseline').count(), 0)
+  assert.match(await page.getByText('Collect on arrival').locator('..').innerText(), /Not calculated/)
+  assert.match(await page.locator('.nerve-study-ruler').innerText(), /95907/)
+  await page.getByLabel('Number of nerve conduction studies').fill('5')
   await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
   await page.getByText('Synthetic EMG rate').waitFor()
   assert.equal(checks, 7)
+  assert.equal(plans, 3)
+  assert.match(await page.locator('.nerve-study-ruler').innerText(), /95909/)
   assert.match(await page.locator('.prebooking-cost-grid').innerText(), /\$300\.00/)
   assert.match(await page.locator('.prebooking-cost-grid').innerText(), /\$75\.00/)
   assert.match(await page.locator('.prebooking-share-labels').innerText(), /\$225\.00/)
@@ -239,6 +255,9 @@ try {
   await page.getByLabel('Insurance company').fill('Example')
   await page.getByRole('option', { name: 'Example Health (EXAMPLE)' }).click()
   await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
+  assert.equal(checks, beforeInsurer)
+  await page.getByLabel('What service is planned?').fill('office consultation')
+  await page.getByRole('button', { name: 'Use answer and recheck' }).click()
   await page.getByText('Pat Example · Example Health', { exact: false }).waitFor()
   assert.equal(checks, beforeInsurer + 1)
   assert.equal(await page.getByLabel("Patient's first name").count(), 0)

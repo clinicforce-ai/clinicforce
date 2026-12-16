@@ -226,6 +226,8 @@ class PrebookingEstimateRequest(PrebookingEligibility, PrebookingPlanRequest):
     family_name: str = Field(default="", max_length=100, description="Optional for a self-policy inquiry using member ID and birth date; both names are required for a dependent or when the payer needs them")
     member_id: str = Field(default="", max_length=80, description="Optional for name-and-birth-date discovery; needed for a member-bound insured estimate unless the payer returns it")
     selected_services: list[PrebookingSelectedService] = Field(min_length=1, max_length=8)
+    planning_source: Literal['explicit_reason', 'bedrock_provisional', 'clinic_scenario', 'front_desk_correction', 'office_baseline', 'reason'] | None = Field(
+        default=None, description='Source of the selected service scenario; provisional assumptions never authorize collection')
     payer_eligibility_support: Literal["NOT_SUPPORTED"] | None = Field(default=None, description="Stedi directory option marker; the server verifies an unsupported route before skipping a 270")
     network_context_id: str | None = Field(default=None, max_length=100)
     service_date: date | None = Field(default=None, description="Tentative date; defaults to today")
@@ -272,6 +274,7 @@ class PrebookingPlanCandidate(Model):
     role: str
     service_type: str | None
     selected_by_default: bool = Field(default=False, description="Planning baseline included automatically; optional ideas remain unselected")
+    default_units: int = Field(default=1, ge=1, le=4)
 
 
 class PrebookingPlanGroup(Model):
@@ -281,10 +284,21 @@ class PrebookingPlanGroup(Model):
     codes: list[PrebookingPlanCandidate]
 
 
+class PrebookingPlanning(Model):
+    kind: Literal['unknown', 'other', 'office', 'emg_ncs']
+    source: str
+    policy_version: int | None = Field(default=None, description='Active clinic CPT planning policy revision, when configured')
+    codes: list[PrebookingSelectedService] = Field(default_factory=list)
+    separate_office: bool = False
+    question: str = ''
+    assumptions: list[str] = Field(default_factory=list)
+
+
 class PrebookingPlanResponse(Model):
     groups: list[PrebookingPlanGroup]
     notes: list[str]
     message: str
+    planning: PrebookingPlanning = Field(description="Automatic service intent, source, provisional assumptions and front-desk question")
 
 
 class PrebookingContextOption(Model):
@@ -421,6 +435,7 @@ class PrebookingEstimateResponse(Model):
     deposit_lines: list[PrebookingDepositLine] = Field(default_factory=list, description="Clinic cash or dated fee references used only to set a refundable deposit, never an insurer allowed amount")
     stedi_eligibility_support: Literal["NOT_SUPPORTED"] | None = Field(default=None, description="Stedi directory confirms this payer has no live eligibility route; no patient 270 was submitted")
     estimate_status: Literal["priced", "conditional", "needs_review"]
+    planning_provisional: bool = Field(default=False, description='Selected testing extent is a cost-planning assumption; do not collect from this scenario')
     issues: list[str]
     next_steps: list[PrebookingNextStep] = Field(default_factory=list,
         description="Ordered reasons, actions and exact values needed to resolve an unknown insured share; empty when the numeric arrival policy is set")

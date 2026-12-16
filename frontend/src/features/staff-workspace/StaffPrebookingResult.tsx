@@ -202,6 +202,13 @@ export default function StaffPrebookingResult({
           </p>
         )}
       </section>
+      {result.planning_provisional && (
+        <p className="staff-alert" role="note">
+          ClinicForce used an assumed EMG/NCS scope to explore this visit. The displayed patient
+          share, if available, is conditional. Do not collect from this plan until the testing
+          details are confirmed and the insurer is checked again.
+        </p>
+      )}
       <section className="prebooking-card-result" aria-label="Insurance card preview">
         {ecwStatus === 'loading' && (
           <p role="status">Checking NMCT eCW for an existing insurance card…</p>

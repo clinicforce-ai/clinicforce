@@ -2,10 +2,12 @@
 
 import pytest
 import re
+import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from app.api.routers.commercial_flow.commercial_previsit_catalog import build_catalog
+from app.core.patient_schema_insurance import initialize_insurance
 from app.insurance import cpt_policy, cpt_policy_seed, cpt_suggester, network_participation, prebooking
 
 
@@ -17,10 +19,27 @@ def test_seed_inventory_is_complete_and_active():
     assert len(POLICY['historical_frequency']) == 48
     assert sum(POLICY['historical_frequency'].values()) == 1827
     assert cpt_policy.allowed(POLICY, '99204')
-    for code in ('99202', '95907', '62270', '70553', 'NOSHW', '17999', '64999'):
+    assert cpt_policy.allowed(POLICY, '95907')
+    assert POLICY['historical_frequency'].get('95907') is None
+    for code in ('99202', '62270', '70553', 'NOSHW', '17999', '64999'):
         assert not cpt_policy.allowed(POLICY, code)
     assert not cpt_policy.allowed(POLICY, 'J0585')
     assert cpt_policy.allowed(POLICY, 'J0585', automatic=False)
+
+
+def test_unmodified_policy_seed_upgrades_once_without_rewriting_the_old_revision():
+    cursor = MagicMock()
+    cursor.fetchone.return_value = (1,)
+    initialize_insurance(cursor)
+    calls = cursor.execute.call_args_list
+    seed = next(call for call in calls if 'SELECT %s, 1, \'active\'' in call.args[0])
+    retire = next(call for call in calls if 'UPDATE practice_cpt_policies SET status' in call.args[0])
+    upgrade = next(call for call in calls if 'VALUES (%s, 2, \'active\'' in call.args[0])
+    assert json.loads(seed.args[1][1]) == cpt_policy_seed.original_config()
+    assert json.loads(retire.args[1][1]) == cpt_policy_seed.original_config()
+    assert json.loads(upgrade.args[1][1]) == cpt_policy_seed.active_config()
+    assert '95907' not in cpt_policy_seed.original_config()['families']['ncs']
+    assert '95907' in cpt_policy_seed.active_config()['families']['ncs']
 
 
 def test_policy_load_is_practice_scoped_and_fails_closed_without_active_revision():
@@ -39,16 +58,16 @@ def test_model_output_cannot_expand_policy_catalog():
     proposal = {'groups': [
         {'label': 'Office or CPT 62270', 'codes': [{'code': '99202'},
             {'code': '99204', 'reason': 'Use 99204 or 62270'}]},
-        {'label': 'Question', 'description': 'Ask whether 95907 is planned', 'codes': []},
+        {'label': 'Question', 'description': 'Ask whether 62270 is planned', 'codes': []},
         {'label': 'Other', 'codes': [{'code': '62270'}]},
-    ], 'notes': ['Could use 95907', 'Confirm documented office care']}
+    ], 'notes': ['Could use 62270', 'Confirm documented office care']}
     filtered = cpt_policy.filter_groups(proposal, POLICY)
     assert [row['code'] for group in filtered['groups'] for row in group['codes']] == ['99204']
     assert [group['label'] for group in filtered['groups']] == ['Possible clinic service', 'Question']
     assert filtered['notes'] == ['Confirm documented office care']
-    assert all(code not in str(filtered) for code in ('62270', '95907', '99202'))
+    assert all(code not in str(filtered) for code in ('62270', '99202'))
     prebooking_view = prebooking.plan('Office consultation', 'new', filtered, POLICY)
-    assert all(code not in str(prebooking_view) for code in ('62270', '95907', '99202'))
+    assert all(code not in str(prebooking_view) for code in ('62270', '99202'))
 
 
 def test_blank_reason_uses_policy_office_baseline_without_extra_procedures():

@@ -20,6 +20,11 @@ def steps(result: dict) -> list[dict[str, str]]:
     def add(why: str, action: str, value_to_check: str) -> None:
         answer.append({'why': why, 'action': action, 'value_to_check': value_to_check})
 
+    if result.get('planning_provisional'):
+        add('The EMG/NCS code or extent is a provisional cost-planning assumption.',
+            'Enter the confirmed testing details or adjust the study-count slider, then rerun the Stedi service check.',
+            'Planned NCS study count, needle examination extent and whether a separate office assessment is planned.')
+
     if 'patient_given_name' in result and (not result.get('patient_given_name') or not result.get('patient_family_name')):
         add('The payer did not return a patient name, so this visit is not identified.',
             'Enter the patient first and last name from the insurance card, then rerun the payer check.',

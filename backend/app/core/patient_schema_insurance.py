@@ -20,8 +20,20 @@ def initialize_insurance(cursor) -> None:
         WHERE NOT EXISTS (SELECT 1 FROM practice_cpt_policies
                           WHERE practice_id = %s AND status = 'active')
         ON CONFLICT (practice_id, version) DO NOTHING""",
-        (practice_id, json.dumps(cpt_policy_seed.active_config(), sort_keys=True),
+        (practice_id, json.dumps(cpt_policy_seed.original_config(), sort_keys=True),
          'Supplied July–December 2026 NMCT aggregate; 48 clinical codes', 'clinicforce-initial-policy', practice_id))
+    # Upgrade only the unmodified revision-1 seed; never replace a clinic-edited policy.
+    cursor.execute("""UPDATE practice_cpt_policies SET status = 'retired'
+        WHERE practice_id = %s AND version = 1 AND status = 'active'
+          AND actor_id = 'clinicforce-initial-policy' AND config_json = %s
+        RETURNING version""", (practice_id, json.dumps(cpt_policy_seed.original_config(), sort_keys=True)))
+    if cursor.fetchone():
+        cursor.execute("""INSERT INTO practice_cpt_policies
+            (practice_id, version, status, config_json, source_reference, actor_id)
+            VALUES (%s, 2, 'active', %s, %s, %s)""",
+            (practice_id, json.dumps(cpt_policy_seed.active_config(), sort_keys=True),
+             'NMCT pre-booking NCS 95907 prospective planning range; 2026-12-16',
+             'clinicforce-prospective-emg-policy'))
     cursor.execute("""CREATE TABLE IF NOT EXISTS aetna_fee_schedule (
         category TEXT NOT NULL CHECK (category IN ('advantage', 'commercial')),
         code TEXT NOT NULL, description TEXT NOT NULL,

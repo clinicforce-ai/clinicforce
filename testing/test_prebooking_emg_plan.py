@@ -1,0 +1,104 @@
+"""Synthetic pre-booking electrodiagnostic planning and collection boundaries."""
+
+from unittest.mock import patch
+
+import pytest
+
+from app.insurance import (cpt_policy_seed, prebooking, prebooking_bootstrap,
+                           prebooking_cash, prebooking_emg_plan, prebooking_resolution)
+
+
+POLICY = {'practice_id': 'synthetic', 'version': 2, **cpt_policy_seed.active_config()}
+
+
+def plan(reason: str, model: dict | None = None) -> dict:
+    with patch('app.insurance.cpt_policy.load', return_value=POLICY), patch.object(
+            prebooking_emg_plan, '_model_plan', return_value=model or {}), patch.object(
+            prebooking_emg_plan, '_missing_reason_question',
+            return_value='What service is planned for this visit?'):
+        return prebooking_bootstrap.plan(reason, 'new', 'synthetic')
+
+
+def selected(result: dict) -> list[dict]:
+    return [{'code': row['code'], 'units': row['default_units']}
+            for group in result['groups'] for row in group['codes'] if row['selected_by_default']]
+
+
+def test_blank_reason_asks_for_service_before_a_payer_check():
+    result = plan('')
+    assert result['planning']['kind'] == 'unknown'
+    assert selected(result) == []
+    assert result['planning']['question']
+
+
+def test_bare_emg_automatically_selects_a_labeled_provisional_bundle():
+    result = plan('emg', {'ncs_code': '95913', 'needle_code': '95887',
+                          'needle_units': 1, 'separate_office': False,
+                          'question': 'Do you know the expected nerve-study count?'})
+    assert selected(result) == [{'code': '95907', 'units': 1}, {'code': '95886', 'units': 1}]
+    assert result['planning']['source'] == 'bedrock_provisional'
+    assert result['planning']['policy_version'] == 2
+    assert result['planning']['question']
+    assert prebooking.validate_services(selected(result), 'new', 'emg')
+    with pytest.raises(ValueError, match='missing its nerve-conduction level'):
+        prebooking.validate_services([{'code': '99204', 'units': 1}], 'new', 'emg')
+
+
+def test_limited_needle_scope_from_reason_selects_95885_provisionally():
+    result = plan('Limited needle EMG planned for hand numbness')
+    assert selected(result) == [{'code': '95907', 'units': 1}, {'code': '95885', 'units': 1}]
+    assert result['planning']['source'] in {'bedrock_provisional', 'clinic_scenario'}
+
+
+def test_front_desk_study_count_replans_before_rechecking():
+    result = plan('EMG planned\nFront desk confirmed 5 NCS studies are planned.')
+    assert selected(result) == [{'code': '95909', 'units': 1}, {'code': '95886', 'units': 1}]
+
+
+def test_missing_catalog_code_or_conflicting_needle_scope_cannot_make_partial_bundle():
+    old_policy = {'practice_id': 'synthetic', 'version': 1, **cpt_policy_seed.original_config()}
+    with patch.object(prebooking_emg_plan, '_model_plan', return_value={}):
+        missing_base = prebooking_emg_plan.propose('EMG', old_policy)
+    assert missing_base['codes'] == []
+    assert '95907' in missing_base['question']
+    conflicting = plan('EMG planned; CPT 95907, 95885 and 95886')
+    assert selected(conflicting) == []
+    assert conflicting['planning']['question']
+
+
+def test_exact_95907_and_limited_needle_scope_survive_the_policy_filter():
+    result = plan('EMG planned; CPT 95907 and 95885')
+    assert selected(result) == [{'code': '95907', 'units': 1}, {'code': '95885', 'units': 1}]
+    assert result['planning']['source'] == 'explicit_reason'
+    assert prebooking.validate_services(selected(result), 'new', 'EMG planned; CPT 95907 and 95885')
+
+
+def test_possible_or_past_emg_does_not_add_testing():
+    for reason in ('Discuss possible EMG after consultation', 'Review prior EMG results'):
+        result = plan(reason)
+        assert all(item['code'] not in {'95908', '95886'} for item in selected(result))
+
+
+def test_provisional_scope_never_turns_into_a_collectible_deposit():
+    result = {'patient_given_name': 'Example', 'patient_family_name': 'Person',
+              'coverage': {'status': 'active_today'}, 'planning_provisional': True,
+              'collection': {'amount_cents': 2500, 'basis': 'anticipated_services', 'reason': 'Calculated'},
+              'estimate_status': 'priced', 'patient_max_cents': 2500,
+              'benefits': {}, 'lines': [], 'issues': []}
+    finalized = prebooking_cash.finalize(result, 'synthetic', {'displayName': 'Example Payer'},
+                                         '2026-12-16', selected(plan('emg')))
+    assert finalized['collection']['amount_cents'] is None
+    assert finalized['collection']['basis'] == 'provisional_service_plan'
+    assert finalized['estimate_status'] == 'conditional'
+
+
+def test_provisional_result_still_identifies_missing_rate_and_share_evidence():
+    steps = prebooking_resolution.steps({
+        'planning_provisional': True, 'collection': {'amount_cents': None},
+        'coverage': {'status': 'active_today'}, 'network_status': 'in_network',
+        'plan_name': 'Example PPO', 'lines': [
+            {'code': '95907', 'service_type': '73', 'allowed_cents': None, 'patient_cents': None}],
+    })
+    assert any('provisional' in step['why'] for step in steps)
+    assert any('Allowed amount for CPT 95907' in step['value_to_check'] for step in steps)
+    assert any('diagnostic STC 73' in step['action'] for step in steps)

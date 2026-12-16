@@ -936,6 +936,42 @@ def test_estimate_route_accepts_planned_95886_and_95911_together():
     asyncio.run(run())
 
 
+def test_generic_emg_plan_checks_stedi_diagnostic_category_without_office_visit():
+    async def run():
+        app = FastAPI()
+        app.include_router(staff.router)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                     base_url="http://test", headers={"Origin": "http://test"}) as client:
+            with patch.object(staff, "require_staff", AsyncMock(return_value={
+                     "practice_id": "clinic-1", "practice_name": "Example Clinic"})), \
+                 patch.object(staff_prebooking.clinic_store, "get_for_practice", return_value=PROVIDER), \
+                 patch.object(staff_prebooking.commercial_store, "list_networks", return_value=[]), \
+                 patch.object(staff_prebooking, "_today", return_value="2026-12-04"), \
+                 patch.object(staff_prebooking.stedi_financial, "credentials", return_value="synthetic-key"), \
+                 patch.object(staff_prebooking.stedi_payers, "search_payer", AsyncMock(return_value=PAYER)), \
+                 patch.object(stedi.Client, "check", AsyncMock(side_effect=[
+                     {"outcome": "complete", "payload": response()},
+                     {"outcome": "complete", "payload": response(service="73")},
+                 ])) as check, \
+                 patch.object(staff_prebooking.provider_specialty, "lookup", AsyncMock(return_value={})), \
+                 patch.object(staff_prebooking, "_estimate_from_payer", return_value={
+                     "collection": {"amount_cents": 7500}, "lines": [], "issues": []}) as estimate, \
+                 patch.object(staff_prebooking.prebooking_cash, "finalize", side_effect=lambda result, *_: result), \
+                 patch.dict(os.environ, {"STEDI_EXECUTION_MODE": "commercial_pilot",
+                                      "STEDI_LIVE_ELIGIBILITY_ENABLED": "true"}):
+                reply = await client.post("/api/staff/prebooking-estimate/check", json={
+                    **PERSON, "reason": "EMG", "visit_type": "new",
+                    "planning_source": "bedrock_provisional",
+                    "selected_services": [{"code": "95907", "units": 1},
+                                          {"code": "95886", "units": 1}]})
+                assert reply.status_code == 200, reply.text
+                assert reply.json()["planning_provisional"] is True
+                assert {line["code"] for line in estimate.call_args.args[-1]} == {"95907", "95886"}
+                assert [call.args[0]["encounter"]["services"][0]["value"]
+                        for call in check.await_args_list] == ["30", "73"]
+    asyncio.run(run())
+
+
 def test_payer_suggestions_keep_stedi_ranked_medical_matches():
     def respond(request):
         assert request.url.params["query"] == "Example Health"
@@ -1290,14 +1326,18 @@ def test_registration_details_require_bound_payer_identity_and_do_not_invent_ema
     assert prebooking.registration_details(payload, details)["email"] is None
 
 
-def test_prebooking_reason_can_be_omitted_for_office_baseline():
+def test_prebooking_reason_can_be_omitted_but_planner_asks_for_service():
     request = PrebookingEstimateRequest.model_validate({
         **PERSON, "visit_type": "new", "selected_services": [{"code": "99204", "units": 1}]})
     assert request.reason == ""
-    with patch.object(prebooking_bootstrap.cpt_suggester, "suggest_preliminary_cpt_codes") as suggest:
+    with patch.object(prebooking_bootstrap.cpt_suggester, "suggest_preliminary_cpt_codes") as suggest, \
+         patch('app.insurance.prebooking_emg_plan._missing_reason_question',
+               return_value='What service is planned for this visit?'):
         plan = prebooking_bootstrap.plan("", "new", network_participation.NMCT_PRACTICE_ID)
-    assert any(code["code"] == "99204" and code["selected_by_default"]
-               for group in plan["groups"] for code in group["codes"])
+    assert not any(code["selected_by_default"]
+                   for group in plan["groups"] for code in group["codes"])
+    assert plan['planning']['kind'] == 'unknown'
+    assert 'planned' in plan['planning']['question'].lower()
     suggest.assert_not_called()
 
 
