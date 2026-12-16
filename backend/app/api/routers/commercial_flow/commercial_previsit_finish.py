@@ -8,7 +8,7 @@ from app.api.routers.commercial_flow.commercial_previsit_rate_reference import _
 from app.api.routers.commercial_flow.commercial_previsit_network_guard import apply_nmct_aetna_office_attestation
 from app.api.routers.commercial_flow.commercial_previsit_tpa import cigna_primary_route
 from app.insurance.identity import patient_benefits_bound, patient_plan_applies
-from app.insurance import aetna_office_planning, blue_cross_proxy, bluecard_mri_planning, botox_review, choice_plus_emg_proxy, cigna_clinic_quote, evidence_resolution, payer_fees, published_plan_benefits, uhc_dsnp_office_proxy
+from app.insurance import aetna_office_planning, blue_cross_proxy, bluecard_mri_planning, botox_review, choice_plus_emg_proxy, cigna_clinic_quote, cpt_policy, evidence_resolution, payer_fees, published_plan_benefits, uhc_dsnp_office_proxy
 
 def _visit_context_parts(inputs: dict, source: dict) -> dict:
     context = {'coverage': {k: v for k, v in _api._coverage_snapshot(inputs, source).items() if k != 'other_active_coverage'},
@@ -154,6 +154,10 @@ def _finish_previsit(result: dict, case: dict, inputs: dict, source: dict, paylo
     payer_id, connections, codes, available, uploaded_cash = build_catalog(
         _api, result, session, planning_inputs, source, pricing_source, exact_source, payer_id, payload,
     )
+    cpt_policy_revision = result.get('clinic_cpt_policy_version')
+    cpt_policy_config = cpt_policy.load_for_request(session['practice_id'])
+    if cpt_policy_revision != (cpt_policy_config['version'] if cpt_policy_config else None):
+        raise _api.HTTPException(409, 'Clinic CPT policy changed during planning. Retry the visit.')
     # Switching a planned procedure can replace a catalog row's ID while keeping its CPT.
     previous = {row['id']: row for row in result.get('available_codes') or []}
     current = {row['id']: row for row in available}
@@ -174,14 +178,14 @@ def _finish_previsit(result: dict, case: dict, inputs: dict, source: dict, paylo
             (review.get(key) or {}).pop(old_id, None)
     _api.commercial.discard_stale_directory_payer(result, payer_id)
     plan_key = _api.hashlib.sha256(_api.json.dumps([token, review.get('emg_required'), review.get('separate_em_planned'), source.get('recent_completed_appointments', []),
-        [(row['id'], row.get('units')) for row in available]], sort_keys=True).encode()).hexdigest()
+        [(row['id'], row.get('units')) for row in available], cpt_policy_revision], sort_keys=True).encode()).hexdigest()
     prior_plan = case.get('previsit_plan') or {}
     if (prior_plan.get('key') != plan_key or prior_plan.get('plan', {}).get('version') != 20
             or botox_review.is_botox_visit(inputs) and prior_plan.get('plan', {}).get('kind') != 'botox'
             or botox_review.is_botox_visit(inputs) and prior_plan.get('plan', {}).get('method') == 'clinician'
             or prior_plan.get('plan', {}).get('method') == 'unavailable'):
         prior_plan = {'key': plan_key, 'plan': _api.cpt_suggester.recommend_visit_plan(
-            planning_inputs, source, available)}
+            planning_inputs, source, available, cpt_policy_config)}
         case['previsit_plan'] = prior_plan
     result['service_plan'] = {**prior_plan['plan'], 'selection_source': 'clinician' if 'selected_ids' in review else 'suggested'}
     result['separate_em_planned'] = bool(review.get('separate_em_planned'))
@@ -227,7 +231,7 @@ def _finish_previsit(result: dict, case: dict, inputs: dict, source: dict, paylo
     result['insurance_fallback'] = {key: value for key, value in source.get('insurance_fallback', {}).items() if key != 'source'}
     by_id = {row['id']: row for row in available}
     selected_ids = [key for key in review.get('selected_ids', result['service_plan']['recommended_ids'])
-                    if key in by_id]
+                    if key in by_id and ('selected_ids' in review or cpt_policy.allowed(cpt_policy_config, by_id[key]['code']))]
     if 'selected_ids' in review or selected_ids:
         codes = [by_id[key] for key in selected_ids]
     result['codes'] = [{**row, 'confirmed': 'selected_ids' in review, 'units': units.get(row['id'], row.get('units')),

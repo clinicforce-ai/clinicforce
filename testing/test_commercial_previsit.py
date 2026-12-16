@@ -13,6 +13,7 @@ from app.api.routers.commercial_flow.commercial_previsit_pricing import _previsi
 from app.api.routers.commercial_flow.commercial_previsit_submit import same_member_and_medical_plan
 from app.api.routers.commercial_flow.commercial_previsit_reuse import retain_saved_group_binding, support_saved_card_conflict, telehealth_setting
 from app.api.routers.commercial_flow.commercial_recovery_cards import card_candidate_for_recovery
+from app.insurance import network_participation
 
 
 class PrevisitFlowTest(unittest.IsolatedAsyncioTestCase):

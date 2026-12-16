@@ -4,7 +4,7 @@ from __future__ import annotations
 from uuid import uuid4
 
 from app.api.routers import commercial_estimator as _api
-from app.insurance import botox_review, cpt_rules
+from app.insurance import botox_review, cpt_policy, cpt_rules
 from app.api.routers.commercial_flow.commercial_financials import saved_visit_financials
 from app.api.routers.commercial_flow.commercial_previsit_requirements import check_cpt_authorization
 from app.api.routers.commercial_flow.commercial_previsit_service_scope import cash_preview_selection
@@ -115,7 +115,8 @@ async def update_visit_review(case_id: str, value: _api.VisitReviewInput, reques
             result['suggestions'] = await _api.run_in_threadpool(
                 _api.cpt_suggester.suggest_preliminary_cpt_codes,
                 str(inputs['reason'])[:8000] + f"\nPatient visit status from eCW: {inputs.get('visit_type') or 'unknown'}.",
-                source.get('recent_completed_appointments'))
+                source.get('recent_completed_appointments'), policy=await _api.run_in_threadpool(
+                    cpt_policy.load_for_request, session['practice_id']))
         result['refresh_requires_selection'] = True
     if value.identity_confirmation:
         current_identity = _api._case_benefits(payload, inputs, source, case).get('identity') or {}

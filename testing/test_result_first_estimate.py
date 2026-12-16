@@ -1387,7 +1387,7 @@ def test_identity_review_persists_across_visits_and_rejects_stale_or_unauthorize
     monkeypatch.setattr(api.commercial_store, 'list_connections', lambda *a: [])
     monkeypatch.setattr(api.commercial_store, 'list_cpt_requirements', lambda *a: [])
     monkeypatch.setattr(api.practice_prices, 'current', lambda *a: None)
-    monkeypatch.setattr(api.cpt_suggester, 'recommend_visit_plan', lambda i, s, rows: {
+    monkeypatch.setattr(api.cpt_suggester, 'recommend_visit_plan', lambda i, s, rows, policy=None: {
         'version': 2, 'recommended_ids': [rows[0]['id']], 'recommended_units': {rows[0]['id']: 1}})
     monkeypatch.setattr(api.store, 'get_case', lambda *a, **kw: case)
     monkeypatch.setattr(api.object_store, 'get_object_bytes', lambda *a: json.dumps(raw).encode())

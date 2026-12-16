@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from types import ModuleType
-from app.insurance import botox_review, cpt_rules
+from app.insurance import botox_review, cpt_policy, cpt_rules
 
 
 def build_catalog(api: ModuleType, result: dict, session: dict, inputs: dict, source: dict,
@@ -10,6 +10,12 @@ def build_catalog(api: ModuleType, result: dict, session: dict, inputs: dict, so
                   payload: dict | None) -> tuple[str, list[dict], list[dict], list[dict], dict | None]:
     codes = api._previsit_codes(inputs)
     available = list(codes)
+    try:
+        policy = cpt_policy.load(session['practice_id'])
+    except cpt_policy.PolicyUnavailable as exc:
+        raise api.HTTPException(503, str(exc)) from exc
+    result['clinic_cpt_policy_version'] = policy['version'] if policy else None
+    result['suggestions'] = cpt_policy.filter_groups(result.get('suggestions') or {}, policy)
     botox_visit = botox_review.is_botox_visit(inputs)
     if botox_visit:
         available.extend({'id': row.get('id') or f"ecw:{index}:{row['code']}",
@@ -18,6 +24,8 @@ def build_catalog(api: ModuleType, result: dict, session: dict, inputs: dict, so
                           'modifiers': row.get('modifiers') or []}
                          for index, row in enumerate(inputs.get('lines') or [])
                          if row.get('service_status') == 'scheduled' and row.get('code'))
+    outside = {row['code'] for row in available if not cpt_policy.allowed(policy, row['code'])}
+    codes = [row for row in codes if row['code'] not in outside]
     known = {row['code'] for row in available}
     # A clinic-scoped catalog is useful before final coding exists. Prices and
     # descriptions come from its active contract, never from AI or example defaults.
@@ -53,11 +61,13 @@ def build_catalog(api: ModuleType, result: dict, session: dict, inputs: dict, so
         matches = {row['code'] for row in api.cpt_suggester._matching_candidate_rates(str(inputs.get('reason') or ''), catalog)}
         if matches & api.cpt_rules.EMG_ADD_ONS:
             matches |= api.cpt_rules.NCS_CODES
-        codes = [row for row in catalog_codes if row['code'] in matches] or catalog_codes
+        permitted_catalog = [row for row in catalog_codes if cpt_policy.allowed(policy, row['code'])]
+        codes = [row for row in permitted_catalog if row['code'] in matches] or permitted_catalog
     for group in (result.get('suggestions') or {}).get('groups', []):
         for candidate in group.get('codes', []):
             code = str(candidate.get('code') or '').upper()
-            if api.re.fullmatch(r'(?:\d{5}|[A-Z]\d{4}|\d{4}[A-Z])', code) and code not in known:
+            if (api.re.fullmatch(r'(?:\d{5}|[A-Z]\d{4}|\d{4}[A-Z])', code)
+                    and code not in known and cpt_policy.allowed(policy, code)):
                 available.append({'id': 'suggested:' + code, 'code': code, 'source': 'Clinician-confirmed candidate',
                                   'description': candidate.get('reason'), 'units': None, 'modifiers': []})
                 known.add(code)
@@ -65,10 +75,10 @@ def build_catalog(api: ModuleType, result: dict, session: dict, inputs: dict, so
         result.pop(key, None)
     policy_connections = [row for row in configured_connections if row.get('stedi_payer_id') == payer_id]
     if len(policy_connections) == 1:
-        policy = (policy_connections[0].get('rules') or {}).get('collection_policy') or {}
-        if (isinstance(policy, dict) and policy.get('mode') in {'defer_to_claim', 'collect_verified_copay', 'collect_supported_advance'} and policy.get('approved_by')
-                and policy.get('approved_at') and policy.get('reference')):
-            result['collection_policy'] = policy
+        collection_policy = (policy_connections[0].get('rules') or {}).get('collection_policy') or {}
+        if (isinstance(collection_policy, dict) and collection_policy.get('mode') in {'defer_to_claim', 'collect_verified_copay', 'collect_supported_advance'} and collection_policy.get('approved_by')
+                and collection_policy.get('approved_at') and collection_policy.get('reference')):
+            result['collection_policy'] = collection_policy
     uploaded_cash = api.practice_prices.current(session['practice_id'], inputs['service_date'])
     if uploaded_cash:
         known_codes = {row['code'] for row in available}

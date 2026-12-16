@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from fastapi import HTTPException
 
 from app.core import clinic_store
-from app.insurance import commercial_store, cpt_suggester, prebooking
+from app.insurance import commercial_store, cpt_policy, cpt_suggester, prebooking
 
 
 def today() -> str:
@@ -31,16 +31,20 @@ def configuration(practice_id: str, practice_name: str) -> tuple[dict, list[dict
     return clinic, contexts
 
 
-def plan(reason: str, visit_type: str) -> dict:
+def plan(reason: str, visit_type: str, practice_id: str) -> dict:
     """Keep the office baseline available when optional AI ideas fail."""
+    try:
+        policy = cpt_policy.load(practice_id)
+    except cpt_policy.PolicyUnavailable as exc:
+        raise HTTPException(503, str(exc)) from exc
     if not reason.strip():
-        return prebooking.plan("", visit_type, {"groups": [], "notes": []})
+        return prebooking.plan("", visit_type, {"groups": [], "notes": []}, policy)
     try:
         suggestions = cpt_suggester.suggest_preliminary_cpt_codes(
-            reason + f"\nPatient visit status: {visit_type}.", prospective=True)
+            reason + f"\nPatient visit status: {visit_type}.", prospective=True, policy=policy)
     except Exception:
         suggestions = {"groups": [], "notes": ["Optional service suggestions are unavailable; confirm any additional planned procedures."]}
-    return prebooking.plan(reason, visit_type, suggestions)
+    return prebooking.plan(reason, visit_type, suggestions, policy)
 
 
 def contexts(practice_id: str) -> list[dict]:

@@ -1295,7 +1295,7 @@ def test_prebooking_reason_can_be_omitted_for_office_baseline():
         **PERSON, "visit_type": "new", "selected_services": [{"code": "99204", "units": 1}]})
     assert request.reason == ""
     with patch.object(prebooking_bootstrap.cpt_suggester, "suggest_preliminary_cpt_codes") as suggest:
-        plan = prebooking_bootstrap.plan("", "new")
+        plan = prebooking_bootstrap.plan("", "new", network_participation.NMCT_PRACTICE_ID)
     assert any(code["code"] == "99204" and code["selected_by_default"]
                for group in plan["groups"] for code in group["codes"])
     suggest.assert_not_called()

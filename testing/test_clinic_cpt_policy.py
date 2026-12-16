@@ -1,0 +1,108 @@
+"""Synthetic checks for active clinic CPT authorization boundaries."""
+
+import pytest
+import re
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+from app.api.routers.commercial_flow.commercial_previsit_catalog import build_catalog
+from app.insurance import cpt_policy, cpt_policy_seed, cpt_suggester, network_participation, prebooking
+
+
+POLICY = {'practice_id': 'primary', 'version': 1, **cpt_policy_seed.active_config()}
+REAL_LOAD = cpt_policy.load
+
+
+def test_seed_inventory_is_complete_and_active():
+    assert len(POLICY['historical_frequency']) == 48
+    assert sum(POLICY['historical_frequency'].values()) == 1827
+    assert cpt_policy.allowed(POLICY, '99204')
+    for code in ('99202', '95907', '62270', '70553', 'NOSHW', '17999', '64999'):
+        assert not cpt_policy.allowed(POLICY, code)
+    assert not cpt_policy.allowed(POLICY, 'J0585')
+    assert cpt_policy.allowed(POLICY, 'J0585', automatic=False)
+
+
+def test_policy_load_is_practice_scoped_and_fails_closed_without_active_revision():
+    with patch('app.core.patient_store._connection', side_effect=AssertionError('No DB for other clinic')):
+        assert REAL_LOAD('another-clinic') is None
+    connection = MagicMock()
+    connection.__enter__.return_value.execute.return_value.fetchall.return_value = []
+    with patch('app.core.patient_store._connection', return_value=connection):
+        with pytest.raises(cpt_policy.PolicyUnavailable, match='One active'):
+            REAL_LOAD('primary')
+    assert connection.__enter__.return_value.execute.call_args.args[1] == (
+        network_participation.NMCT_REGISTERED_PRACTICE_ID,)
+
+
+def test_model_output_cannot_expand_policy_catalog():
+    proposal = {'groups': [
+        {'label': 'Office', 'codes': [{'code': '99202'}, {'code': '99204'}]},
+        {'label': 'Question', 'description': 'Confirm planned test', 'codes': []},
+        {'label': 'Other', 'codes': [{'code': '62270'}]},
+    ], 'notes': []}
+    filtered = cpt_policy.filter_groups(proposal, POLICY)
+    assert [row['code'] for group in filtered['groups'] for row in group['codes']] == ['99204']
+    assert [group['label'] for group in filtered['groups']] == ['Office', 'Question']
+
+
+def test_blank_reason_uses_policy_office_baseline_without_extra_procedures():
+    result = prebooking.plan('', 'new', {'groups': [], 'notes': []}, POLICY)
+    assert [row['code'] for row in result['groups'][0]['codes']] == ['99203', '99204', '99205']
+    assert [row['code'] for row in result['groups'][0]['codes'] if row['selected_by_default']] == ['99204']
+
+
+def test_visit_plan_keeps_existing_provisional_ncs_scope_when_policy_allows_it():
+    by_code = {'95908': {'code': '95908', 'source': 'CPT planning catalog'}}
+    proposal = {'services': [{'code': '95908', 'units': 1}]}
+    assert cpt_suggester._valid_visit_plan(
+        proposal, by_code, {'reason': 'Both hands numb, EMG planned'}, POLICY) == proposal['services']
+
+
+def test_visit_plan_rejects_model_code_outside_policy_even_if_available():
+    by_code = {'62270': {'code': '62270', 'source': 'eCW scheduled service'}}
+    proposal = {'services': [{'code': '62270', 'units': 1}]}
+    with pytest.raises(cpt_suggester._InvalidVisitPlan, match='policy'):
+        cpt_suggester._valid_visit_plan(proposal, by_code, {'reason': 'Spinal tap'}, POLICY)
+
+
+def test_scheduled_outside_policy_code_stays_out_of_automatic_visit_plan():
+    available = [
+        {'id': 'ecw:1', 'code': '62270', 'source': 'eCW scheduled service', 'units': 1},
+        {'id': 'planning:99204', 'code': '99204', 'source': 'CPT planning catalog', 'units': 1},
+    ]
+    with patch.object(cpt_suggester.boto3, 'client', side_effect=RuntimeError('offline')):
+        result = cpt_suggester.recommend_visit_plan(
+            {'reason': 'Spinal tap consultation', 'visit_type': 'new',
+             'service_date': '2026-12-16'}, {}, available, POLICY)
+    assert 'ecw:1' not in result['recommended_ids']
+
+
+def test_integrated_catalog_keeps_scheduled_source_but_filters_suggestion():
+    scheduled = {'id': 'ecw:1', 'code': '62270', 'source': 'eCW scheduled service', 'units': 1}
+    api = SimpleNamespace(
+        _previsit_codes=lambda inputs: [scheduled],
+        commercial_store=SimpleNamespace(list_connections=lambda practice: []),
+        practice_prices=SimpleNamespace(current=lambda practice, date: None),
+        re=re, HTTPException=Exception,
+    )
+    result = {'suggestions': {'groups': [{'codes': [{'code': '62270'}]}], 'notes': []}}
+    _, _, codes, available, _ = build_catalog(api, result, {'practice_id': 'primary'},
+        {'reason': 'Scheduled spinal tap', 'service_date': '2026-12-16'}, {}, None, {}, '', None)
+    assert codes == []
+    assert scheduled in available
+    assert result['suggestions']['groups'] == []
+
+
+def test_preliminary_model_retries_once_with_allowed_codes_after_policy_violation():
+    def reply(code):
+        return {'output': {'message': {'content': [{'toolUse': {
+            'name': 'submit_preliminary_code_suggestions', 'input': {
+                'groups': [{'id': 'office', 'label': 'Office', 'codes': [{'code': code}]}],
+                'notes': []}}}]}}}
+    client = MagicMock()
+    client.converse.side_effect = [reply('62270'), reply('99204')]
+    with patch.object(cpt_suggester.boto3, 'client', return_value=client):
+        result = cpt_suggester.suggest_preliminary_cpt_codes('New patient office visit', policy=POLICY)
+    assert client.converse.call_count == 2
+    assert [row['code'] for group in result['groups'] for row in group['codes']] == ['99204']

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 
-from app.insurance import commercial, cpt_rules, identity, provider_specialty, visit_estimate
+from app.insurance import commercial, cpt_policy, cpt_rules, identity, provider_specialty, visit_estimate
 
 
 def request_body(details: dict, payer: dict, provider: dict, *, service_type: str = "30",
@@ -244,7 +244,7 @@ def evaluate(payload: dict, details: dict, service_date: str) -> dict:
     return result
 
 
-def plan(reason: str, visit_type: str, suggestions: dict) -> dict:
+def plan(reason: str, visit_type: str, suggestions: dict, policy: dict | None = None) -> dict:
     """Pair optional AI ideas with one clearly labelled office-visit planning baseline."""
     groups = []
     seen = set()
@@ -252,14 +252,16 @@ def plan(reason: str, visit_type: str, suggestions: dict) -> dict:
     ncs = cpt_rules.documented_ncs_code(reason)
     emg = explicit_codes & cpt_rules.EMG_ADD_ONS
     emg = emg if len(emg) == 1 else set()
-    default_codes = emg | ({ncs} if ncs in explicit_codes else set())
+    default_codes = {code for code in emg | ({ncs} if ncs in explicit_codes else set())
+                     if cpt_policy.allowed(policy, code)}
     for group in (suggestions.get("groups") or [])[:8]:
         if not isinstance(group, dict):
             continue
         codes = []
         for candidate in (group.get("codes") or [])[:12]:
             code = str(candidate.get("code") or "").upper() if isinstance(candidate, dict) else ""
-            if not re.fullmatch(r"(?:\d{5}|[A-Z]\d{4}|\d{4}[A-Z])", code) or code in seen or code == "99201":
+            if (not re.fullmatch(r"(?:\d{5}|[A-Z]\d{4}|\d{4}[A-Z])", code)
+                    or code in seen or code == '99201' or not cpt_policy.allowed(policy, code)):
                 continue
             if code in cpt_rules.NCS_CODES and cpt_rules.documented_ncs_code(reason) != code:
                 continue
@@ -277,14 +279,14 @@ def plan(reason: str, visit_type: str, suggestions: dict) -> dict:
                                "Confirm the exact planned service details before pricing." if not codes else ""))[:500],
                            "selection_mode": "single" if group.get("selection_mode") == "single" else "multiple",
                            "codes": codes})
-    if ncs and ncs not in seen:
+    if ncs and ncs not in seen and cpt_policy.allowed(policy, ncs):
         groups.append({"label": "Planned nerve-conduction service", "description":
                        "Confirm the planned study count and same-day needle work before estimating.",
                        "selection_mode": "single", "codes": [{"code": ncs, "label": "Nerve-conduction study",
                        "reason": "Explicit CPT or study count in the visit reason.",
                        "role": cpt_rules.service_definition(ncs)["role"], "service_type": "73",
                        "selected_by_default": ncs in default_codes}]})
-    for code in sorted(emg - seen):
+    for code in sorted(code for code in emg - seen if cpt_policy.allowed(policy, code)):
         groups.append({"label": "Planned needle EMG", "description":
                        "Confirm the same-day nerve-conduction service and planned muscles.",
                        "selection_mode": "multiple", "codes": [{"code": code, "label": "Needle EMG add-on",
@@ -292,9 +294,11 @@ def plan(reason: str, visit_type: str, suggestions: dict) -> dict:
                        "service_type": "73", "selected_by_default": True}]})
     if visit_type in {"new", "established"}:
         codes = ("99202", "99203", "99204", "99205") if visit_type == "new" else ("99213",)
-        default_code = "99204" if visit_type == "new" else "99213"
+        codes = tuple(code for code in codes if cpt_policy.allowed(policy, code))
+        default_code = (policy.get('estimation_defaults') or {}).get('new_patient' if visit_type == 'new' else 'returning_patient') if policy else ("99204" if visit_type == "new" else "99213")
         label = "new-patient" if visit_type == "new" else "returning-patient"
-        groups.insert(0, {"label": "Office visit included in estimate",
+        if codes:
+            groups.insert(0, {"label": "Office visit included in estimate",
                           "description": "This is a starting price scenario; the final billed level may differ.",
                           "selection_mode": "single", "codes": [{"code": code,
                                      "label": "Office visit",

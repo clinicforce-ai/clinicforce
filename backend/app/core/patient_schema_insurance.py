@@ -1,6 +1,27 @@
 """Insurance cases and practice-scoped commercial configuration."""
 
 def initialize_insurance(cursor) -> None:
+    # Append-only revisions preserve the policy used by historical estimates.
+    cursor.execute("""CREATE TABLE IF NOT EXISTS practice_cpt_policies (
+        practice_id TEXT NOT NULL, version INTEGER NOT NULL CHECK (version > 0),
+        status TEXT NOT NULL CHECK (status IN ('active', 'retired')),
+        config_json TEXT NOT NULL, source_reference TEXT NOT NULL,
+        actor_id TEXT NOT NULL, recorded_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (practice_id, version)
+    )""")
+    cursor.execute("""CREATE UNIQUE INDEX IF NOT EXISTS practice_cpt_policy_one_active_idx
+        ON practice_cpt_policies (practice_id) WHERE status = 'active'""")
+    from app.insurance import cpt_policy_seed, network_participation
+    import json
+    practice_id = network_participation.NMCT_REGISTERED_PRACTICE_ID
+    cursor.execute("""INSERT INTO practice_cpt_policies
+        (practice_id, version, status, config_json, source_reference, actor_id)
+        SELECT %s, 1, 'active', %s, %s, %s
+        WHERE NOT EXISTS (SELECT 1 FROM practice_cpt_policies
+                          WHERE practice_id = %s AND status = 'active')
+        ON CONFLICT (practice_id, version) DO NOTHING""",
+        (practice_id, json.dumps(cpt_policy_seed.active_config(), sort_keys=True),
+         'Supplied July–December 2026 NMCT aggregate; 48 clinical codes', 'clinicforce-initial-policy', practice_id))
     cursor.execute("""CREATE TABLE IF NOT EXISTS aetna_fee_schedule (
         category TEXT NOT NULL CHECK (category IN ('advantage', 'commercial')),
         code TEXT NOT NULL, description TEXT NOT NULL,
