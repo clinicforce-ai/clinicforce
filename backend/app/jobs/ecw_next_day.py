@@ -22,14 +22,21 @@ def target_day(value: str | None, zone: str) -> date:
     return date.fromisoformat(value) if value else datetime.now(ZoneInfo(zone)).date() + timedelta(days=1)
 
 
+def _clinic_zone() -> str:
+    zone = os.getenv('COMMERCIAL_PRACTICE_TIMEZONE', '').strip()
+    if not zone:
+        raise ValueError('The eCW next-day clinic timezone is not configured.')
+    ZoneInfo(zone)
+    return zone
+
+
 def _config() -> tuple[str, str, set[str], str]:
     practice_id = os.getenv('ECW_NEXT_DAY_PRACTICE_ID', '').strip()
     location_ids = {part.strip() for part in os.getenv('ECW_NEXT_DAY_LOCATION_IDS', '').split(',') if part.strip()}
-    zone = os.getenv('COMMERCIAL_PRACTICE_TIMEZONE', 'America/New_York')
+    zone = _clinic_zone()
     issuer = os.getenv('ECW_BACKEND_ISSUER', '').strip().rstrip('/')
     if not practice_id or not location_ids or not issuer or not ecw_backend.configured():
         raise ValueError('The eCW next-day practice, locations, or backend connection is not configured.')
-    ZoneInfo(zone)
     return practice_id, issuer, location_ids, zone
 
 
@@ -100,8 +107,7 @@ def _saved_visit(practice_id: str, patient_id: str, visit: dict) -> tuple[str, s
 
 
 async def run(day_value: str | None = None, *, dry_run: bool = False) -> dict:
-    zone = os.getenv('COMMERCIAL_PRACTICE_TIMEZONE', 'America/New_York')
-    ZoneInfo(zone)
+    zone = _clinic_zone()
     day = target_day(day_value, zone)
     started = time.monotonic()
     summary = {'target_date': day.isoformat(), 'discovered': 0, 'new_patients': 0,
@@ -213,7 +219,7 @@ def main() -> None:
             result = asyncio.run(run(options.date, dry_run=options.dry_run))
         except Exception as exc:
             try:
-                requested_day = target_day(options.date, os.getenv('COMMERCIAL_PRACTICE_TIMEZONE', 'America/New_York')).isoformat()
+                requested_day = target_day(options.date, _clinic_zone()).isoformat()
             except (ValueError, KeyError):
                 requested_day = options.date
             print(json.dumps({'result': 'failed', 'reason_code': type(exc).__name__,

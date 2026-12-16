@@ -20,6 +20,11 @@ from app.jobs import ecw_next_day
 DAY = '2026-12-17'
 
 
+@pytest.fixture(autouse=True)
+def clinic_timezone(monkeypatch):
+    monkeypatch.setenv('COMMERCIAL_PRACTICE_TIMEZONE', 'America/Denver')
+
+
 def visit(identifier, patient='ecw-1', location='office-1'):
     return {'id': identifier, 'patient_id': patient, 'date': DAY,
             'start': f'{DAY}T09:00:00-05:00', 'status': 'planned', 'location_ids': [location]}
@@ -75,8 +80,14 @@ def test_direct_patient_read_rejects_mismatched_identity():
 def test_sunday_target_skips_and_uses_clinic_timezone(monkeypatch):
     monkeypatch.setattr(ecw_next_day, '_config', lambda: (_ for _ in ()).throw(AssertionError('Sunday must not configure providers')))
     monkeypatch.setattr(ecw_backend, 'practice_booked_appointments', AsyncMock(side_effect=AssertionError('Sunday must not query eCW')))
-    assert ecw_next_day.target_day('2026-12-21', 'America/New_York') == date(2026, 12, 21)
+    assert ecw_next_day.target_day('2026-12-21', 'America/Denver') == date(2026, 12, 21)
     assert asyncio.run(ecw_next_day.run('2026-12-20'))['result'] == 'closed_sunday'
+
+
+def test_unconfigured_clinic_timezone_fails_closed(monkeypatch):
+    monkeypatch.delenv('COMMERCIAL_PRACTICE_TIMEZONE')
+    with pytest.raises(ValueError, match='clinic timezone'):
+        asyncio.run(ecw_next_day.run(DAY, dry_run=True))
 
 
 def test_dry_run_discovers_without_patient_writes_or_paid_calls(monkeypatch):
