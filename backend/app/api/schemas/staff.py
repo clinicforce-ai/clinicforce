@@ -7,6 +7,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.core import clinic_email
+from app.api.schemas.commercial import BillingProtectionInput
 
 
 class Model(BaseModel):
@@ -235,6 +236,7 @@ class PrebookingEstimateRequest(PrebookingEligibility, PrebookingPlanRequest):
     subscriber_given_name: str = Field(default="", max_length=100)
     subscriber_family_name: str = Field(default="", max_length=100)
     subscriber_birth_date: date | None = Field(default=None, description="Optional policyholder birth date; Stedi discovery may omit it for a dependent")
+    billing_protection: BillingProtectionInput | None = Field(default=None, description="Optional administrator-verified QMB status with current payer or Medicaid source; applied only after exact member and Medicare Advantage plan binding")
 
     @field_validator("member_id")
     @classmethod
@@ -375,8 +377,8 @@ class PrebookingCollectionComponents(Model):
 class PrebookingCollection(Model):
     """Automatic insured share or separately labeled clinic collection policy."""
 
-    amount_cents: int = Field(ge=0, description="Nonnegative automatic amount to collect on arrival in cents: insured share, refundable clinic deposit, or explicit clinic $0 deferral.")
-    basis: str = Field(description="Insured calculation, refundable clinic deposit, or explicit clinic deferral basis")
+    amount_cents: int | None = Field(ge=0, description="Amount to collect at the visit in cents when supported; null when benefits, billing protection or price remain unresolved. Zero requires a supported zero-cost or explicit protected-member decision.")
+    basis: str = Field(description="Insured calculation, refundable clinic deposit, supported zero, or needs_review when the amount is undetermined")
     reason: str = Field(description="Collection policy and any remaining insurer benefit or pricing uncertainty")
     components: PrebookingCollectionComponents | None
 
@@ -438,7 +440,7 @@ class PrebookingEstimateResponse(Model):
     planning_provisional: bool = Field(default=False, description='Selected testing extent is a cost-planning assumption; do not collect from this scenario')
     issues: list[str]
     next_steps: list[PrebookingNextStep] = Field(default_factory=list,
-        description="Ordered reasons, actions and exact values needed to resolve an unknown insured share; empty when the numeric arrival policy is set")
+        description="Ordered reasons, actions and exact values needed to resolve an unknown amount at the visit; empty when a supported amount is set")
 
 
 class IntakeSearch(Model):

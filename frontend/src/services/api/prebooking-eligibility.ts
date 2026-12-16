@@ -55,6 +55,7 @@ export type PrebookingPlan = {
 }
 
 export type PrebookingEstimateDetails = PrebookingDetails & {
+  billing_protection?: { status: 'qmb' | 'not_qmb'; reference: string; notes: string } | null
   insurer_text: string
   reason: string
   visit_type: 'new' | 'established' | 'unknown'
@@ -66,6 +67,44 @@ export type PrebookingEstimateDetails = PrebookingDetails & {
   subscriber_birth_date: string | null
   selected_services: Array<{ code: string; units: number }>
   planning_source?: string | null
+}
+
+export function prebookingEstimateRequest({
+  details,
+  billingProtection,
+  insurerText,
+  reason,
+  visitType,
+  contextId,
+  selected,
+  planningSource,
+  discovery,
+}: {
+  details: PrebookingDetails
+  billingProtection: PrebookingEstimateDetails['billing_protection']
+  insurerText: string
+  reason: string
+  visitType: PrebookingEstimateDetails['visit_type']
+  contextId: string
+  selected: Record<string, number>
+  planningSource: string
+  discovery?: PrebookingDiscovery
+}): PrebookingEstimateDetails {
+  return {
+    ...details,
+    billing_protection: billingProtection,
+    insurer_text: insurerText,
+    reason,
+    visit_type: visitType,
+    service_date: null,
+    network_context_id: contextId || null,
+    relationship: discovery?.relationship === 'dependent' ? 'dependent' : 'self',
+    subscriber_given_name: discovery?.subscriber_given_name || '',
+    subscriber_family_name: discovery?.subscriber_family_name || '',
+    subscriber_birth_date: discovery?.subscriber_birth_date || null,
+    selected_services: Object.entries(selected).map(([code, units]) => ({ code, units })),
+    planning_source: planningSource,
+  }
 }
 
 export type PrebookingTerms = {

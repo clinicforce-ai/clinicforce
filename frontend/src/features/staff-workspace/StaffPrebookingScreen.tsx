@@ -9,13 +9,17 @@ import { answeredReason } from './prebookingReason'
 import PrebookingIssueReport from './PrebookingIssueReport'
 import PrebookingCardRequest from './PrebookingCardRequest'
 import PrebookingRecovery from './PrebookingRecovery'
-import { createStaffEcwLookup } from '../../services/api/staff-intake'
+import { usePrebookingEcwLookup } from './usePrebookingEcwLookup'
+import PrebookingBillingProtection, {
+  type PrebookingBillingCheck,
+} from './PrebookingBillingProtection'
 import type { StaffIntake } from '../../services/api/staff-contracts'
 import {
   checkPrebookingEstimate,
   getPrebookingContexts,
   getPrebookingOptions,
   planPrebookingServices,
+  prebookingEstimateRequest,
   type PrebookingDetails,
   type PrebookingEstimate,
   type PrebookingDiscovery,
@@ -33,10 +37,12 @@ const empty: PrebookingDetails = {
 export default function StaffPrebookingScreen({
   onBack,
   onOpenIssues,
+  admin,
 }: {
   onBack: () => void
   onOpenIssues: () => void
   practiceId: string
+  admin: boolean
 }) {
   const [payers, setPayers] = useState<Payer[]>([])
   const [insurer, setInsurer] = useState('')
@@ -46,6 +52,7 @@ export default function StaffPrebookingScreen({
   const [busy, setBusy] = useState<'planning' | 'checking' | null>(null)
   const [error, setError] = useState('')
   const [form, setForm] = useState<PrebookingDetails>(empty)
+  const [billingProtection, setBillingProtection] = useState<PrebookingBillingCheck | null>(null)
   const [reason, setReason] = useState('')
   const [visitType, setVisitType] = useState<VisitType>('new')
   const [plan, setPlan] = useState<PrebookingPlan | null>(null)
@@ -58,39 +65,7 @@ export default function StaffPrebookingScreen({
   const [cardSession, setCardSession] = useState(0)
   const onCardReceived = useCallback(() => setCardRefresh((value) => value + 1), [])
   const today = new Date().toLocaleDateString('en-CA')
-  useEffect(() => {
-    let active = true
-    if (
-      !result?.patient_registration ||
-      !result.patient_given_name ||
-      !result.patient_family_name
-    ) {
-      return () => {
-        active = false
-      }
-    }
-    void createStaffEcwLookup({
-      given_name: result.patient_given_name,
-      middle_initial: '',
-      family_name: result.patient_family_name,
-      birth_date: result.patient_birth_date,
-    })
-      .then((match) => {
-        if (!active) return
-        if ('status' in match && match.status === 'selection_required') {
-          setEcwStatus('unavailable')
-        } else if ('id' in match) {
-          setEcwIntake(match)
-          setEcwStatus('found')
-        }
-      })
-      .catch(() => {
-        if (active) setEcwStatus('unavailable')
-      })
-    return () => {
-      active = false
-    }
-  }, [result])
+  usePrebookingEcwLookup(result, setEcwIntake, setEcwStatus)
   function clearResult() {
     setCardSession((value) => value + 1)
     setResult(null)
@@ -138,6 +113,7 @@ export default function StaffPrebookingScreen({
     }
   }, [insurer, form.payer_id])
   function change(key: keyof PrebookingDetails, value: string) {
+    setBillingProtection(null)
     setForm((current) => ({
       ...current,
       [key]: value,
@@ -214,21 +190,19 @@ export default function StaffPrebookingScreen({
         return
       }
       setBusy('checking')
-      const estimate = await checkPrebookingEstimate({
-        ...form,
-        insurer_text: insurer.trim(),
-        reason: nextReason,
-        visit_type: visitType,
-        service_date: null,
-        network_context_id: contextId || null,
-        relationship: 'self',
-        subscriber_given_name: '',
-        subscriber_family_name: '',
-        subscriber_birth_date: null,
-        selected_services: Object.entries(included).map(([code, units]) => ({ code, units })),
-        planning_source:
-          studyCorrection === null ? planned.planning.source : 'front_desk_correction',
-      })
+      const estimate = await checkPrebookingEstimate(
+        prebookingEstimateRequest({
+          details: form,
+          billingProtection,
+          insurerText: insurer.trim(),
+          reason: nextReason,
+          visitType,
+          contextId,
+          selected: included,
+          planningSource:
+            studyCorrection === null ? planned.planning.source : 'front_desk_correction',
+        }),
+      )
       showResult(estimate)
     } catch (caught) {
       setError(
@@ -256,21 +230,21 @@ export default function StaffPrebookingScreen({
     setBusy('checking')
     setError('')
     try {
-      const estimate = await checkPrebookingEstimate({
-        ...details,
-        insurer_text: payerName,
-        reason: reason.trim(),
-        visit_type: visitType,
-        service_date: null,
-        network_context_id: contextId || null,
-        relationship: discovery?.relationship === 'dependent' ? 'dependent' : 'self',
-        subscriber_given_name: discovery?.subscriber_given_name || '',
-        subscriber_family_name: discovery?.subscriber_family_name || '',
-        subscriber_birth_date: discovery?.subscriber_birth_date || null,
-        selected_services: Object.entries(selected).map(([code, units]) => ({ code, units })),
-        planning_source: plan.planning.source,
-      })
+      const estimate = await checkPrebookingEstimate(
+        prebookingEstimateRequest({
+          details,
+          billingProtection: null,
+          insurerText: payerName,
+          reason: reason.trim(),
+          visitType,
+          contextId,
+          selected,
+          planningSource: plan.planning.source,
+          discovery,
+        }),
+      )
       setForm(details)
+      setBillingProtection(null)
       setInsurer(payerName)
       showResult(estimate)
     } catch (caught) {
@@ -421,6 +395,16 @@ export default function StaffPrebookingScreen({
             placeholder="Example: Headache consultation, or hand numbness with EMG planned"
           />
         </label>
+        {admin && (
+          <PrebookingBillingProtection
+            value={billingProtection}
+            disabled={Boolean(busy)}
+            onChange={(value) => {
+              setBillingProtection(value)
+              clearResult()
+            }}
+          />
+        )}
         {contexts.length === 1 && (
           <p className="staff-small staff-muted">
             {`Clinic provider and office used for pricing: ${contexts[0]?.label || 'None selected'}.`}

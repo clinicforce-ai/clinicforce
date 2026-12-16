@@ -110,7 +110,7 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
                  or benefits.get("qmb_status") == "protected" or benefits.get("has_secondary"))
     if result.get("qmb_protected") or benefits.get("qmb_status") == "protected":
         collection.update(amount_cents=0, basis="clinic_claim_deferral", components=None,
-            reason="Collect $0 upfront because the payer reports QMB protection; Medicare cost sharing cannot be collected from this patient.")
+            reason="Amount to collect at the visit is $0 because the payer reports QMB protection; Medicare cost sharing cannot be collected from this patient.")
     met_oop = (collection.get("amount_cents") is None
                and (result.get("coverage") or {}).get("status") == "active_today"
                and result.get("network_status") == "in_network"
@@ -129,7 +129,7 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
                        for issue in [*(result.get("issues") or []), *((office or {}).get("issues") or [])]))
     if met_oop and office_only and no_conflict:
         collection.update(amount_cents=0, basis="clinic_zero_oop_deferral", components=None,
-            reason="Collect $0 upfront for this in-network office visit: Stedi reports no remaining in-network out-of-pocket balance. The insured claim and final patient share remain unverified.")
+            reason="Amount to collect at the visit is $0 for this in-network office visit: Stedi reports no remaining in-network out-of-pocket balance. The insured claim and final patient share remain unverified.")
     if result.get('planning_provisional') and not (result.get('qmb_protected') or benefits.get('qmb_status') == 'protected'):
         collection.update(amount_cents=None, basis='provisional_service_plan', components=None,
             reason='The selected EMG/NCS extent is a provisional planning assumption. Do not collect from this scenario. Confirm the planned scope and rerun the payer check.')
@@ -137,11 +137,11 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
         result['next_steps'] = prebooking_resolution.steps(result)
         return result
     if collection.get("amount_cents") is None and (protected or met_oop):
-        collection.update(amount_cents=0, basis="clinic_claim_deferral", components=None,
-            reason=("Collect $0 upfront under the clinic's public-program or other-payer protection rule. "
-                    if protected else "Collect $0 upfront because Stedi reports a met in-network out-of-pocket balance but the selected service terms conflict or are incomplete. ")
-                   + "This is an automatic collection policy, not a verified final patient share; reconcile after the claim.")
-    if collection.get("amount_cents") is None and selected:
+        collection.update(amount_cents=None, basis="needs_review", components=None,
+            reason=("Amount to collect at the visit is undetermined. Verify Medicare or other-payer billing protections and the applicable office benefit before charging. "
+                    if protected else "Amount to collect at the visit is undetermined. The reported out-of-pocket limit and selected office terms conflict or are incomplete. ")
+                   + unresolved_reason)
+    if collection.get("amount_cents") is None and selected and not (protected or met_oop):
         try:
             reference = deposit_quote(practice_id, service_date, selected)
         except Exception:
@@ -155,9 +155,8 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
                 basis="refundable_clinic_deposit", components=None,
                 reason=f"Collect a refundable clinic deposit for all selected services using {reference['source']}. This is not the insured patient share. Apply it to the processed claim and refund any excess. {unresolved_reason}".strip())
         else:
-            collection.update(amount_cents=0, basis="clinic_price_unavailable_deferral", components=None,
-                reason=("Collect $0 upfront because no dated clinic cash or fee reference can price this planned visit. "
-                        "This is a clinic deferral, not a zero-cost insurance benefit; reconcile after the claim. "
+            collection.update(amount_cents=None, basis="needs_review", components=None,
+                reason=("Amount to collect at the visit is undetermined because no dated clinic cash or fee reference can price this planned visit. "
                         + unresolved_reason).strip())
     result["next_steps"] = prebooking_resolution.steps(result)
     return result

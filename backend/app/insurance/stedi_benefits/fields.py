@@ -110,6 +110,24 @@ def coverage_kind(row: dict, payload: dict) -> str:
     return 'medical' if name else 'unassigned'
 
 
+def separate_supplementary_plan(payload: dict) -> bool:
+    """A pharmacy service within one medical plan is not another plan."""
+    plans = [plan for plan in payload.get('plans') or [] if isinstance(plan, dict)]
+    rows = _stedi_entries(payload)
+    if len(plans) > 1 and any(coverage_kind(row, payload) == 'supplementary'
+                              for row in rows):
+        return True
+    if any(row.get('code') == 'status' and '30' in (row.get('serviceTypeCodes') or [])
+           and str(row.get('status') or '').upper() in {'INACTIVE', 'INACTIVE_COVERAGE'}
+           for row in rows):
+        return True
+    names = [str(plan.get('name') or '') for plan in plans]
+    names.extend(str(row.get(key) or '') for row in rows
+                 for key in ('planCoverage', 'planCoverageDescription'))
+    return any(name and coverage_kind({'planCoverage': name}, payload) == 'supplementary'
+               for name in names)
+
+
 def oop_plan_association(row: dict, payload: dict) -> str:
     kind = coverage_kind(row, payload)
     if kind != 'unassigned':

@@ -3,6 +3,37 @@ from app.insurance import collection_guidance, commercial
 from app.insurance.stedi_benefits.fields import plan_details
 
 
+def test_one_medical_plan_with_pharmacy_rows_keeps_its_office_oop_balance():
+    def row(code, service, **values):
+        return {'code': code, 'serviceTypeCodes': [service], **values}
+
+    payload = {'payerId': 'UYORK', 'plans': [{'name': 'Synthetic Medicare PPO'}],
+        'benefitsInformation': [
+            row('1', '30', planCoverage='Synthetic Medicare PPO', status='ACTIVE_COVERAGE'),
+            row('1', '88', status='ACTIVE_COVERAGE'),
+            row('C', '88', benefitAmount='0', coverageLevel='INDIVIDUAL',
+                inPlanNetworkIndicatorCode='Y'),
+            row('G', '30', benefitAmount='6800', timeQualifierCode='23',
+                coverageLevel='INDIVIDUAL', inPlanNetworkIndicatorCode='Y'),
+            row('G', '30', benefitAmount='6620', timeQualifierCode='29',
+                coverageLevel='INDIVIDUAL', inPlanNetworkIndicatorCode='Y'),
+            row('1', '98', status='ACTIVE_COVERAGE'),
+            row('B', '98', benefitAmount='30', timeQualifierCode='27',
+                coverageLevel='INDIVIDUAL', inPlanNetworkIndicatorCode='Y',
+                messages=['PHYSICIAN OFFICE VISIT SPECIALIST']),
+            row('A', '98', benefitPercent='0', coverageLevel='INDIVIDUAL',
+                inPlanNetworkIndicatorCode='Y',
+                messages=['PHYSICIAN OFFICE VISIT SPECIALIST'])]}
+    benefits = commercial.normalize_stedi_271(payload, '98', True, office_visit=True,
+        place_of_service='11', provider_specialties=['Neurology'], service_date='2026-12-15')
+    assert benefits['copay_cents'] == 3000
+    assert benefits['oop_annual_cents'] == 680000
+    assert benefits['oop_remaining_cents'] == 662000
+    assert benefits['deductible_remaining_cents'] is None
+    assert benefits['oop_quarantined_ids'] == []
+    assert benefits['has_secondary'] is False
+
+
 def test_medical_hmo_type_is_bound_to_active_stc30_plan():
     status = {'service': {'system': 'STC', 'value': '30'},
               'status': 'ACTIVE_COVERAGE',

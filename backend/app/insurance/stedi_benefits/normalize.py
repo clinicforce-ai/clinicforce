@@ -23,6 +23,7 @@ from app.insurance.stedi_benefits.fields import (
     _stedi_entries,
     coverage_kind,
     oop_plan_association,
+    separate_supplementary_plan,
 )
 
 
@@ -168,8 +169,7 @@ def normalize_stedi_271(payload: dict[str, Any], service_type_code: str, provide
     # A met family out-of-pocket limit covers every member's covered in-network
     # cost share. Keep it separate from the individual accumulator: a positive
     # family balance cannot establish this member's remaining responsibility.
-    supplementary_present = any(coverage_kind(row, payload) == 'supplementary'
-                                for row in _stedi_entries(payload))
+    supplementary_present = separate_supplementary_plan(payload)
     family_oop = [row for row in relevant if row.get('code') == 'G'
                   and (not _procedure(row) or _procedure(row) == procedure_code)
                   and str(row.get('coverageLevel') or row.get('coverageLevelCode') or '').upper() in {'FAMILY', 'FAM'}

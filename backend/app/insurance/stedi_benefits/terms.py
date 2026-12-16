@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from app.insurance.stedi_benefits.fields import _benefit_notes, _network_indicator, _procedure, _stedi_cents, _stedi_entries, oop_plan_association, coverage_kind
+from app.insurance.stedi_benefits.fields import _benefit_notes, _network_indicator, _procedure, _stedi_cents, oop_plan_association, separate_supplementary_plan
 from app.insurance.stedi_benefits.uhc_office import highest_tier_duplicate
 from app.insurance.stedi_payers import original_medicare_271
 
@@ -63,10 +63,7 @@ def select_cost_share_rows(entries: list[dict[str, Any]], payload: dict[str, Any
     wanted = [(score, row) for score, row in wanted
               if row.get('code') not in {'A', 'B'} or score == cost_share_scope]
     conflicts: dict[str, list[str]] = {}
-    supplementary_present = any(coverage_kind(row, payload) == 'supplementary'
-                                for row in _stedi_entries(payload)) or any(
-        coverage_kind({'planCoverage': plan.get('name')}, payload) == 'supplementary'
-        for plan in payload.get('plans') or [] if isinstance(plan, dict))
+    supplementary_present = separate_supplementary_plan(payload)
     oop_rows = [row for _, row in wanted if row.get('code') == 'G']
     medical_oop_annual = [row for row in oop_rows if oop_plan_association(row, payload) == 'medical'
         and str(row.get('timeQualifierCode') or row.get('timeQualifier') or '').upper()
