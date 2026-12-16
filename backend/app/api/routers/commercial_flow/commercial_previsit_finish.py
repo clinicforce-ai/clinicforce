@@ -183,6 +183,7 @@ def _finish_previsit(result: dict, case: dict, inputs: dict, source: dict, paylo
     if (prior_plan.get('key') != plan_key or prior_plan.get('plan', {}).get('version') != 20
             or botox_review.is_botox_visit(inputs) and prior_plan.get('plan', {}).get('kind') != 'botox'
             or botox_review.is_botox_visit(inputs) and prior_plan.get('plan', {}).get('method') == 'clinician'
+            or not prior_plan.get('plan', {}).get('recommended_ids') and _api.cpt_suggester.uncoded_followup_for_planning(planning_inputs, source)
             or prior_plan.get('plan', {}).get('method') == 'unavailable'):
         prior_plan = {'key': plan_key, 'plan': _api.cpt_suggester.recommend_visit_plan(
             planning_inputs, source, available, cpt_policy_config)}
@@ -386,6 +387,8 @@ def _finish_previsit(result: dict, case: dict, inputs: dict, source: dict, paylo
         result['emg_option'] = _api.collection_guidance.emg_option(result, emg_rates, emg_rules, payload, inputs['service_date'], review)
     result['encounter_summary'] = _api.encounter_summary.build(result, review)
     result['evidence_resolution'] = evidence_resolution.build(result, source)
+    from app.insurance import payer_call_resolution
+    payer_call_resolution.attach(result, session['practice_id'])
     guidance = result['collection_guidance']
     emg = result.get('emg_option') or {}
     price = result.get('price_range') or {}

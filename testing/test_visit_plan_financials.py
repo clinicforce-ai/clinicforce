@@ -314,6 +314,20 @@ def test_established_office_visit_defaults_to_provisional_followup_when_model_is
     assert 'starting estimate' in plan['assumptions'][0]
 
 
+def test_uncoded_televisit_followup_with_same_clinic_office_history_starts_with_99213():
+    available = [{'id': code, 'code': code, 'source': 'conditional office E/M alternative', 'units': 1}
+                 for code in ('99212', '99213', '99214', '99215')]
+    visit = {'reason': 'Visit type: Televisit; Reason: follow-up', 'appointment_reason': 'follow-up',
+             'appointment_type': 'Televisit', 'visit_type': None}
+    with patch.object(cpt_suggester.boto3, 'client', side_effect=RuntimeError('offline')):
+        planned = cpt_suggester.recommend_visit_plan(visit, {'recent_completed_appointments': [
+            {'date': '2026-09-01', 'coded_services': ['99213']}]}, available)
+        unknown = cpt_suggester.recommend_visit_plan(visit, {}, available)
+    assert planned['recommended_ids'] == ['99213']
+    assert planned['recommended_units']['99213'] == 1
+    assert unknown['recommended_ids'] == []
+
+
 def test_established_tia_with_planned_cta_uses_provisional_moderate_office_scenario():
     available = [{'id': code, 'code': code,
                   'source': 'conditional office E/M alternative' if code.startswith('992') else 'CPT planning catalog',

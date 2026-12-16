@@ -115,6 +115,7 @@ from app.api.routers.commercial_flow.commercial_previsit_pricing import (
 )
 
 from app.api.routers.commercial_flow.commercial_previsit_window import _eligibility_timing, _insurance_check_from
+from app.api.routers.commercial_flow.commercial_previsit_reuse import restore_saved_telehealth
 
 
 from app.api.routers.commercial_flow.commercial_previsit_finish import (

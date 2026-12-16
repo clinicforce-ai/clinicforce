@@ -3,7 +3,7 @@ from __future__ import annotations
 from app.api.routers import commercial_estimator as _api
 from app.insurance.identity import patient_benefits_bound, patient_plan_applies, payer_identity_verified
 from app.insurance.network_participation import verified_in_network, verified_out_of_network
-from app.insurance import aetna_office_planning, evidence_resolution, group_contract_support, payer_fees, published_plan_benefits, office_locations
+from app.insurance import aetna_office_planning, payer_call_resolution, evidence_resolution, group_contract_support, payer_fees, published_plan_benefits, office_locations
 from app.api.routers.commercial_flow.commercial_previsit_finish import _payer_plan_pricing_source
 from app.api.routers.commercial_flow.commercial_previsit_network_guard import recheck_saved_network_evidence, recheck_saved_payer_message
 from app.api.routers.commercial_flow.commercial_previsit_saved_pricing import guard_unresolved_telehealth, guard_telehealth_guidance, restore_active_blue_cross_insurance, restore_saved_part_a_office_coverage, restore_saved_published_product, restore_saved_humana_hmo_product, retain_conflicted_insurance, refresh_saved_aetna_identity, refresh_saved_cigna_office_benefits, refresh_saved_uhc_registration_benefits, refresh_saved_network_pricing, refresh_saved_year_to_date_oop_candidate, upgrade_saved_biopsy_preview, refresh_saved_cross_payer_planning, suppress_saved_ambiguous_combined_zero_oop
@@ -59,7 +59,6 @@ async def ecw_appointment_readiness(value: _api.EcwStartInput, request: _api.Req
         raise _api.HTTPException(502, str(exc)) from exc
     return _api._appointment_readiness(session["practice_id"], session, inputs, source)
 def _recovery_binding(inputs: dict, source: dict) -> str:
-    # Choosing anticipated services must not invalidate the recovered member identity.
     return _api._visit_context_token({**inputs, 'lines': [], 'reason': None, 'visit_type': None}, source)
 def _insurance_diagnosis(case: dict, result: dict, guidance: dict) -> dict:
     """Independent, persisted stage results; never put candidate identities in logs."""
@@ -493,6 +492,7 @@ def _previsit_result(case: dict, practice_id: str | None = None) -> dict:
     result['payment_explanation'] = _api.amount_explanation.build(
         result, result['collection_guidance'], case.get('visit_review'))
     result['evidence_resolution'] = evidence_resolution.build(result, source)
+    payer_call_resolution.attach(result, practice_id)
     return result
 def _recovery_event(case: dict, session: dict, stage: str, outcome: str, *, reason: str | None = None, count: int | None = None, http_status: int | None = None) -> None:
     _api.collection_event('coverage_recovery', practice_id=session['practice_id'], intake_id=(session.get('intake') or {}).get('id'),

@@ -1,6 +1,7 @@
 """Compact completed-visit evidence for CPT planning."""
 from __future__ import annotations
 
+import re
 from typing import Any
 
 
@@ -28,3 +29,10 @@ def established_visit_for_planning(inputs: dict, source: dict) -> bool:
     return any(any(code.isdigit() and (99202 <= int(code) <= 99205 or 99212 <= int(code) <= 99215)
                    for code in row['coded_services'])
                for row in prior_appointments(source.get('recent_completed_appointments')))
+
+
+def uncoded_followup_for_planning(inputs: dict, source: dict) -> bool:
+    """A named follow-up plus same-clinic E/M history supports a provisional level."""
+    return (inputs.get('visit_type') is None and established_visit_for_planning(inputs, source)
+            and re.fullmatch(r'(?:follow[ -]?up|f/u|fu)(?:\s+(?:visit|consultation))?',
+                             str(inputs.get('appointment_reason') or '').strip(), re.I) is not None)

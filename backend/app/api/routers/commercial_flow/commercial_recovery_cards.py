@@ -147,6 +147,10 @@ def _compare_card_hints(card: dict, inputs: dict, source: dict) -> dict:
                 and _api.stedi_discovery.normalized(inputs[field]) != _api.stedi_discovery.normalized(fields[field])
                 and not (field == 'member_id' and cigna_suffix_card)):
             result['conflicts'].append(field)
+    if (patient_bound and member_matches and name_matches and (not card_dob or dob_matches)
+            and not result['conflicts'] and not payer_difference and not card.get('reference_only')
+            and fields.get('provider_service_phone')):
+        result['provider_service_phone'] = fields['provider_service_phone']
     phcs_hpi_card = bool(patient_bound and member_matches and name_matches and
         (not card_dob or dob_matches) and not result['conflicts'] and
         _api.re.match(r'^\s*(?:PHCS|MultiPlan)\b', str(source.get('payer') or ''), _api.re.I) and

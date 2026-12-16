@@ -23,6 +23,9 @@ import type {
   CignaOfficeFeeScenarios,
   EcwEligibilityReference,
   StediPlanDetails,
+  CignaPriceResolution,
+  PayerCallResolution,
+  EligibilityTiming,
 } from './commercial-visit-types'
 import type { PrevisitBenefits } from './commercial-benefits'
 import type { PaymentExplanation } from './commercial-explanation'
@@ -44,6 +47,8 @@ export type PrevisitEstimate = {
   card_check?: CommercialCardCheck
   cpt_authorization?: CptAuthorizationContext
   cash_fallback?: { kind?: string; reason: string }
+  cigna_price_resolution?: CignaPriceResolution | null
+  payer_call_resolution?: PayerCallResolution | null
   temporary_rate_reference?: TemporaryRateReference
   cigna_office_fee_scenarios?: CignaOfficeFeeScenarios
   aetna_diagnostic_reference?: AetnaDiagnosticReference
@@ -108,12 +113,7 @@ export type PrevisitEstimate = {
   billing_note?: BillingNote | null
   benefit_source?: string | null
   payer_source?: string | null
-  eligibility_timing?: {
-    status: string
-    appointment_date: string
-    check_from: string
-    message: string
-  }
+  eligibility_timing?: EligibilityTiming
   collection_guidance?: CollectionGuidance
   encounter_summary?: {
     collect_today_cents: number | null

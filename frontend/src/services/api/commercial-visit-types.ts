@@ -1,6 +1,38 @@
 import type { CommercialAppointment } from './commercial-common'
 import type { PrevisitEstimate } from './commercial-previsit'
 
+export type CignaPriceResolution = {
+  planned_cpt: string | null
+  telehealth_rate_cents: number | null
+  payer_category_fee_cents: number | null
+  office_reference_cents: number | null
+  cash_reference_cents: number | null
+  cash_setting_confirmed: boolean
+  missing: string[]
+  contact: { phone: string; source_url: string; questions: string[] }
+}
+
+export type PayerCallResolution = {
+  payer: string
+  planned_cpts: string[]
+  place_of_service: string | null
+  missing: string[]
+  contact: {
+    phone: string | null
+    source: 'patient_card' | 'payer_official' | 'clinic_payer_contact_research' | 'unavailable'
+    source_label: string
+    source_url?: string
+  }
+  questions: string[]
+}
+
+export type EligibilityTiming = {
+  status: string
+  appointment_date: string
+  check_from: string
+  message: string
+}
+
 export type AetnaOfficePlanning = {
   status: 'planning_only'
   code: string

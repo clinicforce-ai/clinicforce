@@ -173,9 +173,11 @@ def _previsit_range(practice_id: str, inputs: dict, source: dict, payer_id: str,
             issues.append('The approved Medicare fee schedule has no matching unmodified fee for every selected CPT and visit.')
     telehealth_pos_unresolved = _api.visit_estimate.telehealth_pos_unresolved(inputs)
     if _api.visit_estimate.is_telehealth(inputs) and not medicare_plan and not is_aetna and not schedule_payer:
-        rates = []
+        if str(inputs.get('place_of_service') or '') not in {'10', '02'}:
+            rates = []
         rules['place_of_service'] = inputs.get('place_of_service')
-        issues.append('No telehealth POS 10 or 02 contract rate matched this visit; the clinic office rate is excluded.')
+        if not rates:
+            issues.append('No telehealth POS 10 or 02 contract rate matched this visit; the clinic office rate is excluded.')
     from .commercial_previsit_rate_fallback import apply_missing_commercial_rates, annotate_missing_rate_prompts
     issues = apply_missing_commercial_rates(selected, rates, rules, issues, benefits, source, inputs, practice_id, payer_name, medicare_plan)
     rules.update(aetna_payer_verified=str(payer_route_id or payer_id).upper() == 'HPQRS', nmct_visit_copay=_api.network_participation.is_nmct_practice(practice_id))

@@ -95,6 +95,26 @@ def telehealth_setting(api: ModuleType, value, inputs: dict, cases: list[dict], 
     return {'place_of_service': '10', 'modality': 'audio_video'}, api._now()
 
 
+def restore_saved_telehealth(api: ModuleType, context: dict, inputs: dict, source: dict) -> dict:
+    """Reapply a saved setting only when the underlying eCW visit still matches."""
+    saved_source = context.get('source') or {}
+    saved_inputs = context.get('inputs') or {}
+    setting = (context.get('result') or {}).get('telehealth') or {}
+    base_token = saved_source.get('_telehealth_base_token')
+    if (not base_token or not saved_source.get('_telehealth_confirmed_at')
+            or setting.get('place_of_service') not in {'10', '02'}
+            or setting.get('modality') not in {'audio_video', 'audio_only'}
+            or saved_inputs.get('place_of_service') != setting['place_of_service']
+            or saved_inputs.get('telehealth_modality') != setting['modality']
+            or api._visit_context_token(inputs, source) != base_token):
+        return inputs
+    inputs['place_of_service'] = setting['place_of_service']
+    inputs['telehealth_modality'] = setting['modality']
+    source['_telehealth_base_token'] = base_token
+    source['_telehealth_confirmed_at'] = saved_source['_telehealth_confirmed_at']
+    return inputs
+
+
 async def telehealth_inquiry_coverage(api: ModuleType, cases: list[dict], inputs: dict,
                                      source: dict, original_token: str, payer_id: str,
                                      coverage: dict) -> dict:
