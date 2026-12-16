@@ -90,6 +90,18 @@ export function groupPatientDates(
       ),
       ...Array.from(exact?.values() || []),
     ]
+    for (const receipt of patient.next_day_processing || []) {
+      if (!visits.some((visit) => visit.day === receipt.service_date)) {
+        const parsed = Date.parse(receipt.service_date + 'T12:00:00')
+        visits.push({ day: receipt.service_date, time: Number.isFinite(parsed) ? parsed : null })
+      }
+    }
+    if (visits.some((visit) => visit.day !== 'pending' && visit.day !== 'undated')) {
+      for (let index = visits.length - 1; index >= 0; index--) {
+        if (visits[index].day === 'pending' || visits[index].day === 'undated')
+          visits.splice(index, 1)
+      }
+    }
     if (!visits.length) visits.push({ day: 'undated', time: null })
     for (const visit of visits) {
       const group = grouped.get(visit.day)

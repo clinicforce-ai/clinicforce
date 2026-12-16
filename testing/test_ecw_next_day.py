@@ -1,0 +1,204 @@
+"""Synthetic next-day intake boundaries; no eCW, payer or patient data."""
+
+import asyncio
+import os
+from datetime import date
+from unittest.mock import AsyncMock, patch
+from uuid import uuid4
+
+import httpx
+import pytest
+import psycopg
+from psycopg import sql
+from psycopg.conninfo import make_conninfo
+
+from app.core import ecw_next_day_store, patient_store, staff_store
+from app.insurance import ecw_backend
+from app.jobs import ecw_next_day
+
+
+DAY = '2026-12-17'
+
+
+def visit(identifier, patient='ecw-1', location='office-1'):
+    return {'id': identifier, 'patient_id': patient, 'date': DAY,
+            'start': f'{DAY}T09:00:00-05:00', 'status': 'planned', 'location_ids': [location]}
+
+
+def test_roster_reads_all_pages_and_direct_patient_reference():
+    pages = []
+
+    def handler(request):
+        if request.url.path.endswith('/Encounter'):
+            page = int(request.url.params.get('page', '1'))
+            pages.append(page)
+            rows = [{'resource': {'resourceType': 'Encounter', 'id': f'visit-{page}',
+                     'subject': {'reference': f'Patient/ecw-{page}'},
+                     'period': {'start': f'{DAY}T09:00:00-05:00'}, 'status': 'planned',
+                     'location': [{'location': {'reference': 'Location/office-1'}}]}}]
+            if page == 1:
+                rows.append({'resource': {'resourceType': 'Encounter', 'id': 'cancelled',
+                    'subject': {'reference': 'Patient/ecw-1'},
+                    'period': {'start': f'{DAY}T10:00:00-05:00'}, 'status': 'cancelled'}})
+            links = [{'relation': 'next', 'url': f'?page={page + 1}'}] if page < 12 else []
+            return httpx.Response(200, json={'resourceType': 'Bundle', 'entry': rows, 'link': links})
+        if request.url.path.endswith('/Patient/ecw-1'):
+            return httpx.Response(200, json={'resourceType': 'Patient', 'id': 'ecw-1',
+                'name': [{'given': ['Synthetic'], 'family': 'Test'}], 'birthDate': '1980-01-01'})
+        raise AssertionError('Unexpected eCW read')
+
+    async def token(*_args):
+        return 'synthetic-token'
+
+    with patch.object(ecw_backend, 'settings', return_value=('synthetic', 'https://ehr.test/fhir')), \
+         patch.object(ecw_backend, '_access_token', side_effect=token):
+        transport = httpx.MockTransport(handler)
+        rows = asyncio.run(ecw_backend.practice_booked_appointments(DAY, transport=transport))
+        patient = asyncio.run(ecw_backend.appointment_patient('ecw-1', transport=transport))
+    assert pages == list(range(1, 13))
+    assert len(rows) == 12 and rows[0]['location_ids'] == ['office-1']
+    assert all(row['id'] != 'cancelled' for row in rows)
+    assert patient['id'] == 'ecw-1' and patient['birth_date'] == '1980-01-01'
+
+
+def test_direct_patient_read_rejects_mismatched_identity():
+    def handler(_request):
+        return httpx.Response(200, json={'resourceType': 'Patient', 'id': 'different',
+            'name': [{'given': ['Synthetic'], 'family': 'Test'}], 'birthDate': '1980-01-01'})
+
+    with patch.object(ecw_backend, 'settings', return_value=('synthetic', 'https://ehr.test/fhir')), \
+         patch.object(ecw_backend, '_access_token', new=AsyncMock(return_value='synthetic-token')):
+        with pytest.raises(ecw_backend.EcwBackendError):
+            asyncio.run(ecw_backend.appointment_patient('ecw-1', transport=httpx.MockTransport(handler)))
+
+
+def test_sunday_target_skips_and_uses_clinic_timezone(monkeypatch):
+    monkeypatch.setattr(ecw_next_day, '_config', lambda: (_ for _ in ()).throw(AssertionError('Sunday must not configure providers')))
+    monkeypatch.setattr(ecw_backend, 'practice_booked_appointments', AsyncMock(side_effect=AssertionError('Sunday must not query eCW')))
+    assert ecw_next_day.target_day('2026-12-21', 'America/New_York') == date(2026, 12, 21)
+    assert asyncio.run(ecw_next_day.run('2026-12-20'))['result'] == 'closed_sunday'
+
+
+def test_dry_run_discovers_without_patient_writes_or_paid_calls(monkeypatch):
+    monkeypatch.setattr(ecw_next_day, '_config', lambda: ('clinic', 'https://ehr.test/fhir', {'office-1'}, 'America/New_York'))
+    monkeypatch.setattr(ecw_backend, 'practice_booked_appointments', AsyncMock(return_value=[visit('a'), visit('b', location='other')]))
+    monkeypatch.setattr(ecw_backend, 'appointment_patient', AsyncMock(side_effect=AssertionError('dry run read Patient')))
+    monkeypatch.setattr(ecw_next_day_store, 'import_visit', lambda *_: (_ for _ in ()).throw(AssertionError('dry run writes')))
+    summary = asyncio.run(ecw_next_day.run(DAY, dry_run=True))
+    assert summary['result'] == 'dry_run_complete'
+    assert (summary['discovered'], summary['visits_synchronized'], summary['outside_clinic']) == (2, 1, 1)
+
+
+def test_imports_new_and_returning_visits_once_and_isolates_failure(monkeypatch):
+    monkeypatch.setattr(ecw_next_day, '_config', lambda: ('clinic', 'https://ehr.test/fhir', {'office-1'}, 'America/New_York'))
+    rows = [visit('new', 'ecw-new'), visit('return-1', 'ecw-return'),
+            visit('return-2', 'ecw-return'), visit('failed', 'ecw-failed')]
+    monkeypatch.setattr(ecw_backend, 'practice_booked_appointments', AsyncMock(return_value=rows))
+
+    async def patient(identifier):
+        if identifier == 'ecw-failed':
+            raise ecw_backend.EcwBackendError('synthetic failure')
+        return {'id': identifier, 'given_name': 'Synthetic', 'family_name': 'Test', 'birth_date': '1980-01-01'}
+
+    monkeypatch.setattr(ecw_backend, 'appointment_patient', patient)
+    imported = []
+
+    def import_row(_practice, _issuer, row, _patient):
+        imported.append(row['id'])
+        return {'patient_id': row['patient_id'], 'intake_id': 'intake',
+                'created': row['id'] == 'new', 'state': 'imported'}
+
+    monkeypatch.setattr(ecw_next_day_store, 'import_visit', import_row)
+    monkeypatch.setattr(ecw_next_day_store, 'reconcile_missing', lambda *_: 0)
+    states = []
+    monkeypatch.setattr(ecw_next_day_store, 'set_visit_state', lambda _p, _i, identifier, state, **kw: states.append((identifier, state, kw)))
+    monkeypatch.setattr(ecw_next_day, '_saved_visit', lambda *_: None)
+    monkeypatch.setattr(ecw_next_day, '_estimate', AsyncMock(return_value=('estimated', 'case', 1500, None)))
+
+    class Lock:
+        def execute(self, *_):
+            pass
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(ecw_next_day, '_lock', lambda *_: Lock())
+    summary = asyncio.run(ecw_next_day.run(DAY))
+    assert imported == ['new', 'return-1', 'return-2']
+    assert (summary['new_patients'], summary['reused_patients'], summary['estimated'], summary['failed']) == (1, 1, 3, 1)
+    assert summary['result'] == 'partial_failure'
+    assert [identifier for identifier, state, _ in states if state == 'estimated'] == imported
+
+
+def test_saved_case_deduplicates_paid_work():
+    saved_case = {'id': 'case-1', 'created_at': '2026-12-16T12:00:00Z',
+        'source_mode': 'commercial_previsit',
+        'previsit_context': {'source': {'appointment_id': 'visit-1'}}}
+    with patch.object(ecw_next_day.store, 'patient_checks', return_value=[{'case': saved_case}]), \
+         patch('app.api.routers.commercial_estimator._previsit_result', return_value={
+             'collection_guidance': {'amount_cents': 2500}}):
+        assert ecw_next_day._saved_visit('clinic', 'patient', {'id': 'visit-1'}) == ('estimated', 'case-1', 2500, None)
+        assert ecw_next_day._saved_visit('clinic', 'patient', {'id': 'visit-2'}) is None
+
+
+def test_retry_recovers_definite_failure_but_holds_uncertain_case(monkeypatch):
+    monkeypatch.setattr(ecw_next_day, '_config', lambda: ('clinic', 'https://ehr.test/fhir', {'office-1'}, 'America/New_York'))
+    monkeypatch.setattr(ecw_backend, 'practice_booked_appointments', AsyncMock(return_value=[visit('retry'), visit('uncertain')]))
+    monkeypatch.setattr(ecw_backend, 'appointment_patient', AsyncMock(return_value={
+        'id': 'ecw-1', 'given_name': 'Synthetic', 'family_name': 'Test', 'birth_date': '1980-01-01'}))
+    monkeypatch.setattr(ecw_next_day_store, 'import_visit', lambda _p, _i, row, _patient: {
+        'patient_id': 'patient', 'intake_id': 'intake', 'created': False, 'state': 'failed' if row['id'] == 'retry' else 'imported'})
+    monkeypatch.setattr(ecw_next_day_store, 'reconcile_missing', lambda *_: 0)
+    states = []
+    monkeypatch.setattr(ecw_next_day_store, 'set_visit_state', lambda _p, _i, identifier, state, **kw: states.append((identifier, state)))
+    monkeypatch.setattr(ecw_next_day, '_saved_visit', lambda _p, _patient, row:
+        ('manual_review', 'pending-case', None, 'payer_result_uncertain') if row['id'] == 'uncertain' else None)
+    estimate = AsyncMock(return_value=('estimated', 'case', 1000, None))
+    monkeypatch.setattr(ecw_next_day, '_estimate', estimate)
+
+    class Lock:
+        def execute(self, *_):
+            pass
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(ecw_next_day, '_lock', lambda *_: Lock())
+    result = asyncio.run(ecw_next_day.run(DAY))
+    assert result['workflows_executed'] == 1 and result['skipped_duplicate'] == 1
+    assert result['estimated'] == 1 and result['manual_review'] == 1
+    assert estimate.await_count == 1
+    assert ('retry', 'estimated') in states and ('uncertain', 'manual_review') in states
+
+
+@pytest.mark.skipif(not os.getenv('STAFF_TEST_DATABASE_URL'), reason='Disposable PostgreSQL required')
+def test_import_receipts_are_idempotent_and_authoritatively_linked():
+    database = os.environ['STAFF_TEST_DATABASE_URL']
+    schema = 'ecwnext_' + uuid4().hex
+    with psycopg.connect(database, autocommit=True) as db:
+        db.execute(sql.SQL('CREATE SCHEMA {}').format(sql.Identifier(schema)))
+    try:
+        with patch.object(patient_store, 'DATABASE_URL', make_conninfo(database, options=f'-csearch_path={schema}')), \
+             patch.object(patient_store, '_schema_initialized', False), \
+             patch.object(staff_store, '_schema_initialized', False):
+            identity = {'id': 'ecw-new', 'given_name': 'Synthetic', 'family_name': 'Test',
+                        'birth_date': '1980-01-01', 'ecw_account_number': 'TEST-001'}
+            first = ecw_next_day_store.import_visit('clinic', 'synthetic-issuer', visit('visit-1', 'ecw-new'), identity)
+            repeated = ecw_next_day_store.import_visit('clinic', 'synthetic-issuer', visit('visit-1', 'ecw-new'), identity)
+            second = ecw_next_day_store.import_visit('clinic', 'synthetic-issuer', visit('visit-2', 'ecw-new'), identity)
+            assert first['created'] is True and repeated['created'] is False and second['created'] is False
+            assert first['patient_id'] == repeated['patient_id'] == second['patient_id']
+            assert first['intake_id'] == repeated['intake_id'] == second['intake_id']
+            with staff_store._connection() as db:
+                patient = db.execute('SELECT identity_status,ecw_link_source,ecw_patient_id FROM staff_patients WHERE id=%s',
+                                     (first['patient_id'],)).fetchone()
+                count = db.execute('SELECT count(*) AS count FROM staff_ecw_automation_visits WHERE practice_id=%s',
+                                   ('clinic',)).fetchone()['count']
+            assert patient == {'identity_status': 'confirmed', 'ecw_link_source': 'ecw_schedule', 'ecw_patient_id': 'ecw-new'}
+            assert count == 2
+            with pytest.raises(ecw_next_day_store.AutomationConflict):
+                ecw_next_day_store.import_visit('clinic', 'synthetic-issuer', visit('visit-1', 'other'),
+                    {**identity, 'id': 'other'})
+    finally:
+        with psycopg.connect(database, autocommit=True) as db:
+            db.execute(sql.SQL('DROP SCHEMA {} CASCADE').format(sql.Identifier(schema)))
