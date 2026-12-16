@@ -57,6 +57,20 @@ def test_blank_reason_uses_policy_office_baseline_without_extra_procedures():
     assert [row['code'] for row in result['groups'][0]['codes'] if row['selected_by_default']] == ['99204']
 
 
+def test_named_outside_procedure_does_not_prompt_unrelated_clinic_codes():
+    suggestions = {'groups': [{'label': 'Other procedures', 'codes': [
+        {'code': '20552'}, {'code': '76882'}, {'code': '95911'}]}], 'notes': []}
+    result = prebooking.plan('New patient spinal tap consultation 62270', 'new', suggestions, POLICY)
+    assert [row['code'] for group in result['groups'] for row in group['codes']] == [
+        '99203', '99204', '99205']
+    mixed = prebooking.plan('Planned 62270 and 95911 with needle EMG 95886', 'new',
+                            suggestions, POLICY)
+    codes = {row['code'] for group in mixed['groups'] for row in group['codes']}
+    assert '95911' in codes
+    assert '95886' in codes
+    assert '20552' not in codes and '76882' not in codes and '62270' not in codes
+
+
 def test_visit_plan_keeps_existing_provisional_ncs_scope_when_policy_allows_it():
     by_code = {'95908': {'code': '95908', 'source': 'CPT planning catalog'}}
     proposal = {'services': [{'code': '95908', 'units': 1}]}
