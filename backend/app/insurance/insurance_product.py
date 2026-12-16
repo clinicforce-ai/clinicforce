@@ -25,6 +25,7 @@ def classify(names: list[str] | None, *, payer_id: str = '',
         return 'unknown'
     label = medical[0]
     ma = bool(re.search(r'\bmedicare\s+advantage\b|\b(?:d\s*snp|dual\s+special\s+needs)\b', label)
+              or re.fullmatch(r'(?:aetna )?medicare [a-z]\d{2} esa ppo(?: plan)?', label)
               or re.search(r'\b(?:rppo|lppo)\b', label) and 'complete care' in label)
     if ma:
         if re.search(r'\b(?:d\s*snp|dual\s+special\s+needs)\b', label):

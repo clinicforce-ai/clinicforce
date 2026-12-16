@@ -55,7 +55,6 @@ export type PrebookingPlan = {
 }
 
 export type PrebookingEstimateDetails = PrebookingDetails & {
-  billing_protection?: { status: 'qmb' | 'not_qmb'; reference: string; notes: string } | null
   insurer_text: string
   reason: string
   visit_type: 'new' | 'established' | 'unknown'
@@ -71,7 +70,6 @@ export type PrebookingEstimateDetails = PrebookingDetails & {
 
 export function prebookingEstimateRequest({
   details,
-  billingProtection,
   insurerText,
   reason,
   visitType,
@@ -81,7 +79,6 @@ export function prebookingEstimateRequest({
   discovery,
 }: {
   details: PrebookingDetails
-  billingProtection: PrebookingEstimateDetails['billing_protection']
   insurerText: string
   reason: string
   visitType: PrebookingEstimateDetails['visit_type']
@@ -92,7 +89,6 @@ export function prebookingEstimateRequest({
 }): PrebookingEstimateDetails {
   return {
     ...details,
-    billing_protection: billingProtection,
     insurer_text: insurerText,
     reason,
     visit_type: visitType,

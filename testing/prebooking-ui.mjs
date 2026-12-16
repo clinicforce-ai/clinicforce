@@ -9,6 +9,7 @@ let priced = false
 let partial = false
 let unexplained = false
 let copayOnly = false
+let maCopay = false
 let plans = 0
 let multipleContexts = false
 let newOfficeCode = '99204'
@@ -49,15 +50,7 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
     checks++
     const inquiry = route.request().postDataJSON()
     assert.equal(inquiry.member_id.startsWith('SYNTHETIC'), true)
-    if (checks === 1) {
-      assert.deepEqual(inquiry.billing_protection, {
-        status: 'not_qmb',
-        reference: 'Synthetic payer reference',
-        notes: 'Current member is not QMB',
-      })
-    } else {
-      assert.equal(inquiry.billing_protection, null)
-    }
+    assert.equal('billing_protection' in inquiry, false)
     if (memberOnly) {
       assert.equal(inquiry.payer_id, 'EXAMPLE')
       assert.equal(inquiry.given_name, '')
@@ -74,7 +67,18 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
       assert.equal(inquiry.selected_services.find((service) => service.code === '95886')?.units, 1)
       assert.equal(inquiry.planning_source, inquiry.reason.includes('Front desk confirmed') ? 'front_desk_correction' : 'bedrock_provisional')
     }
-    body = inquiry.payer_eligibility_support === 'NOT_SUPPORTED' ? {
+    body = maCopay ? {
+      coverage: { status: 'active_today', message: 'Synthetic active coverage.', coverage_start: null, coverage_end: null },
+      payer: 'Example Health', checked_at: '2026-10-29T12:00:00Z', checked_on: '2026-10-29', check_ids: ['ec_synthetic'],
+      patient_given_name: 'Pat', patient_family_name: 'Example', patient_birth_date: '1980-01-01', patient_address: null,
+      network_status: 'in_network', network_evidence: { source: 'clinic_library_contract', reason: 'Synthetic office participation.' },
+      plan_name: 'Medicare (C04) ESA PPO', plan_type: 'PPO', benefits: { copay_cents: 500, coinsurance_percent: '0', qmb_status: 'unknown' },
+      lines: [{ code: officeCode, units: 1, role: 'visit', service_type: '98', allowed_cents: 18049, patient_cents: 500,
+        rate_source: 'Synthetic clinic fee', benefits: { copay_cents: 500 }, issues: [], conditions: [] }],
+      allowed_total_cents: 18049, plan_total_cents: 17549, patient_min_cents: 500, patient_max_cents: 500,
+      collection: { amount_cents: null, basis: 'needs_review', reason: "Stedi did not report this Medicare Advantage member's QMB status; the payer's office copay is a conditional estimate, not an authorized charge.", components: null },
+      estimate_status: 'conditional', issues: [], next_steps: [],
+    } : inquiry.payer_eligibility_support === 'NOT_SUPPORTED' ? {
       coverage: { status: 'needs_review', message: 'Stedi has no eligibility route.', coverage_start: null, coverage_end: null },
       payer: 'Example Administrator', checked_at: '2026-10-29T12:00:00Z', checked_on: '2026-10-29', check_ids: [],
       patient_given_name: 'Pat', patient_family_name: 'Example', patient_birth_date: '1980-01-01', patient_address: null,
@@ -143,9 +147,8 @@ try {
   assert.equal(checks, 0)
   await page.getByRole('option', { name: 'Example Health (EXAMPLE)' }).click()
   await page.getByLabel('Member ID').fill('SYNTHETIC')
-  await page.getByLabel('Verified QMB status').selectOption('not_qmb')
-  await page.getByLabel('Payer or Medicaid reference').fill('Synthetic payer reference')
-  await page.getByLabel('What the source confirmed').fill('Current member is not QMB')
+  assert.equal(await page.getByLabel('Verified QMB status').count(), 0)
+  assert.equal(await page.getByLabel('Payer or Medicaid reference').count(), 0)
   await page.getByLabel('Member ID').focus()
   assert.equal(await page.getByLabel('Member ID').evaluate((input) => document.activeElement === input), true)
   await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
@@ -168,7 +171,6 @@ try {
 
   unexplained = true
   await page.getByLabel('Member ID').fill('SYNTHETIC-UNKNOWN')
-  assert.equal(await page.getByLabel('Verified QMB status').inputValue(), '')
   await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
   assert.equal(checks, 2)
   assert.match(await page.locator('.prebooking-status-row').innerText(), /Insurer rejection code 99.*Likely explanation \(AI inference\)/)
@@ -275,6 +277,13 @@ try {
   assert.equal(checks, beforeInsurer + 1)
   assert.equal(await page.getByLabel("Patient's first name").count(), 0)
   assert.equal(await page.getByLabel("Patient's last name").count(), 0)
+  maCopay = true
+  await page.getByLabel('Member ID').fill('SYNTHETIC-MA')
+  await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
+  await page.getByText('Amount at visit undetermined').waitFor()
+  assert.match(await page.locator('.prebooking-cost-grid').innerText(), /\$5\.00/)
+  assert.match(await page.getByText('Amount to collect at visit').locator('..').innerText(), /Undetermined/)
+  assert.equal(await page.getByLabel('Verified QMB status').count(), 0)
   console.log('PASS: prebooking review and priced totals reconcile in responsive staff UI')
 } finally {
   await browser.close()

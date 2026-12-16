@@ -1315,6 +1315,78 @@ def response(status="ACTIVE_COVERAGE", service="30"):
                 "service": {"system": "STC", "value": service}}]}}]}
 
 
+def test_aetna_esa_in_person_specialist_copay_ignores_teladoc_office_row():
+    """A POS 11 virtual copay cannot conflict with the in-person specialist visit."""
+    payload = response(service="30")
+    payload["payerId"] = "60054"
+    payload["plans"][0]["name"] = "Medicare (C04) ESA PPO"
+    benefits = payload["plans"][0]["benefits"]
+    benefits["statuses"].append({"status": "ACTIVE_COVERAGE",
+                                 "service": {"system": "STC", "value": "98"}})
+    office = {"service": {"system": "STC", "value": "98"},
+              "coverageLevel": "INDIVIDUAL",
+              "network": {"indicator": "IN_AND_OUT_OF_NETWORK"},
+              "placesOfService": [{"code": "11"}]}
+    specialist = ["Minute Clinic Visit", "GYN Visit", "Specialist Visit or Evaluation",
+                  "Primary Care Visit or Evaluation"]
+    benefits["coPayment"] = [
+        {**office, "amount": "0", "messages": ["Teladoc Telemedicine Visit"]},
+        {**office, "amount": "5", "messages": specialist},
+    ]
+    benefits["coInsurance"] = [{**office, "percent": "0", "messages": specialist}]
+    medical = {"service": {"system": "STC", "value": "30"},
+               "coverageLevel": "INDIVIDUAL",
+               "network": {"indicator": "IN_AND_OUT_OF_NETWORK"}}
+    benefits["deductible"] = [{**medical, "amount": "0", "timePeriod": "CALENDAR_YEAR"},
+                               {**medical, "amount": "0", "timePeriod": "REMAINING"}]
+    benefits["outOfPocket"] = [{**medical, "amount": "2279.23", "timePeriod": "REMAINING"}]
+    terms = commercial.normalize_stedi_271(payload, "98", True,
+        service_date="2026-12-16", procedure_code="99204", office_visit=True,
+        place_of_service="11", provider_specialties=["Neurology"])
+    selected = prebooking.validate_services([{"code": "99204", "units": 1}], "new", "Office visit")
+    price = visit_estimate.price_lines(selected,
+        [{"code": "99204", "allowed_cents": 18049, "source": "Synthetic clinic fee"}],
+        terms, {"cost_share": "payer_returned", "place_of_service": "11"},
+        payload=payload, service_date="2026-12-16")
+    assert terms["copay_cents"] == 500
+    assert price["lines"][0]["calculation"]["patient_cents"] == 500
+    assert price["complete"] is True
+
+    from app.api.routers import commercial_estimator
+
+    def attach(result, _practice_id, _inputs, _source, _payer_id, payer_benefits, **_kwargs):
+        payer_benefits.update(network_status="in_network", network_source="clinic_library_contract")
+        result["network_evidence"] = {"decision": "confirmed_participating",
+                                      "source": "clinic_library_contract"}
+        result["price_range"] = visit_estimate.price_lines(selected,
+            [{"code": "99204", "allowed_cents": 18049, "source": "Synthetic clinic fee"}],
+            payer_benefits, {"cost_share": "payer_returned", "place_of_service": "11",
+                             "provider_specialties": ["Neurology"]},
+            payload=payload, service_date="2026-12-16")
+
+    payer = {"stediId": "60054", "displayName": "Aetna"}
+    context = {"billing_npi": PROVIDER["npi"], "rendering_npi": PROVIDER["npi"],
+               "location_id": "synthetic-office", "place_of_service": "11"}
+    with patch.object(commercial_estimator, "_attach_previsit_pricing", side_effect=attach), \
+         patch.object(staff_prebooking.commercial_store, "list_connections", return_value=[]):
+        quote = staff_prebooking._estimate_from_payer(network_participation.NMCT_PRACTICE_ID,
+            {**PERSON, "reason": "Office visit", "visit_type": "new"}, context,
+            payer, {**PROVIDER, "roles": ["Neurology"]}, payload, "2026-12-16", selected)
+    assert quote["patient_max_cents"] == 500
+    assert quote["collection"]["amount_cents"] is None
+    finalized = prebooking_cash.finalize(quote, network_participation.NMCT_PRACTICE_ID,
+        payer, "2026-12-16", selected)
+    assert finalized["patient_max_cents"] == 500
+    assert finalized["collection"]["amount_cents"] is None
+    assert "Stedi did not report this Medicare Advantage member's QMB status" in finalized["collection"]["reason"]
+
+    benefits["coPayment"] = benefits["coPayment"][:1]
+    virtual_only = commercial.normalize_stedi_271(payload, "98", True,
+        service_date="2026-12-16", procedure_code="99204", office_visit=True,
+        place_of_service="11", provider_specialties=["Neurology"])
+    assert virtual_only["copay_cents"] is None
+
+
 def test_prebooking_office_status_ignores_separate_virtual_care_exclusion():
     async def run():
         app = FastAPI()

@@ -120,7 +120,7 @@ def select_benefit_rows(payload: dict[str, Any], service_type_code: str,
             if classes:
                 return 'BQ' not in priorities or classes != ['SPECIALIST']
             unrelated = [bool(re.fullmatch(
-                r'(?:(?:teladoc\s+)?virtual\s+(?:primary care|visit)|telemedicine|telehealth|e-?visit|doctor on demand|hinge health|retail clinic|preventive (?:adult )?care)\b.*'
+                r'(?:(?:teladoc\s+)?virtual\s+(?:primary care|visit)|teladoc\s+telemedicine|telemedicine|telehealth|e-?visit|doctor on demand|hinge health|retail clinic|preventive (?:adult )?care)\b.*'
                 r'|physician office doctor on demand not covered'
                 r'|(?:prediabetes|diabetes management)\b.*\bomada health only'
                 r'|applied behavior analysis\b.*|agents, drugs and/or supplies administered or obtained in connection with care',

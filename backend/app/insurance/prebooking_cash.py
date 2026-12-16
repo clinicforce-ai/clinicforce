@@ -137,8 +137,12 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
         result['next_steps'] = prebooking_resolution.steps(result)
         return result
     if collection.get("amount_cents") is None and (protected or met_oop):
+        missing_qmb = (insurance_product.is_medicare_advantage([result.get("plan_name") or ""])
+                       and not result.get("qmb_protected")
+                       and benefits.get("qmb_status") != "protected")
         collection.update(amount_cents=None, basis="needs_review", components=None,
-            reason=("Amount to collect at the visit is undetermined. Verify Medicare or other-payer billing protections and the applicable office benefit before charging. "
+            reason=("Amount to collect at the visit is undetermined. Stedi did not report this Medicare Advantage member's QMB status; the payer's office copay is a conditional estimate, not an authorized charge. "
+                    if missing_qmb else "Amount to collect at the visit is undetermined. Verify Medicare or other-payer billing protections and the applicable office benefit before charging. "
                     if protected else "Amount to collect at the visit is undetermined. The reported out-of-pocket limit and selected office terms conflict or are incomplete. ")
                    + unresolved_reason)
     if collection.get("amount_cents") is None and selected and not (protected or met_oop):

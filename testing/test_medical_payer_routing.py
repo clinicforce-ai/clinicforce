@@ -388,4 +388,7 @@ def test_group_hmo_dsnp_and_original_medicare_product_classification():
     assert insurance_product.classify(['LPPO-UNITEDHEALTHCARE GROUP MEDICARE ADVANTAGE (PP']) == 'medicare_advantage_group_ppo'
     assert insurance_product.classify(['UnitedHealthcare Medicare Advantage HMO']) == 'medicare_advantage_hmo'
     assert insurance_product.classify(['UnitedHealthcare Medicare Advantage D-SNP']) == 'medicare_advantage_dsnp'
+    assert insurance_product.classify(['Medicare (C04) ESA PPO']) == 'medicare_advantage_other'
+    assert insurance_product.classify(['Aetna Medicare (V01) ESA PPO Plan']) == 'medicare_advantage_other'
+    assert insurance_product.classify(['Medicare PPO']) == 'commercial'
     assert insurance_product.classify([], payer_id='CMS') == 'original_medicare'
