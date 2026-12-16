@@ -3,7 +3,9 @@ import { ArrowLeft } from 'lucide-react'
 import { ApiError } from '../../services/api/client'
 import StaffPrebookingResult from './StaffPrebookingResult'
 import StaffPrebookingPlan from './StaffPrebookingPlan'
+import { correctedPlan, defaultSelection, withStudyCount } from './prebookingSelection'
 import { visitTypeHint } from './prebookingHints'
+import { answeredReason } from './prebookingReason'
 import PrebookingIssueReport from './PrebookingIssueReport'
 import PrebookingCardRequest from './PrebookingCardRequest'
 import PrebookingRecovery from './PrebookingRecovery'
@@ -48,6 +50,7 @@ export default function StaffPrebookingScreen({
   const [visitType, setVisitType] = useState<VisitType>('new')
   const [plan, setPlan] = useState<PrebookingPlan | null>(null)
   const [selected, setSelected] = useState<Record<string, number>>({})
+  const [studyCorrection, setStudyCorrection] = useState<number | null>(null)
   const [result, setResult] = useState<PrebookingEstimate | null>(null)
   const [ecwIntake, setEcwIntake] = useState<StaffIntake | null>(null)
   const [ecwStatus, setEcwStatus] = useState<'loading' | 'found' | 'unavailable'>('unavailable')
@@ -134,7 +137,6 @@ export default function StaffPrebookingScreen({
       window.clearTimeout(timer)
     }
   }, [insurer, form.payer_id])
-
   function change(key: keyof PrebookingDetails, value: string) {
     setForm((current) => ({
       ...current,
@@ -148,6 +150,7 @@ export default function StaffPrebookingScreen({
     setReason(value)
     setPlan(null)
     setSelected({})
+    setStudyCorrection(null)
     clearResult()
   }
   function toggle(code: string, group?: PrebookingPlan['groups'][number]) {
@@ -165,44 +168,56 @@ export default function StaffPrebookingScreen({
     })
     clearResult()
   }
-  async function check(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
+  async function check(event?: FormEvent<HTMLFormElement>, answer?: string) {
+    event?.preventDefault()
     if (busy) return
-    if (!form.birth_date || !form.member_id.trim()) {
+    if (!answer && (!form.birth_date || !form.member_id.trim())) {
       setError('Enter the patient birth date and member ID.')
       return
     }
-    if (!form.payer_id) {
+    if (!answer && !form.payer_id) {
       setError('Select an insurance company from the search results.')
       return
     }
-    setBusy(plan ? 'checking' : 'planning')
+    const answered = answeredReason(reason, answer, plan)
+    const nextReason =
+      studyCorrection === null
+        ? answered
+        : `${answered}\nFront desk confirmed ${studyCorrection} NCS studies are planned.`
+    if (nextReason.length > 800) {
+      setError('Shorten the visit description before adding this answer.')
+      return
+    }
+    const useExistingPlan = Boolean(plan && !answer && studyCorrection === null)
+    setBusy(useExistingPlan ? 'checking' : 'planning')
     clearResult()
     setError('')
     try {
-      const planned = plan || (await planPrebookingServices(reason.trim(), visitType))
-      if (!plan) setPlan(planned)
-      const included = plan
-        ? selected
-        : Object.fromEntries(
-            planned.groups.flatMap((group) =>
-              group.codes
-                .filter((candidate) => candidate.selected_by_default)
-                .map(({ code }) => [code, 1]),
-            ),
-          )
+      const planned = useExistingPlan ? plan! : await planPrebookingServices(nextReason, visitType)
+      if (!useExistingPlan) {
+        setReason(nextReason)
+        setPlan(studyCorrection === null ? planned : correctedPlan(planned))
+        setStudyCorrection(null)
+      }
+      const included = useExistingPlan ? selected : defaultSelection(planned)
       if (!Object.keys(included).length) {
         setError(
-          'An office visit estimate could not be prepared. Try again or change the visit type.',
+          planned.planning.question || 'Describe the planned visit before checking its price.',
         )
         return
       }
-      if (!plan) setSelected(included)
+      if (!useExistingPlan) setSelected(included)
+      if (!form.birth_date || !form.member_id.trim() || !form.payer_id) {
+        setError(
+          'Plan updated. Enter the birth date, member ID and selected insurer to check Stedi.',
+        )
+        return
+      }
       setBusy('checking')
       const estimate = await checkPrebookingEstimate({
         ...form,
         insurer_text: insurer.trim(),
-        reason: reason.trim(),
+        reason: nextReason,
         visit_type: visitType,
         service_date: null,
         network_context_id: contextId || null,
@@ -211,6 +226,8 @@ export default function StaffPrebookingScreen({
         subscriber_family_name: '',
         subscriber_birth_date: null,
         selected_services: Object.entries(included).map(([code, units]) => ({ code, units })),
+        planning_source:
+          studyCorrection === null ? planned.planning.source : 'front_desk_correction',
       })
       showResult(estimate)
     } catch (caught) {
@@ -251,6 +268,7 @@ export default function StaffPrebookingScreen({
         subscriber_family_name: discovery?.subscriber_family_name || '',
         subscriber_birth_date: discovery?.subscriber_birth_date || null,
         selected_services: Object.entries(selected).map(([code, units]) => ({ code, units })),
+        planning_source: plan.planning.source,
       })
       setForm(details)
       setInsurer(payerName)
@@ -418,6 +436,19 @@ export default function StaffPrebookingScreen({
               setSelected({ ...selected, [code]: units })
               clearResult()
             }}
+            onStudyCount={(count) => {
+              try {
+                setSelected(withStudyCount(selected, count, plan))
+                setStudyCorrection(count)
+                clearResult()
+                setError('')
+              } catch (cause) {
+                setError(
+                  cause instanceof Error ? cause.message : 'Could not select the study count.',
+                )
+              }
+            }}
+            onAnswer={(answer) => void check(undefined, answer)}
           />
         )}
         <button className="staff-primary prebooking-submit" disabled={Boolean(busy)}>
@@ -430,8 +461,8 @@ export default function StaffPrebookingScreen({
                 : 'Check insurance and estimate visit'}
         </button>
         <p className="staff-small staff-muted">
-          The estimate uses the selected office visit and any added services. ClinicForce does not
-          save this check or create a patient record.
+          ClinicForce proposes services from the reason. Answer or adjust a known study count, then
+          update to recheck Stedi. No patient or appointment is saved.
         </p>
       </form>
       {result && plan && (

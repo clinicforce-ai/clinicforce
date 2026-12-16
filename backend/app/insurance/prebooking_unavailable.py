@@ -9,7 +9,8 @@ from app.insurance import prebooking_cash
 
 def result(practice_id: str, details: dict, payer: dict, service_date: str,
            selected: list[dict], reason: str | None = None,
-           eligibility_support: str | None = "NOT_SUPPORTED") -> dict:
+           eligibility_support: str | None = "NOT_SUPPORTED",
+           planning_provisional: bool = False) -> dict:
     message = reason or ("Stedi does not support real-time eligibility for this insurer. "
                          "Coverage, this member's benefits and the insured arrival amount are unverified.")
     issues = [message]
@@ -27,6 +28,7 @@ def result(practice_id: str, details: dict, payer: dict, service_date: str,
               "allowed_total_cents": None, "plan_total_cents": None,
               "patient_min_cents": None, "patient_max_cents": None,
               "estimate_status": "needs_review", "collection": collection,
+              "planning_provisional": planning_provisional,
               "cash_reference": None, "issues": issues,
               "stedi_eligibility_support": eligibility_support}
     return prebooking_cash.finalize(answer, practice_id, payer, service_date, selected)

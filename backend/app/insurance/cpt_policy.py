@@ -45,7 +45,7 @@ def load_for_request(practice_id: str) -> dict | None:
 
 
 def inventory(policy: dict | None) -> set[str] | None:
-    return set(policy['historical_frequency']) if policy is not None else None
+    return (set(policy['historical_frequency']) | set(policy.get('approved_prospective_codes', ()))) if policy is not None else None
 
 
 def allowed(policy: dict | None, code: str, *, automatic: bool = True) -> bool:

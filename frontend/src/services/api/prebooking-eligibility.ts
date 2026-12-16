@@ -40,10 +40,18 @@ export type PrebookingPlan = {
       role: string
       service_type: string | null
       selected_by_default: boolean
+      default_units: number
     }>
   }>
   notes: string[]
   message: string
+  planning: {
+    kind: 'unknown' | 'other' | 'office' | 'emg_ncs'
+    source: string
+    policy_version?: number | null
+    question?: string
+    assumptions?: string[]
+  }
 }
 
 export type PrebookingEstimateDetails = PrebookingDetails & {
@@ -57,6 +65,7 @@ export type PrebookingEstimateDetails = PrebookingDetails & {
   subscriber_family_name: string
   subscriber_birth_date: string | null
   selected_services: Array<{ code: string; units: number }>
+  planning_source?: string | null
 }
 
 export type PrebookingTerms = {
@@ -156,6 +165,7 @@ export type PrebookingEstimate = {
   }>
   stedi_eligibility_support?: 'NOT_SUPPORTED' | null
   estimate_status: 'priced' | 'conditional' | 'needs_review'
+  planning_provisional?: boolean
   issues: string[]
   next_steps?: Array<{ why: string; action: string; value_to_check: string }>
 }

@@ -1,16 +1,19 @@
 import type { VisitCode } from '../../services/api/commercial-estimator'
 import { clinicalName } from './service-code'
+import './nerve-study-ruler.css'
 
 export function NerveStudyRuler({
   selectedNerve,
   studyCount,
   busy,
   onCountChange,
+  helpText = 'Drag the handle to a study count. The left end clears the nerve study. Changes save automatically.',
 }: {
   selectedNerve?: VisitCode
   studyCount: number
   busy: boolean
   onCountChange: (count: number) => void
+  helpText?: string
 }) {
   return (
     <div className="nerve-study-ruler">
@@ -44,10 +47,7 @@ export function NerveStudyRuler({
           </span>
         ))}
       </div>
-      <p className="visit-muted">
-        Drag the handle to a study count. The left end clears the nerve study. Changes save
-        automatically.
-      </p>
+      <p className="visit-muted">{helpText}</p>
     </div>
   )
 }

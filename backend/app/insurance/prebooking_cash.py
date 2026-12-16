@@ -130,6 +130,12 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
     if met_oop and office_only and no_conflict:
         collection.update(amount_cents=0, basis="clinic_zero_oop_deferral", components=None,
             reason="Collect $0 upfront for this in-network office visit: Stedi reports no remaining in-network out-of-pocket balance. The insured claim and final patient share remain unverified.")
+    if result.get('planning_provisional') and not (result.get('qmb_protected') or benefits.get('qmb_status') == 'protected'):
+        collection.update(amount_cents=None, basis='provisional_service_plan', components=None,
+            reason='The selected EMG/NCS extent is a provisional planning assumption. Do not collect from this scenario. Confirm the planned scope and rerun the payer check.')
+        result['estimate_status'] = 'conditional' if result.get('patient_max_cents') is not None else 'needs_review'
+        result['next_steps'] = prebooking_resolution.steps(result)
+        return result
     if collection.get("amount_cents") is None and (protected or met_oop):
         collection.update(amount_cents=0, basis="clinic_claim_deferral", components=None,
             reason=("Collect $0 upfront under the clinic's public-program or other-payer protection rule. "

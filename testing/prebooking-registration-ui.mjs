@@ -62,8 +62,9 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
   }
   else if (path === '/api/staff/upload-links/link-1') body = { status: 'pending', intake_id: null }
   else if (path === '/api/staff/prebooking-estimate/plan') {
-    assert.equal(route.request().postDataJSON().reason, '')
-    body = { groups: [{ label: 'Office visit included in estimate', description: 'Starting scenario', selection_mode: 'single', codes: [{ code: '99204', label: 'Office visit', reason: 'Starting scenario', role: 'consultation', service_type: '98', selected_by_default: true }] }], notes: [], message: 'Starting estimate.' }
+    const reason = route.request().postDataJSON().reason
+    body = reason ? { groups: [{ label: 'Office visit included in estimate', description: 'Starting scenario', selection_mode: 'single', codes: [{ code: '99204', label: 'Office visit', reason: 'Starting scenario', role: 'consultation', service_type: '98', selected_by_default: true, default_units: 1 }] }], notes: [], message: 'Starting estimate.', planning: { kind: 'other', source: 'reason', question: '', assumptions: [] } }
+      : { groups: [], notes: [], message: 'Describe the planned visit.', planning: { kind: 'unknown', source: 'question', question: 'What service is planned for this visit?', assumptions: [] } }
   } else if (path === '/api/staff/prebooking-estimate/check') {
     checks++
     const inquiry = route.request().postDataJSON()
@@ -71,7 +72,7 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
     assert.equal(inquiry.given_name, checks === 3 ? 'Pat' : '')
     assert.equal(inquiry.family_name, checks === 3 ? 'Example' : '')
     assert.equal(inquiry.birth_date, '1980-01-01')
-    assert.equal(inquiry.reason, '')
+    assert.equal(inquiry.reason, 'Office consultation')
     body = checks === 1 ? result : checks === 3 ? { ...result, patient_registration: { ...result.patient_registration, member_id: 'SYNTHETIC789' } }
       : { ...result, coverage: { ...result.coverage, status: 'needs_review' }, patient_given_name: '', patient_family_name: '', patient_address: null, patient_registration: null, network_status: 'unknown' }
   } else if (path === '/api/staff/intakes/search') body = { intakes: [], has_more: false }
@@ -91,6 +92,9 @@ try {
   await page.getByLabel('Insurance company').fill('Example')
   await page.getByRole('option', { name: 'Example Health (EXAMPLE)' }).click()
   await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
+  assert.equal(checks, 0)
+  await page.getByLabel('What service is planned for this visit?').fill('Office consultation')
+  await page.getByRole('button', { name: 'Use answer and recheck' }).click()
   const registration = page.getByRole('region', { name: 'Patient registration details' })
   await registration.getByText('Example, Pat').waitFor()
   assert.match(await registration.innerText(), /100 Example Ave.*Albany, NY 12207/s)

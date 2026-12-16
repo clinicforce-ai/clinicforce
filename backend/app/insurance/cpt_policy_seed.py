@@ -21,7 +21,7 @@ FAMILIES = {
     'new_patient_office': ['99203', '99204', '99205'],
     'returning_patient_office': ['99212', '99213', '99214', '99215'],
     'emg': ['95885', '95886', '95887'],
-    'ncs': ['95908', '95909', '95910', '95911', '95912', '95913'],
+    'ncs': ['95907', '95908', '95909', '95910', '95911', '95912', '95913'],
     'botulinum_toxin': ['64611', '64612', '64615', '64616', '64642'],
     'drug_codes': ['J0585', 'J0588', 'J2003', 'J7336'],
     'guidance_ultrasound': ['95874', '76882', '76942'],
@@ -35,6 +35,7 @@ FAMILIES = {
 
 MANUAL_REVIEW_ONLY = ['17999', '64999', '93000', '99051', 'J7336']
 ADDITIONAL_EVIDENCE = ['95874', '76942', 'J0585', 'J0588', 'J2003', 'G2211']
+PROSPECTIVE_CODES = ['95907']  # Requested NMCT NCS planning range; absent from the historical aggregate.
 
 
 def active_config() -> dict:
@@ -47,9 +48,18 @@ def active_config() -> dict:
                    'clinical_code_count': 48, 'verification': 'supplied_not_independently_replayed'},
         'families': {name: list(codes) for name, codes in FAMILIES.items()},
         'historical_frequency': dict(FREQUENCY),
+        'approved_prospective_codes': list(PROSPECTIVE_CODES),
         'manual_review_only': list(MANUAL_REVIEW_ONLY),
         'additional_evidence_required': list(ADDITIONAL_EVIDENCE),
         'blocked_codes': ['NOSHW'],
         'estimation_defaults': {'new_patient': '99204', 'returning_patient': '99213'},
         'approved_procedure_protocols': {},
     }
+
+
+def original_config() -> dict:
+    """Exact revision-1 seed, for a guarded one-time upgrade only."""
+    config = active_config()
+    config.pop('approved_prospective_codes')
+    config['families']['ncs'].remove('95907')
+    return config

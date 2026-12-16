@@ -244,7 +244,8 @@ def evaluate(payload: dict, details: dict, service_date: str) -> dict:
     return result
 
 
-def plan(reason: str, visit_type: str, suggestions: dict, policy: dict | None = None) -> dict:
+def plan(reason: str, visit_type: str, suggestions: dict, policy: dict | None = None,
+         *, scenario: dict | None = None) -> dict:
     """Pair optional AI ideas with one clearly labelled office-visit planning baseline."""
     groups = []
     seen = set()
@@ -256,6 +257,11 @@ def plan(reason: str, visit_type: str, suggestions: dict, policy: dict | None = 
     emg = emg if len(emg) == 1 else set()
     default_codes = {code for code in emg | ({ncs} if ncs in explicit_codes else set())
                      if cpt_policy.allowed(policy, code)}
+    scenario_codes = {row['code']: row['units'] for row in (scenario or {}).get('codes', [])}
+    if scenario and scenario['kind'] in {'unknown', 'emg_ncs'}:
+        default_codes = set(scenario_codes)
+        ncs = next((code for code in scenario_codes if code in cpt_rules.NCS_CODES), None)
+        emg = {code for code in scenario_codes if code in cpt_rules.EMG_ADD_ONS}
     for group in (suggestions.get("groups") or [])[:8]:
         if not isinstance(group, dict):
             continue
@@ -276,27 +282,42 @@ def plan(reason: str, visit_type: str, suggestions: dict, policy: dict | None = 
                           "reason": str(candidate.get("reason") or "Possible planned service")[:500],
                           "role": cpt_rules.service_definition(code)["role"],
                           "service_type": visit_estimate.service_type(code, {}),
-                          "selected_by_default": code in default_codes})
+                          "selected_by_default": code in default_codes,
+                          "default_units": scenario_codes.get(code, 1)})
         if codes or group.get("description") or group.get("codes"):
             groups.append({"label": str(group.get("label") or "Possible services")[:120],
                            "description": str(group.get("description") or (
                                "Confirm the exact planned service details before pricing." if not codes else ""))[:500],
                            "selection_mode": "single" if group.get("selection_mode") == "single" else "multiple",
                            "codes": codes})
-    if ncs and ncs not in seen and cpt_policy.allowed(policy, ncs):
+    if scenario and scenario['kind'] == 'emg_ncs':
+        choices = sorted(code for code in cpt_rules.NCS_CODES if cpt_policy.allowed(policy, code))
+        if choices:
+            groups.append({"label": "Nerve-conduction study count", "description":
+                           "One provisional level is selected. Adjust the study-count slider when the planned count is known.",
+                           "selection_mode": "single", "codes": [{"code": code,
+                           "label": f"NCS · {cpt_rules.NCS_STUDY_RANGES[code]} studies",
+                           "reason": "One study-count level for the planned NCS service.",
+                           "role": cpt_rules.service_definition(code)["role"], "service_type": "73",
+                           "selected_by_default": code == ncs, "default_units": 1} for code in choices]})
+    elif ncs and ncs not in seen and cpt_policy.allowed(policy, ncs):
         groups.append({"label": "Planned nerve-conduction service", "description":
                        "Confirm the planned study count and same-day needle work before estimating.",
                        "selection_mode": "single", "codes": [{"code": ncs, "label": "Nerve-conduction study",
                        "reason": "Explicit CPT or study count in the visit reason.",
                        "role": cpt_rules.service_definition(ncs)["role"], "service_type": "73",
-                       "selected_by_default": ncs in default_codes}]})
+                       "selected_by_default": ncs in default_codes,
+                       "default_units": scenario_codes.get(ncs, 1)}]})
     for code in sorted(code for code in emg - seen if cpt_policy.allowed(policy, code)):
         groups.append({"label": "Planned needle EMG", "description":
                        "Confirm the same-day nerve-conduction service and planned muscles.",
                        "selection_mode": "multiple", "codes": [{"code": code, "label": "Needle EMG add-on",
                        "reason": "Explicit CPT in the visit reason.", "role": cpt_rules.service_definition(code)["role"],
-                       "service_type": "73", "selected_by_default": True}]})
-    if visit_type in {"new", "established"}:
+                       "service_type": "73", "selected_by_default": code in default_codes,
+                       "default_units": scenario_codes.get(code, 1)}]})
+    include_office = (not scenario or scenario['kind'] == 'other'
+                      or scenario['kind'] == 'emg_ncs' and scenario.get('separate_office'))
+    if visit_type in {"new", "established"} and include_office:
         codes = ("99202", "99203", "99204", "99205") if visit_type == "new" else ("99213",)
         codes = tuple(code for code in codes if cpt_policy.allowed(policy, code))
         default_code = (policy.get('estimation_defaults') or {}).get('new_patient' if visit_type == 'new' else 'returning_patient') if policy else ("99204" if visit_type == "new" else "99213")
@@ -308,13 +329,22 @@ def plan(reason: str, visit_type: str, suggestions: dict, policy: dict | None = 
                                      "label": "Office visit",
                                      "reason": f"Planning baseline for a {label} office visit; the billed level can differ.",
                                      "role": "consultation", "service_type": "98",
-                                     "selected_by_default": code == default_code} for code in codes]})
+                                     "selected_by_default": code == default_code,
+                                     "default_units": 1} for code in codes]})
     return {"groups": groups, "notes": [str(note)[:500] for note in (suggestions.get("notes") or [])[:5]],
-            "message": "The office visit and explicitly named EMG CPTs start in this planning scenario. Other services are optional ideas; final coding depends on care performed."}
+            "message": "ClinicForce selected a provisional EMG/NCS cost scenario; confirm any assumptions before final coding."
+            if scenario and scenario['kind'] == 'emg_ncs' else
+            "Describe the planned visit or testing before ClinicForce checks its price."
+            if scenario and scenario['kind'] == 'unknown' else
+            "The office visit and explicitly named EMG CPTs start in this planning scenario. Other services are optional ideas; final coding depends on care performed.",
+            "planning": scenario or {"kind": "office", "source": "office_baseline", "question": "", "assumptions": []}}
 
 
 def validate_services(services: list[dict], visit_type: str, reason: str) -> list[dict]:
     codes = [row["code"] for row in services]
+    if (visit_estimate.is_emg_visit({'reason': reason})
+            and not set(codes) & cpt_rules.NCS_CODES):
+        raise ValueError("The planned EMG/NCS service is missing its nerve-conduction level. Replan the testing before checking its price.")
     if len(set(codes)) != len(codes):
         raise ValueError("Choose each planned code only once.")
     if sum(cpt_rules.service_definition(code)["group"] == "visit" for code in codes) > 1:
@@ -331,3 +361,17 @@ def validate_services(services: list[dict], visit_type: str, reason: str) -> lis
     return [{"id": f"prospective:{row['code']}", "code": row["code"], "units": row["units"],
              "modifiers": [], "source": "Prospective planning scenario", "confirmed": True}
             for row in services]
+
+
+def provisional_scope(reason: str, source: str | None) -> bool:
+    """The reason or planner declares an assumed electrodiagnostic scope."""
+    from app.insurance import prebooking_emg_plan
+    if source in {'bedrock_provisional', 'clinic_scenario'}:
+        return True
+    if not visit_estimate.is_emg_visit({'reason': reason}):
+        return False
+    explicit = cpt_rules.planned_cpt_codes(reason)
+    return (not cpt_rules.documented_ncs_code(reason) or
+            bool(re.search(r'\b(?:emg|electromyograph\w*|needle)\b', reason, re.I))
+            and not explicit & cpt_rules.EMG_ADD_ONS
+            and not prebooking_emg_plan.documented_needle_scope(reason))
