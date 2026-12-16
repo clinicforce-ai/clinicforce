@@ -39,12 +39,16 @@ def test_roster_reads_all_pages_and_direct_patient_reference():
             pages.append(page)
             rows = [{'resource': {'resourceType': 'Encounter', 'id': f'visit-{page}',
                      'subject': {'reference': f'Patient/ecw-{page}'},
-                     'period': {'start': f'{DAY}T09:00:00-05:00'}, 'status': 'planned',
+                     'period': {'start': '2026-12-18T01:00:00Z' if page == 12
+                                else f'{DAY}T09:00:00-05:00'}, 'status': 'planned',
                      'location': [{'location': {'reference': 'Location/office-1'}}]}}]
             if page == 1:
                 rows.append({'resource': {'resourceType': 'Encounter', 'id': 'cancelled',
                     'subject': {'reference': 'Patient/ecw-1'},
                     'period': {'start': f'{DAY}T10:00:00-05:00'}, 'status': 'cancelled'}})
+                rows.append({'resource': {'resourceType': 'Encounter', 'id': 'outside-local-date',
+                    'subject': {'reference': 'Patient/ecw-1'},
+                    'period': {'start': f'{DAY}T01:00:00Z'}, 'status': 'planned'}})
             links = [{'relation': 'next', 'url': f'?page={page + 1}'}] if page < 12 else []
             return httpx.Response(200, json={'resourceType': 'Bundle', 'entry': rows, 'link': links})
         if request.url.path.endswith('/Patient/ecw-1'):
@@ -58,11 +62,12 @@ def test_roster_reads_all_pages_and_direct_patient_reference():
     with patch.object(ecw_backend, 'settings', return_value=('synthetic', 'https://ehr.test/fhir')), \
          patch.object(ecw_backend, '_access_token', side_effect=token):
         transport = httpx.MockTransport(handler)
-        rows = asyncio.run(ecw_backend.practice_booked_appointments(DAY, transport=transport))
+        rows = asyncio.run(ecw_backend.practice_booked_appointments(
+            DAY, clinic_timezone='America/Denver', transport=transport))
         patient = asyncio.run(ecw_backend.appointment_patient('ecw-1', transport=transport))
     assert pages == list(range(1, 13))
     assert len(rows) == 12 and rows[0]['location_ids'] == ['office-1']
-    assert all(row['id'] != 'cancelled' for row in rows)
+    assert all(row['id'] not in {'cancelled', 'outside-local-date'} for row in rows)
     assert patient['id'] == 'ecw-1' and patient['birth_date'] == '1980-01-01'
 
 

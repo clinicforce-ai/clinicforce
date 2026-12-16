@@ -81,7 +81,17 @@ async def practice_appointment_date(backend: ModuleType, day: str, *,
     return visits
 
 
-async def practice_booked_appointments(backend: ModuleType, day: str, *,
+def _clinic_appointment_date(encounter: dict[str, Any], clinic_timezone: str) -> str:
+    start = str((encounter.get('period') or {}).get('start') or '')
+    try:
+        instant = datetime.fromisoformat(start.replace('Z', '+00:00'))
+    except ValueError:
+        return ''
+    zone = ZoneInfo(clinic_timezone)
+    return (instant.astimezone(zone) if instant.tzinfo else instant).date().isoformat()
+
+
+async def practice_booked_appointments(backend: ModuleType, day: str, *, clinic_timezone: str,
                                        transport: httpx.AsyncBaseTransport | None = None) -> list[dict[str, Any]]:
     """Read the complete eCW date roster for a scoped background import.
 
@@ -105,7 +115,7 @@ async def practice_booked_appointments(backend: ModuleType, day: str, *,
         if (encounter.get('resourceType') != 'Encounter'
                 or not re.fullmatch(r'Patient/[A-Za-z0-9.\-]{1,200}', subject)
                 or not re.fullmatch(r'[A-Za-z0-9.\-]{1,200}', encounter_id)
-                or _appointment_date(encounter) != day
+                or _clinic_appointment_date(encounter, clinic_timezone) != day
                 or status in {'cancelled', 'entered-in-error', 'finished', 'completed'}):
             continue
         locations = {_reference(item.get('location')) for item in encounter.get('location') or []

@@ -125,7 +125,7 @@ async def run(day_value: str | None = None, *, dry_run: bool = False) -> dict:
         summary['duration_ms'] = int((time.monotonic() - started) * 1000)
         return summary
     try:
-        visits = await ecw_backend.practice_booked_appointments(day.isoformat())
+        visits = await ecw_backend.practice_booked_appointments(day.isoformat(), clinic_timezone=zone)
         summary['discovered'] = len(visits)
         scoped = [row for row in visits if locations.intersection(row['location_ids'])]
         summary['outside_clinic'] = len(visits) - len(scoped)
