@@ -37,13 +37,18 @@ def test_policy_load_is_practice_scoped_and_fails_closed_without_active_revision
 
 def test_model_output_cannot_expand_policy_catalog():
     proposal = {'groups': [
-        {'label': 'Office', 'codes': [{'code': '99202'}, {'code': '99204'}]},
-        {'label': 'Question', 'description': 'Confirm planned test', 'codes': []},
+        {'label': 'Office or CPT 62270', 'codes': [{'code': '99202'},
+            {'code': '99204', 'reason': 'Use 99204 or 62270'}]},
+        {'label': 'Question', 'description': 'Ask whether 95907 is planned', 'codes': []},
         {'label': 'Other', 'codes': [{'code': '62270'}]},
-    ], 'notes': []}
+    ], 'notes': ['Could use 95907', 'Confirm documented office care']}
     filtered = cpt_policy.filter_groups(proposal, POLICY)
     assert [row['code'] for group in filtered['groups'] for row in group['codes']] == ['99204']
-    assert [group['label'] for group in filtered['groups']] == ['Office', 'Question']
+    assert [group['label'] for group in filtered['groups']] == ['Possible clinic service', 'Question']
+    assert filtered['notes'] == ['Confirm documented office care']
+    assert all(code not in str(filtered) for code in ('62270', '95907', '99202'))
+    prebooking_view = prebooking.plan('Office consultation', 'new', filtered, POLICY)
+    assert all(code not in str(prebooking_view) for code in ('62270', '95907', '99202'))
 
 
 def test_blank_reason_uses_policy_office_baseline_without_extra_procedures():
@@ -101,8 +106,11 @@ def test_preliminary_model_retries_once_with_allowed_codes_after_policy_violatio
                 'groups': [{'id': 'office', 'label': 'Office', 'codes': [{'code': code}]}],
                 'notes': []}}}]}}}
     client = MagicMock()
-    client.converse.side_effect = [reply('62270'), reply('99204')]
+    corrected = reply('99204')
+    corrected['output']['message']['content'][0]['toolUse']['input']['notes'] = ['Do not use 62270', 'Office visit may apply']
+    client.converse.side_effect = [reply('62270'), corrected]
     with patch.object(cpt_suggester.boto3, 'client', return_value=client):
         result = cpt_suggester.suggest_preliminary_cpt_codes('New patient office visit', policy=POLICY)
     assert client.converse.call_count == 2
     assert [row['code'] for group in result['groups'] for row in group['codes']] == ['99204']
+    assert result['notes'] == ['Office visit may apply']

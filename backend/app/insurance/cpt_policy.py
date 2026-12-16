@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 from app.insurance import network_participation
 
@@ -60,19 +61,42 @@ def allowed(policy: dict | None, code: str, *, automatic: bool = True) -> bool:
     return True
 
 
+_CODE_IN_TEXT = re.compile(r'(?<![A-Za-z0-9])(?:\d{5}|[A-Za-z]\d{4}|\d{4}[A-Za-z]|NOSHW)(?![A-Za-z0-9])', re.I)
+
+
+def _mentions_unavailable_code(value: object, policy: dict) -> bool:
+    return any(not allowed(policy, match.group().upper())
+               for match in _CODE_IN_TEXT.finditer(str(value or '')))
+
+
 def filter_groups(suggestions: dict, policy: dict | None) -> dict:
-    """Filter model and history fallback output without losing code-free questions."""
+    """Filter structured codes and display text without losing code-free questions."""
     if policy is None:
         return suggestions
     groups = []
     for group in suggestions.get('groups') or []:
         if not isinstance(group, dict):
             continue
-        codes = [candidate for candidate in group.get('codes') or []
-                 if isinstance(candidate, dict) and allowed(policy, candidate.get('code'))]
+        codes = []
+        for candidate in group.get('codes') or []:
+            if not isinstance(candidate, dict) or not allowed(policy, candidate.get('code')):
+                continue
+            safe = dict(candidate)
+            for key in ('description', 'reason', 'unit_label'):
+                if _mentions_unavailable_code(safe.get(key), policy):
+                    safe[key] = 'Suggested from the documented visit reason; final coding follows care provided.'
+            codes.append(safe)
         if codes or not group.get('codes'):
-            groups.append({**group, 'codes': codes})
-    return {**suggestions, 'groups': groups}
+            safe = {**group, 'codes': codes}
+            for key in ('label', 'description'):
+                if _mentions_unavailable_code(safe.get(key), policy):
+                    safe[key] = 'Possible clinic service' if key == 'label' else 'More visit detail is needed to suggest a clinic CPT.'
+            groups.append(safe)
+    raw_notes = suggestions.get('notes')
+    notes = ([note for note in raw_notes if isinstance(note, str)
+              and not _mentions_unavailable_code(note, policy)]
+             if isinstance(raw_notes, list) else [])
+    return {**suggestions, 'groups': groups, 'notes': notes}
 
 
 def prompt_context(policy: dict | None) -> dict:
