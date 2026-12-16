@@ -229,14 +229,14 @@ async def _recheck_discovery_candidate(case: dict, session: dict, provider: dict
                 return
         cms_route = _api.stedi_payers.original_medicare_route(payer)
         ip_chain = source.get('_request_ip_chain')
-        if cms_route and not ip_chain:
+        if cms_route and not ip_chain and not session.get('direct_stedi_origin'):
             discovery.update(request_state='complete', outcome='review_needed', stage='eligibility',
                 reason_code='request_trace_unavailable',
                 selection_error='The originating network IP chain required for CMS HETS was not available.')
             case.update(await _api.run_in_threadpool(_api._save, case, session, 'stedi-cms-trace-required'))
             return
         headers = {'Authorization': api_key, 'Content-Type': 'application/json'}
-        if cms_route:
+        if cms_route and ip_chain:
             headers['X-Forwarded-For'] = ip_chain
         inquiry_pos = None if _api.visit_estimate.telehealth_pos_unresolved(inputs) else inputs.get('place_of_service')
         requested_stc = _api._payer_previsit_service_types(payer['stediId'], inputs)

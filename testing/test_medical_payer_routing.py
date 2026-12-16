@@ -242,7 +242,8 @@ def test_texas_mac_cms_response_keeps_part_b_office_terms_separate_from_part_a()
     assert not api.stedi_payers.original_medicare_271({**payload, 'payer': {'name': {'organization': 'Other'}}})
 
 
-def _run(payer: dict, *, source: dict | None = None, enrollment: str = 'MISSING') -> tuple[dict, SimpleNamespace]:
+def _run(payer: dict, *, source: dict | None = None, enrollment: str = 'MISSING',
+         direct_origin: bool = False) -> tuple[dict, SimpleNamespace]:
     result = {'issues': [], 'payer': payer.get('displayName')}
     case = {'id': 'synthetic-case'}
     async def thread(fn, *args):
@@ -273,7 +274,7 @@ def _run(payer: dict, *, source: dict | None = None, enrollment: str = 'MISSING'
                 'rendering_last': 'Doctor', 'billing_npi': '2222222222'}
     asyncio.run(submit_previsit_eligibility(api, payer=payer, provider=provider,
         api_key='synthetic-key', session={'practice_id': 'synthetic-practice',
-            'intake': {'id': 'synthetic-intake'}}, case=case, result=result,
+            'intake': {'id': 'synthetic-intake'}, 'direct_stedi_origin': direct_origin}, case=case, result=result,
         coverage={}, inputs={'service_date': '2026-10-14'},
         source={'_request_ip_chain': '192.0.2.1', **(source or {})},
         background_tasks=None, requested_stc=['98'], body={}, basic_body={}))
@@ -315,6 +316,13 @@ def test_cms_skips_paid_request_when_origin_trace_is_missing():
                        source={'_request_ip_chain': None}, enrollment='LIVE')
     assert result['eligibility_failure']['kind'] == 'request_trace_unavailable'
     api._post_stedi_eligibility.assert_not_awaited()
+
+
+def test_direct_scheduled_cms_request_uses_stedi_caller_ip_without_forged_header():
+    _, api = _run(_payer('JDNSN', 'ENROLLMENT_REQUIRED'),
+                  source={'_request_ip_chain': None}, enrollment='LIVE', direct_origin=True)
+    api._post_stedi_eligibility.assert_awaited_once()
+    assert 'X-Forwarded-For' not in api._post_stedi_eligibility.await_args.args[1]
 
 
 def test_live_texas_part_b_enrollment_unblocks_cms_for_same_billing_npi():

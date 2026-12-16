@@ -52,7 +52,7 @@ async def _estimate(practice_id: str, issuer: str, visit: dict, imported: dict) 
     if not intake or not intake.get('patient'):
         return 'failed', None, None, 'intake_unavailable'
     session = {'practice_id': practice_id, 'intake_id': intake['id'], 'patient_id': imported['patient_id'],
-               'share_manifest_id': '', 'intake': intake,
+               'share_manifest_id': '', 'intake': intake, 'direct_stedi_origin': True,
                'staff': {'id': 'ecw-next-day-job', 'display_name': 'eCW next-day job',
                          'practice_name': practice_id, 'role': 'staff'}}
     request = Request({'type': 'http', 'method': 'POST', 'path': '/internal/ecw-next-day',

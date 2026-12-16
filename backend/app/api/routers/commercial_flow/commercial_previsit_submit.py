@@ -52,7 +52,7 @@ async def submit_previsit_eligibility(api: ModuleType, *, payer: dict, provider:
         await api.run_in_threadpool(api._finish_previsit, result, case, inputs, source, None, session, payer_id)
         await api.run_in_threadpool(api._save, case, session, 'previsit-payer-route-review')
         return result
-    if cms_route and not source.get('_request_ip_chain'):
+    if cms_route and not source.get('_request_ip_chain') and not session.get('direct_stedi_origin'):
         result['eligibility_failure'] = {'kind': 'request_trace_unavailable',
             'title': 'Medicare request trace unavailable',
             'detail': 'The originating network IP chain required for CMS HETS was not available.',
@@ -64,7 +64,7 @@ async def submit_previsit_eligibility(api: ModuleType, *, payer: dict, provider:
         await api.run_in_threadpool(api._save, case, session, 'previsit-cms-trace-required')
         return result
     headers = {'Authorization': api_key, 'Content-Type': 'application/json'}
-    if cms_route:
+    if cms_route and source.get('_request_ip_chain'):
         headers['X-Forwarded-For'] = source['_request_ip_chain']
     if api.stedi_payers.enrollment_required(payer):
         npi = billing_npi if cms_route else (

@@ -268,6 +268,17 @@ def test_missing_request_trace_skips_mbi_without_fabricating_an_origin(recovery)
     assert case['previsit_discovery']['steps']['mbi'] == 'request_trace_unavailable'
 
 
+def test_direct_scheduled_mbi_uses_stedi_caller_ip(recovery):
+    medicare(recovery)
+    case, session, provider, _, client, *_ = recovery
+    session['direct_stedi_origin'] = True
+    case['previsit_context']['source'].pop('_request_ip_chain')
+    asyncio.run(api._recover_previsit(case, session, provider))
+    mbi_calls = [call for call in client.post.await_args_list if call.args[0] == discovery.MBI_URL]
+    assert len(mbi_calls) == 1
+    assert 'X-Forwarded-For' not in mbi_calls[0].kwargs['headers']
+
+
 def test_request_trace_is_validated_and_not_part_of_public_results(recovery):
     request = Request({'type': 'http', 'headers': [(b'x-forwarded-for', b'192.0.2.1')],
                        'client': ('192.0.2.2', 1000)})
