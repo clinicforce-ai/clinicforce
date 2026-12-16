@@ -260,6 +260,18 @@ def test_import_receipts_are_idempotent_and_authoritatively_linked():
                                    ('clinic',)).fetchone()['count']
             assert patient == {'identity_status': 'confirmed', 'ecw_link_source': 'ecw_schedule', 'ecw_patient_id': 'ecw-new'}
             assert count == 2
+            assert ecw_next_day_store.reconcile_missing('clinic', 'synthetic-issuer', DAY, {'visit-2'}) == 1
+            with staff_store._connection() as db:
+                removed = db.execute('SELECT state,amount_cents,reason_code FROM staff_ecw_automation_visits WHERE encounter_id=%s',
+                                     ('visit-1',)).fetchone()
+            assert removed == {'state': 'manual_review', 'amount_cents': None,
+                               'reason_code': 'appointment_not_on_schedule'}
+            restored = ecw_next_day_store.import_visit('clinic', 'synthetic-issuer', visit('visit-1', 'ecw-new'), identity)
+            assert restored['state'] == 'manual_review'
+            with staff_store._connection() as db:
+                reason = db.execute('SELECT reason_code FROM staff_ecw_automation_visits WHERE encounter_id=%s',
+                                    ('visit-1',)).fetchone()['reason_code']
+            assert reason == 'appointment_restored'
             with pytest.raises(ecw_next_day_store.AutomationConflict):
                 ecw_next_day_store.import_visit('clinic', 'synthetic-issuer', visit('visit-1', 'other'),
                     {**identity, 'id': 'other'})

@@ -91,6 +91,7 @@ export function groupPatientDates(
       ...Array.from(exact?.values() || []),
     ]
     for (const receipt of patient.next_day_processing || []) {
+      if (receipt.reason_code === 'appointment_not_on_schedule') continue
       if (!visits.some((visit) => visit.day === receipt.service_date)) {
         const parsed = Date.parse(receipt.service_date + 'T12:00:00')
         visits.push({ day: receipt.service_date, time: Number.isFinite(parsed) ? parsed : null })

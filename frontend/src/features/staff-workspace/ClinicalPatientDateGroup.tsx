@@ -61,18 +61,18 @@ export default function ClinicalPatientDateGroup({
                   .map((visit, index, sameDayVisits) => (
                     <small key={visit.encounter_id}>
                       {sameDayVisits.length > 1 ? `Appointment ${index + 1} · ` : ''}
-                      {
-                        (
-                          {
-                            imported: 'Imported from eCW',
-                            processing: 'Insurance processing',
-                            estimated: 'Visit estimate ready',
-                            missing_insurance: 'Insurance information missing',
-                            manual_review: 'Visit needs review',
-                            failed: 'Visit processing failed',
-                          } as const
-                        )[visit.state]
-                      }
+                      {visit.reason_code === 'appointment_not_on_schedule'
+                        ? 'Appointment removed from eCW schedule · review saved work'
+                        : (
+                            {
+                              imported: 'Imported from eCW',
+                              processing: 'Insurance processing',
+                              estimated: 'Visit estimate ready',
+                              missing_insurance: 'Insurance information missing',
+                              manual_review: 'Visit needs review',
+                              failed: 'Visit processing failed',
+                            } as const
+                          )[visit.state]}
                       {visit.state === 'estimated' && visit.amount_cents !== null
                         ? ` · Saved amount to collect $${(visit.amount_cents / 100).toFixed(2)}`
                         : ''}

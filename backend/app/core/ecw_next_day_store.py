@@ -79,8 +79,10 @@ def import_visit(practice_id: str, issuer: str, visit: dict, patient: dict) -> d
                  visit['date'], visit['start'], 'manual_review' if review else 'imported', review, stamp))
         else:
             changed = previous['service_date'] != visit['date'] or previous['start_at'] != visit['start']
-            needs_review = bool(changed or review or previous['state'] == 'processing')
+            restored = previous['reason_code'] == 'appointment_not_on_schedule'
+            needs_review = bool(changed or review or restored or previous['state'] == 'processing')
             review_reason = review or ('appointment_rescheduled' if changed else
+                                       'appointment_restored' if restored else
                                        'processing_interrupted' if previous['state'] == 'processing' else None)
             db.execute('''UPDATE staff_ecw_automation_visits SET service_date=%s,start_at=%s,updated_at=%s,
                 state=CASE WHEN %s THEN 'manual_review' ELSE state END,

@@ -447,8 +447,7 @@ async def practice_appointment_date(day: str, *,
 
 async def practice_booked_appointments(day: str, *, clinic_timezone: str,
                                        transport: httpx.AsyncBaseTransport | None = None) -> list[dict[str, Any]]:
-    return await _practice_booked_appointments(sys.modules[__name__], day, clinic_timezone=clinic_timezone,
-                                               transport=transport)
+    return await _practice_booked_appointments(sys.modules[__name__], day, clinic_timezone=clinic_timezone, transport=transport)
 
 async def appointment_patient(patient_id: str, *,
                               transport: httpx.AsyncBaseTransport | None = None) -> dict[str, str]:
