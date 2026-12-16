@@ -1,7 +1,7 @@
 """Finalize collection guidance after payer and policy decisions."""
 
 from app.insurance import encounter_summary
-from app.insurance.collection import office_only, medicare_dbs_advance
+from app.insurance.collection import office_only, medicare_dbs_advance, bcbstx_specialist_floor
 from app.insurance.collection.contract_advance import note_bcbstx_fallback
 
 
@@ -76,4 +76,5 @@ def finalize(result: dict, guidance: dict, review: dict | None, lines: list[dict
         guidance.pop('office_visit_copay_advance', None)
         for service in guidance.get('services') or []:
             service['patient_cents'] = None
+    bcbstx_specialist_floor.apply(result, guidance, review)
     return guidance
