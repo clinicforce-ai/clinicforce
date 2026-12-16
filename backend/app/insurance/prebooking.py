@@ -83,6 +83,19 @@ def explicit_service_benefits(payload: dict, category: str, service_date: str,
             and terms.get("coinsurance_percent") is not None and specialist_rows)
 
 
+def confirmed_service_category(payload: dict, category: str, service_date: str,
+                               lines: list[dict], provider: dict, context: dict | None) -> bool:
+    """Evaluate an office response as the selected visit, not all STC 98 care."""
+    office_code = next((str(line["code"]) for line in lines
+        if category == "98" and visit_estimate.clinical_group(line["code"]) == "visit"), None)
+    terms = commercial.normalize_stedi_271(payload, category, False,
+        service_date=service_date, procedure_code=office_code,
+        office_visit=bool(office_code),
+        place_of_service=((context or {}).get("place_of_service") or "11") if office_code else None,
+        provider_specialties=provider.get("roles") or [])
+    return terms.get("active") is True
+
+
 def _person_matches(returned: dict, first: str, last: str, birth_date: str | None) -> bool:
     if not isinstance(returned, dict) or not isinstance(returned.get("name") or {}, dict):
         return False

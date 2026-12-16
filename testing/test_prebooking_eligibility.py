@@ -1315,6 +1315,111 @@ def response(status="ACTIVE_COVERAGE", service="30"):
                 "service": {"system": "STC", "value": service}}]}}]}
 
 
+def test_prebooking_office_status_ignores_separate_virtual_care_exclusion():
+    async def run():
+        app = FastAPI()
+        app.include_router(staff.router)
+        medical = response(service="30")
+        office = response(service="98")
+        office["payerId"] = "60054"
+        office["plans"][0]["benefits"]["nonCovered"] = [{
+            "service": {"system": "STC", "value": "98"},
+            "messages": ["Teladoc Virtual Primary Care General Medicine/EXCLUSION"]}]
+        estimate = {"network_status": "in_network", "network_evidence": None,
+                    "plan_name": "Example POS", "plan_type": "POS", "benefits": {},
+                    "lines": [], "allowed_total_cents": None, "plan_total_cents": None,
+                    "patient_min_cents": None, "patient_max_cents": None,
+                    "collection": {"amount_cents": 5000, "basis": "office_copay",
+                                   "reason": "Synthetic sourced office copay", "components": None},
+                    "estimate_status": "needs_review", "issues": []}
+        payer = {"stediId": "60054", "displayName": "Example Commercial",
+                 "transactionSupport": {"eligibilityCheck": "SUPPORTED"}}
+        with patch.object(staff, "require_staff", AsyncMock(return_value={
+                 "practice_id": network_participation.NMCT_PRACTICE_ID,
+                 "practice_name": "Example Clinic", "role": "staff"})), \
+             patch.object(staff_prebooking, "_configuration", return_value=(PROVIDER, [])), \
+             patch.object(staff_prebooking, "_today", return_value="2026-12-15"), \
+             patch.object(staff_prebooking.stedi_financial, "credentials", return_value="synthetic-key"), \
+             patch.object(staff_prebooking.prebooking_payer_selection, "resolve", AsyncMock(return_value=payer)), \
+             patch.object(staff_prebooking.provider_specialty, "lookup", AsyncMock(return_value={
+                 "npi": PROVIDER["npi"], "roles": ["Neurology"]})), \
+             patch.object(staff_prebooking, "_estimate_from_payer", return_value=estimate) as estimator, \
+             patch.object(stedi.Client, "check", AsyncMock(side_effect=[
+                 {"outcome": "complete", "payload": medical},
+                 {"outcome": "complete", "payload": office}])) as check, \
+             patch.dict(os.environ, {"STEDI_EXECUTION_MODE": "commercial_pilot",
+                                  "STEDI_LIVE_ELIGIBILITY_ENABLED": "true"}):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                         base_url="http://test", headers={"Origin": "http://test"}) as client:
+                reply = await client.post("/api/staff/prebooking-estimate/check", json={
+                    "payer_id": "60054", "birth_date": "1980-01-01", "member_id": "MEM123",
+                    "reason": "New patient evaluation", "visit_type": "new",
+                    "selected_services": [{"code": "99204", "units": 1}]})
+        assert reply.status_code == 200, reply.text
+        result = reply.json()
+        assert check.await_count == 2
+        assert estimator.call_args.args[5]["_service_payloads"]["98"] == office
+        assert result["issues"] == []
+        assert result["collection"]["amount_cents"] == 5000
+    asyncio.run(run())
+
+
+def test_aetna_open_access_office_copay_without_contract_rate_or_collection_policy():
+    raw = response()
+    raw.update(payerId="60054", provider={"npi": PROVIDER["npi"]})
+    raw["plans"][0]["name"] = "Open Access MC"
+    rows = raw["plans"][0]["benefits"]
+    rows["statuses"].append({"status": "ACTIVE_COVERAGE",
+                             "service": {"system": "STC", "value": "98"}})
+    office = {"service": {"system": "STC", "value": "98"},
+              "coverageLevel": "FAMILY", "network": {"indicator": "IN_NETWORK"},
+              "placesOfService": [{"code": "11"}],
+              "messages": ["All Other In-Network Providers",
+                           "Specialist Visit or Evaluation,COPAY INCLUDED IN OOP"]}
+    rows["coPayment"] = [{**office, "amount": "50"},
+                          {**office, "amount": "25",
+                           "messages": ["Primary Care Visit or Evaluation"]}]
+    rows["coInsurance"] = [{**office, "percent": "0"}]
+    rows["deductible"] = [{"service": {"system": "STC", "value": "30"},
+                           "coverageLevel": "INDIVIDUAL", "network": {"indicator": "IN_NETWORK"},
+                           "amount": "0", "timePeriod": "REMAINING"}]
+    rows["outOfPocket"] = [{"service": {"system": "STC", "value": "30"},
+                            "coverageLevel": "INDIVIDUAL", "network": {"indicator": "IN_NETWORK"},
+                            "amount": "3700", "timePeriod": "REMAINING"}]
+    rows["nonCovered"] = [{"service": {"system": "STC", "value": "98"},
+                           "messages": ["Teladoc Virtual Primary Care General Medicine/EXCLUSION"]}]
+    rows["limitations"] = [{"service": {"system": "STC", "value": "30"},
+                            "messages": ["Our records indicate the provider ID you entered is participating in this patient's network."]}]
+    comparison = {"status": "matched", "binding": "synthetic-binding", "match_version": 2}
+    selected = prebooking.validate_services([{"code": "99204", "units": 1}],
+                                            "new", "New patient evaluation")
+    rules = {"cost_share": "payer_returned", "place_of_service": "11",
+             "provider_npi": PROVIDER["npi"], "provider_specialties": ["Neurology"]}
+
+    def quote(payload):
+        benefits = commercial.normalize_stedi_271(payload, "30", False,
+            service_date="2026-12-15", place_of_service="11", provider_npi=PROVIDER["npi"])
+        benefits["identity"] = comparison
+        price = visit_estimate.price_lines(selected, [], benefits, rules,
+            payload=payload, service_date="2026-12-15")
+        with patch.object(staff_prebooking.commercial_store, "list_connections", return_value=[]):
+            return staff_prebooking._prospective_collection(
+                network_participation.NMCT_PRACTICE_ID, "60054", benefits, comparison,
+                price, selected, None, False, payer_name="Aetna")
+
+    amount = quote(raw)
+    assert amount["amount_cents"] == 5000
+    assert amount["basis"] == "office_copay"
+
+    from copy import deepcopy
+    no_provider_proof = deepcopy(raw)
+    no_provider_proof["plans"][0]["benefits"]["limitations"] = []
+    assert quote(no_provider_proof)["amount_cents"] is None
+    other_product = deepcopy(raw)
+    other_product["plans"][0]["name"] = "Different POS"
+    assert quote(other_product)["amount_cents"] is None
+
+
 def test_request_uses_only_five_fields_and_omits_missing_member_id():
     own = prebooking.request_body(PERSON, PAYER, PROVIDER)
     assert own["encounter"] == {"services": [{"system": "STC", "value": "30"}]}
