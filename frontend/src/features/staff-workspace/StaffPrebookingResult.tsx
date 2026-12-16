@@ -69,6 +69,7 @@ export default function StaffPrebookingResult({
   plan: PrebookingPlan
 }) {
   const address = result.patient_address
+  const registration = result.patient_registration
   const labels = new Map(
     plan.groups.flatMap((group) => group.codes.map((item) => [item.code, item.label] as const)),
   )
@@ -142,6 +143,58 @@ export default function StaffPrebookingResult({
       aria-live="polite"
       aria-labelledby="prebooking-result-title"
     >
+      <section className="prebooking-registration" aria-label="Patient registration details">
+        <p className="staff-eyebrow">Patient registration details</p>
+        {registration && result.patient_given_name && result.patient_family_name ? (
+          <>
+            <h2>
+              {result.patient_family_name}, {result.patient_given_name}
+            </h2>
+            {address && (
+              <address className="prebooking-patient-address">
+                {address.line1 && <span>{address.line1}</span>}
+                {address.line2 && <span>{address.line2}</span>}
+                {localityAndPostal && <span>{localityAndPostal}</span>}
+                {address.country && <span>{address.country}</span>}
+              </address>
+            )}
+            <dl className="prebooking-registration-fields">
+              <div>
+                <dt>Member status</dt>
+                <dd>{coverageLabel}</dd>
+              </div>
+              <div>
+                <dt>Date of birth</dt>
+                <dd>{result.patient_birth_date}</dd>
+              </div>
+              <div>
+                <dt>Gender</dt>
+                <dd>{registration.gender || 'Not provided'}</dd>
+              </div>
+              <div>
+                <dt>Relationship to subscriber</dt>
+                <dd>{registration.relationship || 'Not provided'}</dd>
+              </div>
+              <div>
+                <dt>Member ID</dt>
+                <dd>{registration.member_id || 'Not provided'}</dd>
+              </div>
+              <div>
+                <dt>Email</dt>
+                <dd>{registration.email || 'Not provided by insurer'}</dd>
+              </div>
+            </dl>
+            <p className="staff-small staff-muted">
+              Verify these payer details with the patient before registration.
+            </p>
+          </>
+        ) : (
+          <p>
+            The insurer did not return one patient matching this member ID and birth date.
+            Registration details are unavailable.
+          </p>
+        )}
+      </section>
       <header className="prebooking-result-header">
         <div>
           <p className="staff-eyebrow">Check before booking</p>
@@ -333,17 +386,6 @@ export default function StaffPrebookingResult({
             ))}
           </div>
         </section>
-      )}
-      {address && (
-        <details className="prebooking-detail-row">
-          <summary>Patient address returned by insurer</summary>
-          <address className="prebooking-patient-address">
-            {address.line1 && <span>{address.line1}</span>}
-            {address.line2 && <span>{address.line2}</span>}
-            {localityAndPostal && <span>{localityAndPostal}</span>}
-            {address.country && <span>{address.country}</span>}
-          </address>
-        </details>
       )}
       {result.coverage.status === 'active_today' && result.issues.length > 1 && (
         <section className="prebooking-review" aria-labelledby="prebooking-review-title">

@@ -9,7 +9,7 @@ from fastapi import FastAPI, HTTPException
 from app.api.routers import staff
 from app.api.routers.staff_flow import staff_prebooking
 from app.api.schemas.staff import PrebookingEstimateRequest, PrebookingEstimateResponse
-from app.insurance import commercial, cpt_rules, network_participation, prebooking, prebooking_cash, prebooking_reason, prebooking_resolution, stedi, stedi_payers, visit_estimate
+from app.insurance import commercial, cpt_rules, network_participation, prebooking, prebooking_bootstrap, prebooking_cash, prebooking_reason, prebooking_resolution, stedi, stedi_payers, visit_estimate
 
 
 PAYER = {"stediId": "EXAMPLE", "displayName": "Example Health", "transactionSupport": {"eligibilityCheck": "SUPPORTED"}}
@@ -1274,6 +1274,33 @@ def test_member_id_and_birth_date_can_fill_one_payer_returned_name():
         raise AssertionError("A partial patient name must not be submitted")
 
 
+def test_registration_details_require_bound_payer_identity_and_do_not_invent_email():
+    details = prebooking.fill_payer_name(response(), {**PERSON, "given_name": "", "family_name": ""})
+    payload = response()
+    payload["subscriber"].update({"gender": "FEMALE", "address": {"addressLine1": "100 Example Ave"},
+                                  "contacts": [{"emailAddresses": ["pat@example.invalid"]}]})
+    assert prebooking.registration_details(payload, details) == {
+        "member_id": "MEM123", "gender": "FEMALE", "relationship": "Self",
+        "email": "pat@example.invalid"}
+    assert prebooking.patient_address(payload, details)["line1"] == "100 Example Ave"
+    assert prebooking.registration_details(payload, {**details, "birth_date": "1981-01-01"}) is None
+    assert prebooking.registration_details({**payload, "subscriber": {
+        **payload["subscriber"], "memberId": "OTHER"}}, details) is None
+    payload["subscriber"].pop("contacts")
+    assert prebooking.registration_details(payload, details)["email"] is None
+
+
+def test_prebooking_reason_can_be_omitted_for_office_baseline():
+    request = PrebookingEstimateRequest.model_validate({
+        **PERSON, "visit_type": "new", "selected_services": [{"code": "99204", "units": 1}]})
+    assert request.reason == ""
+    with patch.object(prebooking_bootstrap.cpt_suggester, "suggest_preliminary_cpt_codes") as suggest:
+        plan = prebooking_bootstrap.plan("", "new")
+    assert any(code["code"] == "99204" and code["selected_by_default"]
+               for group in plan["groups"] for code in group["codes"])
+    suggest.assert_not_called()
+
+
 def test_estimate_request_uses_rendering_npi_without_an_organization_name():
     body = prebooking.request_body(PERSON, PAYER, {"npi": "1720615453"})
     assert body["provider"] == {"npi": "1720615453"}
@@ -1777,6 +1804,8 @@ def test_estimate_route_fills_name_after_member_dob_only_payer_check():
                 assert reply.status_code == 200, reply.text
                 assert reply.json()["patient_given_name"] == "Pat"
                 assert reply.json()["patient_family_name"] == "Example"
+                assert reply.json()["patient_registration"] == {
+                    "member_id": "MEM123", "gender": None, "relationship": "Self", "email": None}
                 assert "name" not in check.await_args_list[0].args[0]["subscriber"]
                 assert check.await_args_list[1].args[0]["subscriber"]["name"]["person"] == {
                     "firstName": "Pat", "lastName": "Example"}
@@ -1784,7 +1813,7 @@ def test_estimate_route_fills_name_after_member_dob_only_payer_check():
     asyncio.run(run())
 
 
-def test_estimate_route_asks_for_name_when_member_dob_reply_cannot_bind_one_person():
+def test_estimate_route_withholds_registration_when_member_dob_cannot_bind_one_person():
     async def run():
         app = FastAPI()
         app.include_router(staff.router)
@@ -1810,7 +1839,8 @@ def test_estimate_route_asks_for_name_when_member_dob_reply_cannot_bind_one_pers
                 reply = await client.post("/api/staff/prebooking-estimate/check", json=body)
                 assert reply.status_code == 200, reply.text
                 assert reply.json()["coverage"]["status"] == "needs_review"
-                assert "Enter the patient's first and last name" in reply.json()["coverage"]["message"]
+                assert "Verify the member details with the insurer" in reply.json()["coverage"]["message"]
+                assert reply.json()["patient_registration"] is None
                 assert reply.json()["patient_given_name"] == ""
                 assert reply.json()["collection"]["amount_cents"] is None
                 assert check.await_count == 1
@@ -1820,7 +1850,8 @@ def test_estimate_route_asks_for_name_when_member_dob_reply_cannot_bind_one_pers
                 rejected = await client.post("/api/staff/prebooking-estimate/check", json=body)
                 assert rejected.status_code == 200, rejected.text
                 assert rejected.json()["coverage"]["status"] == "payer_rejected"
-                assert "Enter the patient's first and last name" in rejected.json()["coverage"]["message"]
+                assert "use the insurer's portal" in rejected.json()["coverage"]["message"]
+                assert rejected.json()["patient_registration"] is None
                 assert rejected.json()["collection"]["amount_cents"] is None
                 estimate.assert_not_called()
     asyncio.run(run())

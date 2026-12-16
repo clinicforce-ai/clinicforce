@@ -89,6 +89,12 @@ export type PrebookingEstimate = {
     postal_code: string | null
     country: string | null
   } | null
+  patient_registration?: {
+    member_id: string | null
+    gender: string | null
+    relationship: string | null
+    email: string | null
+  } | null
   network_status: 'in_network' | 'out_of_network' | 'unknown'
   original_medicare?: boolean
   qmb_protected?: boolean

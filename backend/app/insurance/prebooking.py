@@ -135,11 +135,11 @@ def explain_missing_name(payload: dict, details: dict, outcome: str | None, cove
     if outcome == "complete" and coverage["status"] == "needs_review":
         coverage["message"] = (
             "The insurer did not return one patient with the entered member ID and birth date. "
-            "Enter the patient's first and last name from the insurance card and check again.")
+            "Verify the member details with the insurer before registration.")
     elif (coverage["status"] == "payer_rejected"
           and {str(row.get(key) or "") for row in commercial.eligibility_errors(payload)
                for key in ("code", "errorCode", "industryCode")} & {"15", "33", "73", "75", "76"}):
-        coverage["message"] += " Enter the patient's first and last name from the insurance card and check again."
+        coverage["message"] += " This payer may require the patient's name; use the insurer's portal to verify the member."
 
 
 def matches_identity(payload: dict, details: dict) -> bool:
@@ -173,6 +173,25 @@ def patient_address(payload: dict, details: dict) -> dict | None:
         if isinstance(value, str) and value.strip() and not any(ord(char) < 32 for char in value):
             address[target] = value.strip()[:100]
     return address or None
+
+
+def registration_details(payload: dict, details: dict) -> dict | None:
+    """Expose only demographics attached to the identity-bound payer member."""
+    if not matches_identity(payload, details):
+        return None
+    person = payload.get("dependent") or payload.get("subscriber") or {}
+    if not isinstance(person, dict):
+        return None
+    gender = person.get("gender")
+    contacts = person.get("contacts") if isinstance(person.get("contacts"), list) else []
+    emails = [email for contact in contacts if isinstance(contact, dict)
+              for email in (contact.get("emailAddresses") or [])
+              if isinstance(email, str) and 3 <= len(email) <= 254
+              and re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email)]
+    return {"member_id": (payload.get("subscriber") or {}).get("memberId"),
+            "gender": gender if isinstance(gender, str) and len(gender) <= 30 else None,
+            "relationship": "Dependent" if details.get("relationship") == "dependent" else "Self",
+            "email": emails[0] if len(set(emails)) == 1 else None}
 
 
 def evaluate(payload: dict, details: dict, service_date: str) -> dict:

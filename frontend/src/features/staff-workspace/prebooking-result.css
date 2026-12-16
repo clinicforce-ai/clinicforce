@@ -2,6 +2,36 @@
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
+.prebooking-registration {
+  padding: 20px;
+  margin-bottom: 22px;
+  border: 1px solid var(--staff-line);
+  border-radius: 12px;
+  background: #f8fbff;
+}
+
+.prebooking-registration h2 {
+  margin: 4px 0 10px;
+  font-size: 26px;
+}
+
+.prebooking-registration-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+  gap: 12px;
+  margin: 16px 0;
+}
+
+.prebooking-registration-fields dt {
+  font-weight: 700;
+  font-size: 12px;
+}
+
+.prebooking-registration-fields dd {
+  margin: 4px 0 0;
+  overflow-wrap: anywhere;
+}
+
 .prebooking-result-header,
 .prebooking-share-labels {
   display: flex;
