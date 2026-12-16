@@ -58,8 +58,9 @@ export default function ClinicalPatientDateGroup({
                 </small>
                 {patient.next_day_processing
                   ?.filter((visit) => day === visit.service_date || day === 'search')
-                  .map((visit) => (
+                  .map((visit, index, sameDayVisits) => (
                     <small key={visit.encounter_id}>
+                      {sameDayVisits.length > 1 ? `Appointment ${index + 1} · ` : ''}
                       {
                         (
                           {
