@@ -9,6 +9,9 @@ import { answeredReason } from './prebookingReason'
 import PrebookingIssueReport from './PrebookingIssueReport'
 import PrebookingCardRequest from './PrebookingCardRequest'
 import PrebookingRecovery from './PrebookingRecovery'
+import PrebookingBillingProtection, {
+  type PrebookingBillingCheck,
+} from './PrebookingBillingProtection'
 import { createStaffEcwLookup } from '../../services/api/staff-intake'
 import type { StaffIntake } from '../../services/api/staff-contracts'
 import {
@@ -33,10 +36,12 @@ const empty: PrebookingDetails = {
 export default function StaffPrebookingScreen({
   onBack,
   onOpenIssues,
+  admin,
 }: {
   onBack: () => void
   onOpenIssues: () => void
   practiceId: string
+  admin: boolean
 }) {
   const [payers, setPayers] = useState<Payer[]>([])
   const [insurer, setInsurer] = useState('')
@@ -46,6 +51,7 @@ export default function StaffPrebookingScreen({
   const [busy, setBusy] = useState<'planning' | 'checking' | null>(null)
   const [error, setError] = useState('')
   const [form, setForm] = useState<PrebookingDetails>(empty)
+  const [billingProtection, setBillingProtection] = useState<PrebookingBillingCheck | null>(null)
   const [reason, setReason] = useState('')
   const [visitType, setVisitType] = useState<VisitType>('new')
   const [plan, setPlan] = useState<PrebookingPlan | null>(null)
@@ -138,6 +144,7 @@ export default function StaffPrebookingScreen({
     }
   }, [insurer, form.payer_id])
   function change(key: keyof PrebookingDetails, value: string) {
+    setBillingProtection(null)
     setForm((current) => ({
       ...current,
       [key]: value,
@@ -216,6 +223,7 @@ export default function StaffPrebookingScreen({
       setBusy('checking')
       const estimate = await checkPrebookingEstimate({
         ...form,
+        billing_protection: billingProtection,
         insurer_text: insurer.trim(),
         reason: nextReason,
         visit_type: visitType,
@@ -258,6 +266,7 @@ export default function StaffPrebookingScreen({
     try {
       const estimate = await checkPrebookingEstimate({
         ...details,
+        billing_protection: null,
         insurer_text: payerName,
         reason: reason.trim(),
         visit_type: visitType,
@@ -271,6 +280,7 @@ export default function StaffPrebookingScreen({
         planning_source: plan.planning.source,
       })
       setForm(details)
+      setBillingProtection(null)
       setInsurer(payerName)
       showResult(estimate)
     } catch (caught) {
@@ -421,6 +431,16 @@ export default function StaffPrebookingScreen({
             placeholder="Example: Headache consultation, or hand numbness with EMG planned"
           />
         </label>
+        {admin && (
+          <PrebookingBillingProtection
+            value={billingProtection}
+            disabled={Boolean(busy)}
+            onChange={(value) => {
+              setBillingProtection(value)
+              clearResult()
+            }}
+          />
+        )}
         {contexts.length === 1 && (
           <p className="staff-small staff-muted">
             {`Clinic provider and office used for pricing: ${contexts[0]?.label || 'None selected'}.`}

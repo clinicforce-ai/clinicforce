@@ -121,7 +121,7 @@ export default function StaffPrebookingResult({
             : 'Insurer gave no coverage answer'
   const resultLabel =
     result.collection.amount_cents == null
-      ? 'Collection amount not calculated'
+      ? 'Amount at visit undetermined'
       : result.collection.basis === 'refundable_clinic_deposit'
         ? 'Refundable clinic deposit'
         : priced
@@ -240,7 +240,9 @@ export default function StaffPrebookingResult({
             {result.plan_name ? ` · ${result.plan_name}` : ''} · Checked for {result.checked_on}
           </p>
         </div>
-        <span className={`prebooking-result-badge ${priced ? 'is-ready' : 'needs-review'}`}>
+        <span
+          className={`prebooking-result-badge ${priced && result.collection.amount_cents != null ? 'is-ready' : 'needs-review'}`}
+        >
           {resultLabel}
         </span>
       </header>
@@ -279,8 +281,12 @@ export default function StaffPrebookingResult({
         </div>
       </div>
       <div className="prebooking-cost-card is-patient">
-        <span>Collect on arrival</span>
-        <strong>{money(result.collection.amount_cents)}</strong>
+        <span>Amount to collect at visit</span>
+        <strong>
+          {result.collection.amount_cents == null
+            ? 'Undetermined'
+            : money(result.collection.amount_cents)}
+        </strong>
         <small>{result.collection.reason}</small>
       </div>
       {result.collection.basis === 'refundable_clinic_deposit' &&
@@ -338,7 +344,7 @@ export default function StaffPrebookingResult({
             <strong>{patient || 'Not calculated'}</strong>
             <small>
               {patient
-                ? 'Not an amount to collect before the visit'
+                ? 'The estimated patient share may differ from the supported amount to collect at the visit.'
                 : 'The selected service has a clinic rate, but member cost sharing could not be calculated.'}
             </small>
           </div>

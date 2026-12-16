@@ -55,6 +55,7 @@ export type PrebookingPlan = {
 }
 
 export type PrebookingEstimateDetails = PrebookingDetails & {
+  billing_protection?: { status: 'qmb' | 'not_qmb'; reference: string; notes: string } | null
   insurer_text: string
   reason: string
   visit_type: 'new' | 'established' | 'unknown'

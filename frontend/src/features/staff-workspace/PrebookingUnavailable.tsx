@@ -14,8 +14,8 @@ export default function PrebookingUnavailable({
   const medicareEnrollmentError = /medicare|cms/i.test(insurer) && /enroll|attest/i.test(error)
   return (
     <div className="prebooking-cost-card is-patient" role="status">
-      <span>Collect on arrival</span>
-      <strong>Not calculated</strong>
+      <span>Amount to collect at visit</span>
+      <strong>Undetermined</strong>
       <small>
         <strong>Why:</strong>{' '}
         {medicareEnrollmentError

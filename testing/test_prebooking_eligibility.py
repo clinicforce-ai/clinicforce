@@ -4,6 +4,7 @@ import os
 from unittest.mock import AsyncMock, patch
 
 import httpx
+import pytest
 from fastapi import FastAPI, HTTPException
 
 from app.api.routers import staff
@@ -88,11 +89,11 @@ def test_refundable_deposit_preserves_supported_zero_and_medicare_protection():
         assert prebooking_cash.finalize({**base, "collection": {"amount_cents": 0}},
             network_participation.NMCT_PRACTICE_ID, payer, "2026-11-18", selected)["collection"]["amount_cents"] == 0
         assert prebooking_cash.finalize({**base, "original_medicare": True},
-            network_participation.NMCT_PRACTICE_ID, payer, "2026-11-18", selected)["collection"]["amount_cents"] == 0
+            network_participation.NMCT_PRACTICE_ID, payer, "2026-11-18", selected)["collection"]["amount_cents"] is None
         assert prebooking_cash.finalize({**base, "benefits": {"qmb_status": "protected"}},
             network_participation.NMCT_PRACTICE_ID, payer, "2026-11-18", selected)["collection"]["amount_cents"] == 0
         assert prebooking_cash.finalize({**base, "deposit_protected": True},
-            network_participation.NMCT_PRACTICE_ID, payer, "2026-11-18", selected)["collection"]["amount_cents"] == 0
+            network_participation.NMCT_PRACTICE_ID, payer, "2026-11-18", selected)["collection"]["amount_cents"] is None
         assert prebooking_cash.finalize({**base, "coverage": {"status": "inactive_today"}},
             network_participation.NMCT_PRACTICE_ID, payer, "2026-11-18", selected)["collection"]["amount_cents"] == 25000
         assert prebooking_cash.finalize(dict(base), "another-clinic", payer,
@@ -682,8 +683,49 @@ def test_humana_specialist_office_prebooking_collects_sourced_99204_copay():
             provider, payload, "2026-12-04", selected)
     assert result["benefits"]["copay_cents"] == 4000
     assert result["benefits"]["coinsurance_percent"] == "0"
-    assert result["patient_max_cents"] == result["collection"]["amount_cents"] == 4000
-    assert result["collection"]["basis"] == "office_copay"
+    assert result["patient_max_cents"] == 4000
+    assert result["collection"]["amount_cents"] is None
+    assert result["benefits"]["oop_remaining_cents"] is not None
+    details["billing_protection"] = {"status": "not_qmb", "reference": "synthetic-payer-ref",
+                                     "notes": "Synthetic payer confirms member is not QMB"}
+    with patch.object(commercial_estimator, "_attach_previsit_pricing", side_effect=price), \
+         patch.object(staff_prebooking.commercial_store, "list_connections", return_value=[]):
+        verified = staff_prebooking._estimate_from_payer(network_participation.NMCT_PRACTICE_ID,
+            details, context, {"stediId": "UYORK", "displayName": "Humana"},
+            provider, payload, "2026-12-04", selected)
+    assert verified["collection"]["amount_cents"] == 4000
+    assert verified["collection"]["basis"] == "office_copay"
+
+
+def test_prebooking_qmb_verification_requires_admin_and_cannot_override_payer_protection():
+    from app.api.routers.staff_flow.staff_prebooking_protection import bound_protection
+
+    matched = {'status': 'matched', 'binding': 'synthetic-member-binding', 'match_version': 2}
+    submitted = {'billing_protection': {'status': 'not_qmb',
+        'reference': 'synthetic-payer-reference', 'notes': 'Synthetic current payer verification'}}
+    with pytest.raises(HTTPException) as conflict:
+        bound_protection(submitted, ['Humana Medicare Advantage PPO'], matched,
+                         {'active': True, 'qmb_status': 'protected'})
+    assert conflict.value.status_code == 409
+    with pytest.raises(HTTPException) as wrong_date:
+        bound_protection(submitted, ['Humana Medicare Advantage PPO'], matched,
+                         {'active': True, 'service_date_matches': False})
+    assert wrong_date.value.status_code == 422
+
+    async def run():
+        app = FastAPI()
+        app.include_router(staff.router)
+        body = {**PERSON, 'reason': 'Office visit', 'visit_type': 'new',
+                'selected_services': [{'code': '99204', 'units': 1}], **submitted}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                     base_url='http://test', headers={'Origin': 'http://test'}) as client:
+            with patch.object(staff, 'require_staff', AsyncMock(return_value={
+                    'practice_id': 'clinic-1', 'practice_name': 'Example Clinic', 'role': 'staff'})), \
+                 patch.object(stedi.Client, 'check', AsyncMock()) as check:
+                reply = await client.post('/api/staff/prebooking-estimate/check', json=body)
+        assert reply.status_code == 403
+        check.assert_not_called()
+    asyncio.run(run())
 
 
 def test_general_medical_reply_with_explicit_office_terms_needs_no_second_check():
@@ -1590,7 +1632,7 @@ def test_named_scenario_without_member_id_does_not_make_a_payer_inquiry_when_ste
                         "selected_services": [{"code": "99203", "units": 1}],
                     })
                     assert result.status_code == 200, result.text
-                    assert result.json()["collection"]["amount_cents"] == 0
+                    assert result.json()["collection"]["amount_cents"] is None
                 check.assert_not_called()
     asyncio.run(run())
 
@@ -1627,7 +1669,7 @@ def test_medicare_prebooking_stops_before_payer_when_hets_enrollment_missing():
                     "selected_services": [{"code": "99204", "units": 1}]})
         assert result.status_code == 200
         assert "CMS HETS enrollment" in result.json()["coverage"]["message"]
-        assert result.json()["collection"]["amount_cents"] == 0
+        assert result.json()["collection"]["amount_cents"] is None
         enrolled.assert_awaited_once_with("CMS", context["billing_npi"], "synthetic-key")
         check.assert_not_called()
     asyncio.run(run())
@@ -1730,9 +1772,9 @@ def test_estimate_route_checks_identity_and_services_before_pricing():
                 assert result.json()["patient_birth_date"] == "1980-01-01"
                 assert result.json()["patient_address"]["line1"] == "100 Example Ave"
                 assert result.json()["patient_max_cents"] is None
-                assert result.json()["collection"]["amount_cents"] == 0
+                assert result.json()["collection"]["amount_cents"] is None
                 assert result.json()["network_status"] == "unknown"
-                assert result.json()["next_steps"] == []
+                assert result.json()["next_steps"]
                 assert any("Likely explanation (AI inference)" in issue for issue in result.json()["issues"])
                 assert "Likely explanation (AI inference)" in result.json()["collection"]["reason"]
                 assert infer.call_args.args[0] == "missing_benefits"
@@ -1960,8 +2002,8 @@ def test_unknown_payer_rejection_includes_code_and_labeled_ai_hypothesis():
         assert result["coverage"]["status"] == "payer_rejected"
         assert "Insurer rejection code 99" in result["coverage"]["message"]
         assert "Likely explanation (AI inference)" in result["coverage"]["message"]
-        assert result["collection"]["amount_cents"] == 0
-        assert result["next_steps"] == []
+        assert result["collection"]["amount_cents"] is None
+        assert result["next_steps"]
         assert "Likely explanation (AI inference)" in result["collection"]["reason"]
         assert result["patient_max_cents"] is None
         assert infer.call_args.args[1]["error_codes"] == ["99"]
@@ -2321,7 +2363,7 @@ def test_uncertain_service_response_stops_further_inquiries_and_withholds_amount
                 assert check.await_count == 2
                 assert result.json()["check_ids"] == ["ec_synthetic-123", "ec_synthetic-uncertain"]
                 assert result.json()["patient_max_cents"] is None
-                assert result.json()["collection"]["amount_cents"] == 0
+                assert result.json()["collection"]["amount_cents"] is None
                 assert result.json()["lines"][0]["patient_cents"] is None
                 assert result.json()["lines"][0]["allowed_cents"] is None
                 assert result.json()["estimate_status"] == "needs_review"

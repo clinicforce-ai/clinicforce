@@ -55,6 +55,10 @@ def steps(result: dict) -> list[dict[str, str]]:
         add('Original Medicare Part B office pricing needs the dated CMS benefit and a clinic-approved Medicare fee for the selected CPT.',
             'Confirm CMS HETS enrollment for the selected provider, review the Part B benefit and clinic fee schedule, and check for QMB or other coverage before collecting.',
             'Part B active status, remaining Part B deductible, 20% coinsurance, QMB status, other payer or supplement, and dated Medicare allowed fee for CPT ' + (codes or 'the selected office visit') + '.')
+    elif result.get('deposit_protected'):
+        add('The reported office benefit has not settled Medicare or other-payer billing protection for this member.',
+            'Verify QMB status and any additional medical payer in the payer or state eligibility portal before collecting a copay.',
+            'Member-specific billing protection, payer order, and the selected specialist office copay for the visit date.')
     elif network == 'unknown':
         add('A benefit row marked in network does not confirm this clinician participates in the member plan.',
             'Check provider participation for the selected NMCT clinician and office against this exact member product.',
