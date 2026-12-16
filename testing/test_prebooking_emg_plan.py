@@ -13,7 +13,7 @@ POLICY = {'practice_id': 'synthetic', 'version': 2, **cpt_policy_seed.active_con
 
 def plan(reason: str, model: dict | None = None) -> dict:
     with patch('app.insurance.cpt_policy.load', return_value=POLICY), patch.object(
-            prebooking_emg_plan, '_model_plan', return_value=model or {}), patch.object(
+            prebooking_emg_plan, '_model_question', return_value=model or {}), patch.object(
             prebooking_emg_plan, '_missing_reason_question',
             return_value='What service is planned for this visit?'):
         return prebooking_bootstrap.plan(reason, 'new', 'synthetic')
@@ -29,6 +29,16 @@ def test_blank_reason_asks_for_service_before_a_payer_check():
     assert result['planning']['kind'] == 'unknown'
     assert selected(result) == []
     assert result['planning']['question']
+
+
+def test_blank_reason_rejects_a_model_question_about_insurance():
+    reply = {'output': {'message': {'content': [
+        {'toolUse': {'name': 'ask_front_desk', 'input': {'question': 'What is your insurance copay?'}}}]}}}
+    with patch('app.insurance.cpt_policy.load', return_value=POLICY), patch.object(
+            prebooking_emg_plan.boto3, 'client') as client:
+        client.return_value.converse.return_value = reply
+        result = prebooking_bootstrap.plan('', 'new', 'synthetic')
+    assert result['planning']['question'] == 'What visit or testing is planned? A short description is enough.'
 
 
 def test_bare_emg_automatically_selects_a_labeled_provisional_bundle():
@@ -55,9 +65,35 @@ def test_front_desk_study_count_replans_before_rechecking():
     assert selected(result) == [{'code': '95909', 'units': 1}, {'code': '95886', 'units': 1}]
 
 
+def test_complete_scope_in_reason_needs_no_bedrock_question():
+    reason = '5 NCS studies with complete needle EMG of the right arm'
+    with patch('app.insurance.cpt_policy.load', return_value=POLICY), patch.object(
+            prebooking_emg_plan, '_model_question') as model:
+        result = prebooking_bootstrap.plan(reason, 'new', 'synthetic')
+    assert selected(result) == [{'code': '95909', 'units': 1}, {'code': '95886', 'units': 1}]
+    assert result['planning']['question'] == ''
+    assert not prebooking.provisional_scope(reason, result['planning']['source'])
+    model.assert_not_called()
+
+
+def test_bedrock_cannot_turn_missing_scope_into_a_financial_question():
+    model = {'missing_fact': 'both', 'question': 'What is your insurance copay for the nerve study?'}
+    result = plan('EMG', model)
+    assert 'insurance' not in result['planning']['question'].lower()
+    assert 'copay' not in result['planning']['question'].lower()
+    assert 'study count' in result['planning']['question']
+
+
+def test_bedrock_scope_question_is_used_when_it_matches_the_unresolved_fact():
+    model = {'missing_fact': 'both',
+             'question': 'Do you know the planned nerve-study count and needle exam areas?'}
+    result = plan('EMG', model)
+    assert result['planning']['question'] == model['question']
+
+
 def test_missing_catalog_code_or_conflicting_needle_scope_cannot_make_partial_bundle():
     old_policy = {'practice_id': 'synthetic', 'version': 1, **cpt_policy_seed.original_config()}
-    with patch.object(prebooking_emg_plan, '_model_plan', return_value={}):
+    with patch.object(prebooking_emg_plan, '_model_question', return_value={}):
         missing_base = prebooking_emg_plan.propose('EMG', old_policy)
     assert missing_base['codes'] == []
     assert '95907' in missing_base['question']

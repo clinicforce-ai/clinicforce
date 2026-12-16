@@ -365,6 +365,7 @@ def validate_services(services: list[dict], visit_type: str, reason: str) -> lis
 
 def provisional_scope(reason: str, source: str | None) -> bool:
     """The reason or planner declares an assumed electrodiagnostic scope."""
+    from app.insurance import prebooking_emg_plan
     if source in {'bedrock_provisional', 'clinic_scenario'}:
         return True
     if not visit_estimate.is_emg_visit({'reason': reason}):
@@ -372,4 +373,5 @@ def provisional_scope(reason: str, source: str | None) -> bool:
     explicit = cpt_rules.planned_cpt_codes(reason)
     return (not cpt_rules.documented_ncs_code(reason) or
             bool(re.search(r'\b(?:emg|electromyograph\w*|needle)\b', reason, re.I))
-            and not explicit & cpt_rules.EMG_ADD_ONS)
+            and not explicit & cpt_rules.EMG_ADD_ONS
+            and not prebooking_emg_plan.documented_needle_scope(reason))
