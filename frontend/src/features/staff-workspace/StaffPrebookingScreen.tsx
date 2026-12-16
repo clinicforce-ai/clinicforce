@@ -9,16 +9,17 @@ import { answeredReason } from './prebookingReason'
 import PrebookingIssueReport from './PrebookingIssueReport'
 import PrebookingCardRequest from './PrebookingCardRequest'
 import PrebookingRecovery from './PrebookingRecovery'
+import { usePrebookingEcwLookup } from './usePrebookingEcwLookup'
 import PrebookingBillingProtection, {
   type PrebookingBillingCheck,
 } from './PrebookingBillingProtection'
-import { createStaffEcwLookup } from '../../services/api/staff-intake'
 import type { StaffIntake } from '../../services/api/staff-contracts'
 import {
   checkPrebookingEstimate,
   getPrebookingContexts,
   getPrebookingOptions,
   planPrebookingServices,
+  prebookingEstimateRequest,
   type PrebookingDetails,
   type PrebookingEstimate,
   type PrebookingDiscovery,
@@ -64,39 +65,7 @@ export default function StaffPrebookingScreen({
   const [cardSession, setCardSession] = useState(0)
   const onCardReceived = useCallback(() => setCardRefresh((value) => value + 1), [])
   const today = new Date().toLocaleDateString('en-CA')
-  useEffect(() => {
-    let active = true
-    if (
-      !result?.patient_registration ||
-      !result.patient_given_name ||
-      !result.patient_family_name
-    ) {
-      return () => {
-        active = false
-      }
-    }
-    void createStaffEcwLookup({
-      given_name: result.patient_given_name,
-      middle_initial: '',
-      family_name: result.patient_family_name,
-      birth_date: result.patient_birth_date,
-    })
-      .then((match) => {
-        if (!active) return
-        if ('status' in match && match.status === 'selection_required') {
-          setEcwStatus('unavailable')
-        } else if ('id' in match) {
-          setEcwIntake(match)
-          setEcwStatus('found')
-        }
-      })
-      .catch(() => {
-        if (active) setEcwStatus('unavailable')
-      })
-    return () => {
-      active = false
-    }
-  }, [result])
+  usePrebookingEcwLookup(result, setEcwIntake, setEcwStatus)
   function clearResult() {
     setCardSession((value) => value + 1)
     setResult(null)
@@ -221,22 +190,19 @@ export default function StaffPrebookingScreen({
         return
       }
       setBusy('checking')
-      const estimate = await checkPrebookingEstimate({
-        ...form,
-        billing_protection: billingProtection,
-        insurer_text: insurer.trim(),
-        reason: nextReason,
-        visit_type: visitType,
-        service_date: null,
-        network_context_id: contextId || null,
-        relationship: 'self',
-        subscriber_given_name: '',
-        subscriber_family_name: '',
-        subscriber_birth_date: null,
-        selected_services: Object.entries(included).map(([code, units]) => ({ code, units })),
-        planning_source:
-          studyCorrection === null ? planned.planning.source : 'front_desk_correction',
-      })
+      const estimate = await checkPrebookingEstimate(
+        prebookingEstimateRequest({
+          details: form,
+          billingProtection,
+          insurerText: insurer.trim(),
+          reason: nextReason,
+          visitType,
+          contextId,
+          selected: included,
+          planningSource:
+            studyCorrection === null ? planned.planning.source : 'front_desk_correction',
+        }),
+      )
       showResult(estimate)
     } catch (caught) {
       setError(
@@ -264,21 +230,19 @@ export default function StaffPrebookingScreen({
     setBusy('checking')
     setError('')
     try {
-      const estimate = await checkPrebookingEstimate({
-        ...details,
-        billing_protection: null,
-        insurer_text: payerName,
-        reason: reason.trim(),
-        visit_type: visitType,
-        service_date: null,
-        network_context_id: contextId || null,
-        relationship: discovery?.relationship === 'dependent' ? 'dependent' : 'self',
-        subscriber_given_name: discovery?.subscriber_given_name || '',
-        subscriber_family_name: discovery?.subscriber_family_name || '',
-        subscriber_birth_date: discovery?.subscriber_birth_date || null,
-        selected_services: Object.entries(selected).map(([code, units]) => ({ code, units })),
-        planning_source: plan.planning.source,
-      })
+      const estimate = await checkPrebookingEstimate(
+        prebookingEstimateRequest({
+          details,
+          billingProtection: null,
+          insurerText: payerName,
+          reason: reason.trim(),
+          visitType,
+          contextId,
+          selected,
+          planningSource: plan.planning.source,
+          discovery,
+        }),
+      )
       setForm(details)
       setBillingProtection(null)
       setInsurer(payerName)
