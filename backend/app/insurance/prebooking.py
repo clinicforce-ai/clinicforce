@@ -249,6 +249,8 @@ def plan(reason: str, visit_type: str, suggestions: dict, policy: dict | None = 
     groups = []
     seen = set()
     explicit_codes = cpt_rules.planned_cpt_codes(reason)
+    named_codes = cpt_policy.mentioned_codes(reason) if policy is not None else set()
+    outside_named_code = any(not cpt_policy.allowed(policy, code) for code in named_codes)
     ncs = cpt_rules.documented_ncs_code(reason)
     emg = explicit_codes & cpt_rules.EMG_ADD_ONS
     emg = emg if len(emg) == 1 else set()
@@ -263,6 +265,8 @@ def plan(reason: str, visit_type: str, suggestions: dict, policy: dict | None = 
             if (not re.fullmatch(r"(?:\d{5}|[A-Z]\d{4}|\d{4}[A-Z])", code)
                     or code in seen or code == '99201' or not cpt_policy.allowed(policy, code)):
                 continue
+            if outside_named_code and code not in named_codes:
+                continue  # An unsupported named procedure cannot justify unrelated AI alternatives.
             if code in cpt_rules.NCS_CODES and cpt_rules.documented_ncs_code(reason) != code:
                 continue
             if cpt_rules.service_definition(code)["group"] == "visit":

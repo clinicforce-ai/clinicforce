@@ -64,9 +64,13 @@ def allowed(policy: dict | None, code: str, *, automatic: bool = True) -> bool:
 _CODE_IN_TEXT = re.compile(r'(?<![A-Za-z0-9])(?:\d{5}|[A-Za-z]\d{4}|\d{4}[A-Za-z]|NOSHW)(?![A-Za-z0-9])', re.I)
 
 
+def mentioned_codes(value: object) -> set[str]:
+    """Find CPT/HCPCS-looking tokens in a visit reason or model explanation."""
+    return {match.group().upper() for match in _CODE_IN_TEXT.finditer(str(value or ''))}
+
+
 def _mentions_unavailable_code(value: object, policy: dict) -> bool:
-    return any(not allowed(policy, match.group().upper())
-               for match in _CODE_IN_TEXT.finditer(str(value or '')))
+    return any(not allowed(policy, code) for code in mentioned_codes(value))
 
 
 def filter_groups(suggestions: dict, policy: dict | None) -> dict:
