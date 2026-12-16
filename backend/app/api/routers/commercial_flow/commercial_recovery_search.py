@@ -38,7 +38,7 @@ async def _recover_mbi(case: dict, session: dict, provider: dict) -> None:
     if not body:
         return
     ip_chain = context['source'].get('_request_ip_chain')
-    if not ip_chain:
+    if not ip_chain and not session.get('direct_stedi_origin'):
         recovery['steps']['mbi'] = 'request_trace_unavailable'
         return
     api_key = _api.stedi_financial.credentials(session['practice_id'])
@@ -63,8 +63,10 @@ async def _recover_mbi(case: dict, session: dict, provider: dict) -> None:
         _api._recovery_event(case, session, 'mbi', 'requested')
         async with _api.httpx.AsyncClient(timeout=_api.httpx.Timeout(35, connect=5)) as client:
             submitted = True
-            response = await client.post(_api.stedi_discovery.MBI_URL,
-                headers={'Authorization': api_key, 'X-Forwarded-For': ip_chain}, json=body)
+            headers = {'Authorization': api_key}
+            if ip_chain:
+                headers['X-Forwarded-For'] = ip_chain
+            response = await client.post(_api.stedi_discovery.MBI_URL, headers=headers, json=body)
         item = response.json()
         if not isinstance(item, dict):
             raise ValueError('Invalid MBI response')

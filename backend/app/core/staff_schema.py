@@ -32,6 +32,8 @@ def initialize(connection) -> None:
     connection.execute("ALTER TABLE staff_patients ADD COLUMN IF NOT EXISTS email TEXT")
     connection.execute("ALTER TABLE staff_patients ADD COLUMN IF NOT EXISTS identity_status TEXT NOT NULL DEFAULT 'confirmed'")
     connection.execute("ALTER TABLE staff_patients ADD COLUMN IF NOT EXISTS ecw_patient_id TEXT")
+    connection.execute("ALTER TABLE staff_patients ADD COLUMN IF NOT EXISTS ecw_link_source TEXT")
+    connection.execute("UPDATE staff_patients SET ecw_link_source='staff_confirmed' WHERE ecw_patient_id IS NOT NULL AND identity_status='confirmed' AND ecw_link_source IS NULL")
     connection.execute("ALTER TABLE staff_patients ADD COLUMN IF NOT EXISTS ecw_account_number TEXT")
     connection.execute("ALTER TABLE staff_patients ADD COLUMN IF NOT EXISTS insurance_identities JSONB NOT NULL DEFAULT '{}'")
     connection.execute("ALTER TABLE staff_patients ADD COLUMN IF NOT EXISTS ecw_visit_cache JSONB")
@@ -66,6 +68,16 @@ def initialize(connection) -> None:
     connection.execute("ALTER TABLE staff_intakes ADD COLUMN IF NOT EXISTS upload_link_id TEXT")
     connection.execute("ALTER TABLE staff_intakes ADD COLUMN IF NOT EXISTS expected_patient_id TEXT REFERENCES staff_patients(id)")
     connection.execute("ALTER TABLE staff_intakes ADD COLUMN IF NOT EXISTS auto_patient_id TEXT REFERENCES staff_patients(id)")
+    connection.execute("""CREATE TABLE IF NOT EXISTS staff_ecw_automation_visits (
+        practice_id TEXT NOT NULL, ecw_issuer TEXT NOT NULL,
+        encounter_id TEXT NOT NULL, ecw_patient_id TEXT NOT NULL,
+        patient_id TEXT REFERENCES staff_patients(id), intake_id TEXT REFERENCES staff_intakes(id),
+        service_date TEXT NOT NULL, start_at TEXT NOT NULL,
+        state TEXT NOT NULL, case_id TEXT, amount_cents INTEGER,
+        reason_code TEXT, updated_at TEXT NOT NULL,
+        PRIMARY KEY (practice_id, ecw_issuer, encounter_id)
+    )""")
+    connection.execute("CREATE INDEX IF NOT EXISTS staff_ecw_automation_visits_date_idx ON staff_ecw_automation_visits (practice_id,service_date,state)")
     connection.execute("""UPDATE staff_intakes AS i SET
         patient_id=p.id, auto_patient_id=p.id, status='ready', warning=NULL,
         source_portal_patient_id=NULL,

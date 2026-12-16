@@ -80,6 +80,77 @@ async def practice_appointment_date(backend: ModuleType, day: str, *,
                        'status': str(encounter.get('status') or '')})
     return visits
 
+
+def _clinic_appointment_date(encounter: dict[str, Any], clinic_timezone: str) -> str:
+    start = str((encounter.get('period') or {}).get('start') or '')
+    try:
+        instant = datetime.fromisoformat(start.replace('Z', '+00:00'))
+    except ValueError:
+        return ''
+    zone = ZoneInfo(clinic_timezone)
+    return (instant.astimezone(zone) if instant.tzinfo else instant).date().isoformat()
+
+
+async def practice_booked_appointments(backend: ModuleType, day: str, *, clinic_timezone: str,
+                                       transport: httpx.AsyncBaseTransport | None = None) -> list[dict[str, Any]]:
+    """Read the complete eCW date roster for a scoped background import.
+
+    Keep the encounter identifier and location references so the caller can
+    reject visits outside its explicitly configured clinic. An incomplete page
+    sequence is an error, never an empty or partial schedule.
+    """
+    client_id, issuer = backend.settings()
+    async with httpx.AsyncClient(timeout=30, follow_redirects=False, transport=transport) as client:
+        token = await backend._access_token(client, client_id, issuer)
+        encounters, timed_out = await backend._bounded_search(
+            client, issuer, token, 'Encounter', {'date': day}, timeout_seconds=120, max_pages=None)
+        if timed_out:
+            raise backend.EcwBackendError('The eCW appointment date did not finish loading.')
+    visits = []
+    seen = {}
+    for encounter in encounters:
+        encounter_id = str(encounter.get('id') or '')
+        subject = _reference(encounter.get('subject')) or ''
+        status = str(encounter.get('status') or '').casefold()
+        if (encounter.get('resourceType') != 'Encounter'
+                or not re.fullmatch(r'Patient/[A-Za-z0-9.\-]{1,200}', subject)
+                or not re.fullmatch(r'[A-Za-z0-9.\-]{1,200}', encounter_id)
+                or _clinic_appointment_date(encounter, clinic_timezone) != day
+                or status in {'cancelled', 'entered-in-error', 'finished', 'completed'}):
+            continue
+        locations = {_reference(item.get('location')) for item in encounter.get('location') or []
+                     if isinstance(item, dict)}
+        row = {'id': encounter_id, 'patient_id': subject.split('/', 1)[1],
+               'date': day, 'start': str((encounter.get('period') or {}).get('start') or ''),
+               'status': status, 'location_ids': sorted(ref.split('/', 1)[1] for ref in locations
+                                                      if ref and re.fullmatch(r'Location/[A-Za-z0-9.\-]{1,200}', ref))}
+        if encounter_id in seen:
+            if seen[encounter_id] != row:
+                raise backend.EcwBackendError('The eCW appointment date contains conflicting encounter records.')
+            continue
+        seen[encounter_id] = row
+        visits.append(row)
+    return visits
+
+
+async def appointment_patient(backend: ModuleType, patient_id: str, *,
+                              transport: httpx.AsyncBaseTransport | None = None) -> dict[str, str]:
+    """Read only the Patient referenced by a verified appointment."""
+    if not re.fullmatch(r'[A-Za-z0-9.\-]{1,200}', patient_id):
+        raise backend.EcwBackendError('Invalid eCW patient reference.')
+    client_id, issuer = backend.settings()
+    async with httpx.AsyncClient(timeout=20, follow_redirects=False, transport=transport) as client:
+        token = await backend._access_token(client, client_id, issuer)
+        patient, timed_out = await backend._bounded_read(client, issuer, token, f'Patient/{patient_id}')
+        if timed_out or patient.get('resourceType') != 'Patient' or patient.get('id') != patient_id:
+            raise backend.EcwBackendError('The scheduled eCW patient could not be verified.')
+    given, family = _name(patient)
+    birth = str(patient.get('birthDate') or '')
+    if not given or not family or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', birth) or patient.get('active') is False:
+        raise backend.EcwBackendError('The scheduled eCW patient has incomplete identity details.')
+    return {'id': patient_id, 'given_name': given, 'family_name': family,
+            'birth_date': birth, 'ecw_account_number': patient_account_number(patient)}
+
 async def lookup_patient_and_appointments(backend: ModuleType, profile: dict[str, Any], practice: dict[str, Any], *,
                                           allow_suggestions: bool = False, transport: httpx.AsyncBaseTransport | None = None) -> dict[str, Any]:
     """Verify one eCW patient and return only current/future appointments; no eligibility request."""

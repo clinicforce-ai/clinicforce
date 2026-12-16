@@ -237,7 +237,11 @@ async def request_prebooking_card(body: PrebookingCardRequest, request: Request)
                          'detail': 'SES accepted the card request. Inbox delivery is not confirmed.'}, headers=HEADERS)
 
 
-@router.get("/api/staff/patients/dashboard")
+@router.get("/api/staff/patients/dashboard", description=(
+    'List practice-owned patients with card availability, verified eCW visit dates, '
+    'and per-encounter next-day import/estimate states. Automated eCW identity links '
+    'are marked ecw_schedule; manual confirmations are marked staff_confirmed. '
+    'An imported patient remains visible if insurance processing is incomplete.'))
 async def patient_dashboard(request: Request):
     """List practice-owned patients, card availability, and verified eCW visit dates.
 
@@ -246,6 +250,7 @@ async def patient_dashboard(request: Request):
     Card status is received for a saved upload, available for a fresh patient-bound
     eCW preview, not_checked while eCW has no fresh scan, or missing after a
     fresh empty scan (or for an unlinked record). Neither status verifies coverage.
+    Next-day processing is reported separately for each saved eCW encounter.
     """
     actor = await staff.require_staff(request)
     return JSONResponse(await run_in_threadpool(staff_store.patient_dashboard, actor["practice_id"]), headers=HEADERS)

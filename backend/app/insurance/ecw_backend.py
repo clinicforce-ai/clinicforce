@@ -255,10 +255,11 @@ def _entries(bundle: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 async def _search(client: httpx.AsyncClient, issuer: str, token: str, resource: str,
-                  params: dict[str, str] | list[tuple[str, str]], *, first_page_only: bool = False) -> list[dict[str, Any]]:
-    url, rows, seen = f"{issuer}/{resource}", [], set()
+                  params: dict[str, str] | list[tuple[str, str]], *, first_page_only: bool = False,
+                  max_pages: int | None = 10) -> list[dict[str, Any]]:
+    url, rows, seen, page = f"{issuer}/{resource}", [], set(), 1
     origin = urlparse(issuer)
-    for page in range(1, 11):
+    while max_pages is None or page <= max_pages:
         parsed = urlparse(url)
         if (parsed.scheme, parsed.netloc) != (origin.scheme, origin.netloc) or not parsed.path.startswith(origin.path.rstrip('/') + '/') or url in seen:
             raise EcwBackendError(f"eClinicalWorks returned an invalid pagination link for {resource}.")
@@ -283,16 +284,18 @@ async def _search(client: httpx.AsyncClient, issuer: str, token: str, resource: 
         if len(next_links) != 1 or not isinstance(next_links[0], str):
             raise EcwBackendError(f"eClinicalWorks returned ambiguous pagination for {resource}.")
         url, params = urljoin(str(response.url), next_links[0]), None
+        page += 1
     raise EcwBackendError(f"eClinicalWorks {resource} results exceeded the supported page limit; the result is incomplete.")
 
 
 async def _bounded_search(client: httpx.AsyncClient, issuer: str, token: str, resource: str,
                           params: dict[str, str] | list[tuple[str, str]], *, attempts: int = 1,
-                          timeout_seconds: int = SEARCH_TIMEOUT_SECONDS) -> tuple[list[dict[str, Any]], str | None]:
+                          timeout_seconds: int = SEARCH_TIMEOUT_SECONDS,
+                          max_pages: int | None = 10) -> tuple[list[dict[str, Any]], str | None]:
     for _ in range(attempts):
         try:
             return await asyncio.wait_for(
-                _search(client, issuer, token, resource, params), timeout=timeout_seconds,
+                _search(client, issuer, token, resource, params, max_pages=max_pages), timeout=timeout_seconds,
             ), None
         except (asyncio.TimeoutError, httpx.TimeoutException):
             pass
@@ -412,14 +415,14 @@ async def _patient_for_profile(client: httpx.AsyncClient, issuer: str, token: st
 from app.insurance.ecw.ecw_appointments import (
     patient_appointment_history as _read_patient_appointment_history,
     practice_appointment_date as _practice_appointment_date,
+    practice_booked_appointments as _practice_booked_appointments,
+    appointment_patient as _appointment_patient,
     lookup_patient_and_appointments as _lookup_patient_and_appointments,
     list_appointments as _list_appointments,
     list_completed_appointments as _list_completed_appointments,
 )
 
-
 from app.insurance.ecw.ecw_fetch import fetch_inputs as _fetch_inputs
-
 
 from app.insurance.ecw.ecw_coverage import coverage_subscriber, coverage_member_id, coverage_record_status, saved_eligibility_summary, appointment_insurance_candidates, appointment_insurance_fallback
 
@@ -440,6 +443,15 @@ async def patient_appointment_history(profile: dict[str, Any], practice: dict[st
 async def practice_appointment_date(day: str, *,
                                     transport: httpx.AsyncBaseTransport | None = None) -> list[dict[str, str]]:
     return await _practice_appointment_date(sys.modules[__name__], day, transport=transport)
+
+
+async def practice_booked_appointments(day: str, *, clinic_timezone: str,
+                                       transport: httpx.AsyncBaseTransport | None = None) -> list[dict[str, Any]]:
+    return await _practice_booked_appointments(sys.modules[__name__], day, clinic_timezone=clinic_timezone, transport=transport)
+
+async def appointment_patient(patient_id: str, *,
+                              transport: httpx.AsyncBaseTransport | None = None) -> dict[str, str]:
+    return await _appointment_patient(sys.modules[__name__], patient_id, transport=transport)
 
 
 async def lookup_patient_and_appointments(profile: dict[str, Any], practice: dict[str, Any], *,

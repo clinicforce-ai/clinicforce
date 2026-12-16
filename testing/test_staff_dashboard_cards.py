@@ -7,8 +7,9 @@ from app.core.staff_dashboard import patient_dashboard
 
 
 class _Connection:
-    def __init__(self, patients, intakes, scans):
+    def __init__(self, patients, intakes, scans, automation=None):
         self.patients, self.intakes, self.scans = patients, intakes, scans
+        self.automation = automation or []
 
     def __enter__(self):
         return self
@@ -17,6 +18,9 @@ class _Connection:
         pass
 
     def execute(self, query, params):
+        if 'FROM staff_ecw_automation_visits' in query:
+            assert params[0] == 'synthetic-practice' and len(params) == 2
+            return _Result(self.automation)
         assert params == ('synthetic-practice',)
         if 'FROM staff_patients' in query:
             return _Result(self.patients)
@@ -72,6 +76,26 @@ class DashboardCardTests(unittest.TestCase):
             'ecw-pending': 'not_checked', 'ecw-stale': 'not_checked',
             'upload': 'received', 'unlinked': 'missing',
         })
+
+    def test_multiple_automated_visits_remain_separate(self):
+        patient = {'id': 'clinic-patient', 'practice_id': 'synthetic-practice',
+                   'given_name': 'Synthetic', 'family_name': 'Test', 'birth_date': '1990-01-01',
+                   'created_at': '2026-12-01', 'identity_status': 'confirmed',
+                   'ecw_patient_id': 'ecw-1', 'ecw_visit_cache_patient_id': None,
+                   'ecw_account_number': None, 'ecw_link_source': 'ecw_schedule'}
+        day = datetime.now(timezone.utc).date().isoformat()
+        automation = [
+            {'patient_id': 'clinic-patient', 'encounter_id': 'visit-1', 'service_date': day,
+             'state': 'estimated', 'amount_cents': 1000, 'reason_code': None},
+            {'patient_id': 'clinic-patient', 'encounter_id': 'visit-2', 'service_date': day,
+             'state': 'manual_review', 'amount_cents': None, 'reason_code': 'coverage_unavailable'},
+        ]
+        connection = _Connection([patient], [], [], automation)
+        result = patient_dashboard('synthetic-practice', connection=lambda: connection,
+                                   hash_value=lambda value: value)
+        row = result['patients'][0]
+        self.assertEqual(row['ecw_link_source'], 'ecw_schedule')
+        self.assertEqual([visit['encounter_id'] for visit in row['next_day_processing']], ['visit-1', 'visit-2'])
 
 
 if __name__ == '__main__':

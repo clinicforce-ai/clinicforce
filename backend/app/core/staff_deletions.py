@@ -111,6 +111,7 @@ def delete_record(kind: str, record_id: str, actor: dict, intake_id: str | None 
                 # Expire upload links and detach foreign keys without touching another patient's intake.
                 db.execute("""UPDATE insurance_upload_links SET status='revoked',expected_patient_id=NULL,intake_id=NULL
                     WHERE practice_id=%s AND (expected_patient_id=%s OR intake_id=ANY(%s))""", (practice_id, record_id, intake_ids))
+                db.execute("DELETE FROM staff_ecw_automation_visits WHERE practice_id=%s AND patient_id=%s", (practice_id, record_id))
                 db.execute("DELETE FROM staff_intakes WHERE practice_id=%s AND id=ANY(%s)", (practice_id, intake_ids))
                 db.execute("""UPDATE staff_intakes SET
                     auto_patient_id=CASE WHEN auto_patient_id=%s THEN NULL ELSE auto_patient_id END,
@@ -122,6 +123,9 @@ def delete_record(kind: str, record_id: str, actor: dict, intake_id: str | None 
                 db.execute("UPDATE insurance_upload_links SET status='revoked',intake_id=NULL WHERE practice_id=%s AND intake_id=%s", (practice_id, record_id))
                 db.execute("DELETE FROM staff_intakes WHERE practice_id=%s AND id=%s", (practice_id, record_id))
             else:
+                db.execute("""UPDATE staff_ecw_automation_visits
+                    SET state='manual_review',case_id=NULL,amount_cents=NULL,reason_code='saved_case_deleted',updated_at=%s
+                    WHERE practice_id=%s AND case_id=%s""", (staff_store.now(), practice_id, record_id))
                 remaining = {key: value for key, value in intakes[0]["workflows"].items() if value != record_id}
                 db.execute("""UPDATE staff_intakes SET workflows=%s::jsonb,events=events || %s::jsonb,
                     status=%s,updated_at=%s WHERE id=%s AND practice_id=%s""",

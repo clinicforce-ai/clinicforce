@@ -418,6 +418,7 @@ def confirm_patient(intake_id: str, staff: dict, data: dict) -> dict | None:
             connection.execute("INSERT INTO staff_patients (id,practice_id,given_name,family_name,birth_date,created_at) VALUES (%s,%s,%s,%s,%s,%s)",
                                (patient_id, staff["practice_id"], data["given_name"], data["family_name"], data["birth_date"], now()))
         if ecw_patient_id:
+            connection.execute('SELECT pg_advisory_xact_lock(hashtext(%s),hashtext(%s))', (staff['practice_id'], ecw_patient_id))
             linked = connection.execute("SELECT id FROM staff_patients WHERE practice_id=%s AND ecw_patient_id=%s AND id<>%s",
                                         (staff["practice_id"], ecw_patient_id, patient_id)).fetchone()
             if linked:
@@ -426,7 +427,7 @@ def confirm_patient(intake_id: str, staff: dict, data: dict) -> dict | None:
                                                (patient_id, staff["practice_id"])).fetchone()
             if existing_link and existing_link["ecw_patient_id"] not in {None, ecw_patient_id}:
                 raise ValueError("The selected clinic record is linked to a different eCW patient.")
-            connection.execute("UPDATE staff_patients SET ecw_patient_id=%s,ecw_account_number=COALESCE(%s,ecw_account_number) WHERE id=%s AND practice_id=%s",
+            connection.execute("UPDATE staff_patients SET ecw_patient_id=%s,ecw_account_number=COALESCE(%s,ecw_account_number),ecw_link_source='staff_confirmed' WHERE id=%s AND practice_id=%s",
                                (ecw_patient_id, intake['fields'].get('ecw_account_number'), patient_id, staff["practice_id"]))
         connection.execute("UPDATE staff_patients SET identity_status='confirmed',email=COALESCE(NULLIF(%s,''),email) WHERE id=%s AND practice_id=%s",
                            (data.get("email") or intake["fields"].get("email"), patient_id, staff["practice_id"]))
@@ -482,7 +483,6 @@ def get_library(document_id: str, practice_id: str) -> dict | None:
     with _connection() as connection:
         row = connection.execute("SELECT * FROM staff_library WHERE id = %s AND practice_id = %s", (document_id, practice_id)).fetchone()
     return dict(row) if row else None
-
 
 def create_library(staff: dict, document: dict) -> dict:
     with _connection() as connection:

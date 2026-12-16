@@ -56,6 +56,28 @@ export default function ClinicalPatientDateGroup({
                   {accountLabel(patient.account_status)}
                   {patient.ecw_account_number && ` · ACCT ${patient.ecw_account_number}`}
                 </small>
+                {patient.next_day_processing
+                  ?.filter((visit) => day === visit.service_date || day === 'search')
+                  .map((visit, index, sameDayVisits) => (
+                    <small key={visit.encounter_id}>
+                      {sameDayVisits.length > 1 ? `Appointment ${index + 1} · ` : ''}
+                      {visit.reason_code === 'appointment_not_on_schedule'
+                        ? 'Appointment removed from eCW schedule · review saved work'
+                        : (
+                            {
+                              imported: 'Imported from eCW',
+                              processing: 'Insurance processing',
+                              estimated: 'Visit estimate ready',
+                              missing_insurance: 'Insurance information missing',
+                              manual_review: 'Visit needs review',
+                              failed: 'Visit processing failed',
+                            } as const
+                          )[visit.state]}
+                      {visit.state === 'estimated' && visit.amount_cents !== null
+                        ? ` · Saved amount to collect $${(visit.amount_cents / 100).toFixed(2)}`
+                        : ''}
+                    </small>
+                  ))}
               </span>
               <span
                 className={`staff-status ${patient.card_status === 'missing' ? 'staff-status-attention' : ''}`}

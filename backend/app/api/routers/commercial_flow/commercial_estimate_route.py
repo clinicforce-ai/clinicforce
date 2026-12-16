@@ -85,11 +85,9 @@ from app.api.routers.commercial_flow.commercial_previsit_appointment import load
 ))
 async def previsit_estimate(value: _api.PrevisitInput, request: _api.Request, background_tasks: _api.BackgroundTasks = None) -> dict:
     """Estimate suggested or edited visit CPTs from current eligibility and clinic prices.
-    A confirmed patient's card read overlaps the eCW appointment read, while
-    the card comparison still precedes any new paid eligibility request.
+    A confirmed patient's card read overlaps the eCW appointment read, while the card comparison still precedes any new paid eligibility request.
     A visit 31 calendar days away is eligible for checking unless a later hold applies.
-    Uses applicable saved eCW or Stedi benefits, verified network mappings and
-    active clinic rate schedules. A disclosed clinic-price reference may support
+    Uses applicable saved eCW or Stedi benefits, verified network mappings and active clinic rate schedules. A disclosed clinic-price reference may support
     a provisional advance when no contracted allowance is available. The optional
     eCW saved-eligibility read reports an allowlisted OAuth reason code when its
     separate scope is rejected; a successful Stedi 271 remains valid benefit
@@ -286,6 +284,10 @@ async def previsit_estimate(value: _api.PrevisitInput, request: _api.Request, ba
     card findings do not change the negotiated rate or collection calculation.
     """
     session = await _api._session(request)
+    return await previsit_for_session(value, session, request, background_tasks)
+async def previsit_for_session(value: _api.PrevisitInput, session: dict, request: _api.Request,
+                               background_tasks: _api.BackgroundTasks | None = None) -> dict:
+    """Run the same previsit business logic for staff and scheduled jobs."""
     prior_cases = await saved_visit_cases(_api, session)
     review_service_date = saved_visit_review_date(prior_cases, value.appointment_id)
     appointment = await load_previsit_appointment(session, value, request, review_service_date)
@@ -299,7 +301,6 @@ async def previsit_estimate(value: _api.PrevisitInput, request: _api.Request, ba
         "suggestions": None, "issues": [], "checked_at": None,
         "ecw_saved_eligibility": {k: v for k, v in source['saved_eligibility'].items() if not k.startswith('_')}, "ecw_coverage_active": source.get('active_coverages', 0) > 0}
     coverage = _api._coverage_snapshot(inputs, source)
-
     async def incomplete_result(terminal_reason: str | None = None):
         if terminal_reason:
             for prior in prior_cases:
@@ -353,7 +354,6 @@ async def previsit_estimate(value: _api.PrevisitInput, request: _api.Request, ba
         _api.collection_event('previsit_deferred', practice_id=session['practice_id'], intake_id=(session.get('intake') or {}).get('id'),
                          stage='eligibility', reason_code='no_ecw_coverage' if no_ecw_coverage else 'self_pay_recorded')
         return await incomplete_result()
-
     try:
         if card_task and str(source.get('_patient_id')) == str(confirmed_patient_id):
             card = await card_task
