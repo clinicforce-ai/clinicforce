@@ -33,6 +33,8 @@ def configuration(practice_id: str, practice_name: str) -> tuple[dict, list[dict
 
 def plan(reason: str, visit_type: str) -> dict:
     """Keep the office baseline available when optional AI ideas fail."""
+    if not reason.strip():
+        return prebooking.plan("", visit_type, {"groups": [], "notes": []})
     try:
         suggestions = cpt_suggester.suggest_preliminary_cpt_codes(
             reason + f"\nPatient visit status: {visit_type}.", prospective=True)

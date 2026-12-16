@@ -181,7 +181,7 @@ class PrebookingResult(Model):
 class PrebookingPlanRequest(Model):
     """Reason-only clinical planning before any payer transaction."""
 
-    reason: str = Field(min_length=3, max_length=800)
+    reason: str = Field(default="", max_length=800, description="Optional visit reason; explicit planned procedure codes improve service planning")
     visit_type: Literal["new", "established", "unknown"] = "unknown"
 
     @field_validator("reason")
@@ -321,6 +321,15 @@ class PrebookingPatientAddress(Model):
     country: str | None = None
 
 
+class PrebookingPatientRegistration(Model):
+    """Payer demographics shown only after exact patient and member binding."""
+
+    member_id: str | None = None
+    gender: str | None = None
+    relationship: str | None = None
+    email: str | None = None
+
+
 class PrebookingCollectionComponents(Model):
     copay_cents: int | None
     deductible_cents: int | None
@@ -372,6 +381,8 @@ class PrebookingEstimateResponse(Model):
     patient_birth_date: date = Field(description="Entered birth date for this unsaved inquiry")
     patient_address: PrebookingPatientAddress | None = Field(
         description="Patient address returned by the matched Stedi response; null if absent or identity is unverified")
+    patient_registration: PrebookingPatientRegistration | None = Field(default=None,
+        description="Matched payer member ID, gender, relationship and optional patient email; null when the payer identity is unverified. Email may be absent from 271 responses.")
     network_status: Literal["in_network", "out_of_network", "unknown"]
     original_medicare: bool = Field(default=False, description="The payer response identifies a CMS Original Medicare route; a separately verified current Part B status is required for office pricing, and commercial network participation does not apply")
     qmb_protected: bool = Field(default=False, description="Payer evidence identified QMB billing protection; the arrival collection policy is $0")

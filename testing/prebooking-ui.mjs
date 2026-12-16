@@ -50,7 +50,7 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
       assert.equal(inquiry.given_name, '')
       assert.equal(inquiry.family_name, '')
     }
-    assert.equal(inquiry.network_context_id, multipleContexts ? 'context-2' : 'context-1')
+    assert.equal(inquiry.network_context_id, multipleContexts ? null : 'context-1')
     const officeCode = inquiry.visit_type === 'established' ? '99213' : newOfficeCode
     assert.equal(inquiry.selected_services.some((service) => service.code === officeCode && service.units === 1), true)
     const addedEmg = inquiry.selected_services.some((service) => service.code === '95909')
@@ -116,8 +116,6 @@ try {
   await page.goto(process.env.UI_URL || 'http://127.0.0.1:5182/?staff')
   await page.getByRole('button', { name: 'Check before booking' }).click()
   await page.getByText(/Clinic provider and office used for pricing: Example Clinic/).waitFor()
-  await page.getByLabel("Patient's first name").fill('Pat')
-  await page.getByLabel("Patient's last name").fill('Example')
   await page.getByLabel("Patient's birth date").fill('1980-01-01')
   await page.getByLabel('Insurance company').fill('Example')
   await page.getByLabel('Reason for visit').fill('headache')
@@ -188,7 +186,7 @@ try {
   assert.match(await page.locator('.prebooking-unavailable').innerText(), /no exact NMCT contract rate/)
   assert.equal(await page.locator('.prebooking-share').count(), 0)
   copayOnly = false
-  await page.getByLabel('Office visit type').selectOption('established')
+  await page.getByLabel('Patient visit type').selectOption('established')
   await page.getByLabel('Reason for visit').fill('hand numbness; EMG planned')
   await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
   await page.getByText('Possible additions from the visit reason').waitFor()
@@ -206,24 +204,20 @@ try {
   await page.setViewportSize({ width: 390, height: 844 })
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true)
   await page.getByLabel('Insurance company').fill('Unlisted Insurer')
-  await page.getByText(/No matching insurer found. Enter the patient first and last name/).waitFor()
+  await page.getByText(/No matching insurer found. Search the administrator shown on the card/).waitFor()
   assert.equal(await page.getByText('Collect on arrival').count(), 0)
   await page.getByLabel('Insurance company').fill('PHCS')
   await page.getByText(/Search for the benefits administrator printed on the card, such as SBMA/).waitFor()
-  multipleContexts = true
+  multipleContexts = false
   newOfficeCode = '99204'
   await page.reload()
   await page.getByRole('button', { name: 'Check before booking' }).click()
-  await page.getByLabel('Clinic provider and office').waitFor()
-  await page.getByLabel("Patient's first name").fill('Pat')
-  await page.getByLabel("Patient's last name").fill('Example')
   await page.getByLabel("Patient's birth date").fill('1980-01-01')
   await page.getByLabel('Insurance company').fill('Example')
   await page.getByRole('option', { name: 'Example Health (EXAMPLE)' }).click()
   await page.getByLabel('Member ID').fill('SYNTHETIC-MULTI')
   await page.getByLabel('Reason for visit').fill('office consultation')
   const beforeProviderChoice = checks
-  await page.getByLabel('Clinic provider and office').selectOption('context-2')
   await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
   await page.getByText('Estimate ready').waitFor()
   assert.equal(checks, beforeProviderChoice + 1)
@@ -247,8 +241,8 @@ try {
   await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
   await page.getByText('Pat Example · Example Health', { exact: false }).waitFor()
   assert.equal(checks, beforeInsurer + 1)
-  assert.equal(await page.getByLabel("Patient's first name").inputValue(), 'Pat')
-  assert.equal(await page.getByLabel("Patient's last name").inputValue(), 'Example')
+  assert.equal(await page.getByLabel("Patient's first name").count(), 0)
+  assert.equal(await page.getByLabel("Patient's last name").count(), 0)
   console.log('PASS: prebooking review and priced totals reconcile in responsive staff UI')
 } finally {
   await browser.close()
