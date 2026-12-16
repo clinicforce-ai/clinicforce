@@ -57,7 +57,7 @@ def steps(result: dict) -> list[dict[str, str]]:
             'Part B active status, remaining Part B deductible, 20% coinsurance, QMB status, other payer or supplement, and dated Medicare allowed fee for CPT ' + (codes or 'the selected office visit') + '.')
     elif result.get('deposit_protected'):
         add('The reported office benefit has not settled Medicare or other-payer billing protection for this member.',
-            'Verify QMB status and any additional medical payer in the payer or state eligibility portal before collecting a copay.',
+            'Use explicit member-specific QMB and other-payer evidence from the connected eligibility response. If it is absent, hold collection and review the payer or state eligibility source.',
             'Member-specific billing protection, payer order, and the selected specialist office copay for the visit date.')
     elif network == 'unknown':
         add('A benefit row marked in network does not confirm this clinician participates in the member plan.',
