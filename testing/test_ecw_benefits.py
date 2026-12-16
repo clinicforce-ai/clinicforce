@@ -150,3 +150,24 @@ def test_visit_context_change_reports_categories_without_values():
     assert _clinical_context_refreshable(['codes', 'diagnoses', 'reason'])
     assert not _clinical_context_refreshable(['coverage', 'reason'])
     assert not _clinical_context_refreshable([])
+
+
+def test_saved_telehealth_setting_reapplies_only_to_the_same_raw_ecw_visit():
+    from app.api.routers import commercial_estimator as api
+    from app.api.routers.commercial_flow.commercial_previsit_reuse import restore_saved_telehealth
+    raw = {'place_of_service': '11', 'reason': 'Visit type: Televisit; Reason: follow-up'}
+    raw_source = {'location_id': 'synthetic-office'}
+    base_token = api._visit_context_token(raw, raw_source)
+    saved = {**raw, 'place_of_service': '10', 'telehealth_modality': 'audio_video'}
+    context = {'inputs': saved, 'source': {**raw_source, '_telehealth_base_token': base_token,
+        '_telehealth_confirmed_at': '2026-12-16T10:00:00+00:00'},
+        'result': {'telehealth': {'place_of_service': '10', 'modality': 'audio_video'}}}
+    assert api._visit_context_changes(saved, context['source'], raw, raw_source) == ['pos', 'telehealth_modality']
+    current, source = raw.copy(), raw_source.copy()
+    restore_saved_telehealth(api, context, current, source)
+    assert api._visit_context_changes(saved, context['source'], current, source) == []
+    assert source['_telehealth_base_token'] == base_token
+    changed, changed_source = raw.copy(), {**raw_source, 'location_id': 'synthetic-other-office'}
+    restore_saved_telehealth(api, context, changed, changed_source)
+    assert changed.get('telehealth_modality') is None
+    assert 'location' in api._visit_context_changes(saved, context['source'], changed, changed_source)

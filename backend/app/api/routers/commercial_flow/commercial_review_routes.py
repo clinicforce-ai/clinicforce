@@ -44,7 +44,7 @@ async def update_visit_review(case_id: str, value: _api.VisitReviewInput, reques
     current and future visits still need a fresh benefit response.
     For DBS, CPT 95971 is rejected; confirm the brain-device service and time.
     A changed eCW visit returns only the changed context category names, never
-    patient or coverage values.
+    patient or coverage values. An unchanged raw Televisit retains its saved POS and modality.
     Changed clinical details may be refreshed explicitly when all patient,
     coverage, provider, location and date context remains identical. The
     refreshed CPT plan requires a new clinician selection before collection.
@@ -86,7 +86,7 @@ async def update_visit_review(case_id: str, value: _api.VisitReviewInput, reques
     session['library_pricing'] = [{'document_id': row['id'], 'label': row['label'], 'payer': row.get('payer'), 'summary': row.get('extraction_summary')} for row in library_documents]
     if value.context_token != context['context_token']:
         raise _api.HTTPException(409, 'The appointment, coverage or services changed in eCW. Check the visit again.')
-    changed = _api._visit_context_changes(context['inputs'], context['source'], inputs, source)
+    changed = _api._visit_context_changes(context['inputs'], context['source'], _api.restore_saved_telehealth(_api, context, inputs, source), source)
     refreshable = _api._clinical_context_refreshable(changed)
     refreshing = bool(value.refresh_context and refreshable)
     if changed and not refreshing:

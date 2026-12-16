@@ -183,6 +183,7 @@ def _finish_previsit(result: dict, case: dict, inputs: dict, source: dict, paylo
     if (prior_plan.get('key') != plan_key or prior_plan.get('plan', {}).get('version') != 20
             or botox_review.is_botox_visit(inputs) and prior_plan.get('plan', {}).get('kind') != 'botox'
             or botox_review.is_botox_visit(inputs) and prior_plan.get('plan', {}).get('method') == 'clinician'
+            or not prior_plan.get('plan', {}).get('recommended_ids') and _api.cpt_suggester.uncoded_followup_for_planning(planning_inputs, source)
             or prior_plan.get('plan', {}).get('method') == 'unavailable'):
         prior_plan = {'key': plan_key, 'plan': _api.cpt_suggester.recommend_visit_plan(
             planning_inputs, source, available, cpt_policy_config)}
