@@ -387,6 +387,8 @@ def _finish_previsit(result: dict, case: dict, inputs: dict, source: dict, paylo
         result['emg_option'] = _api.collection_guidance.emg_option(result, emg_rates, emg_rules, payload, inputs['service_date'], review)
     result['encounter_summary'] = _api.encounter_summary.build(result, review)
     result['evidence_resolution'] = evidence_resolution.build(result, source)
+    from app.insurance import cigna_price_resolution
+    result['cigna_price_resolution'] = cigna_price_resolution.build(result, session['practice_id'])
     guidance = result['collection_guidance']
     emg = result.get('emg_option') or {}
     price = result.get('price_range') or {}

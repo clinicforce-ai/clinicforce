@@ -1,6 +1,5 @@
 """Commercial previsit routes workflow."""
 from __future__ import annotations
-
 import base64
 from app.api.routers import commercial_estimator as _api
 from app.insurance import cpt_policy
@@ -29,6 +28,7 @@ async def saved_previsit(case_id: str, request: _api.Request) -> dict:
     A saved Cigna OAP specialist video visit can reapply the current member-bound
     payer office copay with zero office deductible and coinsurance without a new
     Stedi call; a readable matched card must agree with the payer copay.
+    An unresolved Cigna POS 10 visit returns scoped clinic and cash references plus a provider call checklist in cigna_price_resolution; these do not set the amount or send a payer request.
     A matched UHC HealthSelect MA PPO group 13546 virtual visit or exact POS 11
     office 99213 plus punch biopsy 11104 proposal can show a $0 arrival amount
     from matched zero payer copay/coinsurance and the published no-deductible rule.
