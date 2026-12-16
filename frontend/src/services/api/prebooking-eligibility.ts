@@ -196,3 +196,53 @@ export const planPrebookingServices = (
 
 export const checkPrebookingEstimate = (details: PrebookingEstimateDetails) =>
   request<PrebookingEstimate>('/api/staff/prebooking-estimate/check', json(details))
+
+export type PrebookingRecovery = {
+  status: 'matched' | 'unresolved' | 'unavailable'
+  check_id?: string | null
+  error_codes?: string[]
+  given_name?: string | null
+  family_name?: string | null
+  message: string
+}
+
+export const checkPrebookingRecovery = (
+  details: PrebookingDetails & {
+    variant: 'full' | 'without_member' | 'without_birth_date'
+  },
+) =>
+  request<PrebookingRecovery>(
+    '/api/staff/prebooking-estimate/recovery-check',
+    json({
+      payer_id: details.payer_id,
+      given_name: details.given_name,
+      family_name: details.family_name,
+      birth_date: details.birth_date,
+      member_id: details.member_id,
+      variant: details.variant,
+    }),
+  )
+
+export type PrebookingCardEmailResult = {
+  status: 'accepted' | 'unknown' | 'failed' | 'sending'
+  recipient: string | null
+  link_id: string | null
+  detail: string
+}
+
+export const requestPrebookingCard = (details: {
+  request_id: string
+  recipient?: string
+  intake_id?: string
+}) =>
+  request<PrebookingCardEmailResult>(
+    '/api/staff/prebooking/request-insurance-card',
+    json(details),
+    { timeoutMs: 100_000 },
+  )
+
+export const getPrebookingCardLink = (linkId: string) =>
+  request<{
+    status: 'pending' | 'received' | 'revoked' | 'expired'
+    intake_id: string | null
+  }>(`/api/staff/upload-links/${encodeURIComponent(linkId)}`)
