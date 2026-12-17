@@ -18,6 +18,12 @@ export function singleOfficeCopayLine(lines: VisitPricedLine[]): VisitPricedLine
     : null
 }
 
+export function aetnaCommonOfficeCopay(result: PrevisitEstimate): number | null {
+  return result.collection_guidance?.collection_rule?.mode === 'aetna_common_office_copay_advance'
+    ? (result.collection_guidance.payer_reported_office_copay_cents ?? null)
+    : null
+}
+
 export function cignaTelevisitCopay(
   result: PrevisitEstimate,
   model: CommercialEstimateModel,

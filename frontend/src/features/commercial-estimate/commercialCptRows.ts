@@ -66,9 +66,18 @@ export function commercialAllowedTotalRow(
   )
     return {
       label: 'Clinic Aetna fee reference',
-      value: lineAllowedTotal == null ? 'Fee unavailable' : money(lineAllowedTotal),
+      value:
+        price.mode === 'alternatives' &&
+        price.allowed_min_cents != null &&
+        price.allowed_max_cents != null
+          ? range(price.allowed_min_cents, price.allowed_max_cents)
+          : lineAllowedTotal == null
+            ? 'Fee unavailable'
+            : money(lineAllowedTotal),
       detail:
-        'Clinic-approved fee schedule; the final Aetna allowance follows the processed claim.',
+        price.mode === 'alternatives'
+          ? 'Clinic-approved fees across the priced E/M alternatives, not a sum. Select the billed level after the visit; the final Aetna allowance follows the processed claim.'
+          : 'Clinic-approved fee schedule; the final Aetna allowance follows the processed claim.',
     }
   const clinicQuote =
     result.fee_proxy_estimate?.basis === 'cigna_clinic_fee_quote' ? result.fee_proxy_estimate : null

@@ -64,7 +64,8 @@ export default function CommercialCostBreakdown({
   const individualDeductible = limitSummary(reportedResult, 'deductible', 'INDIVIDUAL')
   const surgicalIndividualDeductible = limitSummary(reportedResult, 'deductible', 'INDIVIDUAL', '2')
   const reportedCoinsurance = copay.reportedCoinsurance(reportedResult, lines)
-  const reportedOfficeCopay = copay.specialistOfficeCopay(reportedResult)
+  const commonAetnaCopay = copay.aetnaCommonOfficeCopay(result)
+  const reportedOfficeCopay = commonAetnaCopay ?? copay.specialistOfficeCopay(reportedResult)
   const singleOfficeCopayLine = copay.singleOfficeCopayLine(lines)
   const aetnaNoOfficeDeductible = copay.aetnaNoOfficeDeductible(result, singleOfficeCopayLine)
   const officeReferenceCopay = copay.aetnaOfficeReferenceCopay(result, model)
@@ -321,13 +322,15 @@ export default function CommercialCostBreakdown({
                             )
                           : aetnaTable.coinsurance != null
                             ? aetnaTable.coinsurance
-                            : reportedCoinsurance != null
-                              ? `${reportedCoinsurance}% reported; dollar amount pending`
-                              : cignaCard?.in_network_coinsurance_split
-                                ? `${cignaCard.in_network_coinsurance_split} printed in-network split · CPT share pending`
-                                : humanaReferenceCopay != null
-                                  ? '40% out of network · in-network office benefit is a copay'
-                                  : unknown,
+                            : commonAetnaCopay != null
+                              ? '0% specialist office coinsurance · $0.00 for this visit'
+                              : reportedCoinsurance != null
+                                ? `${reportedCoinsurance}% reported; dollar amount pending`
+                                : cignaCard?.in_network_coinsurance_split
+                                  ? `${cignaCard.in_network_coinsurance_split} printed in-network split · CPT share pending`
+                                  : humanaReferenceCopay != null
+                                    ? '40% out of network · in-network office benefit is a copay'
+                                    : unknown,
       detail: aetnaPlanning
         ? 'The planning formula uses a fixed diagnostic copay rather than office visit coinsurance'
         : bluecardDeductible

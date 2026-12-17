@@ -3247,6 +3247,57 @@ def test_preview_office_copay_can_collect_once_across_em_alternatives():
     assert guidance['basis'] == 'office_copay'
 
 
+def test_aetna_common_specialist_copay_collects_without_selected_new_patient_level():
+    result = scenario(3000)
+    result.update(payer='Aetna', payment_mode='insurance', collection_policy=None,
+                  nmct_fixed_office_copay_advance_enabled=True,
+                  service_selection_status='preview', selected_ids=[],
+                  plan_details={'stedi': {'names': ['Aetna Choice POS II']}},
+                  appointment_context={'place_of_service': '11'})
+    source = {'id': 'office-copay', 'kind': 'copay', 'amount_cents': 3000,
+              'service_type_code': '98', 'network': 'IN_NETWORK',
+              'coverage_level': 'EMPLOYEE_ONLY', 'places_of_service': ['11'],
+              'payer_note': 'Specialist Visit or Evaluation'}
+    line = result['price_range']['lines'][0]
+    line.update(allowed_cents=9325, allowed_basis='aetna_fee_schedule',
+                rate_resolution={'status': 'RESOLVED'}, modifiers=[])
+    line['benefits'].update(copay_cents=3000, copay_id='office-copay',
+                            reported_options=[source], copay_period='VISIT',
+                            deductible_applies=False, coinsurance_percent='0',
+                            oop_remaining_cents=535110)
+    result['price_range'].update(mode='alternatives', lines=[
+        {**deepcopy(line), 'id': str(code), 'code': str(code)}
+        for code in (99203, 99204, 99205)])
+    result['benefits']['service_date_matches'] = True
+    guidance = collection_guidance.build(result)
+    assert guidance['amount_cents'] == 3000
+    assert guidance['collection_rule']['mode'] == 'aetna_common_office_copay_advance'
+    assert guidance['payer_reported_office_copay_cents'] == 3000
+    assert encounter_summary.build({**result, 'collection_guidance': guidance})['collect_today_cents'] == 3000
+    assert collection_guidance.build(result, {'payments': {
+        'reference': 'synthetic-receipt', 'amount_cents': 500}})['amount_cents'] == 2500
+    assert collection_guidance.build(result, {'payments': {
+        'reference': 'synthetic-paid-in-full', 'amount_cents': 3500}})['amount_cents'] == 0
+    for change in ('other_copay', 'other_source', 'missing_fee', 'telemedicine',
+                   'other_payer', 'wrong_date', 'card_conflict'):
+        changed = deepcopy(result)
+        if change == 'other_copay':
+            changed['price_range']['lines'][0]['benefits']['copay_cents'] = 2500
+        elif change == 'other_source':
+            changed['price_range']['lines'][0]['benefits']['copay_id'] = 'different'
+        elif change == 'missing_fee':
+            changed['price_range']['lines'][0]['rate_resolution']['status'] = 'RATE_UNAVAILABLE'
+        elif change == 'telemedicine':
+            changed['appointment_context']['place_of_service'] = '10'
+        elif change == 'other_payer':
+            changed['benefits']['has_secondary'] = True
+        elif change == 'wrong_date':
+            changed['benefits']['service_date_matches'] = False
+        else:
+            changed['card_check'] = {'status': 'conflict', 'conflicts': ['member_id']}
+        assert collection_guidance.build(changed)['amount_cents'] is None, change
+
+
 @pytest.mark.parametrize('change', ['unchanged', 'contract_removed', 'rate_replaced', 'rate_amount_changed', 'profile_changed'])
 def test_reopening_saved_estimate_rechecks_current_clinic_pricing(change):
     result = scenario(4800)

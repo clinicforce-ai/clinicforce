@@ -269,8 +269,8 @@ async def previsit_estimate(value: _api.PrevisitInput, request: _api.Request, ba
     recorded payment; the unsafe positive advance is withheld in both collection
     guidance and encounter summary, with payment_explanation.reason_code set to
     calculation_conflict for a one-line staff action.
-    Each price_range line reports a typed rate_resolution status and the exact
-    candidate rows supplied to the calculator. Aetna database fees report allowed_basis=aetna_fee_schedule after category, visit-date and code matching, even when a patient-bound active payer response echoes another date;
+    Each price_range line reports a typed rate_resolution status and the exact candidate rows supplied to the calculator. Aetna database fees report allowed_basis=aetna_fee_schedule after category, visit-date and code matching, even when a patient-bound active payer response echoes another date;
+    for a patient-bound, date-matched in-network Choice POS II new-patient office visit, the same sourced specialist copay and resolved Aetna fee across unselected E/M alternatives can return one refundable collection_guidance.amount_cents with collection_rule.mode=aetna_common_office_copay_advance; final CPT selection and claim allowance remain open.
     Cigna Commercial, Wellpoint Advantage, UHC Commercial, Humana Medicare, and MultiPlan PHCS database rows report allowed_basis=payer_fee_schedule. Missing codes remain unpriced; an allowed fee alone does not establish the patient's share.
     Exact plan and CPT research comes from the bundled three-sheet NMCT matrix
     or a valid current Clinical Library plan_matrix upload; research is labeled

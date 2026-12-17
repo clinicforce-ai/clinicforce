@@ -38,6 +38,12 @@ export function supportedOfficeCopayShare(
 }
 
 export function unresolvedShareDetail(result: PrevisitEstimate) {
+  const commonCopay =
+    result.collection_guidance?.collection_rule?.mode === 'aetna_common_office_copay_advance'
+      ? result.collection_guidance.payer_reported_office_copay_cents
+      : null
+  if (commonCopay != null)
+    return `One ${money(commonCopay)} specialist copay + ${money(0)} office deductible + 0% office coinsurance = ${money(commonCopay)} before verified payments. Every priced E/M alternative exceeds this copay; final allowance and liability follow the claim.`
   const lines = result.price_range?.mode === 'services' ? result.price_range.lines || [] : []
   if (result.benefits?.original_medicare && lines.some((line) => line.allowed_cents == null)) {
     return 'Full share awaits the Medicare fee for the selected service and confirmed visit setting'
