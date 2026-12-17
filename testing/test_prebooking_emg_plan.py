@@ -123,10 +123,10 @@ def test_provisional_scope_never_turns_into_a_collectible_deposit():
               'benefits': {}, 'lines': [], 'issues': []}
     finalized = prebooking_cash.finalize(result, 'synthetic', {'displayName': 'Example Payer'},
                                          '2026-12-16', selected(plan('emg')))
-    assert finalized['collection']['amount_cents'] == 0
+    assert finalized['collection']['amount_cents'] is None
     assert finalized['collection']['basis'] == 'provisional_service_plan'
     assert finalized['estimate_status'] == 'conditional'
-    assert finalized['payer_call'] is not None
+    assert finalized['payer_call'] is None
 
 
 def test_provisional_result_still_identifies_missing_rate_and_share_evidence():

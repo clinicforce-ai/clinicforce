@@ -61,6 +61,7 @@ export type PrebookingEstimateDetails = PrebookingEstimateIdentity & {
   insurer_text: string
   reason: string
   visit_type: 'new' | 'established' | 'unknown'
+  service_date?: string
   network_context_id: string | null
   selected_services: Array<{ code: string; units: number }>
   planning_source?: string | null
@@ -85,6 +86,7 @@ export type EligibilityVerification =
   'verified_active' | 'verified_inactive' | 'rejected' | 'unverified'
 
 export const prebookingPhases = {
+  starting_agent: 'Starting your insurance estimate…',
   searching_records: 'Searching patient records…',
   retrieving_identity: 'Retrieving patient identity…',
   verifying_coverage: 'Verifying insurance coverage…',
@@ -186,6 +188,7 @@ export type PrebookingEstimate = {
     allowed_cents: number | null
     patient_cents: number | null
     rate_source: string | null
+    rate_basis?: string | null
     benefits: PrebookingTerms
     issues: string[]
     conditions: string[]
@@ -208,7 +211,14 @@ export type PrebookingEstimate = {
       oop_adjustment_cents: number | null
     } | null
   }
-  payer_call?: { name?: string; phone: string | null; source?: string; script: string } | null
+  payer_call?: {
+    name?: string
+    phone: string | null
+    source?: string
+    contact_evidence?: string
+    questions?: string[]
+    script: string
+  } | null
   patient_question?: string | null
   cash_reference?: {
     amount_cents: number

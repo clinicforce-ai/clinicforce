@@ -54,6 +54,13 @@ def select_benefit_rows(payload: dict[str, Any], service_type_code: str,
                         provider_specialties: list[str] | None = None) -> BenefitRows:
     """Apply service, location, date and provider-specific network evidence."""
     entries = [row for row in _stedi_entries(payload) if coverage_kind(row, payload) != 'supplementary']
+    tier = (visit_context or {}).get("verified_network_tier")
+    if type(tier) is int:
+        def matches_tier(row: dict) -> bool:
+            tiers = {int(match) for note in _benefit_notes([row.get("messages"), row.get("additionalInformation")])
+                     for match in re.findall(r"\b(?:network )?tier ([1-9])\b", note, re.I)}
+            return not tiers or tiers == {tier}
+        entries = [row for row in entries if row.get("code") not in {"A", "B", "C", "G"} or matches_tier(row)]
     priorities = office_service_types or ['98', 'BY', '1']
     excluded_service_ids = []
     if place_of_service:

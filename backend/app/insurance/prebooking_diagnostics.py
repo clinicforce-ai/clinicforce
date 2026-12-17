@@ -1,0 +1,45 @@
+"""Read patient-safe transaction diagnostics for the current estimate only."""
+from __future__ import annotations
+
+import json
+import os
+from time import time
+from uuid import UUID
+
+import boto3
+from botocore.config import Config
+
+from app.logs.collection_audit import request_id
+
+_EVENTS = {"prebooking_recovery_attempt", "prebooking_agent_tool", "prebooking_agent_invocation"}
+_STATUS = {"uncertain_submission", "provider_access", "payer_route", "patient_identity",
+           "dependent_identity", "visit_date", "payer_rejected", "payer_connectivity"}
+
+
+def read() -> dict | None:
+    group = os.getenv("PREBOOKING_DIAGNOSTICS_LOG_GROUP")
+    if not group or not request_id.get():
+        return None
+    try:
+        scoped_id = str(UUID(request_id.get()))
+        now = int(time() * 1000)
+        response = boto3.client("logs", config=Config(connect_timeout=1, read_timeout=2,
+            retries={"max_attempts": 0})).filter_log_events(logGroupName=group,
+                filterPattern='{ $.request_id = "' + scoped_id + '" }',
+                startTime=now - 120_000, endTime=now, limit=24)
+    except Exception:
+        return None
+    reasons = set()
+    count = 0
+    for event in response.get("events") or []:
+        try:
+            data = json.loads(event.get("message") or "")
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(data, dict) or data.get("request_id") != scoped_id or data.get("event") not in _EVENTS:
+            continue
+        count += 1
+        reason = data.get("reason_code")
+        if isinstance(reason, str) and reason in _STATUS:
+            reasons.add(reason)
+    return {"count": count, "reason_codes": sorted(reasons)}

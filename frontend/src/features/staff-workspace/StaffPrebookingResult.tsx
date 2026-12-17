@@ -286,7 +286,7 @@ export default function StaffPrebookingResult({
           )}
         </div>
       </div>
-      {result.collection.amount_cents === 0 && result.payer_call && (
+      {result.payer_call && (
         <section className="prebooking-review" aria-label="Call the insurance company">
           <h3>{result.payer_call.name || result.payer} call guide</h3>
           <p>
@@ -303,7 +303,7 @@ export default function StaffPrebookingResult({
             <strong>What to say:</strong> “{result.payer_call.script}”
           </p>
           <p className="staff-small staff-muted">
-            ClinicForce’s $0 upfront decision requires no call to take effect.
+            Keep collection on hold until the payer confirms these details.
           </p>
         </section>
       )}
@@ -415,7 +415,9 @@ export default function StaffPrebookingResult({
                   </span>
                 </div>
                 <div>
-                  <span>Allowed cost</span>
+                  <span>
+                    {line.rate_basis === 'bcbstx_rate_fallback' ? 'Reference fee' : 'Allowed cost'}
+                  </span>
                   <strong>{money(line.allowed_cents)}</strong>
                 </div>
                 <div>
@@ -424,7 +426,7 @@ export default function StaffPrebookingResult({
                 </div>
                 <small className="prebooking-rate-source">
                   {line.rate_source
-                    ? `Rate source: ${line.rate_source}`
+                    ? `${line.rate_basis === 'bcbstx_rate_fallback' ? 'BCBSTX estimation reference' : 'Rate source'}: ${line.rate_source}`
                     : 'No matched contract rate'}
                 </small>
                 {(line.issues.length > 0 || line.conditions.length > 0) && (

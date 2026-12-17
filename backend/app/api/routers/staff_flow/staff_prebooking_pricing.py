@@ -5,6 +5,8 @@ from app.insurance import (commercial, identity, network_participation, payer_al
                            prebooking, prebooking_cash, prebooking_collection, prebooking_reason, stedi_payers,
                            visit_estimate)
 from app.insurance.prebooking_collection import _terms, _unresolved_collection, _prospective_collection
+from app.insurance import prebooking_saved_financials
+from psycopg import Error as DatabaseError
 from app.insurance.stedi_benefits.payer_order import (reported_medicare_part_b_secondary,
                                                      reported_secondary_payer)
 
@@ -72,17 +74,25 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
               "stedi_payer": {"id": payer["stediId"], "name": payer["displayName"]},
               "plan_details": {"stedi": commercial.plan_details(payload)},
               "codes": lines, "issues": []}
+    review = {"selected_ids": [row["id"] for row in lines]}
+    if context and identity.patient_benefits_bound(comparison):
+        try:
+            review.update(prebooking_saved_financials.review(practice_id, details, context, payer["stediId"],
+                service_date, lines, comparison.get("binding"), payer_allowance.product_binding(product)))
+        except (DatabaseError, RuntimeError, ValueError, TypeError, KeyError):
+            if details.get("appointment_id"):
+                raise ValueError("The exact visit's verified payment evidence could not be read.") from None
     commercial_estimator._attach_previsit_pricing(result, practice_id, inputs, source, payer["stediId"], benefits,
-        payload=payload, review={"selected_ids": [row["id"] for row in lines]})
+        payload=payload, review=review)
     price = result.get("price_range") or {}
     network = benefits.get("network_status") or "unknown"
     verified = bool(context) and identity.patient_benefits_bound(comparison) and (network_participation.verified_in_network(benefits)
                                   or network_participation.verified_out_of_network(benefits))
-    priced_rows = {row["code"]: row for row in price.get("lines") or []}
+    priced_rows = {row["id"]: row for row in price.get("lines") or []}
     clinic_rates = len(priced_rows) == len(lines) and all(
-        (row := priced_rows.get(selected["code"]))
+        (row := priced_rows.get(selected["id"]))
         and row.get("units") == selected["units"]
-        and row.get("allowed_basis") in {"clinic_contract", "payer_fee_schedule", "aetna_fee_schedule"}
+        and row.get("allowed_basis") in {"clinic_contract", "payer_fee_schedule", "aetna_fee_schedule", "bcbstx_rate_fallback"}
         and (row.get("rate_resolution") or {}).get("status") == "RESOLVED"
         for selected in lines)
     totals = (price.get("allowed_min_cents"), price.get("allowed_max_cents"),
@@ -115,7 +125,7 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
              and network_participation.verified_out_of_network(benefits)
              and bool(payer_allowance.product_binding(product))
              and len(priced_rows) == len(lines) and all(
-                 (row := priced_rows.get(selected["code"]))
+                 (row := priced_rows.get(selected["id"]))
                  and row.get("units") == selected["units"]
                  and row.get("allowed_basis") == "payer_out_of_network"
                  and (row.get("rate_resolution") or {}).get("status") == "RESOLVED"
@@ -140,7 +150,7 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
     price_ready = contract_ready or out_of_network_ready or medicare_ready
     ready = price_ready and reconciled and price.get("complete") is True
     allowed_total = sum(row["allowed_cents"] for row in priced_rows.values()) if price_ready else None
-    protection = bound_protection(details, names, comparison, benefits)
+    protection = review.get("billing_protection") or bound_protection(details, names, comparison, benefits)
     clearance = prebooking_collection.qmb_clearance(payload, benefits, comparison, service_date)
     assignment_evidence = str((context or {}).get("evidence_reference") or "")
     assigned = (medicare_ready and (context or {}).get("place_of_service") == "11"
@@ -149,7 +159,7 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
     collection = _prospective_collection(practice_id, payer["stediId"], benefits, comparison,
                                          price, lines, result.get("network_evidence"), ready, payer_name=payer["displayName"],
                                          billing_protection=clearance or protection,
-                                         medicare_assignment=assigned)
+                                         medicare_assignment=assigned, review=review)
     operational_blocker = (prebooking_collection.operational_blocker(benefits, price)
                            or prebooking_collection.contract_blocker(result, benefits, comparison,
                                practice_id, context or {}, details, service_date))
@@ -167,7 +177,7 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
         collection = _unresolved_collection()
     priced_lines = []
     for selected in lines:
-        row = priced_rows.get(selected["code"]) or {}
+        row = priced_rows.get(selected["id"]) or {}
         allowed = row.get("allowed_cents")
         calculation = row.get("calculation") or {}
         patient_amount, plan_amount = calculation.get("patient_cents"), calculation.get("plan_cents")
@@ -176,7 +186,7 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
                    and type(allowed) is int and allowed >= 0 and row.get("units") == selected["units"]
                    and (row.get("rate_resolution") or {}).get("status") == "RESOLVED"
                    and row.get("allowed_basis") in {"clinic_contract", "payer_fee_schedule",
-                       "aetna_fee_schedule", "payer_out_of_network"})
+                       "aetna_fee_schedule", "payer_out_of_network", "bcbstx_rate_fallback"})
         reconciled_line = (sourced and all(type(amount) is int and amount >= 0 for amount in
                            (patient_amount, plan_amount)) and patient_amount + plan_amount == allowed)
         priced_lines.append({"code": selected["code"], "units": selected["units"],
@@ -185,6 +195,7 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
                              "allowed_cents": allowed if price_ready or sourced else None,
                              "patient_cents": patient_amount if ready or reconciled_line else None,
                              "rate_source": row.get("rate_source") if price_ready or sourced else None,
+                             "rate_basis": row.get("allowed_basis") if price_ready or sourced else None,
                              "benefits": _terms(row.get("benefits") or {}),
                              "issues": row.get("issues") or [], "conditions": row.get("conditions") or []})
     blockers = []
@@ -236,7 +247,35 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
         for key, value in office_terms.items():
             if displayed_terms.get(key) is None and value is not None:
                 displayed_terms[key] = value
-    return {"network_status": network if verified else "unknown",
+    amount = collection["amount_cents"]
+    gaps = []
+    if amount is None and operational_blocker:
+        if benefits.get("has_secondary") or benefits.get("reported_secondary_payer") or details.get("ecw_multiple_policies"):
+            gaps.append("secondary_coverage")
+        elif "out-of-pocket" in operational_blocker:
+            gaps.append("out_of_pocket")
+        elif "authorization" in operational_blocker or "referral" in operational_blocker:
+            gaps.append("payer_requirements")
+        elif "QMB" in operational_blocker:
+            gaps.append("billing_protection")
+    if amount is None and not operational_blocker:
+        if not original_medicare and not plan:
+            gaps.append("plan_product")
+        if context and not verified and not original_medicare:
+            gaps.append("provider_network")
+        for row in priced_rows.values():
+            terms = row.get("benefits") or {}
+            reasons = " ".join(row.get("issues") or []).casefold()
+            if "copay" in reasons or "coinsurance" in reasons:
+                gaps.append("cost_sharing")
+            if "deductible" in reasons:
+                gaps.append("deductible")
+            if "out-of-pocket" in reasons:
+                gaps.append("out_of_pocket")
+            if (row.get("rate_resolution") or {}).get("status") == "RATE_UNAVAILABLE":
+                gaps.append("payer_allowance" if network == "out_of_network" else "clinic_rate")
+    return {"financial_gaps": list(dict.fromkeys(gaps)),
+            "network_status": network if verified else "unknown",
             "original_medicare": original_medicare,
             "qmb_protected": benefits.get("qmb_status") == "protected" or protection.get("status") == "qmb",
             "deposit_protected": benefits.get("qmb_status") == "protected" or bool(benefits.get("has_secondary")) or prebooking_cash.public_program_reported(payload, product),

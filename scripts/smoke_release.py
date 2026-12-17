@@ -19,17 +19,15 @@ def exercise_prebooking(request):
         "selected_services": [{"code": "95907", "units": 1}, {"code": "95886", "units": 1}],
     }))
     collection = result["collection"]
-    call = result.get("payer_call") or {}
-    if (collection["amount_cents"] != 0 or collection["decision"] != "deferred"
+    if (collection["amount_cents"] is not None or collection["decision"] != "deferred"
             or collection["basis"] != "provisional_service_plan" or not result["planning_provisional"]
             or collection["estimated_patient_responsibility_cents"] is not None
             or result["eligibility_verification"] != "unverified"
             or result["patient_max_cents"] is not None or result["check_ids"]
             or result["patient_given_name"] or result["patient_family_name"]
-            or not result.get("patient_question") or call.get("phone") != "1-800-451-0287"
-            or not all(code in call.get("script", "") for code in ("95907", "95886"))):
-        raise RuntimeError("Synthetic pre-booking did not defer the provisional visit with payer guidance")
-    print("PASS synthetic pre-booking decision, payer phone, call script and patient question", flush=True)
+            or not result.get("patient_question") or result.get("payer_call") is not None):
+        raise RuntimeError("Synthetic pre-booking did not place provisional services on hold with a scope question")
+    print("PASS synthetic pre-booking hold and service-scope question", flush=True)
 
 
 def main():

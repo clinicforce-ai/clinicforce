@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import re
 from time import monotonic
 from typing import Callable
@@ -11,8 +12,9 @@ import httpx
 
 from app.core import clinic_store
 from app.logs.collection_audit import collection_event
-from app.insurance import (commercial, identity, prebooking, prebooking_agent, prebooking_alternatives,
-                           prebooking_discovery, prebooking_identity, prebooking_requirements, stedi_payers)
+from app.insurance import (commercial, identity, prebooking, prebooking_271, prebooking_agent,
+                           prebooking_card_evidence, prebooking_diagnostics, prebooking_discovery, prebooking_identity, prebooking_knowledge,
+                           prebooking_requirements, stedi_payers)
 
 
 IDENTITY_CODES = frozenset({"65", "67", "71", "72", "73", "75", "76"})
@@ -89,10 +91,17 @@ def _retryable(reply: dict) -> bool:
 
 async def check(client, details: dict, payer: dict, provider: dict, inquiry_date: str | None,
                 ids: list[str], category: str = "30", *, retry: bool = False,
-                medicare_surname_only: bool = False) -> dict:
+                medicare_surname_only: bool = False,
+                procedure: dict | None = None, pos: str | None = None) -> dict:
     if prebooking_requirements.missing(details, payer):
         return {"outcome": "preflight_blocked", "message": "This payer requires additional patient or subscriber details."}
     body = prebooking.request_body(details, payer, provider, service_type=category, service_date=inquiry_date)
+    if procedure:
+        code = procedure["code"]
+        service = {"system": "CPT" if code.isdigit() else "HCPCS", "value": code}
+        body["encounter"]["services"] = [service]
+        if pos:
+            body["encounter"]["placeOfService"] = {"code": pos}
     if medicare_surname_only and stedi_payers.original_medicare_route(payer):
         body["subscriber"]["name"]["person"].pop("firstName")
     for attempt in range(2 if retry else 1):
@@ -103,12 +112,18 @@ async def check(client, details: dict, payer: dict, provider: dict, inquiry_date
             reply = {"outcome": "unavailable"}
         track_check(ids, reply)
         payload = payload_of(reply)
+        if any(key.startswith("_") for key in payload):
+            payload = {key: value for key, value in payload.items() if not key.startswith("_")}
+            reply = {**reply, "payload": payload}
+        if not commercial.eligibility_errors(payload) and (raw_errors := prebooking_271.rejection_rows(payload)):
+            payload = {**payload, "errors": raw_errors}
+            reply = {**reply, "payload": payload}
         if (category == "30" and reply.get("outcome") == "complete" and stedi_payers.original_medicare_route(payer)
                 and not commercial.eligibility_errors(payload)
                 and not prebooking_requirements.same_payer(payload, payer)):
             reply = {**reply, "outcome": "payer_mismatch"}
         collection_event("prebooking_recovery_attempt", stage="eligibility", source="stedi",
-                         query_kind="general_medical" if category == "30" else "service_benefits",
+                         query_kind="general_medical" if category == "30" and not procedure else "cpt_benefits" if procedure else "service_benefits",
                          outcome=reply.get("outcome"), http_status=reply.get("http_status"),
                          reason_code=failure_kind(reply) if reply.get("outcome") != "complete" else None,
                          duration_ms=round((monotonic() - start) * 1000), count=attempt + 1)
@@ -269,14 +284,20 @@ async def recover(client, details: dict, trial_details: dict, payer: dict, provi
             return enriched, payer, provider, reply
         return None
 
+    async def read_card_evidence():
+        candidate = await prebooking_card_evidence.recover(practice_id, details, payer, service_date)
+        return await confirm_candidate({**details, **candidate}, payer) if candidate else None
+
     async def discover_policy():
         found = await discover(trial_details, rendering_npi, api_key, service_date, payer, replacement=True)
         return await confirm_candidate(*found) if found else None
 
-    async def alternative_coverage():
-        found = await prebooking_alternatives.availity_coverage(
-            details, provider, payer, service_date, practice_id)
-        return found if found and type(found.get("active")) is bool else None
+    diagnostics: dict = {}
+
+    async def read_diagnostics():
+        if found := await run_in_threadpool(prebooking_diagnostics.read):
+            diagnostics.update(found)
+        return None
 
     can_correct = correctable(payload)
     aaa = error_facts(payload)
@@ -289,20 +310,20 @@ async def recover(client, details: dict, trial_details: dict, payer: dict, provi
     if (can_search and provider.get("npi") and can_read_clinic_identity
             and can_correct and failure in {"patient_identity", "dependent_identity"}):
         actions["search_clinic_identity"] = recover_identity
+    if can_search and can_correct and failure in {"patient_identity", "dependent_identity"}:
+        actions["read_card_evidence"] = read_card_evidence
     if (can_search and not discovery_used and trial_details.get("given_name") and trial_details.get("family_name")
             and (trial_coverage == "inactive_today" or
                  can_correct and failure in {"patient_identity", "dependent_identity", "payer_route"} or
                  response.get("outcome") == "complete" and not codes(payload))):
         actions["insurance_discovery"] = discover_policy
-    if (provider.get("npi") and details.get("given_name") and details.get("member_id")
-            and details.get("relationship") != "dependent"
-            and prebooking_alternatives.availity_enabled(practice_id)
-            and failure not in {"visit_date", "uncertain_submission"}):
-        actions["alternative_coverage"] = alternative_coverage
+    if failure in {"uncertain_submission", "payer_connectivity"} and os.getenv("PREBOOKING_DIAGNOSTICS_LOG_GROUP"):
+        actions["read_transaction_diagnostics"] = read_diagnostics
     if actions:
         on_start()
-    return await prebooking_agent.Recovery().run(actions, {
-        "cause": failure, "aaa": aaa,
+    return await prebooking_agent.Recovery(max_actions=len(actions)).run(actions, {
+        **prebooking_knowledge.facts(failure, original_medicare=stedi_payers.original_medicare_route(payer)),
+        "cause": failure, "aaa": aaa, "transaction_diagnostics": diagnostics,
         "coverage_status": trial_coverage,
         "medicare_route": stedi_payers.original_medicare_route(payer),
         "identity_resolved": bool(details.get("given_name") and details.get("family_name")),

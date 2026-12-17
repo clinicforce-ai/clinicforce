@@ -29,7 +29,7 @@ def eligibility_errors(payload: dict) -> list[dict]:
 
 
 def _stedi_cents(value: object) -> int | None:
-    if value in {None, ""}:
+    if value is None or value == "" or isinstance(value, bool):
         return None
     try:
         amount = Decimal(str(value))
@@ -88,7 +88,7 @@ def _stedi_entries(payload: dict[str, Any]) -> list[dict[str, Any]]:
                                 "timeQualifier": row.get("timePeriod"), "serviceTypeCodes": stcs,
                                 "plan_index": index, "planCoverage": plan.get("name"),
                                 "evidence_path": f"plans[{index}].benefits.{category}[{i}]"})
-    return entries
+    return [*entries, *(payload.get("_prebooking_raw_rows") or [])]
 
 
 def coverage_kind(row: dict, payload: dict) -> str:

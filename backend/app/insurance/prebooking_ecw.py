@@ -158,16 +158,16 @@ async def saved_coverage(policy: dict, payer: dict, service_date: str) -> dict:
         return {}
 
 
-async def planned_study(practice_id: str, details: dict, service_date: str) -> list[dict]:
+async def planned_study(practice_id: str, details: dict, service_date: str, *,
+                        ecw_patient_id: str | None = None, allow_clinic_lookup: bool = True) -> list[dict]:
     """Recover exact dated orders from an already linked patient when the requested scope is unclear."""
     if not ecw_backend.configured():
         return []
     try:
-        matches = await run_in_threadpool(staff_store.find_patients, practice_id, "",
-            details["given_name"], details["family_name"], details["birth_date"])
-        if len(matches) != 1 or matches[0].get("identity_status") != "confirmed":
-            return []
-        patient_id = matches[0].get("ecw_patient_id")
+        patient_id = ecw_patient_id
+        if not patient_id and allow_clinic_lookup:
+            linked = await run_in_threadpool(_linked_patient, practice_id, details, None)
+            patient_id = (linked or {}).get("ecw_patient_id")
         if not patient_id:
             return []
         client_id, issuer = ecw_backend.settings()
@@ -189,3 +189,53 @@ async def planned_study(practice_id: str, details: dict, service_date: str) -> l
     if len(candidates & cpt_rules.NCS_CODES) != 1 or len(candidates & cpt_rules.EMG_ADD_ONS) != 1:
         return []
     return [{"code": code, "units": 1} for code in sorted(candidates)]
+
+
+async def established_office(evidence: dict, provider_npi: str, service_date: str) -> bool:
+    """Find a completed office E/M with the exact rendering provider within three years."""
+    from datetime import date
+    import re
+
+    from app.insurance.ecw.ecw_appointment_fields import _history_summary
+    from app.insurance.ecw.ecw_fields import _npi
+
+    chart = evidence.get("_patient_id")
+    if not chart or not provider_npi or not ecw_backend.configured():
+        return False
+    day = date.fromisoformat(service_date)
+    try:
+        try:
+            earliest = day.replace(year=day.year - 3)
+        except ValueError:
+            earliest = day.replace(year=day.year - 3, day=28)
+        client_id, issuer = ecw_backend.settings()
+        async with httpx.AsyncClient(timeout=3, follow_redirects=False) as client:
+            token = await ecw_backend._access_token(client, client_id, issuer, ecw_backend.SCOPES)
+            rows, timed_out = await ecw_backend._bounded_search(client, issuer, token, "Encounter",
+                [("patient", chart), ("date", f"ge{earliest.isoformat()}"), ("date", f"lt{service_date}")],
+                timeout_seconds=3)
+            if timed_out:
+                return False
+            practitioners = set()
+            for visit in rows[:20]:
+                if (_reference(visit.get("subject")) != f"Patient/{chart}"
+                        or visit.get("status") not in {"finished", "completed"}):
+                    continue
+                history = _history_summary(visit, [], [])
+                if not earliest.isoformat() <= str(history["date"] or "") < service_date:
+                    continue
+                if not any(re.fullmatch(r"992(?:0[2-5]|1[2-5])", code) for code in history["coded_services"]):
+                    continue
+                refs = {_reference(participant.get("individual")) for participant in visit.get("participant") or []
+                        if isinstance(participant, dict)}
+                refs = {ref for ref in refs if re.fullmatch(r"Practitioner/[A-Za-z0-9.-]{1,100}", ref or "")}
+                if len(refs) == 1:
+                    practitioners.update(refs)
+            for ref in sorted(practitioners)[:3]:
+                practitioner = await ecw_backend._read(client, issuer, token, ref)
+                if (practitioner.get("resourceType") == "Practitioner"
+                        and ref == f"Practitioner/{practitioner.get('id')}" and _npi(practitioner) == provider_npi):
+                    return True
+    except (asyncio.TimeoutError, httpx.HTTPError, ecw_backend.EcwBackendError, ValueError, TypeError):
+        return False
+    return False

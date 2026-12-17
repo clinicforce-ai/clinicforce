@@ -26,14 +26,14 @@ def test_retry_honors_payer_followup_and_does_not_repeat_an_uncertain_submission
         "errors": [{"code": "42", "followupAction": "Resubmission Allowed"}]}})
 
 
-def test_self_pay_and_insured_deposit_use_different_decisions(monkeypatch):
+def test_self_pay_does_not_substitute_for_unresolved_insurance(monkeypatch):
     schedule = {"id": "cash", "filename": "Synthetic cash schedule", "effective_from": "2026-01-01",
                 "rows": [{"code": "99213", "cash_cents": 15000}]}
     monkeypatch.setattr(prebooking_cash.practice_prices, "current", lambda *_: schedule)
     selected = [{"id": "office", "code": "99213", "units": 1}]
     base = {"collection": {"amount_cents": None}, "coverage": {"status": "needs_review"}}
     payer = {"displayName": "Example Commercial"}
-    assert prebooking_cash.finalize(base, "clinic", payer, "2027-01-15", selected)["collection"]["decision"] == "deposit"
+    assert prebooking_cash.finalize(base, "clinic", payer, "2027-01-15", selected)["collection"]["decision"] == "deferred"
     chosen = prebooking_cash.finalize({**base, "payment_preference": "self_pay"},
                                      "clinic", payer, "2027-01-15", selected)
     assert chosen["collection"]["decision"] == "self_pay"
@@ -46,13 +46,13 @@ def test_self_pay_and_insured_deposit_use_different_decisions(monkeypatch):
 def test_payer_policy_overrides_cash_reference_for_insurance(monkeypatch):
     monkeypatch.setattr(prebooking_collection, "configured_policy",
                         lambda *_: {"mode": "collect_verified_copay"})
-    deposit = AsyncMock()
-    monkeypatch.setattr(prebooking_cash, "deposit_quote", deposit)
+    cash_lookup = AsyncMock()
+    monkeypatch.setattr(prebooking_cash, "quote", cash_lookup)
     decision = prebooking_cash.finalize({"collection": {"amount_cents": None}},
         "clinic", {"stediId": "EXAMPLE", "displayName": "Example Health"}, "2027-01-15",
         [{"code": "99213", "units": 1}])
-    assert decision["collection"]["amount_cents"] == 0
-    deposit.assert_not_called()
+    assert decision["collection"]["amount_cents"] is None
+    cash_lookup.assert_not_called()
 
 
 def test_good_faith_estimate_requires_the_organization_and_service_location(monkeypatch):
@@ -161,7 +161,7 @@ def test_bedrock_selects_only_one_available_tool_without_demographics(monkeypatc
     def converse(**body):
         sent.append(body)
         return {"stopReason": "tool_use", "output": {"message": {"content": [
-            {"toolUse": {"name": "alternative_coverage", "input": {}}}]}}}
+            {"toolUse": {"name": "inspect_raw_271", "input": {}}}]}}}
 
     async def a():
         calls.append("discovery")
@@ -171,16 +171,16 @@ def test_bedrock_selects_only_one_available_tool_without_demographics(monkeypatc
         calls.append("alternate")
         return None
 
-    monkeypatch.setattr(prebooking_agent.boto3, "client", lambda *_args, **_kw: SimpleNamespace(converse=converse))
+    monkeypatch.setattr(prebooking_agent.prebooking_runtime.boto3, "client", lambda *_args, **_kw: SimpleNamespace(converse=converse))
     recovery = prebooking_agent.Recovery()
-    result = asyncio.run(recovery.run({"insurance_discovery": a, "alternative_coverage": b}, {
+    result = asyncio.run(recovery.run({"insurance_discovery": a, "inspect_raw_271": b}, {
         "aaa": [{"codes": ["73"], "location": "SUBSCRIBER", "followup": "C"}], "identity_resolved": True}))
     assert result == {"active": True}
     assert calls == ["alternate", "discovery"]
-    assert list(recovery.attempts) == ["bedrock", "alternative_coverage", "insurance_discovery"]
+    assert list(recovery.attempts) == ["bedrock", "inspect_raw_271", "insurance_discovery"]
     body = sent[0]
     assert {tool["toolSpec"]["name"] for tool in body["toolConfig"]["tools"]} == {
-        "insurance_discovery", "alternative_coverage"}
+        "insurance_discovery", "inspect_raw_271"}
     assert "73" in body["messages"][0]["content"][0]["text"]
 
 

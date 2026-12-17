@@ -10,8 +10,7 @@ from app.insurance import prebooking_cash
 def result(practice_id: str, details: dict, payer: dict, service_date: str,
            selected: list[dict], reason: str | None = None,
            eligibility_support: str | None = "NOT_SUPPORTED",
-           planning_provisional: bool = False, recovery_reason: str | None = None,
-           alternate: dict | None = None) -> dict:
+           planning_provisional: bool = False, recovery_reason: str | None = None) -> dict:
     message = reason or ("Stedi does not support real-time eligibility for this insurer. "
                          "Coverage, this member's benefits and the insured arrival amount are unverified.")
     issues = [message]
@@ -40,11 +39,4 @@ def result(practice_id: str, details: dict, payer: dict, service_date: str,
                                    else None),
               "cash_reference": None, "issues": issues,
               "stedi_eligibility_support": eligibility_support}
-    if alternate and type(alternate.get("active")) is bool:
-        answer["coverage"].update(status="active_today" if alternate["active"] else "inactive_today",
-                                  message="Availity returned coverage for this patient, payer and visit date. "
-                                          "The selected service amounts remain unresolved.")
-        if any(any(label in str(plan.get("insuranceType") or "").casefold() for label in
-                   ("medicare", "medicaid", "chip")) for plan in alternate.get("plans") or []):
-            answer["deposit_protected"] = True
     return prebooking_cash.finalize(answer, practice_id, payer, service_date, selected)

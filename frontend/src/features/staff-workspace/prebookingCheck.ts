@@ -9,6 +9,7 @@ export type PrebookingScenario = {
   reason: string
   visitType: PrebookingEstimateDetails['visit_type']
   contextId: string | null
+  serviceDate: string
   selected: Record<string, number>
   planningSource: string
 }
@@ -25,6 +26,7 @@ export function checkEstimate(
       insurer_text: payerName,
       reason: scenario.reason,
       visit_type: scenario.visitType,
+      ...(scenario.serviceDate ? { service_date: scenario.serviceDate } : {}),
       network_context_id: scenario.contextId,
       selected_services: Object.entries(scenario.selected).map(([code, units]) => ({
         code,

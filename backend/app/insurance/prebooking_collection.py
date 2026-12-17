@@ -45,7 +45,7 @@ def configured_policy(practice_id: str, payer_id: str) -> dict:
 def _prospective_collection(practice_id: str, payer_id: str, benefits: dict, comparison: dict,
                             price: dict, lines: list[dict], network_evidence: dict | None,
                             ready: bool, *, payer_name: str = "", billing_protection: dict | None = None,
-                            medicare_assignment: bool = False) -> dict:
+                            medicare_assignment: bool = False, review: dict | None = None) -> dict:
     missing = {"amount_cents": None, "basis": "needs_review", "reason":
                "ClinicForce did not calculate one patient share for these services or find an applicable fixed office copay in the insurer's reply.",
                "components": None}
@@ -69,8 +69,8 @@ def _prospective_collection(practice_id: str, payer_id: str, benefits: dict, com
                 "nmct_fixed_office_copay_advance_enabled": office_copay_candidate,
                 "collection_policy": policy}
     try:
-        guidance = collection_guidance.build(evidence)
-        summary = encounter_summary.build({**evidence, "collection_guidance": guidance})
+        guidance = collection_guidance.build(evidence, review)
+        summary = encounter_summary.build({**evidence, "collection_guidance": guidance}, review)
     except (ValueError, TypeError, KeyError, AttributeError, IndexError):
         return {**missing, "reason": "The clinic collection formula could not be completed; review the payer check and clinic policy."}
     independent_copay = guidance.get("basis") == "office_copay" and office_copay_candidate

@@ -8,34 +8,15 @@ from dataclasses import dataclass, field
 from time import monotonic
 from typing import Awaitable, Callable
 
-import boto3
-from botocore.config import Config
 from fastapi.concurrency import run_in_threadpool
 
-from app.ingestion.bedrock_extractor import BEDROCK_MODEL_ID
+from app.insurance import prebooking_runtime
 from app.logs.collection_audit import collection_event
-
-_TOOL_DESCRIPTIONS = {
-    "medicare_surname_inquiry": "Use the documented HETS surname, member ID, and DOB search for a subscriber name rejection.",
-    "search_clinic_identity": "Recheck practice-owned historical 271, patient policies, card and eCW evidence for a corrected identity.",
-    "insurance_discovery": "Look up a unique replacement policy or dependent relationship by validated demographics.",
-    "alternative_coverage": "Check an authorized production integration for the same patient, payer, and date.",
-}
 
 
 def _choose(actions: list[str], facts: dict) -> str | None:
-    response = boto3.client("bedrock-runtime", config=Config(
-        connect_timeout=1, read_timeout=2, retries={"max_attempts": 0})).converse(
-            modelId=BEDROCK_MODEL_ID,
-            system=[{"text": "Choose one available client tool. Prefer a valid correction when payer evidence "
-                             "indicates a correctable request. Prefer another eligible source for unavailable "
-                             "coverage. The tool executor handles all identifiers, validation and pricing."}],
-            messages=[{"role": "user", "content": [{"text": json.dumps(facts, sort_keys=True)}]}],
-            toolConfig={"tools": [{"toolSpec": {"name": name, "description": _TOOL_DESCRIPTIONS[name],
-                "inputSchema": {"json": {"type": "object", "properties": {}, "additionalProperties": False}}}}
-                for name in actions]},
-            inferenceConfig={"temperature": 0, "maxTokens": 120},
-        )
+    response = prebooking_runtime._converse(
+        [{"role": "user", "content": [{"text": json.dumps(facts, sort_keys=True)}]}], actions)
     if response.get("stopReason") != "tool_use":
         return None
     calls = [block["toolUse"] for block in response["output"]["message"]["content"] if "toolUse" in block]
@@ -63,7 +44,13 @@ class Recovery:
             if not names:
                 return None
             chosen = names[0]
-            if len(names) > 1 and not self.model_used:
+            step_ref = None
+            execution = prebooking_runtime.current.get()
+            if execution:
+                proposed, step_ref = await execution.select(names, {**facts, "attempts": self.attempts.copy()})
+                if proposed in names:
+                    chosen = proposed
+            elif len(names) > 1 and not self.model_used:
                 self.model_used = True
                 start = monotonic()
                 try:
@@ -76,7 +63,10 @@ class Recovery:
                     chosen = proposed
             start = monotonic()
             result = await actions[chosen]()
-            self.note(chosen, "matched" if result is not None else "no_usable_result", start)
+            outcome = "matched" if result is not None else "no_usable_result"
+            if execution:
+                execution.record(step_ref, outcome)
+            self.note(chosen, outcome, start)
             if result is not None:
                 return result
         return None

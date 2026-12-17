@@ -12,7 +12,7 @@ import '../staff-workspace/StaffWorkspace.css'
 
 type Decision = {
   clinic: string
-  amount_cents: number
+  amount_cents: number | null
   decision: CollectionDecision
   estimated_patient_responsibility_cents?: number | null
   eligibility_verification?: EligibilityVerification
@@ -83,6 +83,7 @@ export default function PatientPrebooking({ clinicNpi }: { clinicNpi: string }) 
           visit_type: field('visit_type'),
           insurer: field('insurer'),
           member_id: field('member_id'),
+          ...(field('service_date') ? { service_date: field('service_date') } : {}),
         },
         setPhase,
       )
@@ -147,6 +148,7 @@ export default function PatientPrebooking({ clinicNpi }: { clinicNpi: string }) 
               Insurance company
               <input
                 name="insurer"
+                placeholder="Enter your insurer or Self-pay"
                 value={insurer}
                 maxLength={200}
                 onChange={(event) => setInsurer(event.target.value)}
@@ -160,6 +162,10 @@ export default function PatientPrebooking({ clinicNpi }: { clinicNpi: string }) 
                 maxLength={80}
                 onChange={(event) => setMemberId(event.target.value)}
               />
+            </label>
+            <label className="staff-field">
+              Planned visit date (optional)
+              <input name="service_date" type="date" />
             </label>
           </div>
           <label className="staff-field">

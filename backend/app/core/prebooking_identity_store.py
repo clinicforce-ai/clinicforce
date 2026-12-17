@@ -40,6 +40,26 @@ def initialize(connection) -> None:
             ON insurance_cases (practice_id, ({member}), ({dob})) WHERE {_RAW_CASE}""")
 
 
+    member, dob = _case_pair(*_CASE_PAIRS[0])
+    connection.execute(f"""CREATE INDEX IF NOT EXISTS prebooking_financial_scope_idx
+        ON insurance_cases (practice_id, ({member}), ({dob}),
+            ((workflow_json::jsonb #>> '{{previsit_context,inputs,service_date}}')))
+        WHERE workflow_json::jsonb ? 'visit_review' AND expires_at IS NULL""")
+
+
+def financial_cases(practice_id: str, member_id: str, birth_date: str, day: str) -> list[dict]:
+    member, dob = _case_pair(*_CASE_PAIRS[0])
+    with patient_store._connection() as db:
+        db.execute("SET LOCAL statement_timeout = '1500ms'")
+        rows = db.execute(f"""SELECT workflow_json::jsonb->'previsit_context' AS visit,
+            workflow_json::jsonb->'visit_review' AS review FROM insurance_cases
+            WHERE practice_id = %s AND expires_at IS NULL AND workflow_json::jsonb ? 'visit_review'
+                AND {member} = %s AND {dob} = %s
+                AND workflow_json::jsonb #>> '{{previsit_context,inputs,service_date}}' = %s
+            LIMIT 5""", (practice_id, member_id, birth_date, day)).fetchall()
+    return rows if len(rows) < 5 else []
+
+
 def initialize_intakes(connection) -> None:
     for column in ("fields", "ocr_fields"):
         member = member_expression(f"{column}->>'member_id'")

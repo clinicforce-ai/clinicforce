@@ -5,6 +5,7 @@ from copy import deepcopy
 from datetime import date
 
 from app.insurance import commercial, cpt_rules, fep_focus_diagnostics, identity
+from app.insurance.stedi_benefits import accumulators
 from app.insurance import published_plan_benefits
 from app.insurance.network_participation import verified_out_of_network
 from app.insurance.stedi_benefits.linked import merge_linked_medical_oop
@@ -145,6 +146,7 @@ def price_lines(codes: list[dict], rates: list[dict], benefits: dict, rules: dic
     lines = []
     deductible_used: dict[str, int] = {}
     oop_used: dict[str, int] = {}
+    reported_balances: dict[tuple[str, str], int] = {}
     copays_applied: set[str] = set()
     nmct_visit_copay = rules.get('nmct_visit_copay') is True and not alternatives
     visit_copay_amount: int | None = None
@@ -179,7 +181,8 @@ def price_lines(codes: list[dict], rates: list[dict], benefits: dict, rules: dic
             selection_valid = not invalid_category
         if medical_line and selection_valid:
             stc = selection.get('service_type_code') or stc
-        line_payload = ((payload.get('_service_payloads') or {}).get(stc) or payload) if payload is not None else None
+        line_payload = ((payload.get('_procedure_payloads') or {}).get(line_id)
+                        or (payload.get('_service_payloads') or {}).get(stc) or payload) if payload is not None else None
         raw_benefits = commercial.normalize_stedi_271(line_payload, stc or ('30' if medical_line else '98'), benefits.get('network_status') == 'in_network',
             benefits.get('has_secondary', False), procedure_code=code['code'], service_date=service_date,
             provider_out_of_network_verified=verified_out_of_network(benefits),
@@ -187,8 +190,9 @@ def price_lines(codes: list[dict], rates: list[dict], benefits: dict, rules: dic
             office_service_types=rules.get('office_service_types'), place_of_service=rules.get('place_of_service'),
             visit_context=rules.get('visit_context'), provider_npi=rules.get('provider_npi'),
             provider_specialties=rules.get('provider_specialties')) if payload is not None else deepcopy(benefits)
-        if payload is not None and line_payload is payload and stc == '98':
-            raw_benefits = merge_linked_medical_oop(payload, raw_benefits, service_date)
+        if line_payload is not None and (line_payload is payload and stc == '98'
+                or line_id in ((payload or {}).get('_procedure_payloads') or {})):
+            raw_benefits = merge_linked_medical_oop(line_payload, raw_benefits, service_date)
         if payload is not None and not selection_valid and not medical_line:
             _apply_bcbstx_epo_office_terms(raw_benefits, line_payload, stc, code['code'], rules, service_date)
         if benefits.get('network_status') in {'in_network', 'out_of_network'} and benefits.get('network_source'):
@@ -235,12 +239,15 @@ def price_lines(codes: list[dict], rates: list[dict], benefits: dict, rules: dic
                 applied['deductible_remaining_cents'] = 0
                 applied['review_reasons'] = [reason for reason in applied.get('review_reasons', []) if 'remaining individual deductible' not in reason]
                 applied['requires_review'] = bool(applied['review_reasons'])
+        if rules.get('prospective_accumulators') and line_payload is not None and not selection_valid:
+            accumulators.apply(applied, line_payload, stc or '30', code['code'], service_date, rules)
         # A payer-reported family accumulator can bound this member's share,
         # but it must remain labeled as family evidence rather than an
         # individual balance. A met family deductible settles the deductible.
         family_oop_already_caps_share = (applied.get('family_oop_zero_applies') is True
             and applied.get('family_oop_remaining_cents') == 0)
         if (not family_oop_already_caps_share
+                and not applied.get('deductible_balance_scope')
                 and applied.get('deductible_applies') is not False
                 and type(applied.get('deductible_remaining_cents')) is int
                 and applied['deductible_remaining_cents'] > 0
@@ -251,6 +258,7 @@ def price_lines(codes: list[dict], rates: list[dict], benefits: dict, rules: dic
             applied['deductible_balance_scope'] = 'family_met'
             applied['deductible_applicability'] = 'ALREADY_MET'
         if (not family_oop_already_caps_share
+                and not applied.get('deductible_balance_scope')
                 and applied.get('deductible_remaining_cents') is None
                 and type(applied.get('family_deductible_remaining_cents')) is int
                 and applied.get('family_deductible_id')):
@@ -266,6 +274,7 @@ def price_lines(codes: list[dict], rates: list[dict], benefits: dict, rules: dic
                 applied['review_reasons'].append('Confirm whether the positive family deductible balance applies to this service.')
             applied['requires_review'] = bool(applied['review_reasons'])
         if (not family_oop_already_caps_share
+                and not applied.get('oop_balance_scope')
                 and applied.get('oop_remaining_cents') is None
                 and type(applied.get('family_oop_remaining_cents')) is int
                 and applied.get('family_oop_id')):
@@ -350,7 +359,9 @@ def price_lines(codes: list[dict], rates: list[dict], benefits: dict, rules: dic
             line['issues'].append('Saved payer evidence needs verification before pricing.')
         period = str(applied.get('copay_period') or '').upper()
         positive_copay = type(applied.get('copay_cents')) is int and applied['copay_cents'] > 0
-        if positive_copay and nmct_visit_copay:
+        service_copay = rules.get('prospective_accumulators') and period in {'SERVICE', 'PROCEDURE'}
+        encounter_copay = nmct_visit_copay and not service_copay
+        if positive_copay and encounter_copay:
             if visit_copay_amount is None:
                 visit_copay_amount = applied['copay_cents']
             elif visit_copay_amount != applied['copay_cents']:
@@ -363,12 +374,25 @@ def price_lines(codes: list[dict], rates: list[dict], benefits: dict, rules: dic
             line['issues'].append('The returned copay period needs a supported calculation rule.')
         if not alternatives and not nmct_visit_copay and len(codes) > 1 and positive_copay and not period:
             line['issues'].append('Confirm whether this copay applies once per visit or to each service.')
-        deductible_key = applied.get('deductible_id') or 'encounter'
-        oop_key = applied.get('oop_id') or 'encounter'
+        deductible_key = applied.get('deductible_pool') or applied.get('deductible_id') or 'encounter'
+        oop_key = applied.get('oop_pool') or applied.get('oop_id') or 'encounter'
+        if not alternatives and rules.get('prospective_accumulators'):
+            for kind, key in (('deductible', deductible_key), ('oop', oop_key)):
+                balance = applied.get(kind + '_remaining_cents')
+                if type(balance) is not int or kind == 'deductible' and applied.get('deductible_applies') is False:
+                    continue
+                original_balance = reported_balances.setdefault((kind, key), balance)
+                if original_balance != balance:
+                    line['issues'].append('The payer reports conflicting balances for the same visit accumulator.')
         if not alternatives:
-            if any(deductible_used.values()) and deductible_key not in deductible_used and applied.get('deductible_remaining_cents') and applied.get('deductible_applies') is not False:
+            separate_deductible = deductible_key.startswith('service:') and all(
+                key.startswith('service:') for key, amount in deductible_used.items() if amount)
+            if (any(deductible_used.values()) and deductible_key not in deductible_used
+                    and applied.get('deductible_remaining_cents') and applied.get('deductible_applies') is not False
+                    and not separate_deductible):
                 line['issues'].append('Confirm how the different service deductibles share an accumulator before totaling the visit.')
-            if oop_used and oop_key not in oop_used:
+            separate_oop = oop_key.startswith('service:') and all(key.startswith('service:') for key in oop_used)
+            if oop_used and oop_key not in oop_used and not separate_oop:
                 line['issues'].append('Confirm how the different out-of-pocket limits apply together.')
         if prior_unresolved and not alternatives:
             line['issues'].append('Resolve the preceding service before allocating the remaining visit balances.')
@@ -393,7 +417,9 @@ def price_lines(codes: list[dict], rates: list[dict], benefits: dict, rules: dic
                 if calculation_benefits.get('oop_remaining_cents') is not None:
                     calculation_benefits['oop_remaining_cents'] = max(0, calculation_benefits['oop_remaining_cents'] - oop_used.get(oop_key, 0))
                 copay_key = applied.get('copay_id') or '|'.join(applied.get('selected_benefit_ids', [])) or 'visit'
-                if nmct_visit_copay and positive_copay:
+                if service_copay and positive_copay:
+                    calculation_benefits['copay_cents'] *= units
+                if encounter_copay and positive_copay:
                     calculation_benefits['copay_cents'] = max(0, applied['copay_cents'] - visit_copay_paid)
                 elif period in {'VISIT', '27', 'DAY', '7'} and copay_key in copays_applied:
                     calculation_benefits['copay_cents'] = 0
@@ -411,7 +437,7 @@ def price_lines(codes: list[dict], rates: list[dict], benefits: dict, rules: dic
                 if not alternatives:
                     deductible_used[deductible_key] = deductible_used.get(deductible_key, 0) + min(calc['deductible_cents'], calc['patient_cents'])
                     oop_used[oop_key] = oop_used.get(oop_key, 0) + calc['patient_cents']
-                    if nmct_visit_copay and positive_copay:
+                    if encounter_copay and positive_copay:
                         visit_copay_paid += min(calc['copay_cents'], max(0,
                             calc['patient_cents'] - calc['deductible_cents'] - calc['coinsurance_cents']))
                     if period in {'VISIT', '27', 'DAY', '7'}:

@@ -34,7 +34,7 @@ export default function PrebookingAmount({
       : decision === 'protected'
         ? 'Collectible for protected services'
         : deferred
-          ? 'Estimated patient responsibility'
+          ? 'Pre-booking collection'
           : 'Amount to pay at the visit'
   const value = deferred ? (responsibility ?? null) : amount
 
@@ -50,16 +50,11 @@ export default function PrebookingAmount({
       role="status"
     >
       <span>{label}</span>
-      <strong>
-        {value === null
-          ? deferred
-            ? 'Undetermined'
-            : 'Not calculated'
-          : currency.format(value / 100)}
-      </strong>
-      {deferred && <small>Collection deferred · $0 to collect upfront</small>}
+      <strong>{value === null ? 'Collection on hold' : currency.format(value / 100)}</strong>
       {(decision === 'deposit' || decision === 'partial' || decision === 'protected') &&
-        responsibility == null && <small>Estimated patient responsibility is undetermined.</small>}
+        responsibility == null && (
+          <small>Other visit charges may be determined after the claim.</small>
+        )}
       {eligibility && decision !== 'self_pay' && <small>{eligibilityLabel[eligibility]}</small>}
       <small>{message}</small>
     </div>

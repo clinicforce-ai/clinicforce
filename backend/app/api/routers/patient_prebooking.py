@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import date
+
 import json
 from typing import Literal
 
@@ -17,7 +19,7 @@ from app.api.routers.staff_flow import prebooking_progress
 from app.api.routers.staff_flow.staff_prebooking import estimate_prebooking, origin_ip_chain
 from app.api.schemas.prebooking import PrebookingEstimateRequest, PrebookingPlanRequest
 from app.core import clinic_store, staff_store
-from app.insurance import identity, v1_sources
+from app.insurance import identity, prebooking, v1_sources
 from app.insurance.patient_card_extraction import _pages
 from app.insurance.prebooking_bootstrap import plan
 
@@ -27,12 +29,13 @@ router = APIRouter(tags=["Patient pre-booking"])
 class PatientPrebookingRequest(PrebookingPlanRequest):
     clinic_npi: str = Field(pattern=r"^[0-9]{10}$")
     insurer: str = Field(default="", max_length=200)
+    service_date: date | None = Field(default=None, description="Optional intended visit date; defaults to the clinic current date.")
     member_id: str = Field(default="", max_length=80)
 
 
 class PatientPrebookingResult(BaseModel):
     clinic: str
-    amount_cents: int = Field(ge=0, description="Amount to collect upfront in cents.")
+    amount_cents: int | None = Field(ge=0, description="Supportable upfront collection amount in cents, or null when collection is on hold.")
     estimated_patient_responsibility_cents: int | None = Field(default=None, ge=0,
         description="Complete supported patient estimate. Null when responsibility is undetermined.")
     eligibility_verification: Literal["verified_active", "verified_inactive", "rejected", "unverified"] = "unverified"
@@ -105,13 +108,14 @@ async def patient_prebooking(value: PatientPrebookingRequest, request: Request):
 
 async def _check(value: PatientPrebookingRequest, profile, clinic: dict, chain: str | None) -> JSONResponse:
     def deferred(question: str, kind: str) -> JSONResponse:
-        return JSONResponse({"clinic": clinic["name"], "amount_cents": 0, "decision": "deferred",
+        return JSONResponse({"clinic": clinic["name"], "amount_cents": None, "decision": "deferred",
                              "estimated_patient_responsibility_cents": None, "eligibility_verification": "unverified",
                              "message": "Patient responsibility will depend on the visit details and applicable coverage.",
                              "question": question, "question_kind": kind}, headers=NO_STORE)
 
     prebooking_progress.publish("searching_records")
-    if not (value.member_id.strip() and value.insurer.strip()):
+    elects_cash = prebooking.cash_election(value.insurer, value.member_id)
+    if not elects_cash and not (value.member_id.strip() and value.insurer.strip()):
         linked = await run_in_threadpool(_linked_card, clinic["id"], profile)
         if (linked and (not value.member_id or identity.normalized(value.member_id) ==
                         identity.normalized(linked["member_id"]))
@@ -143,7 +147,7 @@ async def _check(value: PatientPrebookingRequest, profile, clinic: dict, chain: 
         "deposit": "ClinicForce calculated a refundable deposit for the planned visit.",
         "self_pay": "ClinicForce priced the planned visit using the clinic’s active self-pay schedule.",
         "protected": "The payer reports QMB protection for Medicare cost sharing on covered services.",
-        "deferred": "Insurance may apply a balance after processing the visit.",
+        "deferred": "The clinic needs more information before it can set an amount to collect.",
     }
     return JSONResponse({"clinic": clinic["name"], "amount_cents": collection["amount_cents"],
                          "estimated_patient_responsibility_cents": collection.get("estimated_patient_responsibility_cents"),

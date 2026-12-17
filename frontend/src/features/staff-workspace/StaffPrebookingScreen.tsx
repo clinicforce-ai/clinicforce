@@ -49,6 +49,7 @@ export default function StaffPrebookingScreen({
   const [error, setError] = useState('')
   const [form, setForm] = useState<PrebookingEstimateIdentity>(empty)
   const [reason, setReason] = useState('')
+  const [serviceDate, setServiceDate] = useState('')
   const [visitType, setVisitType] = useState<VisitType>('new')
   const [plan, setPlan] = useState<PrebookingPlan | null>(null)
   const [selected, setSelected] = useState<Record<string, number>>({})
@@ -187,6 +188,7 @@ export default function StaffPrebookingScreen({
           reason: nextReason,
           visitType,
           contextId: contextId || null,
+          serviceDate,
           selected: included,
           planningSource:
             studyCorrection === null ? planned.planning.source : 'front_desk_correction',
@@ -309,6 +311,19 @@ export default function StaffPrebookingScreen({
             disabled={Boolean(busy)}
             onChange={(event) => changeReason(event.target.value)}
             placeholder="Example: Headache consultation, or hand numbness with EMG planned"
+          />
+        </label>
+        <label className="staff-field">
+          Planned visit date (optional)
+          <input
+            type="date"
+            min={today}
+            value={serviceDate}
+            disabled={Boolean(busy)}
+            onChange={(event) => {
+              setServiceDate(event.target.value)
+              clearResult()
+            }}
           />
         </label>
         {contexts.length === 1 && (
