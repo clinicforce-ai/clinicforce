@@ -254,6 +254,7 @@ class PrebookingEstimateTerms(Model):
     deductible_remaining_cents: int | None
     oop_annual_cents: int | None
     oop_remaining_cents: int | None
+    oop_scope: Literal["family"] | None = Field(default=None, description="Family annual limit and remaining balance apply to the selected service.")
     deductible_applicability: str | None
     authorization_signal: str | None
     referral_signal: str | None

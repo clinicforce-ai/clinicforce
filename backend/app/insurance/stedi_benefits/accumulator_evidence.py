@@ -40,7 +40,9 @@ def balance(rows: list[dict]) -> dict:
         elif derived is not None:
             remaining = derived
             source = "+".join(periods[p][0]["evidence_path"] for p in ("annual", "accumulated"))
+    annual_rows = periods.get("annual") if annual is not None else periods.get("benefit_year") if benefit_year is not None else None
     return {"annual_cents": annual if annual is not None else benefit_year,
+            "annual_source_id": annual_rows[0]["evidence_path"] if annual_rows else None,
             "annual_period": "calendar_year" if annual is not None else "service_year" if benefit_year is not None else None,
             "accumulated_cents": accumulated, "remaining_cents": None if conflict else remaining,
             "conflict": conflict, "evidence_ids": ids, "source_id": source,

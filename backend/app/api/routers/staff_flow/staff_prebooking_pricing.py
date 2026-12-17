@@ -288,13 +288,17 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
             and office.get("deductible_remaining_cents") != 0 and office.get("deductible_annual_cents") != 0):
         collection["reason"] += " The insurer reports 0% office coinsurance but does not say whether the office visit is subject to the deductible."
     displayed_terms = _terms(benefits)
-    if (verified and network == "in_network" and identity.patient_benefits_bound(comparison)
-            and len(priced_lines) == 1 and priced_lines[0]["role"] == "visit"):
-        # General STC 30 can contain coverage while office STC 98 carries terms.
+    if verified and len(priced_lines) == 1 and priced_lines[0]["role"] == "visit":
         office_terms = priced_lines[0]["benefits"]
-        for key, value in office_terms.items():
-            if displayed_terms.get(key) is None and value is not None:
-                displayed_terms[key] = value
+        if network == "in_network":
+            # General STC 30 can contain coverage while office STC 98 carries terms.
+            for key, value in office_terms.items():
+                if displayed_terms.get(key) is None and value is not None:
+                    displayed_terms[key] = value
+        if office_terms.get("oop_scope") == "family":
+            # Keep the controlling balance and its annual limit in the same scope.
+            displayed_terms.update({key: office_terms[key] for key in (
+                "oop_scope", "oop_annual_cents", "oop_remaining_cents", "accumulator_evidence")})
     if secondary_share is not None:
         priced_lines[0]["patient_cents"] = totals[4] - secondary_share
         totals = (*totals[:2], totals[2] + secondary_share, totals[3] + secondary_share,

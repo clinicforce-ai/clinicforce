@@ -51,11 +51,19 @@ function BenefitTerms({ terms }: { terms: PrebookingTerms }) {
         <dd>{benefitMoney(terms.deductible_remaining_cents)}</dd>
       </div>
       <div>
-        <dt>Annual out-of-pocket max</dt>
+        <dt>
+          {terms.oop_scope === 'family'
+            ? 'Annual family out-of-pocket max'
+            : 'Annual out-of-pocket max'}
+        </dt>
         <dd>{benefitMoney(terms.oop_annual_cents)}</dd>
       </div>
       <div>
-        <dt>Out-of-pocket remaining</dt>
+        <dt>
+          {terms.oop_scope === 'family'
+            ? 'Family out-of-pocket remaining'
+            : 'Out-of-pocket remaining'}
+        </dt>
         <dd>{benefitMoney(terms.oop_remaining_cents)}</dd>
       </div>
     </dl>
