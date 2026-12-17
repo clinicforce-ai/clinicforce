@@ -7,6 +7,7 @@ from app.api.routers.commercial_flow.commercial_previsit_requirements import att
 from app.api.routers.commercial_flow.commercial_previsit_rate_reference import _attach_uhc_dsnp_office_reference
 from app.api.routers.commercial_flow.commercial_previsit_network_guard import apply_nmct_aetna_office_attestation
 from app.api.routers.commercial_flow.commercial_previsit_tpa import cigna_primary_route
+from app.api.routers.commercial_flow.commercial_recovery_cards import confirm_uhc_medicare_ecw_check
 from app.insurance.identity import patient_benefits_bound, patient_plan_applies
 from app.insurance import aetna_office_planning, blue_cross_proxy, bluecard_mri_planning, botox_review, choice_plus_emg_proxy, cigna_clinic_quote, cpt_policy, evidence_resolution, payer_fees, published_plan_benefits, uhc_dsnp_office_proxy
 
@@ -89,6 +90,8 @@ def _finish_previsit(result: dict, case: dict, inputs: dict, source: dict, paylo
     planning_inputs = {**inputs, 'emg_required': review.get('emg_required'),
                        'separate_em_planned': review.get('separate_em_planned')}
     result['visit_type'] = inputs.get('visit_type')
+    if payload:
+        confirm_uhc_medicare_ecw_check(result, payload, inputs, source, payer_id)
     comparison = result['benefits'].get('identity') or {}
     remembered = ((session.get('intake') or {}).get('patient') or {}).get('insurance_identities') or {}
     evidence = review.get('identity_confirmation') or remembered.get(comparison.get('binding'))
