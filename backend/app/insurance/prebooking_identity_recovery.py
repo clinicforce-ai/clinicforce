@@ -9,7 +9,7 @@ from fastapi.concurrency import run_in_threadpool
 from psycopg import Error as DatabaseError
 
 from app.insurance import (ecw_backend, identity, prebooking_agent, prebooking_card_evidence,
-                           prebooking_diagnostics, prebooking_ecw, prebooking_identity)
+                           prebooking_diagnostics, prebooking_ecw, prebooking_ecw_index, prebooking_identity)
 from app.insurance.ecw.ecw_coverage import coverage_member_id
 from app.insurance.ecw.ecw_fields import _name, _reference
 
@@ -62,6 +62,9 @@ async def discover(practice: str, details: dict, payer: dict, day: str) -> prebo
     """Offer independent sources, then reconcile their exact patient-policy matches."""
     local = None
     ecw = None
+    indexed = None
+    use_index = (prebooking_ecw_index.network_participation.is_nmct_practice(practice)
+                 and bool(prebooking_ecw_index.secret_key()) and ecw_backend.configured())
     card = None
     classifications = {}
     diagnostics = {}
@@ -79,6 +82,15 @@ async def discover(practice: str, details: dict, payer: dict, day: str) -> prebo
             code = "ecw_member_search_unavailable"
         classifications["search_ecw_coverage"] = code
 
+    async def index():
+        nonlocal indexed
+        try:
+            indexed, code = await asyncio.wait_for(
+                prebooking_ecw_index.resolve(practice, details, payer, day), 8)
+        except (TimeoutError, httpx.HTTPError, ecw_backend.EcwBackendError, DatabaseError, ValueError, TypeError):
+            code = "ecw_identity_index_unavailable"
+        classifications["search_ecw_identity_index"] = code
+
     async def cards():
         nonlocal card
         try:
@@ -93,15 +105,18 @@ async def discover(practice: str, details: dict, payer: dict, day: str) -> prebo
         classifications["read_transaction_diagnostics"] = "diagnostic_summary" if diagnostics else "diagnostic_unavailable"
 
     def decision():
-        if local and local.outcome == "conflict" or classifications.get("search_ecw_coverage") == "identity_conflict":
+        if (local and local.outcome == "conflict") or "identity_conflict" in classifications.values():
             return "identity_conflict"
-        verified = [item for item in ((local.details if local else None), ecw, card) if item]
+        verified = [item for item in ((local.details if local else None), indexed, ecw, card) if item]
         if len({prebooking_identity._person_key(item) for item in verified}) > 1:
             return "identity_conflict"
-        return "identity_verified" if local and verified else None
+        index_checked = not use_index or "search_ecw_identity_index" in classifications
+        return "identity_verified" if local and verified and index_checked else None
 
     def tools():
         available = {"search_clinic_identity": clinic, "read_card_evidence": cards, "search_ecw_coverage": chart}
+        if use_index:
+            available["search_ecw_identity_index"] = index
         if classifications:
             available["read_transaction_diagnostics"] = trace
         return available
@@ -115,16 +130,20 @@ async def discover(practice: str, details: dict, payer: dict, day: str) -> prebo
         report=lambda name, _: {**summary(), "outcome": classifications.get(name, "source_unavailable")})
     if decision() == "identity_conflict":
         return prebooking_identity.Resolution("conflict")
-    if local and local.details:
+    if local and local.details and (local.policy or not indexed):
         return local
+    if indexed:
+        return prebooking_identity.Resolution("matched", prebooking_identity._projection(indexed), indexed)
     if ecw:
         return prebooking_identity.Resolution("matched", prebooking_identity._projection(ecw), ecw)
     if card:
         return prebooking_identity.Resolution("matched", card)
     unavailable = (local is None or local.outcome == "unavailable"
                    or "ecw_member_search_unavailable" in classifications.values()
-                   or "card_source_unavailable" in classifications.values())
+                   or "card_source_unavailable" in classifications.values()
+                   or "ecw_identity_index_unavailable" in classifications.values())
     dependencies = tuple(code for code in (
-        classifications.get("search_ecw_coverage"), classifications.get("read_card_evidence"))
+        classifications.get("search_ecw_coverage"), classifications.get("search_ecw_identity_index"),
+        classifications.get("read_card_evidence"))
         if code and code != "identity_verified")
     return prebooking_identity.Resolution("unavailable" if unavailable else "missing", dependencies=dependencies)

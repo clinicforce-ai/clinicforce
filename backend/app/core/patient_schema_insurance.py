@@ -68,6 +68,8 @@ def initialize_insurance(cursor) -> None:
     cursor.execute("CREATE INDEX IF NOT EXISTS insurance_cases_expiry_idx ON insurance_cases (expires_at)")
     from app.core.prebooking_identity_store import initialize as initialize_prebooking_identity
     initialize_prebooking_identity(cursor)
+    from app.core.ecw_identity_index import initialize as initialize_ecw_identity_index
+    initialize_ecw_identity_index(cursor)
     cursor.execute("""CREATE TABLE IF NOT EXISTS insurance_case_events (
         id BIGSERIAL PRIMARY KEY, case_id TEXT NOT NULL, stage TEXT NOT NULL, created_at TEXT NOT NULL
     )""")

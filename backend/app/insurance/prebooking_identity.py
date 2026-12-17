@@ -179,8 +179,9 @@ async def resolve(practice_id: str, details: dict, payer: dict, service_date: st
     verified = []
     if 0 < len(demographics) <= 3:
         start = monotonic()
-        policies = await asyncio.gather(*(prebooking_ecw.corroborate(practice_id, row, payer, service_date)
-                                          for row in demographics.values()))
+        policies = await asyncio.gather(*(prebooking_ecw.corroborate(practice_id,
+            {**row, "birth_date": details["birth_date"], "member_id": details["member_id"]}, payer, service_date)
+            for row in demographics.values()))
         policies_by_person = dict(zip(demographics, policies))
         verified = [row for row in policies if row and row.get("member_id")]
         _event("ecw_policy", "matched" if verified else "missing", start, len(verified))

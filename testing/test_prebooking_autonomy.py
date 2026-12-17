@@ -286,3 +286,26 @@ def test_retained_policy_query_is_scoped_and_recent_identities_expire(monkeypatc
     finally:
         with psycopg.connect(url, autocommit=True) as db:
             db.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
+
+
+def test_cached_eligibility_identity_is_bound_to_entered_fields_before_ecw_search(monkeypatch):
+    from app.insurance import prebooking_identity
+
+    entered = {"member_id": "FIXTURE123", "birth_date": "1980-01-02", "given_name": "", "family_name": ""}
+    cached = {"given_name": "Pat", "family_name": "Example", "relationship": "self"}
+    monkeypatch.setattr(prebooking_identity, "_recent", lambda *_: [cached])
+    monkeypatch.setattr(prebooking_identity, "_history", lambda *_: ([], False))
+    monkeypatch.setattr(prebooking_identity, "_intake_names", lambda *_: [])
+    monkeypatch.setattr(prebooking_ecw.ecw_backend, "configured", lambda: True)
+
+    async def chart(details, payer, date):
+        assert details["birth_date"] == entered["birth_date"]
+        assert details["member_id"] == entered["member_id"]
+        return {**cached, "member_id": details["member_id"], "source": {"_patient_id": "verified-chart"}}
+
+    monkeypatch.setattr(prebooking_ecw, "_demographic_policy", chart)
+    answer = asyncio.run(prebooking_identity.resolve(
+        prebooking_identity.network_participation.NMCT_REGISTERED_PRACTICE_ID,
+        entered, {"stediId": "60054", "displayName": "Aetna"}, "2026-12-17"))
+    assert answer.details == {**cached, "subscriber_birth_date": None}
+    assert answer.policy["source"]["_patient_id"] == "verified-chart"
