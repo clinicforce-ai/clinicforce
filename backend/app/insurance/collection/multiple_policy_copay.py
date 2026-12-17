@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import re
 
-from app.insurance import insurance_product
+from app.insurance import commercial, insurance_product
+from app.insurance.choice_plus_emg_proxy import unconfirmed_date_fee_reference
 from app.insurance.collection import stedi_office_copay
 from app.insurance.identity import patient_plan_applies
+from app.insurance.network_participation import verified_in_network
 
 
 _ALLOWED_COPAY_NOTES = {'other_coverage', 'office_deductible_unresolved',
@@ -87,8 +89,19 @@ def apply(result: dict, guidance: dict, review: dict | None = None) -> dict:
     identity = result.get('identity') or benefits.get('identity') or {}
     if (not _multiple(result) or result.get('payment_mode') != 'insurance'
             or guidance.get('amount_cents') is not None or not result.get('checked_at')
-            or not patient_plan_applies(benefits, identity, str(result.get('service_date') or ''))
             or benefits.get('historical_only') or benefits.get('source_errors')):
+        return guidance
+    visit_bound = patient_plan_applies(benefits, identity, str(result.get('service_date') or ''))
+    if not visit_bound and not (
+            result.get('nmct_fixed_office_copay_advance_enabled') is True
+            and result.get('eligibility_request_state') in {None, 'complete'}
+            and result.get('service_date') and not result.get('eligibility_failure')
+            and result.get('refresh_requires_selection') is not True
+            and (result.get('card_check') or {}).get('status') not in {'conflict', 'multiple_cards'}
+            and (result.get('recovery') or {}).get('reason_code') != 'same_policy_evidence_conflict'
+            and commercial.is_united_healthcare_payer(result) and verified_in_network(benefits)
+            and unconfirmed_date_fee_reference(benefits, (result.get('price_range') or {}).get('lines') or [],
+                                               (result.get('appointment_context') or {}).get('place_of_service'))):
         return guidance
     selected = quote(result, review)
     common = {**guidance, 'unresolved_collection_reason': guidance.get('reason')}
@@ -110,6 +123,9 @@ def apply(result: dict, guidance: dict, review: dict | None = None) -> dict:
         'basis': 'claim_after_service',
         'collection_rule': {'mode': 'multiple_policy_no_copay',
             'reference': 'Multiple-policy copay-only check-in decision'},
-        'reason': ('Collect $0 at check-in because no applicable copay can be collected from the selected '
+        'reason': ('Collect $0 at check-in while staff verify the visit-date benefits and reconcile the reported '
+                   'other coverage. Determine any later patient balance after the applicable claims are processed.'
+                   if not visit_bound else
+                   'Collect $0 at check-in because no applicable copay can be collected from the selected '
                    'payer response. Submit the claims and determine any later patient balance from their remittances.'),
         'patient_message': 'No payment is requested at check-in. Final responsibility follows the processed claims.'}

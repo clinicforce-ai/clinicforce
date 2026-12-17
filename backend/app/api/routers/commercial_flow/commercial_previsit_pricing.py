@@ -16,6 +16,7 @@ from app.insurance.stedi_benefits.payer_order import primary_secondary_order
 from app.insurance.stedi_benefits.linked import merge_linked_medical_oop
 from app.api.routers.commercial_flow.commercial_previsit_medicare import bind as bind_medicare_part_b, price_original_medicare, apply_part_b_met_deductible
 from app.api.routers.commercial_flow import commercial_previsit_epo
+from app.insurance.choice_plus_emg_proxy import unconfirmed_date_fee_reference
 def _commercial_slot(appointment_id: str) -> str:
     return "commercial:" + _api.hashlib.sha256(appointment_id.encode()).hexdigest()
 def _previsit_service_types(inputs: dict) -> list[str]:
@@ -114,6 +115,15 @@ def _previsit_range(practice_id: str, inputs: dict, source: dict, payer_id: str,
     is_aetna = aetna_fees.is_aetna_payer(payer_name)
     schedule = payer_fees.schedule_for_service(payer_name, medical_names,
                                                 str(inputs.get('service_date') or ''))
+    rate_payer_name = payer_name
+    if schedule == ('uhc', 'commercial'):
+        if insurance_product.is_medicare_advantage([payer_name]):
+            rate_payer_name = medical_names[0]
+        if (not rules['provider_npi_conflict'] and _api.network_participation.verified_in_network(benefits)
+                and _api.network_participation.is_nmct_practice(practice_id)
+                and unconfirmed_date_fee_reference(benefits, selected, inputs.get('place_of_service'))):
+            # Bind the dated clinic fee lookup without promoting the payer's coverage dates.
+            source = {**source, 'payer_plan_bound': True}
     schedule_payer = schedule[0] if schedule else None
     rules['aetna_schedule'] = is_aetna
     rules['payer_schedule'] = bool(schedule_payer)
@@ -179,10 +189,10 @@ def _previsit_range(practice_id: str, inputs: dict, source: dict, payer_id: str,
         if not rates:
             issues.append('No telehealth POS 10 or 02 contract rate matched this visit; the clinic office rate is excluded.')
     from .commercial_previsit_rate_fallback import apply_missing_commercial_rates, annotate_missing_rate_prompts
-    issues = apply_missing_commercial_rates(selected, rates, rules, issues, benefits, source, inputs, practice_id, payer_name, medicare_plan)
+    issues = apply_missing_commercial_rates(selected, rates, rules, issues, benefits, source, inputs, practice_id, rate_payer_name, medicare_plan)
     rules.update(aetna_payer_verified=str(payer_route_id or payer_id).upper() == 'HPQRS', nmct_visit_copay=_api.network_participation.is_nmct_practice(practice_id))
     priced = _api.visit_estimate.price_lines(selected, rates, benefits, rules, payload=payload, service_date=inputs.get('service_date', ''), reviews=review.get('lines'), alternatives=alternatives)
-    annotate_missing_rate_prompts(priced, payer_name, medicare_plan)
+    annotate_missing_rate_prompts(priced, rate_payer_name, medicare_plan)
     if telehealth_pos_unresolved:
         priced['service_issues'] = [*(priced.get('service_issues') or []), 'Confirm the patient telehealth location and obtain benefits for that place of service before collection.']
     if options:
@@ -329,8 +339,11 @@ def _attach_previsit_pricing(result: dict, practice_id: str, inputs: dict, sourc
     if benefits.get('original_medicare') is True: return price_original_medicare(result, practice_id, inputs, source, payer_id, benefits, payload, review, payer_name)
     schedule_products = (['UnitedHealthcare Choice Plus'] if umr_choice_plus else
         (payer_fees.fee_schedule_products(payer_name, benefits.get('plan_details')) or source.get('payer_plan_names')))
-    if payer_fees.schedule_for_service(payer_name, schedule_products, service_date):
-        if nmct_contract and source.get('payer_plan_bound') is True and not exclusion: apply_nmct_library_contract(result, benefits, nmct_contract)
+    if schedule := payer_fees.schedule_for_service(payer_name, schedule_products, service_date):
+        if nmct_contract and not exclusion and (source.get('payer_plan_bound') is True or
+                schedule == ('uhc', 'commercial') and unconfirmed_date_fee_reference(
+                    benefits, result['codes'], inputs.get('place_of_service'))):
+            apply_nmct_library_contract(result, benefits, nmct_contract)
         for key in ('temporary_rate_reference', 'cigna_clinic_rates', 'cigna_rate_conflict'):
             result.pop(key, None)
         result['price_range'], issues = _api._previsit_range(

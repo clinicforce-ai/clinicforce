@@ -5,7 +5,7 @@ from app.insurance.identity import patient_benefits_bound
 from app.insurance.benefit_review import selected_service_blocker, selected_service_detail
 from app.insurance.network_participation import participation_conflict, verified_in_network, verified_out_of_network
 from app.insurance.collection.enrollment_actions import ENROLLMENT_REASON_ACTION, ENROLLMENT_DEFAULT
-from app.insurance.collection.amount_actions import _collection_action, _payer_label
+from app.insurance.collection.amount_actions import _collection_action, _payer_label, other_coverage_cause
 from app.insurance.collection.pricing_actions import priced_line_issue, priced_payer_gap
 from app.insurance.collection.requirements import requirement_blocker
 from app.insurance.library_network_exclusions import product_kind
@@ -21,17 +21,7 @@ def _cash_cause(result: dict, failure: dict, recovery: dict, card: dict, network
     if not active_benefits and (failure.get('kind') == 'provider_enrollment' or reason in {'provider_enrollment_missing', 'enrollment_required'}):
         return ENROLLMENT_REASON_ACTION.get(failure.get('reason_code'), ENROLLMENT_DEFAULT)[0], 'provider_enrollment'
     if (reason == 'multiple_active_policies' or benefits.get('has_secondary')) and (benefits.get('primary_secondary_order') or {}).get('status') != 'verified':
-        count = recovery.get('active_policy_count')
-        if type(count) is not int:
-            count = sum(row.get('active_medical') is True for row in recovery.get('candidates') or [])
-        count_label = f'{count} active policies' if type(count) is int and count > 1 else 'more than one active policy'
-        coordination = result.get('coordination') or {}
-        if coordination.get('status') == 'primacy_reported':
-            return (f'the insurance search returned {count_label} but the payer-reported roles '
-                    'are not yet tied to this patient and all active policies'), 'multiple_active_policies'
-        if coordination.get('status') == 'primacy_conflict':
-            return (f'the insurance search returned {count_label} and {"UHC" if result.get("payer") in {"United Healthcare", "UnitedHealthcare"} else "Stedi"} COB reported conflicting medical payer roles'), 'multiple_active_policies'
-        return f'the insurance search returned {count_label} and did not identify which pays first', 'multiple_active_policies'
+        return other_coverage_cause(result, recovery), 'multiple_active_policies'
     if dbs_issue := next((issue for issue in (result.get('price_range') or {}).get('service_issues') or [] if 'CPT 95971 is for simple spinal cord' in str(issue)), None):
         return str(dbs_issue), 'service_selection_invalid'
     if identity_or_date_reason(reason, benefits, identity):
@@ -232,7 +222,7 @@ def build(result: dict, guidance: dict, review: dict | None = None) -> dict:
         elif basis == 'aetna_clinic_assumed_televisit': code, sentence = aetna_assumed_sentence(amount)
         elif basis == 'claim_after_service':
             cause, code = _cash_cause(result, failure, recovery, card, network, benefits, unpriced, missing, guidance.get('source_errors'))
-            if (guidance.get('collection_rule') or {}).get('mode') in {'clinic_zero_arrival_default', 'aetna_choice_family_oop_deferral', 'aetna_televisit_oop_deferral', 'uhc_choice_plus_family_oop_deferral', 'uhc_choice_plus_unassigned_oop_deferral', 'individual_oop_zero_deferral', 'bcbstx_plus_office_deferral', 'bcbstx_botox_family_oop_deferral', 'bcbstx_ppo_televisit_deferral', 'family_balance_zero_cost_share_deferral', 'original_medicare_office_deferral', 'original_medicare_injection_deferral', 'original_medicare_ncs_deferral'}:
+            if (guidance.get('collection_rule') or {}).get('mode') in {'clinic_zero_arrival_default', 'multiple_policy_no_copay', 'aetna_choice_family_oop_deferral', 'aetna_televisit_oop_deferral', 'uhc_choice_plus_family_oop_deferral', 'uhc_choice_plus_unassigned_oop_deferral', 'individual_oop_zero_deferral', 'bcbstx_plus_office_deferral', 'bcbstx_botox_family_oop_deferral', 'bcbstx_ppo_televisit_deferral', 'family_balance_zero_cost_share_deferral', 'original_medicare_office_deferral', 'original_medicare_injection_deferral', 'original_medicare_ncs_deferral'}:
                 sentence, code = (guidance['reason'], 'collection_deferred')
             elif (guidance.get('collection_rule') or {}).get('mode') == 'cms_msp_part_b_deferral':
                 sentence, code = ('Collect $0.00 at arrival: the payer reports Original Medicare Part B as secondary. Submit the claims and determine any patient balance from the remittances; the office copay is not due at check-in', 'collection_deferred')
