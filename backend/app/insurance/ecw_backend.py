@@ -255,7 +255,7 @@ def _entries(bundle: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 async def _search(client: httpx.AsyncClient, issuer: str, token: str, resource: str,
-                  params: dict[str, str] | list[tuple[str, str]], *, first_page_only: bool = False) -> list[dict[str, Any]]:
+                  params: dict[str, str] | list[tuple[str, str]], *, first_page_only: bool = False, max_rows: int | None = None) -> list[dict[str, Any]]:
     url, rows, seen = f"{issuer}/{resource}", [], set()
     origin = urlparse(issuer)
     for page in range(1, 11):
@@ -272,9 +272,13 @@ async def _search(client: httpx.AsyncClient, issuer: str, token: str, resource: 
                 raise EcwResourceUnavailable(resource, reason_code="resource_unavailable",
                                              http_status=response.status_code)
             bundle = await _response_json(response, f"eClinicalWorks could not return {resource} data for this patient.")
+            if max_rows is not None and bundle.get("resourceType") != "Bundle":
+                raise EcwBackendError("The eClinicalWorks search did not return a result bundle.")
             entries = _entries(bundle)
             facts["count"] = len(entries)
             rows.extend(entries)
+        if max_rows is not None and len(rows) >= max_rows:
+            return rows[:max_rows]
         if first_page_only:
             return rows[:100]
         next_links = [link.get('url') for link in bundle.get('link', []) if link.get('relation') == 'next']

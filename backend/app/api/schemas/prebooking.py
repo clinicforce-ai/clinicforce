@@ -357,6 +357,11 @@ class PrebookingPayerCall(Model):
     script: str = Field(description="Questions for the payer after electronic recovery. Use the payer’s secure process for member identifiers.")
 
 
+class PrebookingCardRecovery(Model):
+    link_id: str = Field(description="Staff-owned estimate continuation identifier.")
+    url: str = Field(description="Private write-only card upload link. Share only with the intended patient.")
+
+
 class PrebookingEstimateResponse(Model):
     """An unsaved estimate; a named scenario can receive a clinic deposit without a payer route."""
 
@@ -365,6 +370,7 @@ class PrebookingEstimateResponse(Model):
         default="unverified", description="Whether a bound insurer response verified coverage for the requested date.")
     offer_patient_card: bool = Field(default=False,
         description="Offer the signed-in patient pre-booking card upload when clinic sources cannot resolve identity.")
+    card_recovery: PrebookingCardRecovery | None = Field(default=None, description="One-use Original Medicare card capture linked to this estimate. ClinicForce resumes after matching trusted card evidence.")
     patient_card_clinic_npi: str | None = Field(default=None,
         description="Public clinic NPI for the patient self-service upload link.")
     payer: str
@@ -396,7 +402,7 @@ class PrebookingEstimateResponse(Model):
     self_pay_items: list[dict[str, Any]] = Field(default_factory=list)
     patient_question: str | None = Field(default=None, description="A missing patient fact ClinicForce can act on after electronic recovery.")
     recovery_reason: str | None = Field(default=None, description="Classified payer or visit evidence gap.")
-    identity_dependencies: list[str] = Field(default_factory=list, description="Exact electronic identity source outcomes, including the eCW Encounter-derived Coverage index, when identity could not be verified.")
+    identity_dependencies: list[str] = Field(default_factory=list, description="Exact electronic identity source outcomes, including the live eCW demographic search and Encounter-derived Coverage index, when identity could not be verified.")
     benefit_review: dict | None = Field(default=None, description="Missing fields, scope conflicts, and stopping reason after benefit evidence recovery.")
     place_of_service: str | None = Field(default=None, description="Place of service used to bind the estimate and any payer inquiry.")
     secondary_evidence: dict | None = Field(default=None, description="Bound secondary eligibility check, evidence paths and applicable verified rule.")

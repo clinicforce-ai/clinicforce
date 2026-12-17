@@ -26,13 +26,13 @@ export default function PrebookingOutcome(props: Props) {
           cardRefresh={cardRefresh}
         />
       )}
-      <PrebookingCardRequest
+      {!result?.card_recovery && <PrebookingCardRequest
         key={cardSession}
         ecwIntakeId={ecwIntake?.id || null}
         ecwLoading={ecwStatus === 'loading'}
         suggestedEmail={result?.patient_registration?.email || ''}
         onCardReceived={onCardReceived}
-      />
+      />}
     </>
   )
 }

@@ -35,6 +35,8 @@ def test_identity_agent_uses_source_outcome_before_selecting_next_tool(monkeypat
     probe = AsyncMock(return_value=(policy, "identity_verified") if chart_match else (None, "ecw_member_search_not_advertised"))
     monkeypatch.setattr(prebooking_identity_recovery, "exact_ecw_policy", probe)
     monkeypatch.setattr(prebooking_identity_recovery.prebooking_card_evidence, "recover", AsyncMock(return_value=None))
+    monkeypatch.setattr(prebooking_identity_recovery.prebooking_card_evidence, "recover_stored",
+                        AsyncMock(return_value=(None, "card_match_missing")))
     monkeypatch.setattr(prebooking_identity_recovery.prebooking_diagnostics, "read", lambda: {"count": 1})
     monkeypatch.setattr(prebooking_identity, "resolve", AsyncMock(return_value=prebooking_identity.Resolution("missing")))
     sent = conversation(monkeypatch, ["search_clinic_identity", "search_ecw_coverage", "read_card_evidence"])

@@ -309,3 +309,47 @@ def test_cached_eligibility_identity_is_bound_to_entered_fields_before_ecw_searc
         entered, {"stediId": "60054", "displayName": "Aetna"}, "2026-12-17"))
     assert answer.details == {**cached, "subscriber_birth_date": None}
     assert answer.policy["source"]["_patient_id"] == "verified-chart"
+
+
+def test_live_medicare_chart_hint_requires_exact_current_policy(monkeypatch):
+    from app.insurance import prebooking_live_identity as live
+
+    details = {"member_id": "1AA2DD3CC45", "birth_date": "1980-01-02"}
+    payer = {"stediId": "JDNSN", "displayName": "Medicare"}
+    source = live.prebooking_ecw_index
+    monkeypatch.setattr(live.store, "chart_candidates", lambda *_: ["fixture-chart"])
+    monkeypatch.setattr(live.ecw_backend, "configured", lambda: True)
+    monkeypatch.setattr(live.ecw_backend, "settings", lambda: ("fixture", "https://fixture.example"))
+    monkeypatch.setattr(live.ecw_backend, "_access_token", AsyncMock(return_value="fixture-token"))
+    check = AsyncMock(return_value=None)
+    monkeypatch.setattr(source, "validate_chart", check)
+    monkeypatch.setattr(live, "_demographic_search", AsyncMock(return_value=([], "ecw_demographic_search_unsupported")))
+    assert asyncio.run(live.resolve(source.PRACTICE, details, payer, "2026-12-17")) == (
+        None, "ecw_demographic_search_unsupported")
+    assert check.await_args.args[3:] == ("fixture-chart", details, payer, "2026-12-17")
+    check.return_value = {"member_id": details["member_id"], "given_name": "Pat", "family_name": "Example"}
+    matched, outcome = asyncio.run(live.resolve(source.PRACTICE, details, payer, "2026-12-17"))
+    assert matched == check.return_value and outcome == "identity_verified"
+
+
+def test_retained_raw_medicare_271_binds_exact_subscriber_when_json_omits_demographics(monkeypatch):
+    from app.insurance import prebooking_identity
+
+    payload = {
+        "payerId": "JDNSN",
+        "x12": ("ST*271*0001~HL*1**20*1~NM1*PR*2*MEDICARE*****PI*JDNSN~"
+                "HL*2*1*21*1~HL*3*2*22*0~NM1*IL*1*EXAMPLE*PAT****MI*1AA2DD3CC45~"
+                "DMG*D8*19800102~EB*1*IND*30~SE*9*0001~"),
+    }
+    monkeypatch.setattr(prebooking_identity.object_store, "owns_staff_document", lambda *_: True)
+    monkeypatch.setattr(prebooking_identity.object_store, "verified_json", lambda *_: payload)
+    row = {"practice_id": "fixture", "id": "fixture", "object_key": "case", "digest": "checksum"}
+    details = {"member_id": "1AA2DD3CC45", "birth_date": "1980-01-02"}
+    payer = {"stediId": "JDNSN", "displayName": "Medicare"}
+    raw, status = prebooking_identity._historical_candidate(row, details, payer)
+    assert status == "matched_raw_271"
+    assert (raw["given_name"], raw["family_name"]) == ("PAT", "EXAMPLE")
+    assert prebooking_identity._historical_candidate(
+        row, {**details, "birth_date": "1980-01-03"}, payer)[0] is None
+    payload["subscriber"] = {"name": {"person": {"lastName": "CONFLICT"}}}
+    assert prebooking_identity._historical_candidate(row, details, payer)[0] is None

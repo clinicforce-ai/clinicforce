@@ -21,6 +21,7 @@ TOOLS = {
     "start_estimate": "Initialize the authenticated clinic, date and planned-service scope for this request.",
     "plan_visit_scope": "Validate the configured visit type, provisional CPTs and service date.",
     "search_ecw_identity_index": "Look up exact member ID and birth date in the practice eCW encounter index, then verify the live chart, active policy and payer.",
+    "search_ecw_demographics": "Read only this patient’s imported chart candidates or search Patient by identifier and DOB, then confirm the exact member, payer and active chart-bound policy.",
     "search_ecw_coverage": "Check the configured eCW capability for exact member-ID Coverage search and validate a uniquely matching patient and payer.",
     "search_clinic_identity": "Look up the exact member and birth date in practice-owned historical 271s, indexed RDS demographics, linked card OCR and corroborating eCW policy records.",
     "read_ecw_policy": "Read the authorized chart's current coverage and policyholder relationship.",

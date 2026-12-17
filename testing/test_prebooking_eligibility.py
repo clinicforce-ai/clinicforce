@@ -2720,7 +2720,10 @@ def test_original_medicare_resolves_retained_identity_before_fresh_pricing(monke
     monkeypatch.setattr(ecw.ecw_backend, "settings", lambda: ("synthetic", "https://ecw.invalid"))
     monkeypatch.setattr(ecw.ecw_backend, "_access_token", AsyncMock(return_value="token"))
 
-    async def ecw_search(client, issuer, token, resource, params):
+    async def ecw_search(client, issuer, token, resource, params, **options):
+        if resource == "Patient" and options.get("max_rows"):
+            assert params["birthdate"] == dob
+            return []
         if resource == "Patient":
             assert params["birthdate"] == dob and params["family"] == "Example"
             if params["given"] != "Pat":
@@ -2739,6 +2742,9 @@ def test_original_medicare_resolves_retained_identity_before_fresh_pricing(monke
     monkeypatch.setattr(ecw.ecw_backend, "_search", AsyncMock(side_effect=ecw_search))
     monkeypatch.setattr(prebooking_identity.store, "historical_responses", stored)
     monkeypatch.setattr(prebooking_identity.store, "intake_candidates", lambda *_: [])
+    monkeypatch.setattr(prebooking_identity.store, "chart_candidates", lambda *_: [])
+    from app.insurance import prebooking_card_evidence
+    monkeypatch.setattr(prebooking_card_evidence, "_stored_card_patients", lambda *_: [])
     monkeypatch.setattr(object_store, "get_object_bytes", documents.__getitem__)
     monkeypatch.setattr(staff, "require_staff", AsyncMock(return_value={
         "practice_id": practice_id, "practice_name": PROVIDER["name"]}))

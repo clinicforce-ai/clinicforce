@@ -15,7 +15,7 @@ from psycopg import Error as DatabaseError
 
 from app.core import object_store, prebooking_identity_store as store
 from app.insurance import (commercial, identity, network_participation, prebooking,
-                           prebooking_ecw, prebooking_requirements, stedi_payers)
+                           prebooking_271, prebooking_ecw, prebooking_requirements, stedi_payers)
 from app.logs.collection_audit import collection_event
 
 
@@ -55,7 +55,8 @@ def _historical_candidate(row: dict, details: dict, payer: dict) -> tuple[dict |
         if payload is None:
             return None, "invalid_digest"
         if (payload.get("_ecw_response") or commercial.eligibility_errors(payload)
-                or not (payload.get("plans") or payload.get("benefitsInformation"))
+                or not (payload.get("plans") or payload.get("benefitsInformation")
+                        or (stedi_payers.original_medicare_route(payer) and payload.get("x12")))
                 or not prebooking_requirements.same_payer(payload, payer)):
             return None, "payer_evidence_mismatch"
         # Clear supplied names for the exact-match search so conflicts remain visible.
@@ -65,6 +66,10 @@ def _historical_candidate(row: dict, details: dict, payer: dict) -> tuple[dict |
         })
         if candidate["given_name"] and prebooking.matches_identity(payload, candidate):
             return {**candidate, **_subscriber_suffix(payload)}, "matched"
+        if stedi_payers.original_medicare_route(payer):
+            raw = prebooking_271.medicare_subscriber_identity(payload, candidate)
+            if raw:
+                return raw, "matched_raw_271"
     except ClientError as exc:
         error = exc.response.get("Error", {}).get("Code")
         if error in {"AccessDenied", "AccessDeniedException", "KMS.AccessDeniedException", "403"}:

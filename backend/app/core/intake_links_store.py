@@ -54,6 +54,10 @@ def _connection():
                     connection.execute("ALTER TABLE insurance_upload_links ADD COLUMN IF NOT EXISTS email_status TEXT")
                     connection.execute("ALTER TABLE insurance_upload_links ADD COLUMN IF NOT EXISTS email_message_id TEXT")
                     connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS insurance_upload_links_send_key_idx ON insurance_upload_links(practice_id,send_request_key) WHERE send_request_key IS NOT NULL")
+                    connection.execute("ALTER TABLE insurance_upload_links ADD COLUMN IF NOT EXISTS prebooking_resume JSONB")
+                    connection.execute("""CREATE INDEX IF NOT EXISTS insurance_upload_links_prebooking_waiting_idx
+                        ON insurance_upload_links (submitted_at) WHERE status='received'
+                          AND prebooking_resume->>'state' = 'awaiting_card'""")
                     connection.execute("""CREATE TABLE IF NOT EXISTS insurance_upload_limits (
                         key_hash TEXT PRIMARY KEY, attempts INTEGER NOT NULL, window_started TEXT NOT NULL
                     )""")
@@ -84,7 +88,7 @@ def check_rate(address: str, practice_id: str, action: str) -> None:
         raise UploadLinkError("Too many upload attempts. Please try again in an hour or contact the clinic.", 429)
 
 
-def create_link(clinic: dict, actor: dict | None = None, patient_id: str | None = None) -> tuple[dict, str]:
+def create_link(clinic: dict, actor: dict | None = None, patient_id: str | None = None, *, prebooking_request: dict | None = None) -> tuple[dict, str]:
     if not clinic.get("npi"):
         raise UploadLinkError("A clinic administrator must set the clinic's NPI before creating patient upload links.")
     stamp = datetime.now(timezone.utc)
@@ -95,11 +99,12 @@ def create_link(clinic: dict, actor: dict | None = None, patient_id: str | None 
         if actor and actor["practice_id"] != clinic["id"]:
             raise UploadLinkError("Clinic not found", 404)
         row = connection.execute("""INSERT INTO insurance_upload_links
-            (id,token_hash,clinic_code,practice_id,clinic_name,created_by,expected_patient_id,status,created_at,expires_at,events)
-            VALUES (%s,%s,%s,%s,%s,%s,%s,'pending',%s,%s,%s::jsonb) RETURNING *""",
+            (id,token_hash,clinic_code,practice_id,clinic_name,created_by,expected_patient_id,status,created_at,expires_at,events,prebooking_resume)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,'pending',%s,%s,%s::jsonb,%s::jsonb) RETURNING *""",
             (str(uuid4()), _hash(code), clinic["npi"], clinic["id"], clinic["name"], actor["id"] if actor else None,
              patient_id, stamp.isoformat(), (stamp + timedelta(hours=72 if actor else 1)).isoformat(),
-             json.dumps([staff_store._event("Patient upload link created", actor or "Patient upload")]))).fetchone()
+             json.dumps([staff_store._event("Patient upload link created", actor or "Patient upload")]),
+             json.dumps({"state": "awaiting_card", "request": prebooking_request}) if prebooking_request else None)).fetchone()
     return dict(row), code
 
 
@@ -224,7 +229,7 @@ def receipt(row: dict) -> dict:
     return {"receipt_id": row["receipt_id"], "status": "received", "received_at": row["submitted_at"], "clinic_name": row["clinic_name"]}
 
 
-def submit(clinic_code: str, code: str, fields: dict, prepared: list[tuple[str, bytes, str]], submission_id: str | None = None, source_portal_patient_id: str | None = None, member_id_from_prior_intake: bool = False) -> tuple[dict, bool]:
+def submit(clinic_code: str, code: str, fields: dict, prepared: list[tuple[str, bytes, str]], submission_id: str | None = None, source_portal_patient_id: str | None = None, member_id_from_prior_intake: bool = False, *, prebooking_ip_chain: str | None = None) -> tuple[dict, bool]:
     digest = _hash(json.dumps({"fields": fields, "files": [hashlib.sha256(content).hexdigest() for _, content, _ in prepared],
                               "source_portal_patient_id": source_portal_patient_id}, sort_keys=True, separators=(",", ":")))
     documents, intake_id = [], None
@@ -264,8 +269,11 @@ def submit(clinic_code: str, code: str, fields: dict, prepared: list[tuple[str, 
                  None if expected else "Patient-submitted details have not been confirmed. Read the saved card and confirm the patient before starting insurance review.",
                  stamp, stamp, row["id"], row["expected_patient_id"], auto_patient_id, source_portal_patient_id if not expected else None))
             saved = connection.execute("""UPDATE insurance_upload_links SET status='received',submitted_at=%s,intake_id=%s,
-                receipt_id=%s,submission_hash=%s,submission_id=%s,events=events || %s::jsonb WHERE id=%s RETURNING *""",
-                (stamp, intake_id, str(uuid4()), digest, submission_id, json.dumps([event]), row["id"])).fetchone()
+                receipt_id=%s,submission_hash=%s,submission_id=%s,events=events || %s::jsonb,
+                prebooking_resume=CASE WHEN prebooking_resume IS NOT NULL
+                    THEN prebooking_resume || jsonb_build_object('origin_ip_chain', %s::text) END
+                WHERE id=%s RETURNING *""",
+                (stamp, intake_id, str(uuid4()), digest, submission_id, json.dumps([event]), prebooking_ip_chain, row["id"])).fetchone()
         return receipt(saved), True
     except Exception:
         if documents:

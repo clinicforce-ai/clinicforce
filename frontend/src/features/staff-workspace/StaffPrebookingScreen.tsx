@@ -8,6 +8,7 @@ import { answeredReason } from './prebookingReason'
 import PrebookingIssueReport from './PrebookingIssueReport'
 import PrebookingPatientFields from './PrebookingPatientFields'
 import PrebookingInsurerField from './PrebookingInsurerField'
+import PrebookingCardRecovery from './PrebookingCardRecovery'
 import PrebookingOutcome from './PrebookingOutcome'
 import PrebookingAmount from './PrebookingAmount'
 import { checkEstimate } from './prebookingCheck'
@@ -68,7 +69,7 @@ export default function StaffPrebookingScreen({
     setEcwIntake(null)
     setEcwStatus('unavailable')
   }
-  function showResult(estimate: PrebookingEstimate) {
+  const showResult = useCallback((estimate: PrebookingEstimate) => {
     setCardSession((value) => value + 1)
     setEcwIntake(null)
     setEcwStatus(
@@ -77,7 +78,7 @@ export default function StaffPrebookingScreen({
         : 'unavailable',
     )
     setResult(estimate)
-  }
+  }, [])
   useEffect(() => {
     getPrebookingContexts()
       .then(({ contexts: choices }) => {
@@ -244,7 +245,14 @@ export default function StaffPrebookingScreen({
         />
       )}
       {busy === 'checking' && <p role="status">{prebookingPhases[phase]}</p>}
-      {result?.offer_patient_card && (
+      {result?.card_recovery && (
+        <PrebookingCardRecovery
+          key={result.card_recovery.link_id}
+          recovery={result.card_recovery}
+          onEstimate={showResult}
+        />
+      )}
+      {result?.offer_patient_card && !result.card_recovery && (
         <p className="staff-alert">
           The patient can sign in and upload their current insurance card for a new check.{' '}
           <a

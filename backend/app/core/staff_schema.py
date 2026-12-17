@@ -32,6 +32,8 @@ def initialize(connection) -> None:
     connection.execute("ALTER TABLE staff_patients ADD COLUMN IF NOT EXISTS email TEXT")
     connection.execute("ALTER TABLE staff_patients ADD COLUMN IF NOT EXISTS identity_status TEXT NOT NULL DEFAULT 'confirmed'")
     connection.execute("ALTER TABLE staff_patients ADD COLUMN IF NOT EXISTS ecw_patient_id TEXT")
+    connection.execute("""CREATE INDEX IF NOT EXISTS staff_patients_confirmed_birth_idx
+        ON staff_patients (practice_id, birth_date) WHERE identity_status = 'confirmed'""")
     connection.execute("ALTER TABLE staff_patients ADD COLUMN IF NOT EXISTS ecw_account_number TEXT")
     connection.execute("ALTER TABLE staff_patients ADD COLUMN IF NOT EXISTS insurance_identities JSONB NOT NULL DEFAULT '{}'")
     connection.execute("ALTER TABLE staff_patients ADD COLUMN IF NOT EXISTS ecw_visit_cache JSONB")

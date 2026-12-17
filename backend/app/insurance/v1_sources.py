@@ -57,6 +57,15 @@ def card_fields(pages: list[tuple[int, str]]) -> tuple[dict, dict]:
     }
     for page, text in pages:
         lines = [" ".join(line.split()) for line in text.splitlines() if line.strip()]
+        if re.search(r"\bMEDICARE\s+HEALTH\s+INSURANCE\b", text, re.I):
+            from app.insurance.prebooking_requirements import _MBI
+            for index, line in enumerate(lines):
+                if label := re.fullmatch(r"Medicare Number\s*:?\s*(.*)", line, re.I):
+                    printed = label[1] or (lines[index + 1] if index + 1 < len(lines) else "")
+                    member = re.sub(r"[ -]", "", printed).upper()
+                    if _MBI.fullmatch(member):
+                        add("member_id", member, page, line + "\n" + printed)
+                        add("payer", "Medicare", page, "MEDICARE HEALTH INSURANCE")
         if re.search(r"FEP Blue Basic|Federal Employee Program|fepblue\.org", text, re.I):
             members = list(re.finditer(r"Member\s+ID[\s\S]{0,80}?\b(R\d{8})\b", text, re.I))
             if len({member[1].upper() for member in members}) == 1:
