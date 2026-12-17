@@ -2,6 +2,8 @@
 from app.api.routers import commercial_estimator as _api
 from app.api.routers.commercial_flow.commercial_previsit_service_scope import retain_incomplete_service_evidence
 from app.insurance.identity import patient_benefits_bound, patient_plan_applies
+from app.insurance.stedi_benefits.fields import _stedi_entries
+from app.insurance.stedi_benefits.payer_order import other_payer_applies
 
 
 def case_benefits(payload: dict, inputs: dict, source: dict, case: dict) -> dict:
@@ -19,6 +21,32 @@ def case_benefits(payload: dict, inputs: dict, source: dict, case: dict) -> dict
     if recovered:
         benefits['normalization_notes'].append('Coverage was selected from Stedi discovery for this estimate. eCW was not changed.')
     return retain_incomplete_service_evidence(benefits, case)
+
+
+def refresh_expired_other_payer(benefits: dict, payload: dict, case: dict, source: dict) -> None:
+    """Recheck a stored additional-coverage blocker against the protected response."""
+    inputs = case['previsit_context']['inputs']
+    day = inputs.get('service_date')
+    cob = case.get('previsit_cob') or {}
+    summary = cob.get('summary') or {}
+    expired = [row['evidence_path'] for row in _stedi_entries(payload)
+               if row.get('code') == 'R' and not other_payer_applies(row, day)]
+    if (not benefits.get('has_secondary') or not expired or source.get('active_coverages') != 1
+            or case.get('previsit', {}).get('request_state') != 'complete'
+            or cob.get('state') in {'pending', 'indeterminate'}
+            or summary.get('coverage_overlap') or summary.get('benefit_overlap') or summary.get('payer_roles')):
+        return
+    fresh = case_benefits(payload, inputs, source, case)
+    binding = (benefits.get('identity') or {}).get('binding')
+    if (not binding or binding != (fresh.get('identity') or {}).get('binding')
+            or fresh.get('active') is not True or fresh.get('has_secondary') is not False
+            or fresh.get('source_errors') or fresh.get('coverage_status_conflict')
+            or fresh.get('coverage_dates_invalid') or fresh.get('service_date_matches') is False):
+        return
+    reason = 'Confirm which plan pays first and how additional coverage applies.'
+    other_reasons = [item for item in (benefits.get('review_reasons') or []) if item != reason]
+    benefits.update(has_secondary=False, expired_other_payer_ids=expired,
+                    review_reasons=other_reasons, requires_review=bool(other_reasons))
 
 
 def refresh_saved_bluecard_office_benefits(result: dict, case: dict) -> bool:

@@ -1,8 +1,32 @@
 """Bind a payer's secondary-plan statement to eCW's ordered visit coverages."""
 
+from datetime import date
 import re
 
-from app.insurance.stedi_benefits.fields import _stedi_entries, coverage_kind, eligibility_errors
+from app.insurance.stedi_benefits.fields import _dates_apply, _stedi_entries, coverage_kind, eligibility_errors
+
+
+def other_payer_applies(row: dict, day: str | None) -> bool:
+    """Keep undated or malformed other-payer evidence and use explicit COB periods."""
+    if not day:
+        return True
+    coverage = []
+    try:
+        for fields in (row.get('dates'), row.get('benefitsDateInformation')):
+            if not isinstance(fields, dict):
+                continue
+            window = fields.get('coordinationOfBenefits')
+            if isinstance(window, dict):
+                start, end = window.get('start'), window.get('end')
+                if start and end and date.fromisoformat(start) > date.fromisoformat(end):
+                    return True
+            if isinstance(window, str) and re.fullmatch(r'\d{8}-\d{8}', window) and window[:8] > window[9:]:
+                return True
+            if window:
+                coverage.append(_dates_apply({'eligibility': window}, day))
+    except (TypeError, ValueError):
+        return True
+    return not coverage or any(coverage)
 
 
 def _normal(value: object) -> str:
@@ -40,7 +64,7 @@ def primary_secondary_order(payload: dict, coverage: dict, source: dict, day: st
         return None
     reported = []
     for row in _stedi_entries(payload):
-        if (row.get('code') != 'R' or row.get('insuranceType') == 'MEDICARE_PART_A'
+        if (row.get('code') != 'R' or not other_payer_applies(row, day) or row.get('insuranceType') == 'MEDICARE_PART_A'
                 or row.get('serviceTypeCodes') and not {'30', '98'} & set(row['serviceTypeCodes'])):
             continue
         dates = (row.get('dates') or {}).get('eligibility') or {}
@@ -68,7 +92,7 @@ def reported_secondary_payer(payload: dict, day: str) -> dict | None:
         return None
     reported = []
     for row in _stedi_entries(payload):
-        if (row.get('code') != 'R' or row.get('insuranceType') == 'MEDICARE_PART_A'
+        if (row.get('code') != 'R' or not other_payer_applies(row, day) or row.get('insuranceType') == 'MEDICARE_PART_A'
                 or coverage_kind(row, payload) != 'medical'
                 or not {'30', '98'} & set(row.get('serviceTypeCodes') or [])):
             continue
@@ -95,7 +119,7 @@ def reported_medicare_part_b_secondary(payload: dict, day: str) -> dict | None:
         return None
     paths = []
     for row in _stedi_entries(payload):
-        if (row.get('code') != 'R' or row.get('insuranceType') == 'MEDICARE_PART_A'
+        if (row.get('code') != 'R' or not other_payer_applies(row, day) or row.get('insuranceType') == 'MEDICARE_PART_A'
                 or coverage_kind(row, payload) != 'medical'
                 or not {'30', '98'} & set(row.get('serviceTypeCodes') or [])):
             continue

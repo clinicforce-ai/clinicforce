@@ -496,7 +496,7 @@ def test_uhc_choice_epo_fee_schedule_keeps_clinic_network_decision(monkeypatch):
 
 
 @pytest.mark.parametrize('date_match', [None, False])
-def test_choice_plus_emg_with_unresolved_other_coverage_shows_fees_and_defers(date_match):
+def test_choice_plus_emg_with_unresolved_other_coverage_shows_fees_without_a_charge(date_match):
     from app.insurance import arrival_zero_default, encounter_summary
 
     codes = [{'id': 'ncs', 'code': '95908', 'units': 1}, {'id': 'emg', 'code': '95886', 'units': 1}]
@@ -537,7 +537,6 @@ def test_choice_plus_emg_with_unresolved_other_coverage_shows_fees_and_defers(da
         return
     assert [(line['allowed_cents'], line['allowed_basis']) for line in priced['lines']] == [
         (10000, 'bcbstx_rate_fallback'), (9000, 'payer_fee_schedule')]
-    assert guidance['collection_rule']['mode'] == 'multiple_policy_no_copay'
     summary = encounter_summary.build({**result, 'collection_guidance': guidance})
-    assert guidance['amount_cents'] == summary['collect_today_cents'] == 0
+    assert guidance['amount_cents'] is None and summary['collect_today_cents'] is None
     assert summary['integrity_error'] is None

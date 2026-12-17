@@ -9,7 +9,8 @@ from app.insurance.stedi_benefits.selection import select_benefit_rows
 from app.insurance.stedi_benefits.status import resolve_coverage_status
 from app.insurance.stedi_benefits.terms import select_cost_share_rows
 from app.insurance.stedi_benefits.family_oop import combined_individual_zero_with_family_cap
-from app.insurance.stedi_benefits.uhc_office import zero_additional_office_limit
+from app.insurance.stedi_benefits.payer_order import other_payer_applies
+from app.insurance.stedi_benefits.uhc_office import zero_additional_diagnostic_limit, zero_additional_office_limit
 
 from app.insurance.stedi_benefits.fields import (
     _deductible_message,
@@ -21,6 +22,7 @@ from app.insurance.stedi_benefits.fields import (
     _benefit_notes,
     _provider_participation,
     _stedi_entries,
+    choice_plus_271,
     coverage_kind,
     oop_plan_association,
     separate_supplementary_plan,
@@ -247,7 +249,7 @@ def normalize_stedi_271(payload: dict[str, Any], service_type_code: str, provide
     # Some payers put only the member's MBI in an R row. That identifier does
     # not identify another active medical policy or establish payer order.
     other_active_coverage = other_active_coverage or any(
-        row.get('code') == 'R' and not (
+        row.get('code') == 'R' and other_payer_applies(row, service_date) and not (
             isinstance(row.get('additionalInformation'), dict)
             and set(row['additionalInformation']) == {'mbi'}
             and not any(row.get(field) for field in (
@@ -310,6 +312,8 @@ def normalize_stedi_271(payload: dict[str, Any], service_type_code: str, provide
             return False
         labels = notes([row.get('messages'), row.get('additionalInformation')])
         if zero_additional_office_limit(payload, row, office=office, place_of_service=place_of_service, coinsurance=coinsurance):
+            return False
+        if zero_additional_diagnostic_limit(payload, row, service_type_code, place_of_service, coinsurance):
             return False
         # A plan-wide combined-tier remaining balance does not constrain a
         # selected in-network office copay when the plan gives a separate
@@ -383,7 +387,8 @@ def normalize_stedi_271(payload: dict[str, Any], service_type_code: str, provide
         review_reasons.append('The insurer returned different copay rows for this service. Their amounts or visit conditions differ, and the reply did not identify which one applies to this visit.')
     if cost_share.conflicts.get('coinsurance'):
         review_reasons.append('The insurer returned different coinsurance rows for this service. Their percentages or visit conditions differ, and the reply did not identify which one applies to this visit.')
-    if cost_share.oop_medical_candidate_ids or cost_share.oop_quarantined_ids:
+    if ((cost_share.oop_medical_candidate_ids or cost_share.oop_quarantined_ids)
+            and not (service_type_code == '73' and oop_cents is not None and choice_plus_271(payload))):
         review_reasons.append('Separate medical and supplementary coverage was returned; unassigned out-of-pocket rows are retained but cannot set this medical visit’s limit.')
     if inactive and has_active:
         review_reasons.append('The payer returned both active coverage and inactive or noncovered benefits for the selected service scope. Verify which coverage restriction applies before estimating.')

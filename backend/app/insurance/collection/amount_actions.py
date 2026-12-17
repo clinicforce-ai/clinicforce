@@ -25,7 +25,8 @@ def other_coverage_cause(result: dict, recovery: dict) -> str:
     count_label = f'{count} active policies' if count > 1 else 'more than one active policy'
     status = (result.get('coordination') or {}).get('status')
     if status == 'primacy_reported':
-        return f'the insurance search returned {count_label} but the payer-reported roles are not yet tied to all active policies'
+        return (f'the insurance search returned {count_label} but the payer-reported roles '
+                'are not yet tied to this patient and all active policies')
     if status == 'primacy_conflict':
         payer = 'UHC' if commercial.is_united_healthcare_payer(result) else 'Stedi'
         return f'the insurance search returned {count_label} and {payer} COB reported conflicting medical payer roles'

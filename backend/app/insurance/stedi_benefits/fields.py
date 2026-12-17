@@ -165,12 +165,20 @@ def oop_plan_association(row: dict, payload: dict) -> str:
                                 for benefit in same_plan_30) and len(names) == 1):
             return 'medical'
     insurance_type = str(row.get('insuranceType') or row.get('insuranceTypeCode') or '').upper()
+    if (row.get('code') == 'G' and insurance_type == 'COMMERCIAL' and index == 0 and len(plans) == 1
+            and set(row.get('serviceTypeCodes') or []) == {'30'} and choice_plus_271(payload)):
+        return 'medical'
     if '30' in {str(code) for code in row.get('serviceTypeCodes') or []} and re.search(r'\bINT MED AND RX\b', notes):
         return 'medical'
     if insurance_type in {'PPO', 'PREFERRED_PROVIDER_ORGANIZATION',
                           'PREFERRED_PROVIDER_ORGANIZATION_PPO'} and 'COMBINED' in notes:
         return 'medical_candidate'
     return 'unassigned'
+
+
+def choice_plus_271(payload: dict) -> bool:
+    return (str(payload.get('payerId') or '') in {'87726', 'KMQTZ'}
+            and [name.casefold() for name in plan_details(payload)['names']] == ['unitedhealthcare choice plus'])
 
 
 

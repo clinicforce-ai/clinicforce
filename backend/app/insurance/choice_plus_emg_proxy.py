@@ -11,7 +11,7 @@ from app.insurance.uhc_biopsy_target import _oop_remaining
 
 
 def unconfirmed_date_fee_reference(benefits: dict, codes: list[dict], pos: str | None) -> bool:
-    """Identify the Choice Plus EMG preview eligible for fee references and a claim-first hold."""
+    """Identify a Choice Plus EMG fee lookup when the payer omitted the visit-date echo."""
     names = (benefits.get('plan_details') or {}).get('names') or []
     return (pos == '11'
             and len(names) == 1 and names[0].strip().casefold() == 'unitedhealthcare choice plus'
@@ -21,8 +21,6 @@ def unconfirmed_date_fee_reference(benefits: dict, codes: list[dict], pos: str |
             and patient_benefits_bound(benefits.get('identity'))
             and benefits.get('active') is True and benefits.get('service_date_matches') is None
             and (benefits.get('coverage_evidence') or {}).get('status') == 'ACTIVE'
-            and benefits.get('has_secondary') is True
-            and (benefits.get('primary_secondary_order') or {}).get('status') != 'verified'
             and not any(benefits.get(key) for key in ('coverage_dates_invalid', 'coverage_status_conflict',
                                                      'historical_only', 'network_conflict', 'source_errors')))
 

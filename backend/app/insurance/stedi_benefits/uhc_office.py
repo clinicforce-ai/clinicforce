@@ -3,7 +3,7 @@
 from decimal import Decimal, InvalidOperation
 
 from app.insurance.stedi_benefits.fields import (
-    _benefit_notes, _network_indicator, _stedi_cents,
+    _benefit_notes, _network_indicator, _procedure, _stedi_cents, choice_plus_271,
 )
 
 
@@ -33,3 +33,22 @@ def zero_additional_office_limit(payload: dict, row: dict, *, office: bool,
             and all(label.strip().upper() in
                     {'HIGHEST BENEFIT', 'ADDITIONAL COVERED PER OCCURRENCE'}
                     for label in labels))
+
+
+def zero_additional_diagnostic_limit(payload: dict, row: dict, service: str,
+                                     pos: str | None, coinsurance: dict | None) -> bool:
+    """An additional-dollar field leaves the separately returned diagnostic benefit in place."""
+    raw_percent = (coinsurance or {}).get('benefitPercent', (coinsurance or {}).get('percent'))
+    try:
+        percent = Decimal(str(raw_percent))
+    except (InvalidOperation, ValueError):
+        return False
+    labels = _benefit_notes([row.get('messages'), row.get('additionalInformation')])
+    return (service == '73' and pos == '11' and percent.is_finite() and percent > 0
+            and row.get('code') == 'F' and row.get('serviceTypeCodes') == ['73']
+            and not _procedure(row) and not row.get('quantity')
+            and _network_indicator(row) in {'Y', 'YES', 'IN_NETWORK'}
+            and _stedi_cents(row.get('benefitAmount')) == 0
+            and (row.get('timeQualifier') or row.get('timeQualifierCode')) in {'VISIT', '27'}
+            and all(label.strip().upper() in {'HIGHEST BENEFIT', 'ADDITIONAL COVERED PER OCCURRENCE'} for label in labels)
+            and choice_plus_271(payload))
