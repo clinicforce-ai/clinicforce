@@ -99,7 +99,7 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
       patient_address: { line1: '100 Example Ave', line2: null, city: 'Albany', state: 'NY', postal_code: '12207', country: null },
       network_status: 'in_network', network_evidence: { source: 'clinic_product_roster', reason: 'Synthetic NMCT participation.' }, plan_name: 'Example PPO', plan_type: 'PPO',
       benefits: { copay_cents: 2500, coinsurance_percent: '0', deductible_annual_cents: partial ? null : 100000, deductible_remaining_cents: partial ? null : 40000,
-        oop_annual_cents: 300000, oop_remaining_cents: 120000 },
+        oop_annual_cents: 300000, oop_remaining_cents: 120000, oop_scope: 'family' },
       lines: isEmg ? [{ code: ncsCode, units: 1, role: 'nerve', service_type: '73', allowed_cents: 20000, patient_cents: 5000,
         rate_source: 'Synthetic NCS rate', benefits: { coinsurance_percent: '25' }, issues: [], conditions: [] },
         { code: '95886', units: 1, role: 'muscle', service_type: '73', allowed_cents: 10000, patient_cents: 2500,
@@ -199,6 +199,9 @@ try {
   assert.match(await page.getByText('Amount to pay at the visit').locator('..').innerText(), /\$25\.00/)
   assert.match(await page.locator('.prebooking-service-row').innerText(), /Synthetic signed rate/)
   assert.equal(await page.locator('.prebooking-benefit-section').getByText('Deductible remaining').count(), 1)
+  const benefits = await page.locator('.prebooking-benefit-section').innerText()
+  assert.match(benefits, /Annual family out-of-pocket max\s+\$3,000\.00/)
+  assert.match(benefits, /Family out-of-pocket remaining\s+\$1,200\.00/)
   partial = true
   await page.getByLabel('Member ID').fill('SYNTHETIC3')
   await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()

@@ -254,6 +254,7 @@ class PrebookingEstimateTerms(Model):
     deductible_remaining_cents: int | None
     oop_annual_cents: int | None
     oop_remaining_cents: int | None
+    oop_scope: Literal["family"] | None = Field(default=None, description="Family annual limit and remaining balance apply to the selected service.")
     deductible_applicability: str | None
     authorization_signal: str | None
     referral_signal: str | None
@@ -395,6 +396,8 @@ class PrebookingEstimateResponse(Model):
     self_pay_items: list[dict[str, Any]] = Field(default_factory=list)
     patient_question: str | None = Field(default=None, description="A missing patient fact ClinicForce can act on after electronic recovery.")
     recovery_reason: str | None = Field(default=None, description="Classified payer or visit evidence gap.")
+    identity_dependencies: list[str] = Field(default_factory=list, description="Exact electronic identity source outcomes when a patient identity could not be verified.")
+    benefit_review: dict | None = Field(default=None, description="Missing fields, scope conflicts, and stopping reason after benefit evidence recovery.")
     place_of_service: str | None = Field(default=None, description="Place of service used to bind the estimate and any payer inquiry.")
     secondary_evidence: dict | None = Field(default=None, description="Bound secondary eligibility check, evidence paths and applicable verified rule.")
     cost_share_protected: bool = Field(default=False, description="The current member-bound payer response establishes a medical cost-sharing protection.")

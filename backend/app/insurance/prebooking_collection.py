@@ -16,10 +16,13 @@ from app.insurance.stedi_benefits.status import dated_rows
 
 
 def _terms(benefits: dict) -> dict:
-    return {key: benefits.get(key) for key in ("copay_cents", "coinsurance_percent",
-            "deductible_annual_cents", "deductible_remaining_cents", "oop_annual_cents",
-            "oop_remaining_cents", "deductible_applicability", "authorization_signal",
-            "referral_signal", "resolved_service_type", "accumulator_evidence")}
+    values = {key: benefits.get(key) for key in ("copay_cents", "coinsurance_percent",
+              "deductible_annual_cents", "deductible_remaining_cents", "oop_annual_cents",
+              "oop_remaining_cents", "deductible_applicability", "authorization_signal",
+              "referral_signal", "resolved_service_type", "accumulator_evidence")}
+    if benefits.get("oop_balance_scope") == "aggregate":
+        values["oop_scope"] = "family"
+    return values
 
 
 def _unresolved_collection() -> dict:

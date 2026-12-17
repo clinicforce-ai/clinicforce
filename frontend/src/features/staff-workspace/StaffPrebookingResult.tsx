@@ -51,11 +51,19 @@ function BenefitTerms({ terms }: { terms: PrebookingTerms }) {
         <dd>{benefitMoney(terms.deductible_remaining_cents)}</dd>
       </div>
       <div>
-        <dt>Annual out-of-pocket max</dt>
+        <dt>
+          {terms.oop_scope === 'family'
+            ? 'Annual family out-of-pocket max'
+            : 'Annual out-of-pocket max'}
+        </dt>
         <dd>{benefitMoney(terms.oop_annual_cents)}</dd>
       </div>
       <div>
-        <dt>Out-of-pocket remaining</dt>
+        <dt>
+          {terms.oop_scope === 'family'
+            ? 'Family out-of-pocket remaining'
+            : 'Out-of-pocket remaining'}
+        </dt>
         <dd>{benefitMoney(terms.oop_remaining_cents)}</dd>
       </div>
     </dl>
@@ -281,7 +289,9 @@ export default function StaffPrebookingResult({
                     result.network_evidence?.reason_code === 'product_link_missing'
                   ? 'The insurer named this plan, but NMCT has not linked that exact plan to its contract for the selected provider and office.'
                   : result.network_evidence?.reason ||
-                    'The insurer did not state whether this NMCT provider participates in this member’s plan. Benefit-row network labels describe plan rules, not provider participation.'}
+                    (result.network_status !== 'unknown'
+                      ? 'Verified for this provider and member plan.'
+                      : 'The insurer did not state whether this NMCT provider participates in this member’s plan. Benefit-row network labels describe plan rules, not provider participation.')}
             </small>
           )}
         </div>
@@ -382,7 +392,7 @@ export default function StaffPrebookingResult({
             <strong>{patient || 'Not calculated'}</strong>
             <small>
               {patient
-                ? 'Not an amount to collect before the visit'
+                ? 'See the collection decision above for the amount due at the visit.'
                 : 'The selected service has a clinic rate, but member cost sharing could not be calculated.'}
             </small>
           </div>

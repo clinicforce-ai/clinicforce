@@ -19,6 +19,8 @@ from app.logs.collection_audit import collection_event
 
 TOOLS = {
     "start_estimate": "Initialize the authenticated clinic, date and planned-service scope for this request.",
+    "plan_visit_scope": "Validate the configured visit type, provisional CPTs and service date.",
+    "search_ecw_coverage": "Check the configured eCW capability for exact member-ID Coverage search and validate a uniquely matching patient and payer.",
     "search_clinic_identity": "Look up the exact member and birth date in practice-owned historical 271s, indexed RDS demographics, linked card OCR and corroborating eCW policy records.",
     "read_ecw_policy": "Read the authorized chart's current coverage and policyholder relationship.",
     "read_ecw_history": "Find a dated completed office visit with the exact provider to determine a provisional established-patient scope.",
@@ -59,7 +61,7 @@ def _converse(messages: list[dict], names: list[str]) -> dict:
         "inferenceConfig": {"temperature": 0, "maxTokens": 224},
     }
     if any(model in BEDROCK_MODEL_ID for model in ("amazon.nova", "anthropic.claude-haiku")):
-        config["toolChoice"] = {"tool": {"name": names[0]}} if len(names) == 1 else {"any": {}}
+        config["toolChoice"] = {"any": {}}
     try:
         return client.converse(**request)
     except ClientError as exc:
@@ -79,6 +81,10 @@ class Execution:
     history: list[dict] = field(default_factory=list)
     unavailable: bool = False
     attempts: int = 0
+    started: float = field(default_factory=monotonic)
+
+    def seconds_left(self) -> float:
+        return max(0.0, 42 - (monotonic() - self.started))
 
     async def select(self, names: list[str], facts: dict) -> tuple[str | None, str | None]:
         if self.unavailable or self.attempts >= 13:
@@ -108,27 +114,22 @@ class Execution:
             self.unavailable = True
         finally:
             collection_event("prebooking_agent_invocation", stage="prebooking", source="bedrock",
-                outcome="deterministic_fallback" if self.unavailable else audit_outcome,
+                outcome="deterministic_fallback" if self.unavailable else audit_outcome, count=len(names),
                 duration_ms=round((monotonic() - start) * 1000))
         return None, None
 
-    def record(self, ref: str | None, outcome: str) -> None:
+    def record(self, ref: str | None, outcome: str, evidence: dict | None = None) -> None:
         if ref:
             self.history.append({"role": "user", "content": [{"toolResult": {"toolUseId": ref,
-                "content": [{"json": {"outcome": outcome}}]}}]})
+                "content": [{"json": {"outcome": outcome, **(evidence or {})}}]}}]})
 
     async def required(self, name: str, action: Callable[[], Awaitable], **facts):
-        _, ref = await self.select([name], facts)
-        try:
-            result = await action()
-        except Exception:
-            self.record(ref, "source_error")
-            raise
+        result = await action()
         outcome = "received" if result is not None else "no_evidence"
         if isinstance(result, dict) and "collection" in result:
             outcome = ("amount_supported" if result["collection"].get("amount_cents") is not None
                        else "more_evidence_required")
-        self.record(ref, outcome)
+        self.context.setdefault("completed_steps", {})[name] = outcome
         collection_event("prebooking_agent_tool", stage="prebooking", source=name, outcome=outcome)
         return result
 

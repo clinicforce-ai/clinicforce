@@ -288,13 +288,17 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
             and office.get("deductible_remaining_cents") != 0 and office.get("deductible_annual_cents") != 0):
         collection["reason"] += " The insurer reports 0% office coinsurance but does not say whether the office visit is subject to the deductible."
     displayed_terms = _terms(benefits)
-    if (verified and network == "in_network" and identity.patient_benefits_bound(comparison)
-            and len(priced_lines) == 1 and priced_lines[0]["role"] == "visit"):
-        # General STC 30 can contain coverage while office STC 98 carries terms.
+    if verified and len(priced_lines) == 1 and priced_lines[0]["role"] == "visit":
         office_terms = priced_lines[0]["benefits"]
-        for key, value in office_terms.items():
-            if displayed_terms.get(key) is None and value is not None:
-                displayed_terms[key] = value
+        if network == "in_network":
+            # General STC 30 can contain coverage while office STC 98 carries terms.
+            for key, value in office_terms.items():
+                if displayed_terms.get(key) is None and value is not None:
+                    displayed_terms[key] = value
+        if office_terms.get("oop_scope") == "family":
+            # Keep the controlling balance and its annual limit in the same scope.
+            displayed_terms.update({key: office_terms[key] for key in (
+                "oop_scope", "oop_annual_cents", "oop_remaining_cents", "accumulator_evidence")})
     if secondary_share is not None:
         priced_lines[0]["patient_cents"] = totals[4] - secondary_share
         totals = (*totals[:2], totals[2] + secondary_share, totals[3] + secondary_share,
@@ -331,6 +335,16 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
                 gaps.append("out_of_pocket")
             if (row.get("rate_resolution") or {}).get("status") in {"RATE_UNAVAILABLE", "RATE_CONFLICT"}:
                 gaps.append("payer_allowance" if network == "out_of_network" else "clinic_rate")
+    network_evidence = result.get("network_evidence") or {}
+    if verified:
+        confirmed_source = benefits.get("network_source")
+        if not network_evidence.get("source") or network_evidence.get("decision") == "lacking_applicable_network_evidence":
+            network_evidence = {**network_evidence, "source": confirmed_source,
+                "decision": "confirmed_participating" if network == "in_network" else "confirmed_nonparticipating",
+                "reason": ("Current clinic evidence confirms this provider participates for the member's plan."
+                           if network == "in_network" else "Current evidence confirms nonparticipation for this provider and plan.")}
+            if confirmed_source == "payer_participation_message":
+                network_evidence["reason"] = "The payer confirmed the provider's participation status for this plan."
     secondary_evidence = ({key: coordination.get(key) for key in ("mode", "check_id", "evidence_ids", "rule_source")}
                           if benefits.get("resolved_secondary") else None)
     return {"financial_gaps": list(dict.fromkeys(gaps)), "place_of_service": (context or {}).get("place_of_service"),
@@ -340,7 +354,7 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
             "cost_share_protected": cost_share_protected,
             "qmb_protected": benefits.get("qmb_status") == "protected" or (protection or {}).get("status") == "qmb",
             "deposit_protected": benefits.get("qmb_status") == "protected" or bool(benefits.get("has_secondary") or benefits.get("resolved_secondary")) or prebooking_cash.public_program_reported(payload, product),
-            "network_evidence": result.get("network_evidence"), "plan_name": plan or ("Original Medicare Part B" if part_b_active else "Original Medicare (Part B status unconfirmed)" if original_medicare else None), "plan_type": prebooking.plan_type(payload) if identity.patient_benefits_bound(comparison) else None,
+            "network_evidence": network_evidence or None, "plan_name": plan or ("Original Medicare Part B" if part_b_active else "Original Medicare (Part B status unconfirmed)" if original_medicare else None), "plan_type": prebooking.plan_type(payload) if identity.patient_benefits_bound(comparison) else None,
             "benefits": displayed_terms, "lines": priced_lines,
             "allowed_total_cents": allowed_total,
             "plan_total_cents": totals[2] if ready else None,

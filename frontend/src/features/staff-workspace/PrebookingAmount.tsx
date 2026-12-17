@@ -36,7 +36,7 @@ export default function PrebookingAmount({
         : deferred
           ? 'Pre-booking collection'
           : 'Amount to pay at the visit'
-  const value = deferred ? (responsibility ?? null) : amount
+  const value = deferred ? null : amount
 
   useEffect(() => {
     card.current?.focus()
@@ -51,6 +51,9 @@ export default function PrebookingAmount({
     >
       <span>{label}</span>
       <strong>{value === null ? 'Collection on hold' : currency.format(value / 100)}</strong>
+      {deferred && responsibility != null && (
+        <small>Estimated patient share {currency.format(responsibility / 100)}</small>
+      )}
       {(decision === 'deposit' || decision === 'partial' || decision === 'protected') &&
         responsibility == null && (
           <small>Other visit charges may be determined after the claim.</small>

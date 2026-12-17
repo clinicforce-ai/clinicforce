@@ -85,6 +85,9 @@ def apply(terms: dict, payload: dict, stc: str, code: str, day: str, rules: dict
             continue
         if mode == "aggregate":
             remaining, source = fam, fam_id
+            if kind == "oop":
+                terms["oop_annual_cents"] = family.get("annual_cents")
+                terms["oop_annual_id"] = family.get("annual_source_id")
         elif mode == "embedded" and ind is not None and fam is not None:
             remaining, source = min(ind, fam), f"{ind_id}+{fam_id}"
         elif mode == "embedded" and (ind == 0 or fam == 0):

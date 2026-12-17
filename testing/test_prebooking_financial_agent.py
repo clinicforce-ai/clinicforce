@@ -149,7 +149,7 @@ def test_prebooking_agent_recovers_raw_office_copay_and_reference(monkeypatch):
     assert {"phase": "recovering_eligibility"} in events
     result = events[-1]["result"]
     assert payer_calls == ["30", "98"]
-    assert model_calls[0] == ["start_estimate"]
+    assert model_calls[0] == ["start_estimate", "plan_visit_scope"]
     assert any("inspect_raw_271" in tools for tools in model_calls)
     assert result["network_status"] == "in_network"
     assert result["lines"][0]["rate_basis"] == "bcbstx_rate_fallback"
@@ -159,6 +159,62 @@ def test_prebooking_agent_recovers_raw_office_copay_and_reference(monkeypatch):
     assert result["collection"]["amount_cents"] == 500
     assert result["collection"]["estimated_patient_responsibility_cents"] == 500
     assert result["payer_call"] is None
+
+
+def test_office_estimate_displays_verified_family_oop_pair_from_first_check(monkeypatch):
+    app, calls, _ = fixture_app(monkeypatch)
+    payload = payer_response("98")
+    plan = payload["plans"][0]
+    plan["name"] = "Synthetic Aetna POS Family Plan"
+    rows = plan["benefits"]
+
+    def term(service, coverage, network):
+        return {"service": {"system": "STC", "value": service}, "coverageLevel": coverage,
+                "network": {"indicator": network}}
+
+    office = term("98", "FAMILY", "IN_NETWORK")
+    office["messages"] = ["PHYSICIAN OFFICE VISIT SPECIALIST"]
+    rows["coPayment"] = [{**office, "amount": "0", "timePeriod": "VISIT"}]
+    rows["coInsurance"] = [{**office, "percent": "0.10"}]
+    rows["deductible"] = [{**term("30", level, "IN_NETWORK"), "amount": "0", "timePeriod": "REMAINING"}
+                          for level in ("INDIVIDUAL", "FAMILY")]
+    rows["outOfPocket"] = [
+        {**term("30", "INDIVIDUAL", "IN_AND_OUT_OF_NETWORK"), "amount": "0", "timePeriod": period}
+        for period in ("CALENDAR_YEAR", "REMAINING")
+    ] + [
+        {**term("30", "FAMILY", network), "amount": amount, "timePeriod": period}
+        for network, period, amount in (
+            ("IN_NETWORK", "CALENDAR_YEAR", "7200"),
+            ("IN_NETWORK", "REMAINING", "3245.67"),
+            ("OUT_OF_NETWORK", "CALENDAR_YEAR", "14400"),
+            ("OUT_OF_NETWORK", "REMAINING", "10445.67"))
+    ]
+
+    async def submit(body):
+        item, = body["encounter"]["services"]
+        calls.append(item["value"])
+        return {"outcome": "complete", "payload": payload}
+
+    monkeypatch.setattr(stedi.Client, "check", AsyncMock(side_effect=submit))
+    monkeypatch.setattr(commercial_previsit_pricing.aetna_fees, "visit_rates", lambda *args: (
+        "commercial", [{"code": "99204", "allowed_cents": 13895, "basis": "aetna_fee_schedule",
+                        "source_reference": "synthetic-approved-fee"}], []))
+
+    async def check():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            result = await client.post("/api/staff/prebooking-estimate/check", json=REQUEST)
+        assert result.status_code == 200
+        return result.json()
+
+    result = asyncio.run(check())
+    assert calls == ["30"]
+    assert result["collection"]["amount_cents"] == 1390
+    assert result["plan_total_cents"] == 12505
+    for terms in (result["benefits"], result["lines"][0]["benefits"]):
+        assert (terms["oop_scope"], terms["oop_annual_cents"], terms["oop_remaining_cents"]) == ("family", 720000, 324567)
+        family = terms["accumulator_evidence"]["oop"]["in_network"]["family"]
+        assert family["annual_source_id"] == "plans[0].benefits.outOfPocket[2]"
+        assert family["source_id"] == "plans[0].benefits.outOfPocket[3]"
 
 
 def test_targeted_cpt_resolves_missing_coinsurance_without_a_second_general_check(monkeypatch):

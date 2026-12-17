@@ -82,6 +82,7 @@ export type PrebookingTerms = {
   deductible_remaining_cents: number | null
   oop_annual_cents: number | null
   oop_remaining_cents: number | null
+  oop_scope?: 'family' | null
   deductible_applicability: string | null
   authorization_signal: string | null
   referral_signal: string | null
