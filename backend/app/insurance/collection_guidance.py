@@ -198,7 +198,7 @@ def build(result: dict, review: dict | None = None) -> dict:
         amount = 0
         guidance.update(status='zero_advance', basis='qmb_protection',
             reason='Confirmed member-bound QMB protection prohibits collecting Medicare cost sharing at check-in.')
-    amount = uhc_qmb_office.apply(result, guidance, amount, unresolved_order, same_policy_conflict, line_blocker, source_errors)
+    amount = uhc_qmb_office.apply(result, guidance, amount, unresolved_order, same_policy_conflict, line_blocker, source_errors, qmb_unresolved=bool(qmb_unresolved), adverse=bool(adverse or note))
     geha_zero_office = (
         benefits.get('published_plan_rule') == GEHA_HIGH_PSHB_MA_16615_2026
         and active_payer_benefits and verified_in_network(benefits)

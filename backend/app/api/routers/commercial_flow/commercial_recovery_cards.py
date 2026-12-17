@@ -2,14 +2,65 @@
 from __future__ import annotations
 
 from app.api.routers import commercial_estimator as _api
-from app.insurance import published_plan_benefits
+from app.insurance import library_network_exclusions, published_plan_benefits
 
 
 def _unique_ecw_member_conflict(card_check: dict, coverage: dict) -> bool:
     return (card_check['status'] == 'conflict' and card_check['conflicts'] == ['member_id']
-            and not card_check['differences'] and coverage['active_coverages'] == 1
+            and (not card_check['differences'] or card_check.get('uhc_medicare_zero_suffix')
+                 and card_check['differences'] == ['payer_name']) and coverage['active_coverages'] == 1
             and not coverage.get('other_active_coverage') and coverage['patient_id']
             and coverage['coverage_id'] and coverage['member_id'])
+
+
+def prepare_uhc_medicare_ecw_check(check: dict, coverage: dict, source: dict) -> bool:
+    """Identify the sole UHC self policy when the current card supplies no usable ID."""
+    if (_api.stedi_discovery.normalized(source.get('payer')) != 'uhcmedicare'
+            or coverage.get('active_coverages') != 1 or coverage.get('other_active_coverage')
+            or not coverage.get('patient_id') or not coverage.get('coverage_id')
+            or coverage.get('relationship') not in {'18', 'self'}
+            or not _api.re.fullmatch(r'\d{9}', _api.stedi_discovery.normalized(coverage.get('member_id')))):
+        return False
+    suffix = check.get('uhc_medicare_zero_suffix') and _unique_ecw_member_conflict(check, coverage)
+    no_card_identity = (check.get('status') in {'not_found', 'unavailable'}
+                        or check.get('status') == 'unverified' and check.get('card_identity_unreadable'))
+    if suffix or no_card_identity:
+        check['uhc_medicare_ecw_inquiry'] = True
+        return True
+    return False
+
+
+def confirm_uhc_medicare_ecw_check(result: dict, payload: dict, inputs: dict, source: dict, payer_id: str) -> None:
+    """Bind the UHC reply to the checked eCW policy and the inquiry provider."""
+    check = result.get('card_check') or {}
+    if not check.get('uhc_medicare_ecw_inquiry') or not payload or payer_id != 'KMQTZ':
+        return
+    coverage = _api._coverage_snapshot(inputs, source)
+    benefits = result['benefits']
+    if (payload.get('payerId') not in {'KMQTZ', '87726'}
+            or payload.get('dependent') or _api.commercial.eligibility_errors(payload)
+            or benefits.get('active') is not True or benefits.get('source_errors')):
+        return
+    names = (benefits.get('plan_details') or {}).get('names') or []
+    if len(names) != 1 or library_network_exclusions.product_kind(names[0]) != 'group_medicare_advantage_ppo':
+        return
+    rendering = source.get('rendering_provider') or {}
+    expected_provider = (rendering.get('npi') or (inputs.get('rendering_provider') or {}).get('npi')
+                         if rendering.get('first_name') and rendering.get('last_name')
+                         else (source.get('billing_provider') or {}).get('npi'))
+    person = _api.commercial.payer_person(payload.get('subscriber') or {})
+    norm = _api.stedi_discovery.normalized
+    member = norm(coverage['member_id'])
+    if (not expected_provider or str((payload.get('provider') or {}).get('npi') or '') != str(expected_provider)
+            or norm(person.get('memberId')) not in {member, member + '00'}
+            or not all(coverage.get(key) and norm(person.get(field)) == norm(coverage[key])
+                       for field, key in (('firstName', 'patient_first'), ('lastName', 'patient_last')))
+            or not coverage.get('patient_birth_date') or _api.insurance_identity.birth_date(person.get('dateOfBirth'))
+            != _api.insurance_identity.birth_date(coverage['patient_birth_date'])):
+        return
+    check['uhc_medicare_ecw_response_match'] = True
+    if check.get('uhc_medicare_zero_suffix') and _unique_ecw_member_conflict(check, coverage):
+        check.update(status='matched', conflicts=[], differences=[], payer_response_match=True)
 
 
 def _independent_ecw_policy_check(card_check: dict, coverage: dict, source: dict, day: str) -> bool:
@@ -110,6 +161,8 @@ def _compare_card_hints(card: dict, inputs: dict, source: dict) -> dict:
         return result
     if not fields.get('member_id') and not card.get('reference_only'):
         result['status'] = 'unverified'
+        result['card_identity_unreadable'] = not any(fields.get(key) for key in (
+            'member_name', 'birth_date', 'group_number', 'payer', 'payer_id', 'cms_plan_id', 'plan_name'))
         return result
     payer_difference = bool(source.get('payer') and fields.get('payer') and
         _api.stedi_discovery.normalized(source['payer']) != _api.stedi_discovery.normalized(fields['payer']) and
@@ -137,6 +190,14 @@ def _compare_card_hints(card: dict, inputs: dict, source: dict) -> dict:
         result['office_visit_copay_pair'] = fields['office_visit_copay_pair']
     base, extended = sorted((_api.stedi_discovery.normalized(inputs.get('member_id')),
                              _api.stedi_discovery.normalized(fields.get('member_id'))), key=len)
+    if (patient_bound and card.get('source') == 'ecw_card' and not card.get('reference_only')
+            and _api.stedi_discovery.normalized(source.get('payer')) == 'uhcmedicare'
+            and _api.stedi_discovery.normalized(fields.get('payer')) == 'unitedhealthcare'
+            and inputs.get('relationship') in {'18', 'self'}
+            and _api.re.fullmatch(r'\d{9}', base) and extended == base + '00'
+            and _api.stedi_discovery.normalized(inputs.get('member_id')) == base
+            and (not fields.get('member_name') or name_matches) and (not card_dob or dob_matches)):
+        result['uhc_medicare_zero_suffix'] = True
     cigna_suffix_card = bool(patient_bound and name_matches and (not card_dob or dob_matches)
         and _api.re.search(r'\bCigna\b', str(source.get('payer') or ''), _api.re.I)
         and str(fields.get('payer') or '').casefold() == 'cigna'
