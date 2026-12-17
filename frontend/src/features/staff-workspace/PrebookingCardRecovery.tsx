@@ -5,13 +5,17 @@ import {
 } from '../../services/api/prebooking-eligibility'
 
 const messages = {
-  awaiting_card: 'Share this one-use upload link with the patient. ClinicForce will verify the card and continue this estimate automatically.',
+  awaiting_card:
+    'Share this one-use upload link with the patient. ClinicForce will verify the card and continue this estimate automatically.',
   checking: 'Card verified. ClinicForce is checking Medicare coverage.',
   complete: 'ClinicForce updated the estimate.',
-  card_unavailable: 'The card was received but could not be read. Start another check to request a clearer card.',
-  card_unverified: 'The card did not verify this patient’s Medicare number and name. Start another check to request the current card.',
+  card_unavailable:
+    'The card was received but could not be read. Start another check to request a clearer card.',
+  card_unverified:
+    'The card did not verify this patient’s Medicare number and name. Start another check to request the current card.',
   visit_date_passed: 'The planned visit date has passed. Start a check for the new visit date.',
-  review_submission: 'The check may have reached Stedi. Review transaction activity before checking again.',
+  review_submission:
+    'The check may have reached Stedi. Review transaction activity before checking again.',
   expired: 'This upload link has expired. Start another check to request a new link.',
 }
 
@@ -49,7 +53,10 @@ export default function PrebookingCardRecovery({
   }, [linkId, onEstimate])
 
   return (
-    <section className="staff-panel prebooking-card-request" aria-label="Secure Medicare card capture">
+    <section
+      className="staff-panel prebooking-card-request"
+      aria-label="Secure Medicare card capture"
+    >
       <h2>Medicare card</h2>
       <p role="status">{messages[state]}</p>
       {state === 'awaiting_card' && (

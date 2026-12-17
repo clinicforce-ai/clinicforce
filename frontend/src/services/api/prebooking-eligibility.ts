@@ -304,7 +304,14 @@ export const getPrebookingCardLink = (linkId: string) =>
 
 export const getPrebookingCardRecovery = (linkId: string) =>
   request<{
-    state: 'awaiting_card' | 'checking' | 'complete' | 'card_unavailable'
-      | 'card_unverified' | 'visit_date_passed' | 'review_submission' | 'expired'
+    state:
+      | 'awaiting_card'
+      | 'checking'
+      | 'complete'
+      | 'card_unavailable'
+      | 'card_unverified'
+      | 'visit_date_passed'
+      | 'review_submission'
+      | 'expired'
     result: PrebookingEstimate | null
   }>(`/api/staff/prebooking/card-recovery/${encodeURIComponent(linkId)}`)
