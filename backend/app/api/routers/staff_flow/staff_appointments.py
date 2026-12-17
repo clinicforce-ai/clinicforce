@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 
 from app.core import ecw_card_refresh, staff_store, staff_deletions
 from app.insurance import ecw_backend, store
+from app.insurance.ecw import ecw_coverage_status
 
 from app.api.routers import staff as _staff
 
@@ -32,6 +33,33 @@ class DateVisit(BaseModel):
 class DateAppointmentsResponse(BaseModel):
     date: Date = Field(description='Practice-local day searched at eCW.')
     visits: list[DateVisit] = Field(description='Only encounters mapped to this clinic’s confirmed patient links.')
+
+
+class CoverageStatusRequest(BaseModel):
+    patient_ids: list[str] = Field(min_length=1, max_length=ecw_coverage_status.MAX_PATIENTS,
+        description='ClinicForce patient IDs for visible rows. Only confirmed eCW links in the requesting practice are read.')
+
+
+class CoverageStatusResponse(BaseModel):
+    statuses: dict[str, ecw_coverage_status.CoverageStatus] = Field(
+        description='By confirmed clinic patient ID. Empty means eCW returned a complete empty Coverage search. '
+                    'On file means eCW returned at least one matching record. Unavailable means the read could not be verified.')
+
+
+@router.post('/patients/ecw-coverage-status', response_model=CoverageStatusResponse,
+             description='Read coverage for selected patients in the clinical list. A completed empty eCW Coverage search '
+                         'can prompt staff to confirm self-pay. The eCW Self Pay checkbox state is unavailable through '
+                         'this read. The operation is read-only and does not submit an eligibility inquiry.')
+async def patient_coverage_status(body: CoverageStatusRequest, request: Request):
+    actor = await _staff.require_staff(request)
+    practice_id = actor['practice_id']
+    requested = set(body.patient_ids)
+    linked = await run_in_threadpool(staff_store.linked_ecw_patient_ids, practice_id)
+    patient_links = {patient_id: ecw_id for ecw_id, patient_ids in linked.items()
+                     for patient_id in patient_ids if patient_id in requested}
+    result = await ecw_coverage_status.statuses(practice_id, set(patient_links.values())) if patient_links else {}
+    return JSONResponse({'statuses': {patient_id: result[ecw_id] for patient_id, ecw_id in patient_links.items()}},
+                        headers=NO_STORE)
 
 
 async def _appointments_for_date(practice_id: str, day: str) -> JSONResponse:

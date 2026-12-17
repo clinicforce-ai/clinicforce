@@ -1,4 +1,4 @@
-import { request } from './client'
+import { json, request } from './client'
 import { type SavedInsuranceCheck } from './staff-history'
 
 export interface ClinicalPatient {
@@ -41,6 +41,14 @@ export interface ClinicalDashboard {
 }
 
 export const getClinicalPatients = () => request<ClinicalDashboard>('/api/staff/patients/dashboard')
+
+export type EcwCoverageStatus = 'empty' | 'on_file' | 'unavailable'
+
+export const getEcwCoverageStatuses = (patientIds: string[]) =>
+  request<{ statuses: Record<string, EcwCoverageStatus> }>(
+    '/api/staff/patients/ecw-coverage-status',
+    json({ patient_ids: patientIds }),
+  )
 
 export type DateAppointments = {
   date: string

@@ -99,7 +99,15 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
     body = { date: today, visits: [
       { clinic_patient_id: '6', date: today, start: `${today}T09:00:00-05:00`, status: 'booked' },
       { clinic_patient_id: '6', date: today, start: `${today}T10:00:00-05:00`, status: 'booked' },
+      ...(process.env.SELF_PAY_WARNING_CASE ? ['1', '2', '4'].map((id) => ({
+        clinic_patient_id: id, date: today, start: `${today}T11:00:00-05:00`, status: 'booked',
+      })) : []),
     ] }
+  } else if (path === '/api/staff/patients/ecw-coverage-status') {
+    const ids = route.request().postDataJSON().patient_ids
+    assert(!ids.includes('4'), 'Unlinked patients must not be sent for a Coverage read.')
+    const statuses = { '6': 'empty', '1': 'on_file', '2': 'unavailable' }
+    body = { statuses: Object.fromEntries(ids.map((id) => [id, statuses[id] || 'on_file'])) }
   } else if (path === '/api/staff/patients/appointment-date') {
     exactDateReads += 1
     const selectedDate = new URL(route.request().url()).searchParams.get('day')
@@ -224,7 +232,18 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
 
 try {
   await page.goto(process.env.UI_URL || 'http://127.0.0.1:5182/?staff')
-  if (process.env.CARD_STATUS_CASE) {
+  if (process.env.SELF_PAY_WARNING_CASE) {
+    const rows = page.locator('.clinical-visit-group[open] .clinical-patient-row')
+    const warning = 'No insurance on file in eCW. Confirm self-pay.'
+    await rows.filter({ hasText: 'Patient 06' }).locator('.staff-status-attention').getByText(warning).waitFor({ timeout: 8_000 })
+    await rows.filter({ hasText: 'Patient 02' }).getByText('Could not check eCW coverage.').waitFor()
+    for (const patient of ['Patient 01', 'Patient 02', 'Patient 04']) {
+      assert.equal(await rows.filter({ hasText: patient }).getByText(warning).count(), 0)
+    }
+    assert.equal(await rows.getByText(warning).count(), 1)
+    assert.deepEqual(errors, [])
+    console.log('PASS: only the patient with a complete empty eCW Coverage read shows the amber self-pay warning')
+  } else if (process.env.CARD_STATUS_CASE) {
     const filter = page.getByLabel('Insurance card status')
     await filter.selectOption('available')
     await waitForSingleSearchResult('Patient 02')
