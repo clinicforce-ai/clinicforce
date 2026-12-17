@@ -251,6 +251,7 @@ def test_generic_patient_documents_return_both_drug_and_medical_card_pdfs():
 
 def test_card_document_searches_overlap_and_keep_patient_wide_results():
     document = {'resourceType': 'DocumentReference', 'id': 'card', 'status': 'current',
+                'date': '2026-09-08T00:00:00-05:00',
                 'subject': {'reference': 'Patient/synthetic'}, 'description': 'Insurance card',
                 'content': [{'attachment': {'contentType': 'image/png',
                                             'data': base64.b64encode(b'synthetic-card').decode()}}]}
@@ -272,6 +273,12 @@ def test_card_document_searches_overlap_and_keep_patient_wide_results():
             cards = await ecw.insurance_cards('synthetic', transport=httpx.MockTransport(handler))
         assert [item['id'] for item in cards] == ['card:0']
         assert maximum_active == 2
+
+        with patch.object(ecw, 'settings', return_value=('client', 'https://ehr.example.test/fhir')), \
+             patch.object(ecw, '_access_token', AsyncMock(return_value='synthetic-token')):
+            cards_with_bytes = await ecw.insurance_cards('synthetic', include_bytes=True,
+                                                         transport=httpx.MockTransport(handler))
+        assert cards_with_bytes[0]['_document_date'] == document['date']
     asyncio.run(run())
 
 

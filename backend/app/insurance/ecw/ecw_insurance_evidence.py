@@ -374,7 +374,7 @@ async def insurance_cards(backend: ModuleType, patient_id: str, *, document_id: 
                     card = {'id': key, 'title': attachment.get('title') or 'eCW insurance card', 'content_type': mime}
                     if include_bytes:
                         try:
-                            card['_content'] = await attachment_bytes(row, attachment)
+                            card.update(_content=await attachment_bytes(row, attachment), _document_date=row.get('date'))
                         except (backend.EcwBackendError, httpx.HTTPError):
                             unreadable = True
                             continue
@@ -460,7 +460,7 @@ async def insurance_cards(backend: ModuleType, patient_id: str, *, document_id: 
                             source_row, attachment, _, _ = next(item for item in batch if item[2] == key)
                             card = {'id': card_id, 'title': attachment.get('title') or source_row.get('description') or 'eCW insurance card', 'content_type': mime}
                             if include_bytes:
-                                card['_content'] = card_bytes
+                                card.update(_content=card_bytes, _document_date=source_row.get('date'))
                             cards.append(card)
                             found_generic = True
                 if priority in (4, 3) and found_generic and document_id is None:
@@ -471,12 +471,12 @@ async def insurance_cards(backend: ModuleType, patient_id: str, *, document_id: 
         for offset in range(0, len(deferred_long), 3):
             batch = deferred_long[offset:offset + 3]
             downloaded = await asyncio.gather(*(read_generic(item) for item in batch))
-            selected = [(item[2], item[3], data) for item, data in zip(batch, downloaded) if data is not None]
+            selected = [(row, key, mime, data) for (row, _, key, mime), data in zip(batch, downloaded) if data is not None]
             unreadable = unreadable or len(selected) != len(batch)
             inspected = await asyncio.gather(*(
-                asyncio.to_thread(inspect_generic, mime, data, 'long', hints[key]) for key, mime, data in selected
+                asyncio.to_thread(inspect_generic, mime, data, 'long', hints[key]) for _, key, mime, data in selected
             ))
-            for (key, mime, _), matches in zip(selected, inspected):
+            for (row, key, mime, _), matches in zip(selected, inspected):
                 if matches is None:
                     unreadable = True
                     continue
@@ -489,7 +489,7 @@ async def insurance_cards(backend: ModuleType, patient_id: str, *, document_id: 
                         return card_bytes, mime
                     card = {'id': card_id, 'title': 'eCW insurance card', 'content_type': mime}
                     if include_bytes:
-                        card['_content'] = card_bytes
+                        card.update(_content=card_bytes, _document_date=row.get('date'))
                     cards.append(card)
                 if matches and document_id is None:
                     return cards
