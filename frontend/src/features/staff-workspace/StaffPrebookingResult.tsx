@@ -286,6 +286,20 @@ export default function StaffPrebookingResult({
           )}
         </div>
       </div>
+      {(result.collection.secondary_share_cents != null ||
+        result.collection.balance_billing_cents != null) && (
+        <div className="prebooking-cost-card">
+          {result.collection.secondary_share_cents != null && (
+            <p>Verified secondary plan share {money(result.collection.secondary_share_cents)}</p>
+          )}
+          {result.collection.balance_billing_cents != null && (
+            <p>
+              Authorized charges above the payer allowance{' '}
+              {money(result.collection.balance_billing_cents)}
+            </p>
+          )}
+        </div>
+      )}
       {result.payer_call && (
         <section className="prebooking-review" aria-label="Call the insurance company">
           <h3>{result.payer_call.name || result.payer} call guide</h3>
@@ -343,8 +357,8 @@ export default function StaffPrebookingResult({
           <ol>
             {result.next_steps?.map((step, index) => (
               <li key={index}>
-                <strong>Why:</strong> {step.why} <strong>Do:</strong> {step.action}{' '}
-                <strong>Check:</strong> {step.value_to_check}
+                <p>{step.action}</p>
+                <span>{step.value_to_check}</span>
               </li>
             ))}
           </ol>
@@ -355,7 +369,13 @@ export default function StaffPrebookingResult({
           <div className="prebooking-cost-card">
             <span>Total estimated visit cost</span>
             <strong>{money(result.allowed_total_cents)}</strong>
-            <small>Contract-allowed cost for selected services</small>
+            <small>
+              {result.network_status === 'out_of_network'
+                ? 'Payer allowance for selected services'
+                : result.lines.some((line) => line.rate_basis === 'bcbstx_rate_fallback')
+                  ? 'Allowed cost estimate includes a BCBS Texas reference rate'
+                  : 'Allowed cost for selected services'}
+            </small>
           </div>
           <div className="prebooking-cost-card is-patient">
             <span>Estimated patient share</span>

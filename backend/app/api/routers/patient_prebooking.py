@@ -33,6 +33,12 @@ class PatientPrebookingRequest(PrebookingPlanRequest):
     member_id: str = Field(default="", max_length=80)
 
 
+class PatientPrebookingContact(BaseModel):
+    name: str | None = None
+    phone: str | None = None
+    questions: list[str] = Field(default_factory=list)
+
+
 class PatientPrebookingResult(BaseModel):
     clinic: str
     amount_cents: int | None = Field(ge=0, description="Supportable upfront collection amount in cents, or null when collection is on hold.")
@@ -43,6 +49,7 @@ class PatientPrebookingResult(BaseModel):
     message: str
     question: str | None = None
     question_kind: Literal["visit", "card"] | None = None
+    payer_contact: PatientPrebookingContact | None = None
 
 
 def _linked_card(practice_id: str, profile) -> dict:
@@ -88,7 +95,7 @@ async def read_card(request: Request, files: list[UploadFile] = File(...)):
              responses={200: {"content": {prebooking_progress.MEDIA_TYPE: {"schema": {"type": "string"}}}}},
              description="Return the signed-in patient’s pre-booking collection decision. ClinicForce uses the "
              "patient profile, any linked coverage or supplied insurance identifiers, and current benefits. "
-             "The response separates estimated patient responsibility, upfront collection and eligibility. "
+             "The response separates estimated patient responsibility, upfront collection and eligibility. It includes an applicable payer contact and unresolved questions when electronic recovery is exhausted. "
              "Send Accept: application/x-ndjson to receive phase events before the terminal decision.")
 async def patient_prebooking(value: PatientPrebookingRequest, request: Request):
     check_origin(request)
@@ -146,10 +153,15 @@ async def _check(value: PatientPrebookingRequest, profile, clinic: dict, chain: 
         "partial": "ClinicForce found an amount for one part of your visit. Other services may have a separate balance.",
         "deposit": "ClinicForce calculated a refundable deposit for the planned visit.",
         "self_pay": "ClinicForce priced the planned visit using the clinic’s active self-pay schedule.",
-        "protected": "The payer reports QMB protection for Medicare cost sharing on covered services.",
+        "protected": ("The payer reports Medicaid protection for your medical cost sharing."
+                      if result.get("cost_share_protected") else
+                      "The payer reports QMB protection for Medicare cost sharing on covered services."),
         "deferred": "The clinic needs more information before it can set an amount to collect.",
     }
+    call = result.get("payer_call")
+    contact = {key: call.get(key) for key in ("name", "phone", "questions")} if call else None
     return JSONResponse({"clinic": clinic["name"], "amount_cents": collection["amount_cents"],
+                         "payer_contact": contact,
                          "estimated_patient_responsibility_cents": collection.get("estimated_patient_responsibility_cents"),
                          "eligibility_verification": result.get("eligibility_verification", "unverified"),
                          "decision": collection["decision"], "message": messages[collection["decision"]],

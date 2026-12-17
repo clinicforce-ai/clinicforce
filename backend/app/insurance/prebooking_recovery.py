@@ -151,16 +151,20 @@ async def general_check(client, details: dict, payer: dict, rendering_npi: str |
 
 
 async def discover(details: dict, npi: str, api_key: str, service_date: str,
-                   payer: dict | None = None, *, replacement: bool = False) -> tuple[dict, dict] | None:
+                   payer: dict | None = None, *, replacement: bool = False,
+                   named_payer: str | None = None, transport=None) -> tuple[dict, dict] | None:
     if not all(details.get(key) for key in ("given_name", "family_name", "birth_date")):
         return None
     inquiry = {**details, "service_date": service_date,
                "member_id": "" if replacement else details.get("member_id", "")}
+    lookup_options = {}
+    if named_payer:
+        lookup_options.update(named_payer=named_payer, transport=transport)
     try:
-        match = await asyncio.wait_for(prebooking_discovery.lookup(inquiry, npi, api_key), 12)
+        match = await asyncio.wait_for(prebooking_discovery.lookup(inquiry, npi, api_key, **lookup_options), 12)
         if match.get("status") == "pending" and match.get("discovery_id"):
             match = await asyncio.wait_for(prebooking_discovery.lookup(
-                {**inquiry, "discovery_id": match["discovery_id"]}, npi, api_key), 6)
+                {**inquiry, "discovery_id": match["discovery_id"]}, npi, api_key, **lookup_options), 6)
         if match.get("status") != "matched" or not match.get("member_id"):
             return None
         if (payer and payer.get("stediId") == match["payer_id"]
@@ -170,7 +174,7 @@ async def discover(details: dict, npi: str, api_key: str, service_date: str,
                         for field in ("subscriber_given_name", "subscriber_family_name", "subscriber_birth_date")
                         if details.get("relationship") == "dependent")):
             return None
-        routed = await stedi_payers.search_payer("", [match["payer_id"]], api_key)
+        routed = await stedi_payers.search_payer("", [match["payer_id"]], api_key, **({"transport": transport} if named_payer else {}))
         if not routed or routed.get("stediId") != match["payer_id"]:
             return None
     except (asyncio.TimeoutError, httpx.HTTPError, ValueError, TypeError, KeyError):
@@ -317,11 +321,11 @@ async def recover(client, details: dict, trial_details: dict, payer: dict, provi
                  can_correct and failure in {"patient_identity", "dependent_identity", "payer_route"} or
                  response.get("outcome") == "complete" and not codes(payload))):
         actions["insurance_discovery"] = discover_policy
-    if failure in {"uncertain_submission", "payer_connectivity"} and os.getenv("PREBOOKING_DIAGNOSTICS_LOG_GROUP"):
+    if failure in {"uncertain_submission", "payer_unavailable", "throttled", "provider_access"} and os.getenv("PREBOOKING_DIAGNOSTICS_LOG_GROUP"):
         actions["read_transaction_diagnostics"] = read_diagnostics
     if actions:
         on_start()
-    return await prebooking_agent.Recovery(max_actions=len(actions)).run(actions, {
+    return await prebooking_agent.Recovery(max_actions=len(actions)).run(actions, lambda: {
         **prebooking_knowledge.facts(failure, original_medicare=stedi_payers.original_medicare_route(payer)),
         "cause": failure, "aaa": aaa, "transaction_diagnostics": diagnostics,
         "coverage_status": trial_coverage,

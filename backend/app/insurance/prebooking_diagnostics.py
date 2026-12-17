@@ -13,7 +13,8 @@ from app.logs.collection_audit import request_id
 
 _EVENTS = {"prebooking_recovery_attempt", "prebooking_agent_tool", "prebooking_agent_invocation"}
 _STATUS = {"uncertain_submission", "provider_access", "payer_route", "patient_identity",
-           "dependent_identity", "visit_date", "payer_rejected", "payer_connectivity"}
+           "dependent_identity", "visit_date", "payer_rejected", "payer_unavailable", "throttled",
+           "request_rejected", "incomplete_payer_evidence", "calculation_evidence"}
 
 
 def read() -> dict | None:
@@ -30,6 +31,7 @@ def read() -> dict | None:
     except Exception:
         return None
     reasons = set()
+    http_statuses = set()
     count = 0
     for event in response.get("events") or []:
         try:
@@ -39,7 +41,10 @@ def read() -> dict | None:
         if not isinstance(data, dict) or data.get("request_id") != scoped_id or data.get("event") not in _EVENTS:
             continue
         count += 1
+        status = data.get("http_status")
+        if type(status) is int and 400 <= status <= 599:
+            http_statuses.add(status)
         reason = data.get("reason_code")
         if isinstance(reason, str) and reason in _STATUS:
             reasons.add(reason)
-    return {"count": count, "reason_codes": sorted(reasons)}
+    return {"count": count, "reason_codes": sorted(reasons), "http_statuses": sorted(http_statuses)}

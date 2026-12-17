@@ -257,6 +257,10 @@ def test_structured_explicit_zero_is_not_overwritten_by_raw():
         "service": {"system": "STC", "value": "98"}}]
     result = prebooking_271.recover(deepcopy(answer), PERSON, NPI)
     assert result and not any(row["code"] == "B" for row in result["_prebooking_raw_rows"])
+    assert result["_prebooking_raw_conflicts"][0]["structured_evidence_path"] == "plans[0].benefits.coPayment[0]"
+    terms = commercial.normalize_stedi_271(result, "98", True, service_date=DAY, procedure_code="99204")
+    assert terms["copay_cents"] == 0
+    assert any("structured and raw responses conflict" in issue for issue in terms["review_reasons"])
 
 
 if __name__ == "__main__":
@@ -310,7 +314,7 @@ def test_cloudwatch_tool_exposes_only_bound_request_codes(monkeypatch):
     monkeypatch.setattr(prebooking_diagnostics.boto3, "client", lambda *_args, **_kwargs: Logs())
     token = prebooking_diagnostics.request_id.set(request)
     try:
-        assert prebooking_diagnostics.read() == {"count": 1, "reason_codes": ["uncertain_submission"]}
+        assert prebooking_diagnostics.read() == {"count": 1, "reason_codes": ["uncertain_submission"], "http_statuses": []}
     finally:
         prebooking_diagnostics.request_id.reset(token)
 

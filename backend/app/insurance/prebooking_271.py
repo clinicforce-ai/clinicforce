@@ -6,10 +6,12 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 
 from app.insurance import identity
-from app.insurance.stedi_benefits.fields import _network_indicator, _procedure, _stedi_entries
+from app.insurance.stedi_benefits.fields import _network_indicator, _procedure, _stedi_cents, _stedi_entries
 
-_FINANCIAL = {"A", "B", "C", "G"}
+_FINANCIAL = {"A", "B", "C", "D", "G"}
 _COVERAGE = {"1": "ACTIVE_COVERAGE", "6": "INACTIVE"}
+_DATES = {"472": "service", "291": "plan", "307": "eligibility",
+          "346": "planBegin", "347": "planEnd", "348": "benefitBegin", "349": "benefitEnd"}
 _PERIOD = {"7": "DAY", "22": "SERVICE_YEAR", "23": "CALENDAR_YEAR", "24": "YEAR_TO_DATE",
            "26": "EPISODE", "27": "VISIT", "29": "REMAINING"}
 
@@ -81,8 +83,9 @@ def _raw_rows(payload: dict, details: dict, provider_npi: str) -> list[dict]:
             members[loop] = fields[3], fields[2], fields[8]
         elif tag == "DMG" and loop == expected_loop and fields[0] == "D8":
             patient_dob = fields[1]
-        elif tag == "DTP" and loop == expected_loop and (not began_benefits or row is not None and fields[0] == "472"):
-            if fields[0] not in {"472", "291", "307", "346", "347", "348", "349"}:
+        elif tag == "DTP" and loop == expected_loop and (not began_benefits or row is not None):
+            key = _DATES.get(fields[0])
+            if not key:
                 if row is not None:
                     candidate.pop()
                     row = None
@@ -91,17 +94,19 @@ def _raw_rows(payload: dict, details: dict, provider_npi: str) -> list[dict]:
                 raw_dates = fields[2].split("-")
                 dates = [date.fromisoformat(f"{part[:4]}-{part[4:6]}-{part[6:]}").isoformat()
                          for part in raw_dates if re.fullmatch(r"\d{8}", part)]
-                if len(dates) != len(raw_dates) or len(dates) not in {1, 2}:
+                if (len(dates) != len(raw_dates) or fields[1] != ("D8" if len(dates) == 1 else "RD8")
+                        or len(dates) not in {1, 2} or dates[0] > dates[-1]):
                     return []
             except ValueError:
                 return []
-            if fields[0] == "472":
-                bounds = {"start": dates[0], "end": dates[-1]}
-                (row.setdefault("dates", {}) if row is not None else visit_dates)["service"] = bounds
-            elif len(dates) == 2:
-                visit_dates["plan"] = {"start": dates[0], "end": dates[1]}
-            elif fields[0] in {"346", "347", "348", "349"}:
-                visit_dates.setdefault("plan", {})["start" if fields[0] in {"346", "348"} else "end"] = dates[0]
+            if key in {"service", "eligibility", "plan"} and len(dates) == 1 and key != "service":
+                # A single unqualified plan/eligibility date has no known start or end meaning.
+                continue
+            scope = row.setdefault("dates", {}) if row is not None else visit_dates
+            value = {"start": dates[0], "end": dates[-1]} if len(dates) == 2 or key == "service" else dates[0]
+            if key in scope and scope[key] != value:
+                return []
+            scope[key] = value
         elif tag == "EB":
             began_benefits = True
             row = None
@@ -109,10 +114,16 @@ def _raw_rows(payload: dict, details: dict, provider_npi: str) -> list[dict]:
                 continue
             if fields[0] in _COVERAGE:
                 services = [code for code in fields[2].split(repeat) if re.fullmatch(r"[A-Z0-9]{1,3}", code)]
-                if not services:
+                if not services and not fields[12]:
                     continue
                 row = {"code": "status", "status": _COVERAGE[fields[0]], "serviceTypeCodes": services,
                        "evidence_path": f"x12:EB:{index}"}
+                if fields[12]:
+                    qualifier, *procedure = fields[12].split(component)
+                    if qualifier not in {"HC", "AD"} or len(procedure) != 1:
+                        row = None
+                        continue
+                    row["service"] = {"system": "CPT", "value": procedure[0]}
                 candidate.append(row)
                 continue
             try:
@@ -164,6 +175,10 @@ def _raw_rows(payload: dict, details: dict, provider_npi: str) -> list[dict]:
             and identity.normalized(members["22"][2]) == identity.normalized(details.get("member_id")))
     if not (matched_patient and matched_provider and matched_payer and not rejected):
         return []
+    candidate = [benefit for benefit in candidate if benefit["code"] != "D" or (
+        benefit.get("service") and benefit.get("placesOfService") and
+        [value.strip().rstrip(".").casefold() for value in benefit.get("messages") or []]
+        == ["out-of-network allowed amount per unit"])]
     for benefit in candidate:
         if visit_dates:
             benefit["dates"] = {**visit_dates, **benefit.get("dates", {})}
@@ -187,12 +202,40 @@ def recover(payload: dict, details: dict, npi: str) -> dict | None:
     if len(plan_details(payload).get("names") or []) != 1 or payload.get("errors"):
         return None
     structured = _stedi_entries(payload)
-    existing = {_scope(row) for row in structured if row.get("code") in _FINANCIAL}
+    existing = {}
+    for row in structured:
+        if row.get("code") in _FINANCIAL:
+            existing.setdefault(_scope(row), []).append(row)
     status_services = {code for row in structured if row.get("code") in {"status", "1", "6"}
                        for code in row.get("serviceTypeCodes") or []}
-    rows = [row for row in _raw_rows(payload, details, npi)
-            if _scope(row) not in existing and (row["code"] != "status"
-                or not status_services.intersection(row["serviceTypeCodes"]))]
-    if not rows:
+    rows, conflicts = [], []
+    for row in _raw_rows(payload, details, npi):
+        if row["code"] == "status" and status_services.intersection(row["serviceTypeCodes"]):
+            continue
+        matches = existing.get(_scope(row))
+        if not matches:
+            rows.append(row)
+            continue
+        for match in matches:
+            if row.get("placesOfService") != match.get("placesOfService"):
+                continue
+            left = row.get("benefitPercent") if row["code"] == "A" else row.get("benefitAmount")
+            right = (match.get("benefitPercent", match.get("percent")) if row["code"] == "A"
+                     else match.get("benefitAmount"))
+            if left is None or right is None:
+                if right is None and left is not None:
+                    rows.append(row)
+                continue
+            equal = _stedi_cents(left) == _stedi_cents(right) if row["code"] != "A" else _same_percent(left, right)
+            if not equal:
+                conflicts.append({**row, "structured_evidence_path": match["evidence_path"]})
+    if not rows and not conflicts:
         return None
-    return {**payload, "_prebooking_raw_rows": rows}
+    return {**payload, "_prebooking_raw_rows": rows, "_prebooking_raw_conflicts": conflicts}
+
+
+def _same_percent(left, right) -> bool:
+    try:
+        return Decimal(str(left)) == Decimal(str(right))
+    except InvalidOperation:
+        return False

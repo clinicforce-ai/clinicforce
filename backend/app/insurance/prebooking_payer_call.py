@@ -1,4 +1,4 @@
-"""A payer contact and staff script for an unsaved $0 pre-booking decision."""
+"""Verified payer contact and next steps after prospective evidence recovery."""
 
 from __future__ import annotations
 
@@ -36,8 +36,12 @@ def _telephone(source: dict) -> str | None:
         for key in ("phoneNumber", "phone", "telephoneNumber"):
             if phone := _phone(contact.get(key)):
                 return phone
+        for number in contact.get("phoneNumbers") or []:
+            if phone := _phone(number):
+                return phone
         for number in contact.get("communicationNumbers") or []:
-            if isinstance(number, dict) and (phone := _phone(number.get("number"))):
+            if (isinstance(number, dict) and str(number.get("type") or number.get("communicationMode") or "").upper()
+                    in {"", "TE", "PHONE", "TELEPHONE", "PHONE_NUMBER"} and (phone := _phone(number.get("number")))):
                 return phone
     return None
 
@@ -69,7 +73,7 @@ def _benefits_contact(payload: dict, service_date: str) -> tuple[str, str] | Non
         for entity in row.get("relatedEntities") or row.get("benefitsRelatedEntities") or []:
             if not isinstance(entity, dict) or str(entity.get("type") or
                     entity.get("entityIdentifier") or "").upper().replace(" ", "_") not in {
-                        "PARTY_PERFORMING_VERIFICATION", "THIRD-PARTY_ADMINISTRATOR"}:
+                        "PARTY_PERFORMING_VERIFICATION", "THIRD-PARTY_ADMINISTRATOR", "THIRD_PARTY_ADMINISTRATOR"}:
                 continue
             name = entity.get("name")
             name = name.get("organization") if isinstance(name, dict) else name
@@ -103,6 +107,9 @@ _QUESTIONS = {
     "dependent_identity": ("Which subscriber does this dependent belong to, and which member identifier should be used?",),
     "visit_date": ("What coverage and benefit period apply on this date?",),
     "payer_route": ("Which plan or benefit administrator handles these services for this policy?",),
+    "payer_rejected": ("What is the specific rejection for this member, provider and date, and what corrected identifiers or routing will resolve it?",),
+    "incomplete_payer_evidence": ("What active medical coverage and benefit period apply, and why did electronic verification not return them?",),
+    "payer_restricted": ("Which provider verification channel can verify this coverage and the planned benefits?",),
     "payer_unsupported": ("Is the member covered on this date, and what cost sharing applies to these services?",),
     "plan_product": ("What is the exact medical product, group, and network name?",),
     "provider_network": ("Is this rendering provider participating at this location, and in which benefit tier?",),
@@ -118,7 +125,8 @@ _QUESTIONS = {
 
 
 def guidance(result: dict, payer: dict, selected: list[dict], service_date: str,
-             payload: dict | None = None, *, practice_id: str = "") -> dict | None:
+             payload: dict | None = None, *, practice_id: str = "",
+             secondary: dict | None = None, pos: str | None = None) -> dict | None:
     collection = result.get("collection") or {}
     if (collection.get("amount_cents") is not None or result.get("planning_provisional")
             or result.get("patient_question") or result.get("offer_patient_card")):
@@ -128,24 +136,66 @@ def guidance(result: dict, payer: dict, selected: list[dict], service_date: str,
     if not missing:
         return None
     questions = [question for key in missing for question in _QUESTIONS[key]]
+    use_secondary = secondary and missing == ["secondary_coverage"] and result.get("coordination_status") in {
+        "secondary_verified", "secondary_terms_verified", "secondary_eligibility_unconfirmed", "secondary_member_unconfirmed"}
+    if use_secondary:
+        payer, payload = secondary["payer"], secondary["payload"]
+        result = {**result, "payer": payer.get("displayName"), "plan_name": None, "plan_type": None}
     if network_participation.is_nmct_practice(practice_id) and stedi_payers.original_medicare_route(payer):
         name, phone, source = ("Novitas Medicare Part B provider services", "1-855-252-8782",
             prebooking_knowledge.SOURCES["novitas_provider"])
     else:
-        entity = _benefits_contact(payload, service_date) if payload and result.get("patient_registration") else None
+        entity = _benefits_contact(payload, service_date) if payload and (use_secondary or result.get("patient_registration")) else None
         name, phone = entity or (result.get("payer") or payer.get("displayName"),
-                                  payer_phone(payer, payload if result.get("patient_registration") else None))
+                                  payer_phone(payer, payload if use_secondary or result.get("patient_registration") else None))
         source = "Stedi 271 benefits contact" if entity else "Stedi payer directory or bound 271" if phone else None
         if not phone:
             phone, source = _provider_directory(payer, result)
-    if not phone:
-        return None
     services = ", ".join(dict.fromkeys(
         f"{row['code']}" + (f" × {row['units']}" if row.get("units", 1) != 1 else "")
         + (" modifiers " + ", ".join(row["modifiers"]) if row.get("modifiers") else "")
         for row in selected if row.get("code"))) or "the planned services"
+    setting = f" at POS {pos}" if pos else ""
     return {"phone": phone, "name": name, "source": source if source and source.startswith("https://") else None,
             "contact_evidence": source, "missing_information": missing, "questions": questions,
-            "script": (f"I’m calling from the clinic about {services} on {service_date}. "
+            "script": (f"I’m calling from the clinic about {services} on {service_date}{setting}. "
                        "I can provide member and provider identifiers through your secure process. "
                        + " ".join(questions) + " May I have a call reference number?")}
+
+
+_LOCAL_ACTIONS = {
+    "calculation_evidence": ("Open an estimation support case with the check ID.", "Calculator input or reconciliation failure"),
+    "clinic_collection_policy": ("Route the approved estimate through the clinic’s claim-first billing workflow.", "Upfront collection policy for this payer and visit"),
+    "payer_cost_estimator": ("Retrieve the payer’s required Explanation of Estimate from its provider cost estimator.", "Member-specific payer estimate and reference"),
+    "clinic_rate": ("Check the clinic's active contract and approved reference schedule for the displayed CPTs and visit setting.", "Approved price, effective date, modifiers and units"),
+    "clinic_cash_price": ("Ask the clinic pricing owner to confirm the approved cash price for the displayed services.", "Approved visit-date cash schedule entry"),
+    "identity_conflict": ("Send the secure insurance-card request to the patient.", "Current card and the matching clinic chart"),
+    "identity_source_unavailable": ("Restore access to the clinic identity sources or send the patient a secure card request.", "Exact member ID and date of birth in an authorized source"),
+    "eligibility_disabled": ("Ask the clinic Stedi administrator to restore eligibility access.", "Clinic Stedi eligibility configuration"),
+    "provider_access": ("Check the clinic’s Stedi enrollment for the rendering or billing provider.", "Eligible provider NPI and payer enrollment"),
+    "provider_configuration": ("Verify the clinic provider and visit location in ClinicForce.", "Rendering NPI, billing NPI and place of service"),
+    "payer_unavailable": ("Confirm that the payer’s Stedi endpoint is accepting transactions before retrying.", "Payer transaction connectivity"),
+    "throttled": ("Wait for the payer gateway to accept another check.", "Stedi rate limit"),
+    "request_rejected": ("Check the Stedi transaction diagnostics and correct gateway request details before retrying.", "Transaction request validation"),
+    "uncertain_submission": ("Confirm the transaction status in Stedi before submitting another eligibility check.", "Whether Stedi accepted the original transaction"),
+}
+
+
+def next_steps(result: dict, payer_call: dict | None, *, uncertain: bool = False) -> list[dict]:
+    keys = list(dict.fromkeys([*(result.get("financial_gaps") or []), result.get("recovery_reason")]))
+    if uncertain:
+        keys.insert(0, "uncertain_submission")
+    steps = [{"why": key, "action": _LOCAL_ACTIONS[key][0], "value_to_check": _LOCAL_ACTIONS[key][1]}
+             for key in dict.fromkeys(keys) if key in _LOCAL_ACTIONS]
+    if result.get("patient_question"):
+        steps.append({"why": "visit_scope", "action": result["patient_question"], "value_to_check": "Planned services"})
+    elif result.get("offer_patient_card") and not any("identity" in item["why"] for item in steps):
+        steps.append({"why": "patient_identity", "action": "Send the patient a secure current insurance-card request.",
+                      "value_to_check": "Current patient name, subscriber details and member ID"})
+    if payer_call and not payer_call["phone"]:
+        steps.append({"why": "payer_contact", "action": "Use the provider-services contact printed on the current insurance card.",
+                      "value_to_check": "Payer provider-services phone number"})
+    if not steps and not payer_call:
+        steps.append({"why": "collection_policy", "action": "Route the estimate to the clinic billing queue with the check ID.",
+                      "value_to_check": result.get("collection_blocker") or (result.get("collection") or {}).get("reason") or "Applicable collection policy"})
+    return steps

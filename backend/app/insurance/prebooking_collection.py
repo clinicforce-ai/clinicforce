@@ -11,14 +11,15 @@ from app.core import staff_store
 from app.insurance import (collection_guidance, commercial_store, contract_requirements, encounter_summary,
                            identity, network_participation, visit_estimate)
 from app.insurance.collection.requirements import _cleared_with_source
-from app.insurance.stedi_benefits.fields import _stedi_entries, _dates_apply
+from app.insurance.stedi_benefits.fields import _stedi_entries, _dates_apply, _procedure
+from app.insurance.stedi_benefits.status import dated_rows
 
 
 def _terms(benefits: dict) -> dict:
     return {key: benefits.get(key) for key in ("copay_cents", "coinsurance_percent",
             "deductible_annual_cents", "deductible_remaining_cents", "oop_annual_cents",
             "oop_remaining_cents", "deductible_applicability", "authorization_signal",
-            "referral_signal", "resolved_service_type")}
+            "referral_signal", "resolved_service_type", "accumulator_evidence")}
 
 
 def _unresolved_collection() -> dict:
@@ -74,10 +75,16 @@ def _prospective_collection(practice_id: str, payer_id: str, benefits: dict, com
     except (ValueError, TypeError, KeyError, AttributeError, IndexError):
         return {**missing, "reason": "The clinic collection formula could not be completed; review the payer check and clinic policy."}
     independent_copay = guidance.get("basis") == "office_copay" and office_copay_candidate
-    amount = (summary.get("collect_today_cents") if not summary.get("integrity_error")
-              and (summary.get("complete") or independent_copay) else None)
+    covered_share = price.get("patient_min_cents")
+    collected = summary.get("collect_today_cents")
+    oon_advance = (ready and network_participation.verified_out_of_network(benefits)
+                   and guidance.get("basis") == "anticipated_services" and policy.get("allow_supported_oon_advance") is True
+                   and type(covered_share) is int and covered_share == price.get("patient_max_cents")
+                   and type(collected) is int and collected == max(0, covered_share - (summary.get("payments_verified_cents") or 0)))
+    amount = (collected if not summary.get("integrity_error")
+              and (summary.get("complete") or independent_copay or oon_advance) else None)
     components = summary.get("components") or {}
-    complete_components = (summary.get("complete") and len(components) == 5
+    complete_components = ((summary.get("complete") or oon_advance) and len(components) == 5
                            and all(type(value) is int for value in components.values()))
     return {"amount_cents": amount, "basis": guidance.get("basis") or "needs_review",
             "reason": guidance.get("reason") or missing["reason"],
@@ -154,3 +161,53 @@ def contract_blocker(result: dict, benefits: dict, comparison: dict, practice_id
     if referral["status"] == "Required" and referral.get("referral_obtained") != "YES":
         return "The applicable clinic or payer rule requires a referral for this planned service."
     return None
+
+
+
+def covered_zero_without_allowance(payload: dict, price: dict, lines: list[dict], day: str, pos: str | None) -> bool:
+    """An exhausted applicable OOP balance makes a covered line rate-independent."""
+    procedure_payloads = payload.get("_procedure_payloads") or {}
+    if not pos or not lines or len(price.get("lines") or []) != len(lines):
+        return False
+    for selected, priced in zip(lines, price["lines"]):
+        terms = priced.get("benefits") or {}
+        reply = procedure_payloads.get(selected["id"]) or {}
+        rows, invalid = dated_rows(reply, _stedi_entries(reply), day)
+        exact = [row for row in rows if _procedure(row) == selected["code"]
+                 and pos in {item.get("code") for item in row.get("placesOfService") or [] if isinstance(item, dict)}]
+        if (invalid or selected["id"] != priced["id"] or selected.get("modifiers")
+                or terms.get("oop_remaining_cents") != 0 or not terms.get("oop_id")
+                or terms.get("oop_balance_scope") in {"conflict", "family_rule_unverified", "family_fallback"}
+                or terms.get("separate_copay_limit") or terms.get("active") is not True
+                or terms.get("has_secondary") or priced.get("conditions")
+                or any(row.get("code") in {"I", "F", "Y"} for row in exact)):
+            return False
+        if not any(row.get("code") == "1" or row.get("code") == "status"
+                   and str(row.get("status") or "").upper() in {"ACTIVE_COVERAGE", "ACTIVE"} for row in exact):
+            return False
+    return True
+
+
+
+def payer_cost_share_protection(payload: dict, benefits: dict, comparison: dict, day: str, npi: str) -> bool:
+    """Use an explicit current member cost-share protection returned by the payer."""
+    if (benefits.get("active") is not True or benefits.get("service_date_matches") is False
+            or not identity.patient_benefits_bound(comparison) or (payload.get("provider") or {}).get("npi") != npi
+            or any(benefits.get(key) for key in ("source_errors", "coverage_status_conflict", "coverage_dates_invalid"))):
+        return False
+    from app.insurance.stedi_benefits.fields import _benefit_notes, coverage_kind
+
+    rows, invalid = dated_rows(payload, _stedi_entries(payload), day)
+    if invalid:
+        return False
+    for row in rows:
+        if (row.get("code") not in {"1", "status"} or "30" not in row.get("serviceTypeCodes", [])
+                or row.get("code") == "status" and row.get("status") not in {"ACTIVE", "ACTIVE_COVERAGE"}
+                or coverage_kind(row, payload) != "medical"):
+            continue
+        statements = " ".join(_benefit_notes([row.get("messages"), row.get("additionalInformation")])).casefold()
+        if ("member cannot be balanced billed for medical copayments, coinsurance or deductibles on this plan" in statements
+                and re.search(r"\bmember is cost-share protected by (?:the )?state medicaid\b", statements)
+                and not re.search(r"\b(?:may be|might be|verify whether|not cost-share protected)\b.{0,25}\bstate medicaid\b", statements)):
+            return True
+    return False

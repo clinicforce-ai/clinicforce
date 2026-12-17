@@ -296,7 +296,7 @@ def estimate(lines: list[dict[str, Any]], benefits: dict[str, Any], rules: dict[
         raise CommercialError("The estimation profile does not define its copay/coinsurance rule.")
     deductible_remaining = _benefit_cents(benefits, "deductible_remaining_cents")
     oop_remaining = _benefit_cents(benefits, "oop_remaining_cents")
-    if deductible_remaining is None or (oop_remaining is None and not original_medicare):
+    if deductible_remaining is None:
         raise CommercialError("Remaining individual deductible and out-of-pocket values are required.")
     coinsurance_percent = benefits.get("coinsurance_percent")
     copay_cents = _benefit_cents(benefits, "copay_cents")
@@ -332,13 +332,22 @@ def estimate(lines: list[dict[str, Any]], benefits: dict[str, Any], rules: dict[
     coinsurance_cents = int((Decimal(remainder) * coinsurance / 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
     raw_patient = deductible + coinsurance_cents + copay
     allowed_share = min(allowed, raw_patient)
-    patient = allowed_share if original_medicare else min(allowed_share, oop_remaining)
+    if oop_remaining is None and not original_medicare and allowed_share:
+        raise CommercialError("The applicable remaining out-of-pocket balance is required.")
+    patient = allowed_share if original_medicare or oop_remaining is None else min(allowed_share, oop_remaining)
+    if sequence == "copay_first":
+        charged_copay = min(patient, copay)
+        charged_deductible = min(patient - charged_copay, deductible)
+    else:
+        charged_deductible = min(patient, deductible)
+        charged_copay = min(copay, max(0, patient - charged_deductible - coinsurance_cents))
     return {
         "allowed_cents": allowed, "deductible_cents": deductible, "coinsurance_base_cents": remainder,
         "coinsurance_percent": str(coinsurance), "coinsurance_cents": coinsurance_cents,
         "copay_cents": copay, "allowed_cap_adjustment_cents": raw_patient - allowed_share,
         "oop_adjustment_cents": allowed_share - patient,
         "patient_cents": patient, "plan_cents": allowed - patient, "lines": explanation,
+        "charged_deductible_cents": charged_deductible, "charged_copay_cents": charged_copay,
         "cost_share": cost_share, "network_tier": 'not_applicable' if original_medicare else 'out_of_network' if out_of_network else 'in_network',
         "possible_additional_out_of_network_charges_cents": None if out_of_network else 0,
         "calculation_version": "commercial-v1", "disclaimer": "Pre-service estimate only; final responsibility depends on services performed and payer adjudication." +

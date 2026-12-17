@@ -382,7 +382,7 @@ def _dates_apply(dates: dict, service_date: str) -> bool:
     from datetime import date
     visit = date.fromisoformat(service_date)
     for key, value in dates.items():
-        if key not in {'planBegin', 'planEnd', 'eligibilityBegin', 'eligibilityEnd', 'benefitBegin', 'benefitEnd', 'plan', 'eligibility', 'benefit', 'policyEffective', 'policyExpiration'} or not value:
+        if key not in {'planBegin', 'planEnd', 'eligibilityBegin', 'eligibilityEnd', 'benefitBegin', 'benefitEnd', 'service', 'plan', 'eligibility', 'benefit', 'policyEffective', 'policyExpiration'} or not value:
             continue
         if isinstance(value, dict):
             start, end = value.get('start'), value.get('end')

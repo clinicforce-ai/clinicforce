@@ -51,16 +51,14 @@ def select_benefit_rows(payload: dict[str, Any], service_type_code: str,
                         office_service_types: list[str] | None,
                         place_of_service: str | None, visit_context: dict | None,
                         provider_npi: str | None,
-                        provider_specialties: list[str] | None = None) -> BenefitRows:
+                        provider_specialties: list[str] | None = None, include_all_accumulator_tiers: bool = False) -> BenefitRows:
     """Apply service, location, date and provider-specific network evidence."""
     entries = [row for row in _stedi_entries(payload) if coverage_kind(row, payload) != 'supplementary']
     tier = (visit_context or {}).get("verified_network_tier")
     if type(tier) is int:
-        def matches_tier(row: dict) -> bool:
-            tiers = {int(match) for note in _benefit_notes([row.get("messages"), row.get("additionalInformation")])
-                     for match in re.findall(r"\b(?:network )?tier ([1-9])\b", note, re.I)}
-            return not tiers or tiers == {tier}
-        entries = [row for row in entries if row.get("code") not in {"A", "B", "C", "G"} or matches_tier(row)]
+        from app.insurance.stedi_benefits.terms import network_tier_applies
+
+        entries = [row for row in entries if row.get("code") not in {"A", "B", "C", "G"} or network_tier_applies(row, tier)]
     priorities = office_service_types or ['98', 'BY', '1']
     excluded_service_ids = []
     if place_of_service:
@@ -315,6 +313,8 @@ def select_benefit_rows(payload: dict[str, Any], service_type_code: str,
     cms_unqualified = original_medicare_271(payload)
     entries = [row for row in entries if relevant_service(row)
                and (_network_indicator(row) in accepted_networks or
+                    include_all_accumulator_tiers and row.get('code') in {'C', 'G'}
+                    and _network_indicator(row) in {'N', 'NO', 'OUT_OF_NETWORK', 'Y', 'YES', 'IN_NETWORK'} or
                     (_network_indicator(row) == 'U' and row.get('code') == 'status') or
                     not _network_indicator(row) and (cms_unqualified or
                         row.get('code') in {'status', '1', '2', '3', '4', '5', '6', '7', '8', 'I', 'R', 'D'}))]

@@ -7,7 +7,7 @@ from decimal import Decimal
 
 from app.insurance.stedi_benefits.selection import select_benefit_rows
 from app.insurance.stedi_benefits.status import resolve_coverage_status
-from app.insurance.stedi_benefits.terms import select_cost_share_rows
+from app.insurance.stedi_benefits.terms import applicable_raw_conflict, documented_cost_share_order, select_cost_share_rows
 from app.insurance.stedi_benefits.family_oop import combined_individual_zero_with_family_cap
 from app.insurance.stedi_benefits.payer_order import other_payer_applies
 from app.insurance.stedi_benefits.uhc_office import zero_additional_diagnostic_limit, zero_additional_office_limit
@@ -27,7 +27,6 @@ from app.insurance.stedi_benefits.fields import (
     oop_plan_association,
     separate_supplementary_plan,
 )
-
 
 def ambiguous_combined_zero_oop(options: list[dict]) -> bool:
     """Recognize saved medical source rows whose combined $0 limit lacks a medical link."""
@@ -436,6 +435,8 @@ def normalize_stedi_271(payload: dict[str, Any], service_type_code: str, provide
     out_of_network_verified = bool((negative_provider_ids or provider_out_of_network_verified)
         and not network_conflict and active is True
         and not multiple_plans and not invalid_dates and date_matches is not False and not source_errors)
+    if applicable_raw_conflict(payload, service_type_code, procedure_code, accepted_networks, service_date):
+        review_reasons.append("The payer's structured and raw responses conflict for applicable cost sharing.")
     return {"active": active, "coverage_evidence": coverage,
             "excluded_service_evidence_ids": excluded_service_ids,
             "coverage_status_conflict": bool(inactive and has_active) or coverage['status'] == 'CONFLICT',
@@ -458,6 +459,7 @@ def normalize_stedi_271(payload: dict[str, Any], service_type_code: str, provide
             "oop_medical_candidate_ids": cost_share.oop_medical_candidate_ids,
             "oop_quarantined_ids": cost_share.oop_quarantined_ids,
             "oop_remaining_conflict_ids": cost_share.conflicts.get('oop_remaining', []),
+            **documented_cost_share_order(copay, coinsurance),
             "deductible_applicability": deductible_applicability,
             "deductible_default_source": 'clinic_in_network_policy' if deductible_assumed else None,
             "deductible_applicability_ids": list(dict.fromkeys(row['evidence_path'] for _, row in deductible_signals)),

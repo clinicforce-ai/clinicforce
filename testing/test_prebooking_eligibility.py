@@ -108,7 +108,7 @@ def test_unresolved_emg_stays_on_hold_even_when_an_office_cash_price_exists():
     assert answer["collection"]["decision"] == "deferred"
     assert not answer.get("deposit_lines")
     assert answer.get("cash_reference") is None
-    assert answer["next_steps"] == []
+    assert answer["next_steps"][0]["value_to_check"] == "Missing allowance"
 
 
 def test_refundable_deposit_preserves_supported_zero_and_medicare_protection():
@@ -1125,7 +1125,8 @@ def test_prebooking_unsupported_stedi_payer_holds_collection_without_270():
         assert result["collection"]["amount_cents"] is None
         assert result["collection"]["basis"] == "needs_review"
         assert result["check_ids"] == []
-        assert result["next_steps"] == []
+        assert result["next_steps"][0]["why"] == "payer_contact"
+        assert result["payer_call"]["missing_information"] == ["payer_unsupported"]
         check.assert_not_awaited()
         PrebookingEstimateResponse.model_validate(result)
     asyncio.run(run())
@@ -1972,7 +1973,8 @@ def test_estimate_route_checks_identity_and_services_before_pricing():
                 assert result.json()["collection"]["amount_cents"] is None
                 assert result.json()["collection"]["decision"] == "deferred"
                 assert result.json()["network_status"] == "unknown"
-                assert result.json()["payer_call"] is None
+                assert result.json()["payer_call"]["questions"]
+                assert {step["why"] for step in result.json()["next_steps"]} == {"clinic_rate", "payer_contact"}
                 assert {"plan_product", "service_coverage"} & set(result.json()["financial_gaps"])
                 infer.assert_not_called()
                 PrebookingEstimateResponse.model_validate(result.json())
@@ -2201,7 +2203,8 @@ def test_unknown_payer_rejection_includes_code_and_labeled_ai_hypothesis():
         assert "Likely explanation (AI inference)" in result["coverage"]["message"]
         assert result["collection"]["amount_cents"] is None
         assert result["collection"]["decision"] == "deferred"
-        assert result["payer_call"] is None
+        assert result["payer_call"]["missing_information"] == ["incomplete_payer_evidence"]
+        assert result["next_steps"][0]["why"] == "payer_contact"
         assert "Likely explanation (AI inference)" in result["collection"]["reason"]
         assert result["patient_max_cents"] is None
         assert infer.call_args.args[1]["error_codes"] == ["99"]
@@ -2607,6 +2610,7 @@ def test_future_date_rejection_never_substitutes_today_or_creates_a_record():
 
 @pytest.mark.parametrize("case", [
     "recovered", "surname", "new", "conflict", "corrupt", "qmb", "secondary", "unassigned",
+    "expired_secondary", "standard_f", "standard_g",
 ])
 def test_original_medicare_resolves_retained_identity_before_fresh_pricing(monkeypatch, case):
     """The synthetic CMS route rejects the old 270 and prices a fresh, enriched 270."""
@@ -2646,8 +2650,19 @@ def test_original_medicare_resolves_retained_identity_before_fresh_pricing(monke
     rejection = {"outcome": "payer_error", "payload": {"payerId": "CMS", "errors": [
         {"code": "73", "location": "SUBSCRIBER", "followupAction": "Please Correct and Resubmit"}]}}
 
+    supplement = {"stediId": "12345", "displayName": "Example Supplement"}
+    supplement_scenario = case in {"standard_f", "standard_g"}
+
     async def cms(body):
         calls.append(body)
+        if body["payerId"] == supplement["stediId"]:
+            assert body["subscriber"]["memberId"] == "SUPPLEMENT123"
+            return {"outcome": "complete", "payload": {
+                "id": "ec_synthetic-secondary", "payerId": supplement["stediId"], "provider": {"npi": context["rendering_npi"]},
+                "subscriber": {**member, "memberId": "SUPPLEMENT123"},
+                "plans": [{"name": f"Standard Medigap Plan {case[-1].upper()}", "benefits": {"statuses": [
+                    {"status": "ACTIVE_COVERAGE", "service": {"system": "STC", "value": "30"}}]}}]}}
+
         if not body["subscriber"].get("name"):
             return rejection
         assert body["payerId"] == payer["stediId"]
@@ -2663,10 +2678,13 @@ def test_original_medicare_resolves_retained_identity_before_fresh_pricing(monke
             payload["plans"][0]["benefits"]["statuses"].append({
                 "status": "ACTIVE_COVERAGE", "insuranceType": "QUALIFIED_MEDICARE_BENEFICIARY",
                 "service": {"system": "STC", "value": "30"}})
-        if case == "secondary":
+        if case in {"secondary", "expired_secondary"} or supplement_scenario:
             payload["plans"][0]["benefits"]["otherOrAdditionalPayer"] = [{
                 "insuranceType": "MEDICARE_PART_B", "service": {"system": "STC", "value": "30"},
                 "relatedEntities": [{"type": "SECONDARY_PAYER", "name": {"organization": "Example Supplement"}}]}]
+            if case == "expired_secondary":
+                payload["plans"][0]["benefits"]["otherOrAdditionalPayer"][0]["dates"] = {
+                    "coordinationOfBenefits": {"start": "2025-01-01", "end": "2025-12-31"}}
         return {"outcome": "complete", "payload": payload}
 
     documents = {}
@@ -2698,10 +2716,14 @@ def test_original_medicare_resolves_retained_identity_before_fresh_pricing(monke
                 return []
             return [{"id": "synthetic-chart", "birthDate": dob, "name": [{"given": ["Pat"], "family": "Example"}]}]
         assert resource == "Coverage" and params == {"patient": "synthetic-chart"}
-        return [{"id": "synthetic-coverage", "status": "active", "subscriberId": mbi,
+        rows = [{"id": "synthetic-coverage", "status": "active", "subscriberId": mbi, "order": 1,
                  "beneficiary": {"reference": "Patient/synthetic-chart"},
                  "subscriber": {"reference": "Patient/synthetic-chart"},
                  "relationship": {"coding": [{"code": "self"}]}, "payor": [{"display": "Medicare of Texas"}]}]
+        if supplement_scenario:
+            rows.append({**rows[0], "id": "synthetic-supplement", "subscriberId": "SUPPLEMENT123",
+                         "order": 2, "payor": [{"display": supplement["displayName"]}]})
+        return rows
 
     monkeypatch.setattr(ecw.ecw_backend, "_search", AsyncMock(side_effect=ecw_search))
     monkeypatch.setattr(prebooking_identity.store, "historical_responses", stored)
@@ -2719,7 +2741,8 @@ def test_original_medicare_resolves_retained_identity_before_fresh_pricing(monke
     monkeypatch.setattr(staff_prebooking.provider_specialty, "lookup", AsyncMock(return_value={}))
     monkeypatch.setattr(staff_prebooking, "_today", lambda: day)
     monkeypatch.setattr(staff_prebooking.stedi_financial, "credentials", lambda *_: "synthetic-key")
-    monkeypatch.setattr(stedi_payers, "search_payer", AsyncMock(return_value=payer))
+    monkeypatch.setattr(stedi_payers, "search_payer", AsyncMock(
+        side_effect=lambda name, *_args, **_kwargs: supplement if name == supplement["displayName"] else payer))
     monkeypatch.setattr(staff_prebooking.prebooking_recovery, "discover", AsyncMock(return_value=None))
     monkeypatch.setattr(staff_prebooking.prebooking_recovery.prebooking_agent, "_choose", lambda *_: "medicare_surname_inquiry")
     monkeypatch.setattr(stedi_payers, "eligibility_enrolled", AsyncMock(return_value=True))
@@ -2764,6 +2787,16 @@ def test_original_medicare_resolves_retained_identity_before_fresh_pricing(monke
             elif case in {"secondary", "unassigned"}:
                 assert result.collection.amount_cents is None and result.collection.decision == "deferred"
                 assert result.collection.estimated_patient_responsibility_cents is None
+            elif supplement_scenario:
+                residual = 2500 if case == "standard_g" else 0
+                assert result.coordination_status == "secondary_terms_verified"
+                assert result.secondary_evidence["check_id"] == "ec_synthetic-secondary"
+                assert result.secondary_evidence["evidence_ids"] == ["plans[0].benefits.statuses[0]"]
+                assert result.collection.amount_cents == residual
+                assert result.collection.estimated_patient_responsibility_cents == residual
+                assert result.collection.secondary_share_cents == 4000 - residual
+                assert result.allowed_total_cents == result.plan_total_cents + residual == 10000
+                assert any(request["payerId"] == supplement["stediId"] for request in calls)
             else:
                 assert result.collection.amount_cents == 4000, (result.collection, result.patient_max_cents, result.benefits)
                 assert result.collection.estimated_patient_responsibility_cents == 4000

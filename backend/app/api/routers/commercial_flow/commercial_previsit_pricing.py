@@ -98,6 +98,10 @@ def _previsit_range(practice_id: str, inputs: dict, source: dict, payer_id: str,
     evidence = network_evidence or {}
     if commercial_previsit_epo.current_nmct_scope(practice_id, inputs, source, benefits, evidence, payer_name):
         rules['bcbstx_epo_office'] = True
+    if source.get("prebooking") and _api.network_participation.verified_in_network(benefits):
+        tier = _api.re.search(r'\btier[ -]([1-9])\b', str(evidence.get('network_name') or ''), _api.re.I)
+        if tier and evidence.get('document_id'):
+            rules['visit_context'] = {**(rules.get('visit_context') or {}), 'verified_network_tier': int(tier.group(1))}
     fep_name = (benefits.get('plan_details') or {}).get('identified_product')
     fep_product = (fep_name in {'FEP Blue Basic PSHB', 'FEP Blue Standard FEHB'}
                    and source.get('payer_plan_bound') is True
@@ -138,6 +142,13 @@ def _previsit_range(practice_id: str, inputs: dict, source: dict, payer_id: str,
                 provider_npi=str(rules.get('provider_npi') or ''),
                 place_of_service=str(rules.get('place_of_service') or ''), patient_binding=rules['patient_binding'],
                 product_binding=_api.payer_allowance.product_binding(benefits.get('plan_details')))
+            if source.get("prebooking"):
+                electronic = _api.payer_allowance.electronic_rates(payload or {}, selected,
+                    service_date=str(inputs.get('service_date') or ''),
+                    provider_npi=str(rules.get('provider_npi') or ''),
+                    place_of_service=str(rules.get('place_of_service') or ''),
+                    patient_binding=rules['patient_binding'], product_binding=rules['product_binding'])
+                rates = _api.payer_allowance.reconcile_quotes(rates, electronic)
         if not medicare_plan and len(rates) != len(selected):
             issues.append('Obtain the payer out-of-network allowed amount for each selected CPT; clinic contract and cash prices cannot replace it.')
     elif is_aetna:

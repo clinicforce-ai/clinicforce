@@ -1,0 +1,47 @@
+"""Source-scoped amounts for an individual or family accumulator."""
+from __future__ import annotations
+
+from app.insurance.stedi_benefits.fields import _network_indicator, _stedi_cents
+
+_PERIODS = {
+    "23": "annual", "CALENDAR_YEAR": "annual", "22": "benefit_year", "SERVICE_YEAR": "benefit_year",
+    "24": "accumulated", "YEAR_TO_DATE": "accumulated", "29": "remaining", "REMAINING": "remaining",
+}
+LEVELS = {"IND": "individual", "INDIVIDUAL": "individual", "FAM": "family", "FAMILY": "family"}
+SHARED = {"W", "IN_AND_OUT_OF_NETWORK"}
+IN_NETWORK = {"Y", "YES", "IN_NETWORK"}
+OUT_OF_NETWORK = {"N", "NO", "OUT_OF_NETWORK"}
+
+
+def balance(rows: list[dict]) -> dict:
+    """Use a returned remaining amount or derive one within one calendar period."""
+    periods: dict[str, list[dict]] = {}
+    for row in rows:
+        qualifier = str(row.get("timeQualifierCode") or row.get("timeQualifier") or "").upper()
+        if period := _PERIODS.get(qualifier):
+            periods.setdefault(period, []).append(row)
+    values = {period: {_stedi_cents(row.get("benefitAmount")) for row in group}
+              for period, group in periods.items()}
+    conflict = any(len(amounts) != 1 or None in amounts for amounts in values.values())
+    amounts = {period: next(iter(candidates)) for period, candidates in values.items()
+               if len(candidates) == 1 and None not in candidates}
+    annual, accumulated, remaining = (amounts.get(key) for key in ("annual", "accumulated", "remaining"))
+    benefit_year = amounts.get("benefit_year")
+    derived = annual - accumulated if annual is not None and accumulated is not None else None
+    if (derived is not None and (derived < 0 or remaining is not None and derived != remaining)
+            or annual is not None and remaining is not None and remaining > annual
+            or benefit_year is not None and remaining is not None and remaining > benefit_year):
+        conflict = True
+    ids = [row["evidence_path"] for group in periods.values() for row in group]
+    source = None
+    if not conflict:
+        if remaining is not None:
+            source = periods["remaining"][0]["evidence_path"]
+        elif derived is not None:
+            remaining = derived
+            source = "+".join(periods[p][0]["evidence_path"] for p in ("annual", "accumulated"))
+    return {"annual_cents": annual if annual is not None else benefit_year,
+            "annual_period": "calendar_year" if annual is not None else "service_year" if benefit_year is not None else None,
+            "accumulated_cents": accumulated, "remaining_cents": None if conflict else remaining,
+            "conflict": conflict, "evidence_ids": ids, "source_id": source,
+            "network_scope": "shared_tiers" if rows and all(_network_indicator(row) in SHARED for row in rows) else "tier"}

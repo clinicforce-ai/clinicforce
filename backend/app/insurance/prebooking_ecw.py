@@ -15,7 +15,7 @@ from app.insurance.ecw.ecw_coverage_fields import _relationship
 from app.insurance.ecw.ecw_fields import _coding, _display, _name, _period_contains, _reference
 
 
-def _linked_patient(practice_id: str, details: dict, portal_patient_id: str | None) -> dict | None:
+def _linked_patient(practice_id: str, details: dict, portal_patient_id: str | None, include_local: bool = False) -> dict | None:
     if not portal_patient_id and details.get("given_name") and details.get("family_name"):
         matches = staff_store.find_patients(practice_id, "", details["given_name"], details["family_name"],
                                             details["birth_date"])
@@ -33,12 +33,13 @@ def _linked_patient(practice_id: str, details: dict, portal_patient_id: str | No
         params = (member,)
     else:
         return None
+    ecw_condition = "" if include_local else "AND p.ecw_patient_id IS NOT NULL"
     with staff_store._connection() as connection:
-        rows = connection.execute(f"""SELECT DISTINCT p.id, p.ecw_patient_id, p.given_name, p.family_name
+        rows = connection.execute(f"""SELECT DISTINCT p.id, p.ecw_patient_id, p.given_name, p.family_name, p.birth_date
             FROM staff_patients p JOIN staff_intakes i ON i.practice_id = p.practice_id
                 AND p.id = COALESCE(i.patient_id, i.expected_patient_id, i.auto_patient_id)
             WHERE p.practice_id = %s AND p.birth_date = %s AND p.identity_status = 'confirmed'
-                AND p.ecw_patient_id IS NOT NULL AND {identity_condition}
+                {ecw_condition} AND {identity_condition}
             LIMIT 2""", (practice_id, details["birth_date"], *params)).fetchall()
     return rows[0] if len(rows) == 1 else None
 
@@ -113,15 +114,27 @@ async def _coverage(client, issuer, token, patient, details, service_date, payer
     active = [row for row in rows if _reference(row.get("beneficiary")) == reference
               and row.get("status") == "active" and _period_contains(row, service_date)]
     member = identity.normalized(details.get("member_id"))
-    if payer and member:
-        matches = [row for row in active if identity.normalized(coverage_member_id(row)) == member]
-    else:
-        matches = active
-    if len(matches) != 1:
+    matches = [row for row in active if not member or identity.normalized(coverage_member_id(row)) == member]
+    coverage = matches[0] if len(matches) == 1 else None
+    if not coverage:
         return {"multiple": True} if len(active) > 1 else None
-    coverage = matches[0]
-    if member and identity.normalized(coverage_member_id(coverage)) != member:
+    answer = await _coverage_record(client, issuer, token, patient, details, coverage, payer)
+    if not answer:
         return None
+    if payer or len(active) > 1:
+        answer["multiple"] = len(active) > 1
+    # Retain exact candidates only from the same verified chart and visit date.
+    if len(active) == 2:
+        other = next(row for row in active if row is not coverage)
+        secondary = await _coverage_record(client, issuer, token, patient, details, other)
+        if secondary:
+            answer["other_policies"] = [secondary]
+    return answer
+
+
+async def _coverage_record(client, issuer, token, patient, details, coverage, payer=None) -> dict | None:
+    patient_id = patient["id"]
+    reference = f"Patient/{patient_id}"
     subscriber_ref = _reference(coverage.get("subscriber")) or ""
     resolved = {}
     if subscriber_ref.startswith(("Patient/", "RelatedPerson/")) and subscriber_ref != reference:
@@ -143,9 +156,8 @@ async def _coverage(client, issuer, token, patient, details, service_date, payer
               "relationship": "self" if relation == "18" else "dependent",
               "subscriber_given_name": first, "subscriber_family_name": last,
               "subscriber_birth_date": subscriber.get("birthDate"),
+              "order": coverage.get("order"),
               "source": {"_patient_id": patient_id, "coverage_id": coverage.get("id")}}
-    if payer:
-        answer["multiple"] = len(active) > 1
     return answer
 
 

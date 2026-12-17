@@ -67,6 +67,14 @@ export type PrebookingEstimateDetails = PrebookingEstimateIdentity & {
   planning_source?: string | null
 }
 
+export type PrebookingAccumulator = {
+  annual_cents: number | null
+  accumulated_cents: number | null
+  remaining_cents: number | null
+  conflict: boolean
+  evidence_ids: string[]
+}
+
 export type PrebookingTerms = {
   copay_cents: number | null
   coinsurance_percent: string | null
@@ -78,6 +86,10 @@ export type PrebookingTerms = {
   authorization_signal: string | null
   referral_signal: string | null
   resolved_service_type: string | null
+  accumulator_evidence?: Record<
+    string,
+    Record<string, Record<string, PrebookingAccumulator>>
+  > | null
 }
 
 export type CollectionDecision =
@@ -91,6 +103,10 @@ export const prebookingPhases = {
   retrieving_identity: 'Retrieving patient identity…',
   verifying_coverage: 'Verifying insurance coverage…',
   recovering_eligibility: 'Recovering eligibility…',
+  checking_secondary_coverage: 'Checking the second insurance policy…',
+  checking_transaction_status: 'Checking the payer transaction status…',
+  checking_clinic_pricing: 'Checking clinic pricing and contracts…',
+  checking_payer_rules: 'Checking applicable payer rules…',
   checking_benefits: 'Checking applicable benefits…',
   calculating_collection: 'Calculating the collection amount…',
 }
@@ -201,6 +217,8 @@ export type PrebookingEstimate = {
     amount_cents: number | null
     decision?: CollectionDecision
     estimated_patient_responsibility_cents?: number | null
+    secondary_share_cents?: number | null
+    balance_billing_cents?: number | null
     basis: string
     reason: string
     components: {
@@ -211,6 +229,8 @@ export type PrebookingEstimate = {
       oop_adjustment_cents: number | null
     } | null
   }
+  place_of_service?: string | null
+  coordination_status?: string | null
   payer_call?: {
     name?: string
     phone: string | null

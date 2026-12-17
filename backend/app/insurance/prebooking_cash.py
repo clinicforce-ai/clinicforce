@@ -48,8 +48,8 @@ def quote(practice_id: str, service_date: str, selected: list[dict], *,
     if include_items and cash.get("complete") is not True and active_schedule:
         document = prebooking_library.cash_document(practice_id, service_date)
         if document:
-            existing_codes = {row.get("code") for row in config["rows"]}
-            additions = [row for row in document["rows"] if row.get("code") not in existing_codes]
+            existing = {(row.get("code"), row.get("modifier", "")) for row in config["rows"]}
+            additions = [row for row in document["rows"] if (row.get("code"), row.get("modifier", "")) not in existing]
             if additions:
                 practice_prices.apply(result, {**config, "rows": [*config["rows"], *additions]})
                 cash = result.get("cash_quote") or {}
@@ -75,6 +75,9 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
              selected: list[dict], payload: dict | None = None) -> dict:
     """Finalize a supported amount or keep collection on hold."""
     result = dict(result)
+    secondary = result.pop("_secondary_contact", None)
+    recovery = result.pop("_financial_recovery", {})
+    pos = result.get("place_of_service")
     payment_preference = result.pop("payment_preference", "insurance")
     collection = dict(result.get("collection") or {})
     result["collection"] = collection
@@ -84,9 +87,9 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
         deferred = collection["amount_cents"] is None or basis in {"claim_after_service", "provisional_service_plan"}
         if deferred:
             collection["amount_cents"] = None
-        collection["decision"] = ("protected" if qmb else
+        collection["decision"] = ("protected" if qmb or payer_protected else
                                   "self_pay" if basis == "clinic_self_pay" else
-                                  "partial" if basis in {"office_copay", "independent_component"}
+                                  "partial" if basis == "covered_oon_share" or basis in {"office_copay", "independent_component"}
                                       and result.get("patient_max_cents") is None else
                                   "deferred" if deferred else "insured")
         status = (result.get("coverage") or {}).get("status")
@@ -97,12 +100,15 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
         low, high = result.get("patient_min_cents"), result.get("patient_max_cents")
         collection["estimated_patient_responsibility_cents"] = (
             collection["amount_cents"] if collection["decision"] == "self_pay" else
-            high if collection["decision"] == "insured" and result["eligibility_verification"] == "verified_active"
-                and result.get("estimate_status") == "priced" and type(high) is int and low == high else None)
+            high + (collection.get("balance_billing_cents") or 0) if collection["decision"] == "insured" and result["eligibility_verification"] == "verified_active"
+                and (result.get("estimate_status") == "priced" or basis == "out_of_pocket_limit")
+                and type(high) is int and low == high else None)
         result.setdefault("financial_gaps", [])
-        result.setdefault("next_steps", [])
-        result["payer_call"] = (prebooking_payer_call.guidance(result, payer, selected, service_date, payload, practice_id=practice_id)
-                                if collection["decision"] == "deferred" else None)
+        result["payer_call"] = (prebooking_payer_call.guidance(result, payer, selected, service_date, payload,
+            practice_id=practice_id, secondary=secondary, pos=pos)
+            if collection["decision"] == "deferred" and not recovery.get("uncertain_submission") else None)
+        result["next_steps"] = (prebooking_payer_call.next_steps(result, result["payer_call"],
+            uncertain=bool(recovery.get("uncertain_submission"))) if collection["decision"] == "deferred" else [])
         collection_event("prebooking_collection_decided", practice_id=practice_id, stage="prebooking",
                          outcome=collection["decision"], basis=basis,
                          reason_code=result.get("recovery_reason"), count=len(result.get("check_ids") or []))
@@ -118,6 +124,13 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
                  or any(word in product for word in ("medicare", "medicaid", "dual eligible", "d-snp", "chip"))
                  or benefits.get("qmb_status") == "protected" or benefits.get("has_secondary"))
     qmb = bool(result.get("qmb_protected") or benefits.get("qmb_status") == "protected")
+    payer_protected = result.get("cost_share_protected") is True
+    if payer_protected:
+        result.update(patient_min_cents=None, patient_max_cents=None, plan_total_cents=None,
+                      lines=[{**line, "patient_cents": None} for line in result.get("lines") or []])
+        collection.update(amount_cents=0, basis="payer_cost_share_protected", components=None,
+            reason="The payer reports that Medicaid protects this member from medical copays, coinsurance and deductibles.")
+        return finish()
     if qmb:
         if result.get("patient_max_cents") != 0:
             result.update(patient_min_cents=None, patient_max_cents=None, plan_total_cents=None,

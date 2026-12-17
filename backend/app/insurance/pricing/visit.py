@@ -223,6 +223,10 @@ def price_lines(codes: list[dict], rates: list[dict], benefits: dict, rules: dic
                 and not (raw_benefits.get('referral_signal') == 'not_required'
                          and reason.startswith("Confirm the plan's referral requirement"))]
             raw_benefits['requires_review'] = bool(raw_benefits['review_reasons'])
+        if benefits.get('resolved_secondary'):
+            raw_benefits['has_secondary'] = False
+            raw_benefits['review_reasons'] = [reason for reason in raw_benefits.get('review_reasons') or []
+                                             if reason != 'Confirm which plan pays first and how additional coverage applies.']
         raw_benefits['review_reasons'] = list(dict.fromkeys([*raw_benefits.get('review_reasons', []), *integrity]))
         raw_benefits['requires_review'] = bool(raw_benefits['review_reasons'])
         applied = resolve_requirements(raw_benefits, review, service_date, units)
@@ -401,6 +405,8 @@ def price_lines(codes: list[dict], rates: list[dict], benefits: dict, rules: dic
                 'Confirm the remaining individual deductible that applies to this visit.',
                 'Confirm which copay or coinsurance term applies, including any visit-count conditions.',
             }]
+        if rules.get('prospective_accumulators'):
+            accumulators.apply_calculation_rules(applied, line_rules, line['issues'])
         full_deductible = _full_deductible_covers_line(line, applied, codes)
         if full_deductible:
             line['issues'] = []
@@ -435,11 +441,10 @@ def price_lines(codes: list[dict], rates: list[dict], benefits: dict, rules: dic
                     calc['full_deductible_cost_share_invariant'] = True
                 line['calculation'] = calc
                 if not alternatives:
-                    deductible_used[deductible_key] = deductible_used.get(deductible_key, 0) + min(calc['deductible_cents'], calc['patient_cents'])
+                    deductible_used[deductible_key] = deductible_used.get(deductible_key, 0) + calc['charged_deductible_cents']
                     oop_used[oop_key] = oop_used.get(oop_key, 0) + calc['patient_cents']
                     if encounter_copay and positive_copay:
-                        visit_copay_paid += min(calc['copay_cents'], max(0,
-                            calc['patient_cents'] - calc['deductible_cents'] - calc['coinsurance_cents']))
+                        visit_copay_paid += calc['charged_copay_cents']
                     if period in {'VISIT', '27', 'DAY', '7'}:
                         copays_applied.add(copay_key)
             except commercial.CommercialError as exc:

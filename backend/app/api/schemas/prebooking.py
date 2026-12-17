@@ -258,6 +258,7 @@ class PrebookingEstimateTerms(Model):
     authorization_signal: str | None
     referral_signal: str | None
     resolved_service_type: str | None
+    accumulator_evidence: dict | None = Field(default=None, description="Reported individual and family accumulators by benefit tier, including amounts, source paths and conflicts.")
 
 
 class PrebookingEstimateCoverage(Model):
@@ -319,6 +320,8 @@ class PrebookingCollection(Model):
     basis: str = Field(description="Insured calculation, refundable clinic deposit, billing protection, or explicit clinic deferral basis")
     decision: Literal["insured", "partial", "deposit", "self_pay", "protected", "deferred"] = "deferred"
     reason: str = Field(description="Collection policy and any remaining insurer benefit or pricing uncertainty")
+    balance_billing_cents: int | None = Field(default=None, ge=0, description="Additional charge independently authorized for this exact out-of-network visit.")
+    secondary_share_cents: int | None = Field(default=None, ge=0, description="Amount covered by a verified secondary plan.")
     components: PrebookingCollectionComponents | None
 
 
@@ -392,6 +395,9 @@ class PrebookingEstimateResponse(Model):
     self_pay_items: list[dict[str, Any]] = Field(default_factory=list)
     patient_question: str | None = Field(default=None, description="A missing patient fact ClinicForce can act on after electronic recovery.")
     recovery_reason: str | None = Field(default=None, description="Classified payer or visit evidence gap.")
+    place_of_service: str | None = Field(default=None, description="Place of service used to bind the estimate and any payer inquiry.")
+    secondary_evidence: dict | None = Field(default=None, description="Bound secondary eligibility check, evidence paths and applicable verified rule.")
+    cost_share_protected: bool = Field(default=False, description="The current member-bound payer response establishes a medical cost-sharing protection.")
     coordination_status: str | None = Field(default=None, description="Classification from an applicable Stedi coordination check.")
     financial_gaps: list[str] = Field(default_factory=list, description="Classified outstanding financial facts after electronic recovery.")
     payer_call: PrebookingPayerCall | None = Field(default=None, description="Verified payer contact and exact missing evidence when a payer inquiry is needed after electronic recovery.")

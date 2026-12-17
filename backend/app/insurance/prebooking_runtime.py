@@ -11,6 +11,7 @@ from typing import Awaitable, Callable
 
 import boto3
 from botocore.config import Config
+from botocore.exceptions import ClientError
 from fastapi.concurrency import run_in_threadpool
 
 from app.ingestion.bedrock_extractor import BEDROCK_MODEL_ID
@@ -25,13 +26,15 @@ TOOLS = {
     "read_card_evidence": "Read bound stored cards with the clinic OCR workflow. Card data are identity and routing evidence.",
     "stedi_eligibility": "Run Stedi eligibility using the verified payer route and authorized rendering or HETS billing provider.",
     "medicare_surname_inquiry": "Use the documented HETS surname, member ID and DOB search after a correctable subscriber name rejection.",
+    "verify_secondary_benefits": "Verify the second policy and its applicable benefits from the same chart and Stedi. Check payer order and protected member liability.",
     "check_payer_coordination": "Read Stedi coordination of benefits for a bound policy whenever the gateway supports this payer and date.",
     "insurance_discovery": "Locate a unique replacement policy or dependent relationship using validated demographics.",
     "inspect_raw_271": "Check attached raw X12 for omitted financial rows. Prefer this before more payer traffic.",
     "targeted_service_inquiry": "Request exact planned CPT and place-of-service benefits from Stedi.",
     "calculate_collection": "Match network, dated RDS rates, plan rules and protections and run the shared integer-cent calculator.",
     "retry_financial_calculation": "Reread applicable clinic rates and network rules and retry the deterministic calculation.",
-    "read_clinical_library": "Recompile verified clinic policy or pricing documents for pricing if necessary.",
+    "read_clinical_library": "Retrieve scoped Clinical Library evidence for contract, network, requirements or rate gaps and publish validated rules.",
+    "read_self_pay_schedule": "Read approved clinic cash pricing for a legitimate self-pay request, including its dated Clinical Library Word source.",
     "read_payer_knowledge": "Apply versioned official payer policies and identify verified provider contact and payer-specific recovery.",
     "read_transaction_diagnostics": "Read this request’s bounded, patient-safe CloudWatch failure classifications.",
 }
@@ -40,18 +43,32 @@ current: ContextVar[Execution | None] = ContextVar("prebooking_agent_execution",
 
 
 def _converse(messages: list[dict], names: list[str]) -> dict:
-    return boto3.client("bedrock-runtime", config=Config(connect_timeout=1, read_timeout=2,
-        retries={"max_attempts": 0})).converse(
-        modelId=BEDROCK_MODEL_ID,
-        system=[{"text": ("Select one available ClinicForce tool for the current step. All tool scope is bound "
-            "by the server. Prior tool results describe verified evidence or missing evidence. Prefer existing "
-            "evidence to another payer inquiry. Never supply financial values, identifiers or request arguments. "
-            "A benefit's network indicator is not provider participation. Only the calculator determines money.")}],
-        messages=messages, toolConfig={"tools": [{"toolSpec": {"name": name, "description": TOOLS[name],
-            "inputSchema": {"json": {"type": "object", "properties": {}, "additionalProperties": False}}}}
-            for name in names]},
-        inferenceConfig={"temperature": 0, "maxTokens": 100},
-    )
+    client = boto3.client("bedrock-runtime", config=Config(connect_timeout=1, read_timeout=2,
+        retries={"max_attempts": 0}))
+    config = {"tools": [{"toolSpec": {"name": name, "description": TOOLS[name],
+        "inputSchema": {"json": {"type": "object", "properties": {}, "additionalProperties": False}}}}
+        for name in names]}
+    request = {
+        "modelId": BEDROCK_MODEL_ID,
+        "system": [{"text": ("Select exactly one available ClinicForce tool for the current step. All tool scope is "
+            "bound by the server. Prior tool results describe verified evidence or missing evidence. Prefer raw "
+            "payer evidence to another payer inquiry. Use an empty JSON object as input. Never supply financial "
+            "values, identifiers or request arguments. A benefit's network indicator is not provider participation. "
+            "Only the calculator determines money.")}],
+        "messages": messages, "toolConfig": config,
+        "inferenceConfig": {"temperature": 0, "maxTokens": 224},
+    }
+    if any(model in BEDROCK_MODEL_ID for model in ("amazon.nova", "anthropic.claude-haiku")):
+        config["toolChoice"] = {"tool": {"name": names[0]}} if len(names) == 1 else {"any": {}}
+    try:
+        return client.converse(**request)
+    except ClientError as exc:
+        error = exc.response.get("Error") or {}
+        message = re.sub(r"[^a-z]", "", str(error.get("Message") or "").casefold())
+        if (error.get("Code") != "ValidationException" or "toolchoice" not in message
+                or not config.pop("toolChoice", None)):
+            raise
+        return client.converse(**request)
 
 
 @dataclass
@@ -64,11 +81,12 @@ class Execution:
     attempts: int = 0
 
     async def select(self, names: list[str], facts: dict) -> tuple[str | None, str | None]:
-        if self.unavailable or self.attempts >= 8:
+        if self.unavailable or self.attempts >= 13:
             return None, None
         self.attempts += 1
         message = {"role": "user", "content": [{"text": json.dumps({**self.context, **facts}, sort_keys=True)}]}
         start = monotonic()
+        audit_outcome = "invalid_tool_selection"
         try:
             messages = [*self.history, message]
             if len(messages) > 1 and messages[-2]["role"] == "user":
@@ -84,12 +102,13 @@ class Execution:
                     # Echo only the validated tool-use block. Model text is discarded.
                     self.history = [*messages, {"role": "assistant", "content": [{"toolUse": {
                         "toolUseId": ref, "name": call["name"], "input": {}}}]}]
+                    audit_outcome = "tool_selected"
                     return call["name"], ref
         except Exception:
             self.unavailable = True
         finally:
             collection_event("prebooking_agent_invocation", stage="prebooking", source="bedrock",
-                outcome="deterministic_fallback" if self.unavailable else "complete",
+                outcome="deterministic_fallback" if self.unavailable else audit_outcome,
                 duration_ms=round((monotonic() - start) * 1000))
         return None, None
 

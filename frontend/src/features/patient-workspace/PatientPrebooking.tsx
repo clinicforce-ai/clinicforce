@@ -19,6 +19,7 @@ type Decision = {
   message: string
   question?: string
   question_kind?: 'visit' | 'card'
+  payer_contact?: { name?: string | null; phone?: string | null; questions: string[] } | null
 }
 
 export default function PatientPrebooking({ clinicNpi }: { clinicNpi: string }) {
@@ -115,6 +116,26 @@ export default function PatientPrebooking({ clinicNpi }: { clinicNpi: string }) 
           responsibility={result.estimated_patient_responsibility_cents}
           eligibility={result.eligibility_verification}
         />
+      )}
+      {result?.payer_contact && (
+        <section className="staff-panel" aria-label="Insurance follow-up">
+          <h2>Insurance follow-up</h2>
+          <p>
+            Share these questions with the clinic.
+            {result.payer_contact.phone && (
+              <>
+                {' '}
+                Provider services for {result.payer_contact.name || 'your insurer'} can be reached
+                at <a href={`tel:${result.payer_contact.phone}`}>{result.payer_contact.phone}</a>.
+              </>
+            )}
+          </p>
+          <ul>
+            {result.payer_contact.questions.map((question) => (
+              <li key={question}>{question}</li>
+            ))}
+          </ul>
+        </section>
       )}
       {busy && <p role="status">{prebookingPhases[phase]}</p>}
       <form

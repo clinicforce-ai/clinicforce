@@ -46,7 +46,9 @@ def review(practice_id: str, details: dict, context: dict, payer_id: str, servic
         old_id = prior_ids[_line_scope(line)]
         allowance = (prior.get("payer_allowances") or {}).get(old_id) or {}
         if allowance.get("product_binding") == product_binding and allowance.get("patient_binding") == patient_binding:
-            answer["payer_allowances"][line["id"]] = allowance
+            answer["payer_allowances"][line["id"]] = dict(allowance)
+            if not exact_visit:
+                answer["payer_allowances"][line["id"]].pop("balance_billing", None)
         if exact_visit:
             verification = (prior.get("lines") or {}).get(old_id) or {}
             answer["lines"][line["id"]] = {key: verification[key] for key in ("authorization", "referral")
