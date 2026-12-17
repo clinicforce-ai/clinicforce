@@ -1,6 +1,6 @@
 """Published requirements for the exact 2026 UHC Texas QMB office product."""
 
-from app.insurance.published_plan_benefits import UHC_TX_QMB_H4514_024_2026
+from app.insurance.published_plan_benefits import UHC_TX_QMB_H4514_024_2026, UHC_TX_QMB_OFFICE_CODES
 
 
 REFERRAL_SOURCE = {
@@ -26,8 +26,9 @@ UHC_TX_MA_REFERRAL_SOURCE = {
 
 def decision(kind: str, benefits: dict, codes: set[str], context: dict) -> tuple | None:
     if (benefits.get('published_plan_rule') != UHC_TX_QMB_H4514_024_2026
-            or codes != {'99213'} or str(context.get('pos') or '') != '11'):
+            or len(codes) != 1 or not codes <= UHC_TX_QMB_OFFICE_CODES
+            or str(context.get('pos') or '') != '11'):
         return None
     if kind == 'referral':
         return ('Required', 'The 2026 Texas UHC Dual Complete quick reference requires a PCP referral for specialist visits. Confirm a valid referral on file.', REFERRAL_SOURCE)
-    return ('Verification required', 'CPT 99213 is absent from the July 2026 WellMed list; confirm this member’s delegated group and any current authorization rule.', AUTHORIZATION_SOURCE)
+    return ('Verification required', f'CPT {next(iter(codes))} is absent from the July 2026 WellMed list. Confirm this member’s delegated group and current authorization rule in ePRG.', AUTHORIZATION_SOURCE)

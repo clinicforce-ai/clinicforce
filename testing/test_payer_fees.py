@@ -69,6 +69,11 @@ def test_missing_or_mixed_product_never_chooses_a_schedule():
     assert payer_fees.category('multiplan', ['MultiPlan PPO']) is None
 
 
+def test_uhc_dual_complete_without_medicare_in_the_plan_name_has_no_commercial_schedule():
+    names = ['TX UHC DUAL COMPLETE HMOPOS CO QMB H4514-024-000 W']
+    assert payer_fees.schedule_for('United Healthcare', names) is None
+
+
 def test_member_bound_uhc_choice_plus_network_can_select_commercial_fee_category():
     plan = {'names': [], 'network_names': ['UNITEDHEALTHCARE CHOICE PLUS'],
             'group_number': 'SYNTHETIC-GROUP', 'group_name': 'Synthetic employer benefit plan'}

@@ -36,6 +36,8 @@ def category(payer: str, plan_names: list[str] | None) -> str | None:
         return 'medicare' if medicare else None
     if payer == 'multiplan':
         return 'phcs' if 'phcs' in plan and not medicare else None
+    if payer == 'uhc' and re.search(r'\bdual complete\b', plan):
+        return None
     if payer in {'cigna', 'uhc'}:
         return 'commercial' if not medicare and not re.search(r'\b(?:medicaid|chip|dental|vision|pharmacy)\b', plan) else None
     return None

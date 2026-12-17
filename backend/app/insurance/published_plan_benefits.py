@@ -52,6 +52,8 @@ GEHA_HIGH_PSHB_MA_16615_2026 = {
     'in_network_oop_max_cents': 0,
 }
 
+UHC_TX_QMB_OFFICE_CODES = frozenset({'99203', '99213'})
+
 UHC_TX_QMB_H4514_024_2026 = {
     'label': '2026 UnitedHealthcare Dual Complete H4514-024-000 QMB Summary of Benefits',
     'url': 'https://www.uhc.com/communityplan/alphadog/CSTX26HP0332888_000',
