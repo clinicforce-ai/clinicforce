@@ -14,7 +14,7 @@ from app.api.routers.patient_clinic_account import _profile
 from app.api.routers.patient_uploads import prepared_cards
 from app.api.routers.staff import NO_STORE, check_origin
 from app.api.routers.staff_flow.staff_prebooking import estimate_prebooking
-from app.api.schemas.staff import PrebookingEstimateRequest, PrebookingPlanRequest
+from app.api.schemas.prebooking import PrebookingEstimateRequest, PrebookingPlanRequest
 from app.core import clinic_store, staff_store
 from app.insurance import identity, prebooking_good_faith, v1_sources
 from app.insurance.patient_card_extraction import _pages

@@ -13,7 +13,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
 from app.api.routers import staff as _staff
-from app.api.schemas.staff import (PrebookingPlanRequest, PrebookingEstimateRequest,
+from app.api.schemas.prebooking import (PrebookingPlanRequest, PrebookingEstimateRequest,
                                    PrebookingPlanResponse, PrebookingContextsResponse,
                                    PrebookingEstimateResponse)
 from app.core import clinic_store

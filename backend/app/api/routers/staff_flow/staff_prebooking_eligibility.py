@@ -9,7 +9,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
 from app.api.routers import staff as _staff
-from app.api.schemas.staff import PrebookingEligibility, PrebookingOptions, PrebookingResult
+from app.api.schemas.prebooking import PrebookingEligibility, PrebookingOptions, PrebookingResult
 from app.core import clinic_store
 from app.insurance import commercial, prebooking, stedi, stedi_financial, stedi_payers
 from app.insurance.prebooking_bootstrap import today as _today

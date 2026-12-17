@@ -9,7 +9,7 @@ from fastapi import FastAPI, HTTPException
 
 from app.api.routers import staff
 from app.api.routers.staff_flow import staff_prebooking, staff_prebooking_pricing
-from app.api.schemas.staff import PrebookingEstimateRequest, PrebookingEstimateResponse
+from app.api.schemas.prebooking import PrebookingEstimateRequest, PrebookingEstimateResponse
 from app.insurance import commercial, cpt_rules, network_participation, prebooking, prebooking_bootstrap, prebooking_cash, prebooking_payer_call, prebooking_reason, prebooking_resolution, stedi, stedi_payers, visit_estimate
 
 
