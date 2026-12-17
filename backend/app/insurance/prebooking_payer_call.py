@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 
+from app.insurance import network_participation, stedi_payers
 from app.insurance.stedi_benefits.fields import _dates_apply, _stedi_entries
 
 _AETNA_PROVIDER = "https://www.aetna.com/health-care-professionals/claims-payment-reimbursement/electronic-transaction-tools.html"
@@ -98,7 +99,7 @@ def _provider_directory(payer: dict, result: dict) -> tuple[str | None, str | No
 
 
 def guidance(result: dict, payer: dict, selected: list[dict], service_date: str,
-             payload: dict | None = None) -> dict | None:
+             payload: dict | None = None, *, practice_id: str = "") -> dict | None:
     collection = result.get("collection") or {}
     if collection.get("amount_cents") != 0:
         return None
@@ -114,6 +115,16 @@ def guidance(result: dict, payer: dict, selected: list[dict], service_date: str,
         request = ("Please identify any applicable billing protection and the correct claim routing."
                    if result.get("qmb_protected") or result.get("deposit_protected")
                    else "Please provide the coverage and applicable cost-sharing terms for this visit.")
+    if (network_participation.is_nmct_practice(practice_id)
+            and stedi_payers.original_medicare_route(payer)):
+        return {"phone": "1-855-252-8782", "name": "Novitas Medicare Part B provider services",
+                "source": "https://www.novitas-solutions.com/SupportFiles/webFiles/NovExternal/forms/GI-Request-Part-B.html",
+                "script": (f"I’m calling from a Texas clinic about Original Medicare Part B for {codes} "
+                           f"on {service_date}. Please direct me to the secure eligibility option. "
+                           "I have the clinic’s NPI and can provide the PTAN and tax ID as requested. "
+                           "Which beneficiary details are needed through the secure process? "
+                           "I need Part B effective dates, remaining deductible, coinsurance, QMB protection, "
+                           "and whether Medicare is primary for this service. May I have a reference number?")}
     entity = _benefits_contact(payload, service_date) if payload and result.get("patient_registration") else None
     name, phone = entity or (result.get("payer") or payer.get("displayName"), payer_phone(payer, payload))
     source = None

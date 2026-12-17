@@ -15,10 +15,9 @@ def refresh_saved_stedi_identity(result: dict, case: dict) -> bool:
             or not case.get('previsit_raw_object_key') or not case.get('previsit_raw_sha256')):
         return False
     try:
-        raw = _api.object_store.get_object_bytes(case['previsit_raw_object_key'])
-        if _api.hashlib.sha256(raw).hexdigest() != case['previsit_raw_sha256']:
+        payload = _api.object_store.verified_json(case['previsit_raw_object_key'], case['previsit_raw_sha256'])
+        if payload is None:
             return False
-        payload = _api.json.loads(raw)
         if payload.get('_ecw_response'):
             return False
         context = case.get('previsit_context') or {}

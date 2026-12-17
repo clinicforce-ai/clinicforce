@@ -1,16 +1,25 @@
 """Read a separately configured payer route when the Stedi route is unavailable."""
 
+import os
+
 from fastapi import HTTPException
 
 from app.insurance import availity, availity_results, identity
 from app.insurance.availity_response import unwrap
 
 
+def availity_enabled(practice_id: str) -> bool:
+    scope = os.getenv("STAFF_INTEGRATION_PRACTICE_IDS", "").strip() or os.getenv("STAFF_INTEGRATION_PRACTICE_ID", "")
+    return (os.getenv("AVAILITY_ENVIRONMENT", "").strip().lower() == "production"
+            and practice_id in {part.strip() for part in scope.split(",")})
+
+
 async def availity_coverage(details: dict, provider: dict, payer: dict,
-                            service_date: str) -> dict | None:
+                            service_date: str, practice_id: str) -> dict | None:
     from app.api.routers.insurance_v2 import configuration
 
-    if not all(details.get(key) for key in ("given_name", "family_name", "birth_date", "member_id")):
+    if not availity_enabled(practice_id) or not all(
+            details.get(key) for key in ("given_name", "family_name", "birth_date", "member_id")):
         return None
     try:
         settings, practice, _ = configuration()

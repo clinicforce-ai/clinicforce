@@ -22,6 +22,8 @@ def exercise_prebooking(request):
     call = result.get("payer_call") or {}
     if (collection["amount_cents"] != 0 or collection["decision"] != "deferred"
             or collection["basis"] != "provisional_service_plan" or not result["planning_provisional"]
+            or collection["estimated_patient_responsibility_cents"] is not None
+            or result["eligibility_verification"] != "unverified"
             or result["patient_max_cents"] is not None or result["check_ids"]
             or result["patient_given_name"] or result["patient_family_name"]
             or not result.get("patient_question") or call.get("phone") != "1-800-451-0287"

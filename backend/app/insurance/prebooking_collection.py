@@ -44,7 +44,8 @@ def configured_policy(practice_id: str, payer_id: str) -> dict:
 
 def _prospective_collection(practice_id: str, payer_id: str, benefits: dict, comparison: dict,
                             price: dict, lines: list[dict], network_evidence: dict | None,
-                            ready: bool, *, payer_name: str = "", billing_protection: dict | None = None) -> dict:
+                            ready: bool, *, payer_name: str = "", billing_protection: dict | None = None,
+                            medicare_assignment: bool = False) -> dict:
     missing = {"amount_cents": None, "basis": "needs_review", "reason":
                "ClinicForce did not calculate one patient share for these services or find an applicable fixed office copay in the insurer's reply.",
                "components": None}
@@ -62,6 +63,7 @@ def _prospective_collection(practice_id: str, payer_id: str, benefits: dict, com
                 "codes": lines, "selected_ids": [row["id"] for row in lines],
                 "network_evidence": network_evidence, "payment_mode": "insurance",
                 "billing_protection": billing_protection or {},
+                "prebooking_medicare_assignment": medicare_assignment,
                 "service_selection_status": "confirmed",
                 "plan_details": {"stedi": benefits.get("plan_details") or {}},
                 "nmct_fixed_office_copay_advance_enabled": office_copay_candidate,

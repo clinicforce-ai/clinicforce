@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import re
+from time import monotonic
+from typing import Callable
 
 import httpx
 
 from app.core import clinic_store
-from app.insurance import commercial, identity, prebooking, prebooking_discovery, stedi_payers
+from app.logs.collection_audit import collection_event
+from app.insurance import (commercial, identity, prebooking, prebooking_agent, prebooking_alternatives,
+                           prebooking_discovery, prebooking_identity, prebooking_requirements, stedi_payers)
 
 
 IDENTITY_CODES = frozenset({"65", "67", "71", "72", "73", "75", "76"})
@@ -54,30 +58,63 @@ def track_check(ids: list[str], reply: dict) -> None:
         ids.append(check_id)
 
 
+def _followup(row: dict) -> str:
+    return re.sub(r"[^A-Z]", "", str(row.get("followupAction") or row.get("followUpActionCode") or "").upper())
+
+
+def correctable(payload: dict) -> bool:
+    errors = commercial.eligibility_errors(payload)
+    return bool(errors) and all(_followup(row) in {"C", "PLEASECORRECTANDRESUBMIT"} for row in errors)
+
+
+def error_facts(payload: dict) -> list[dict]:
+    locations = {"ENVELOPE", "PAYER", "PROVIDER", "SUBSCRIBER", "SUBSCRIBER_BENEFITS", "DEPENDENT", "DEPENDENT_BENEFITS"}
+    actions = {"C", "N", "P", "R", "S", "W", "X", "Y", "PLEASECORRECTANDRESUBMIT",
+               "RESUBMISSIONNOTALLOWED", "PLEASERESUBMITORIGINALTRANSACTION", "RESUBMISSIONALLOWED"}
+    return [{"codes": sorted(codes({"errors": [row]})),
+             "location": str(row.get("location")) if str(row.get("location")) in locations else "UNKNOWN",
+             "followup": _followup(row) if _followup(row) in actions else "UNKNOWN"}
+            for row in commercial.eligibility_errors(payload)[:8]]
+
+
 def _retryable(reply: dict) -> bool:
     status = reply.get("http_status")
     payload = payload_of(reply)
     rejected = codes(payload)
     if rejected and rejected <= CONNECTIVITY_CODES | {"79"} and rejected & CONNECTIVITY_CODES:
-        actions = {re.sub(r"[^A-Z]", "", str(row.get("followupAction") or row.get("followUpActionCode") or "").upper())
-                   for row in commercial.eligibility_errors(payload)}
+        actions = {_followup(row) for row in commercial.eligibility_errors(payload)}
         return actions <= {"", "P", "R", "PLEASERESUBMITORIGINALTRANSACTION", "RESUBMISSIONALLOWED"}
     return status in {429, 503} and not rejected and not payload.get("id")
 
 
 async def check(client, details: dict, payer: dict, provider: dict, inquiry_date: str | None,
-                ids: list[str], category: str = "30", *, retry: bool = False) -> dict:
+                ids: list[str], category: str = "30", *, retry: bool = False,
+                medicare_surname_only: bool = False) -> dict:
+    if prebooking_requirements.missing(details, payer):
+        return {"outcome": "preflight_blocked", "message": "This payer requires additional patient or subscriber details."}
     body = prebooking.request_body(details, payer, provider, service_type=category, service_date=inquiry_date)
-    try:
-        reply = await client.check(body)
-        track_check(ids, reply)
-        if retry and _retryable(reply):
-            await asyncio.sleep(0.5)
+    if medicare_surname_only and stedi_payers.original_medicare_route(payer):
+        body["subscriber"]["name"]["person"].pop("firstName")
+    for attempt in range(2 if retry else 1):
+        start = monotonic()
+        try:
             reply = await client.check(body)
-            track_check(ids, reply)
-        return reply
-    except (httpx.HTTPError, ValueError, TypeError):
-        return {"outcome": "unavailable"}
+        except (httpx.HTTPError, ValueError, TypeError):
+            reply = {"outcome": "unavailable"}
+        track_check(ids, reply)
+        payload = payload_of(reply)
+        if (category == "30" and reply.get("outcome") == "complete" and stedi_payers.original_medicare_route(payer)
+                and not commercial.eligibility_errors(payload)
+                and not prebooking_requirements.same_payer(payload, payer)):
+            reply = {**reply, "outcome": "payer_mismatch"}
+        collection_event("prebooking_recovery_attempt", stage="eligibility", source="stedi",
+                         query_kind="general_medical" if category == "30" else "service_benefits",
+                         outcome=reply.get("outcome"), http_status=reply.get("http_status"),
+                         reason_code=failure_kind(reply) if reply.get("outcome") != "complete" else None,
+                         duration_ms=round((monotonic() - start) * 1000), count=attempt + 1)
+        if attempt or not retry or not _retryable(reply):
+            return reply
+        await asyncio.sleep(0.5)
 
 
 async def general_check(client, details: dict, payer: dict, rendering_npi: str | None,
@@ -139,8 +176,16 @@ def normalize_member(details: dict) -> dict:
 def failure_kind(reply: dict) -> str:
     payload = payload_of(reply)
     rejected = codes(payload)
+    if reply.get("outcome") == "payer_mismatch":
+        return "payer_route"
     if "patient_identity" in warning_actions(payload):
         return "patient_identity"
+    errors = error_facts(payload)
+    if any(row["location"] == "PROVIDER" and set(row["codes"]) & (IDENTITY_CODES | PROVIDER_CODES)
+           for row in errors):
+        return "provider_access"
+    if any(row["location"].startswith("DEPENDENT") and set(row["codes"]) & IDENTITY_CODES for row in errors):
+        return "dependent_identity"
     for group, action in ((PROVIDER_CODES, "provider_access"), (ROUTING_CODES, "payer_route"),
                           (DATE_CODES, "visit_date"), (IDENTITY_CODES, "patient_identity"),
                           (CONNECTIVITY_CODES, "payer_unavailable")):
@@ -173,3 +218,92 @@ async def benefits_administrator(payload: dict, payer: dict, npi: str,
         return routed
     except (httpx.HTTPError, ValueError, TypeError):
         return None
+
+
+async def recover(client, details: dict, trial_details: dict, payer: dict, provider: dict,
+                  response: dict, check_ids: list[str], *, practice_id: str,
+                  rendering_npi: str | None, billing_npi: str | None, api_key: str,
+                  service_date: str, today: str, inquiry_date: str | None, origin_ip_chain: str | None,
+                  trial_coverage: str, discovery_used: bool, can_read_clinic_identity: bool,
+                  staff_check: bool, on_start: Callable[[], None]):
+    """Try valid corrections or an independently bound coverage source once."""
+    payload = payload_of(response)
+    failure = failure_kind(response)
+    attempted = [prebooking.request_body(details, payer, {"npi": ""})]
+
+    async def confirm_candidate(candidate_details, candidate_payer):
+        candidate_details = prebooking_requirements.normalize_member(candidate_details, candidate_payer)
+        if prebooking_requirements.missing(candidate_details, candidate_payer) or (
+                (candidate_payer.get("transactionSupport") or {}).get("eligibilityCheck") == "NOT_SUPPORTED"):
+            return None
+        if (stedi_payers.original_medicare_route(candidate_payer) and not origin_ip_chain
+                or not prebooking_requirements.date_supported(candidate_payer, today, service_date)):
+            return None
+        proposed = prebooking.request_body(candidate_details, candidate_payer, {"npi": ""})
+        if proposed in attempted:
+            return None
+        attempted.append(proposed)
+        candidate_provider, candidate = await general_check(client, candidate_details,
+            candidate_payer, rendering_npi, billing_npi, api_key, inquiry_date, check_ids)
+        fresh = payload_of(candidate)
+        if candidate.get("outcome") != "complete" or prebooking.evaluate(
+                fresh, prebooking.fill_payer_name(fresh, candidate_details), service_date)["status"] != "active_today":
+            return None
+        return candidate_details, candidate_payer, candidate_provider, candidate
+
+    async def recover_identity():
+        resolved = await prebooking_identity.resolve(practice_id, details, payer, service_date)
+        if not resolved.details:
+            return None
+        corrected = {**details, **resolved.details}
+        return await confirm_candidate(corrected, payer)
+
+    async def medicare_surname_inquiry():
+        reply = await check(client, details, payer, provider, inquiry_date,
+                            check_ids, medicare_surname_only=True)
+        fresh = payload_of(reply)
+        enriched = prebooking.fill_payer_name(fresh, {**details, "given_name": ""})
+        if (reply.get("outcome") == "complete" and prebooking_requirements.same_payer(fresh, payer)
+                and identity.normalized(enriched["family_name"]) == identity.normalized(details["family_name"])
+                and prebooking.evaluate(fresh, enriched, service_date)["status"] == "active_today"):
+            return enriched, payer, provider, reply
+        return None
+
+    async def discover_policy():
+        found = await discover(trial_details, rendering_npi, api_key, service_date, payer, replacement=True)
+        return await confirm_candidate(*found) if found else None
+
+    async def alternative_coverage():
+        found = await prebooking_alternatives.availity_coverage(
+            details, provider, payer, service_date, practice_id)
+        return found if found and type(found.get("active")) is bool else None
+
+    can_correct = correctable(payload)
+    aaa = error_facts(payload)
+    actions = {}
+    if (provider.get("npi") and can_correct and stedi_payers.original_medicare_route(payer)
+            and codes(payload) == {"73"}
+            and all(row["location"] == "SUBSCRIBER" for row in aaa)):
+        actions["medicare_surname_inquiry"] = medicare_surname_inquiry
+    can_search = staff_check and clinic_store.valid_npi(str(rendering_npi or ""))
+    if (can_search and provider.get("npi") and can_read_clinic_identity
+            and can_correct and failure in {"patient_identity", "dependent_identity"}):
+        actions["search_clinic_identity"] = recover_identity
+    if (can_search and not discovery_used and trial_details.get("given_name") and trial_details.get("family_name")
+            and (trial_coverage == "inactive_today" or
+                 can_correct and failure in {"patient_identity", "dependent_identity", "payer_route"} or
+                 response.get("outcome") == "complete" and not codes(payload))):
+        actions["insurance_discovery"] = discover_policy
+    if (provider.get("npi") and details.get("given_name") and details.get("member_id")
+            and details.get("relationship") != "dependent"
+            and prebooking_alternatives.availity_enabled(practice_id)
+            and failure not in {"visit_date", "uncertain_submission"}):
+        actions["alternative_coverage"] = alternative_coverage
+    if actions:
+        on_start()
+    return await prebooking_agent.Recovery().run(actions, {
+        "cause": failure, "aaa": aaa,
+        "coverage_status": trial_coverage,
+        "medicare_route": stedi_payers.original_medicare_route(payer),
+        "identity_resolved": bool(details.get("given_name") and details.get("family_name")),
+    })

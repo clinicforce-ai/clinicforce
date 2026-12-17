@@ -47,6 +47,8 @@ def initialize(connection) -> None:
         created_at TEXT NOT NULL, updated_at TEXT NOT NULL
     )""")
     connection.execute("CREATE INDEX IF NOT EXISTS staff_intakes_practice_idx ON staff_intakes (practice_id, updated_at DESC)")
+    from app.core.prebooking_identity_store import initialize_intakes
+    initialize_intakes(connection)
     connection.execute("""CREATE TABLE IF NOT EXISTS staff_ecw_card_refresh (
         practice_id TEXT NOT NULL, ecw_patient_id TEXT NOT NULL,
         status TEXT NOT NULL CHECK (status IN ('queued','running','ready','failed')),

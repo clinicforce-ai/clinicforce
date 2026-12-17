@@ -1,4 +1,4 @@
-import { json, request } from './client'
+import { ApiError, detailFrom, json, request } from './client'
 
 export type PrebookingDetails = {
   payer_id: string
@@ -79,7 +79,69 @@ export type PrebookingTerms = {
   resolved_service_type: string | null
 }
 
+export type CollectionDecision =
+  'insured' | 'partial' | 'deposit' | 'self_pay' | 'protected' | 'deferred'
+export type EligibilityVerification =
+  'verified_active' | 'verified_inactive' | 'rejected' | 'unverified'
+
+export const prebookingPhases = {
+  searching_records: 'Searching patient records…',
+  retrieving_identity: 'Retrieving patient identity…',
+  verifying_coverage: 'Verifying insurance coverage…',
+  recovering_eligibility: 'Recovering eligibility…',
+  checking_benefits: 'Checking applicable benefits…',
+  calculating_collection: 'Calculating the collection amount…',
+}
+
+export type PrebookingPhase = keyof typeof prebookingPhases
+
+export function prebookingCheck<T>(
+  path: string,
+  payload: object,
+  onProgress: (phase: PrebookingPhase) => void,
+) {
+  return request<T>(
+    path,
+    {
+      ...json(payload),
+      headers: { 'Content-Type': 'application/json', Accept: 'application/x-ndjson' },
+    },
+    {
+      timeoutMs: 60_000,
+      readBody: async (response) => {
+        if (!response.headers.get('content-type')?.includes('application/x-ndjson'))
+          return response.json()
+        const reader = response.body?.pipeThrough(new TextDecoderStream()).getReader()
+        if (!reader) throw new ApiError(502, 'The check response did not arrive.')
+        let remainder = ''
+        try {
+          for (;;) {
+            const chunk = await reader.read()
+            if (chunk.done) break
+            const lines = (remainder + chunk.value).split('\n')
+            remainder = lines.pop() ?? ''
+            for (const line of lines) {
+              if (!line) continue
+              const event = JSON.parse(line)
+              if ('error' in event)
+                throw new ApiError(event.error.status, detailFrom(event.error, 'The check failed.'))
+              if ('result' in event) return event.result
+              if (Object.hasOwn(prebookingPhases, event.phase)) onProgress(event.phase)
+            }
+          }
+          throw new ApiError(502, 'The check ended before ClinicForce returned a decision.')
+        } finally {
+          await reader.cancel().catch(() => {})
+        }
+      },
+    },
+  )
+}
+
 export type PrebookingEstimate = {
+  eligibility_verification?: EligibilityVerification
+  offer_patient_card?: boolean
+  patient_card_clinic_npi?: string | null
   coverage: Pick<PrebookingResult, 'status' | 'message' | 'coverage_start' | 'coverage_end'>
   payer: string
   checked_at: string
@@ -134,7 +196,8 @@ export type PrebookingEstimate = {
   patient_max_cents: number | null
   collection: {
     amount_cents: number | null
-    decision?: 'insured' | 'partial' | 'deposit' | 'self_pay' | 'deferred'
+    decision?: CollectionDecision
+    estimated_patient_responsibility_cents?: number | null
     basis: string
     reason: string
     components: {
@@ -177,8 +240,11 @@ export const planPrebookingServices = (
   visit_type: PrebookingEstimateDetails['visit_type'],
 ) => request<PrebookingPlan>('/api/staff/prebooking-estimate/plan', json({ reason, visit_type }))
 
-export const checkPrebookingEstimate = (details: PrebookingEstimateDetails) =>
-  request<PrebookingEstimate>('/api/staff/prebooking-estimate/check', json(details))
+export const checkPrebookingEstimate = (
+  details: PrebookingEstimateDetails,
+  onProgress: (phase: PrebookingPhase) => void,
+) =>
+  prebookingCheck<PrebookingEstimate>('/api/staff/prebooking-estimate/check', details, onProgress)
 
 export type PrebookingCardEmailResult = {
   status: 'accepted' | 'unknown' | 'failed' | 'sending'

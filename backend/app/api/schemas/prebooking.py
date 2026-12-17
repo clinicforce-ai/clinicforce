@@ -299,8 +299,10 @@ class PrebookingCollection(Model):
     """Automatic insured share or separately labeled clinic collection policy."""
 
     amount_cents: int = Field(ge=0, description="Nonnegative automatic amount to collect on arrival in cents: insured share, refundable clinic deposit, or explicit clinic $0 deferral.")
-    basis: str = Field(description="Insured calculation, refundable clinic deposit, or explicit clinic deferral basis")
-    decision: Literal["insured", "partial", "deposit", "self_pay", "deferred"] = "deferred"
+    estimated_patient_responsibility_cents: int | None = Field(default=None, ge=0,
+        description="Complete supported patient estimate in cents. Null when patient responsibility is undetermined, even if the upfront collection decision is $0.")
+    basis: str = Field(description="Insured calculation, refundable clinic deposit, billing protection, or explicit clinic deferral basis")
+    decision: Literal["insured", "partial", "deposit", "self_pay", "protected", "deferred"] = "deferred"
     reason: str = Field(description="Collection policy and any remaining insurer benefit or pricing uncertainty")
     components: PrebookingCollectionComponents | None
 
@@ -337,12 +339,18 @@ class PrebookingEstimateResponse(Model):
     """An unsaved estimate; a named scenario can receive a clinic deposit without a payer route."""
 
     coverage: PrebookingEstimateCoverage
+    eligibility_verification: Literal["verified_active", "verified_inactive", "rejected", "unverified"] = Field(
+        default="unverified", description="Whether a bound insurer response verified coverage for the requested date.")
+    offer_patient_card: bool = Field(default=False,
+        description="Offer the signed-in patient pre-booking card upload when clinic sources cannot resolve identity.")
+    patient_card_clinic_npi: str | None = Field(default=None,
+        description="Public clinic NPI for the patient self-service upload link.")
     payer: str
     checked_at: datetime
     checked_on: date
     check_ids: list[str]
-    patient_given_name: str = Field(description="Entered first name or payer-returned first name after exact member ID and birth-date binding")
-    patient_family_name: str = Field(description="Entered last name or payer-returned last name after exact member ID and birth-date binding")
+    patient_given_name: str = Field(description="First name supplied by an existing caller or resolved from scoped patient and policy evidence")
+    patient_family_name: str = Field(description="Last name supplied by an existing caller or resolved from scoped patient and policy evidence")
     patient_birth_date: date = Field(description="Entered birth date for this unsaved inquiry")
     patient_address: PrebookingPatientAddress | None = Field(
         description="Patient address returned by the matched Stedi response; null if absent or identity is unverified")

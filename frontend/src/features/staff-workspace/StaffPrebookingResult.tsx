@@ -120,21 +120,23 @@ export default function StaffPrebookingResult({
             ? 'Insurer rejected inquiry'
             : 'Insurer gave no coverage answer'
   const resultLabel =
-    result.collection.decision === 'deferred'
-      ? 'Upfront collection deferred'
-      : result.collection.decision === 'partial'
-        ? 'Partial collection'
-        : result.collection.decision === 'self_pay'
-          ? 'Self-pay estimate'
-          : result.collection.amount_cents == null
-            ? 'Collection amount not calculated'
-            : result.collection.basis === 'refundable_clinic_deposit'
-              ? 'Refundable clinic deposit'
-              : priced
-                ? result.estimate_status === 'conditional'
-                  ? 'Conditional estimate'
-                  : 'Estimate ready'
-                : 'Arrival amount ready'
+    result.collection.decision === 'protected'
+      ? 'Billing protection applies'
+      : result.collection.decision === 'deferred'
+        ? 'Upfront collection deferred'
+        : result.collection.decision === 'partial'
+          ? 'Partial collection'
+          : result.collection.decision === 'self_pay'
+            ? 'Self-pay estimate'
+            : result.collection.amount_cents == null
+              ? 'Collection amount not calculated'
+              : result.collection.basis === 'refundable_clinic_deposit'
+                ? 'Refundable clinic deposit'
+                : priced
+                  ? result.estimate_status === 'conditional'
+                    ? 'Conditional estimate'
+                    : 'Estimate ready'
+                  : 'Arrival amount ready'
   const networkSource =
     result.network_status === 'unknown'
       ? null

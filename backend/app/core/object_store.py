@@ -6,6 +6,7 @@ callers run these synchronous boto3 operations in a FastAPI worker thread.
 
 from __future__ import annotations
 
+import json
 import os
 from hashlib import sha256
 from pathlib import PurePath
@@ -101,6 +102,21 @@ def get_object_bytes(key: str) -> bytes:
         raise RuntimeError("S3_BUCKET must be configured for S3 storage")
     response = boto3.client("s3").get_object(Bucket=S3_BUCKET, Key=key)
     return response["Body"].read()
+
+
+def verified_json(key: str, digest: str) -> dict | None:
+    """Decode a retained payload only when it matches the recorded byte digest."""
+    raw = get_object_bytes(key)
+    if sha256(raw).hexdigest() != digest:
+        return None
+    payload = json.loads(raw)
+    return payload if isinstance(payload, dict) else None
+
+
+def owns_staff_document(key: str, practice_id: str, record_id: str) -> bool:
+    prefix = "/".join((S3_PREFIX, "staff-insurance", sha256(practice_id.encode()).hexdigest(),
+                       _safe_segment(record_id), ""))
+    return key.startswith(prefix)
 
 
 def delete_object(key: str) -> None:

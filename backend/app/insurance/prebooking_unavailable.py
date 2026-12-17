@@ -33,6 +33,7 @@ def result(practice_id: str, details: dict, payer: dict, service_date: str,
               "payment_preference": details.get("payment_preference"),
               "collection_blocker": details.get("collection_blocker"),
               "recovery_reason": recovery_reason,
+              "offer_patient_card": details.get("offer_patient_card", False),
               "deposit_protected": details.get("deposit_protected", False),
               "patient_question": details.get("patient_question") or ("Which insurer and member ID are printed on your current insurance card?"
                                    if not details.get("member_id") and details.get("payment_preference") != "self_pay"

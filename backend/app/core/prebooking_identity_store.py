@@ -1,0 +1,104 @@
+"""Index existing practice-owned records for exact prospective identity lookup."""
+
+from __future__ import annotations
+
+from psycopg.types.json import Jsonb
+
+from app.core import patient_store
+
+MAX_CANDIDATES = 12
+_CASE_PAIRS = (
+    ("previsit_context,inputs,coverage,member_id", "previsit_context,inputs,coverage,patient_birth_date"),
+    ("previsit_context,result,insurance_details,member_id", "previsit_context,result,insurance_details,subscriber_birth_date"),
+    ("intake,fields,member_id", "intake,fields,birth_date"),
+)
+
+
+def member_expression(column: str) -> str:
+    return f"regexp_replace(lower({column}), '[^a-z0-9]', '', 'g')"
+
+
+def _case_pair(member: str, dob: str) -> tuple[str, str]:
+    return member_expression(f"workflow_json::jsonb #>> '{{{member}}}'"), f"workflow_json::jsonb #>> '{{{dob}}}'"
+
+
+_RAW_CASE = "workflow_json::jsonb ? 'previsit_raw_sha256' AND workflow_json::jsonb ? 'previsit_raw_object_key'"
+
+
+def initialize(connection) -> None:
+    connection.execute("""CREATE TABLE IF NOT EXISTS prebooking_policy_identities (
+        practice_id TEXT NOT NULL, policy_key TEXT NOT NULL, identity_key TEXT NOT NULL,
+        demographics JSONB NOT NULL, expires_at TIMESTAMPTZ NOT NULL,
+        PRIMARY KEY (practice_id, policy_key, identity_key)
+    )""")
+    connection.execute("""CREATE INDEX IF NOT EXISTS prebooking_policy_identities_expiry_idx
+        ON prebooking_policy_identities (practice_id, expires_at)""")
+    # Expression indexes backfill old cases and track future saved 271s without duplicating names or raw responses.
+    for index, paths in enumerate(_CASE_PAIRS, start=1):
+        member, dob = _case_pair(*paths)
+        connection.execute(f"""CREATE INDEX IF NOT EXISTS prebooking_raw_identity_{index}_idx
+            ON insurance_cases (practice_id, ({member}), ({dob})) WHERE {_RAW_CASE}""")
+
+
+def initialize_intakes(connection) -> None:
+    for column in ("fields", "ocr_fields"):
+        member = member_expression(f"{column}->>'member_id'")
+        connection.execute(f"""CREATE INDEX IF NOT EXISTS prebooking_{column}_member_idx
+            ON staff_intakes (practice_id, ({member})) WHERE {column} ? 'member_id'""")
+
+
+def historical_responses(practices: list[str], member: str, dob: str) -> list[dict]:
+    terms = [f"({number} = %s AND {birth} = %s)"
+             for number, birth in (_case_pair(*paths) for paths in _CASE_PAIRS)]
+    with patient_store._connection() as db:
+        db.execute("SET LOCAL statement_timeout = '2500ms'")
+        return db.execute(f"""SELECT DISTINCT practice_id, id,
+            workflow_json::jsonb->>'previsit_raw_object_key' AS object_key,
+            workflow_json::jsonb->>'previsit_raw_sha256' AS digest
+            FROM insurance_cases
+            WHERE practice_id = ANY(%s) AND expires_at IS NULL AND {_RAW_CASE}
+              AND ({' OR '.join(terms)})
+            LIMIT %s""", (practices, member, dob, member, dob, member, dob, MAX_CANDIDATES + 1)).fetchall()
+
+
+def intake_candidates(practices: list[str], member: str, dob: str) -> list[dict]:
+    queries = []
+    for column in ("fields", "ocr_fields"):
+        number = member_expression(f"i.{column}->>'member_id'")
+        queries.append(f"""SELECT i.{column} AS fields, p.id, p.given_name, p.family_name
+            FROM staff_intakes i LEFT JOIN staff_patients p
+              ON p.practice_id = i.practice_id AND p.id = i.patient_id AND p.identity_status = 'confirmed'
+            WHERE i.practice_id = ANY(%s) AND i.{column} ? 'member_id'
+              AND {number} = %s AND COALESCE(p.birth_date, i.{column}->>'birth_date') = %s""")
+    # Use staff's store here because staff intakes have their own schema initializer.
+    from app.core import staff_store
+
+    with staff_store._connection() as db:
+        db.execute("SET LOCAL statement_timeout = '2500ms'")
+        return db.execute(" UNION ".join(queries) + " LIMIT %s",
+                          (practices, member, dob, practices, member, dob, MAX_CANDIDATES + 1)).fetchall()
+
+
+def recent_identities(keys: list[tuple[str, str]]) -> list[dict]:
+    practices, tokens = zip(*keys)
+    with patient_store._connection() as db:
+        db.execute("SET LOCAL statement_timeout = '2500ms'")
+        rows = db.execute("""SELECT demographics FROM prebooking_policy_identities
+            WHERE (practice_id, policy_key) IN (SELECT * FROM unnest(%s::text[], %s::text[]))
+              AND expires_at > now() LIMIT %s""", (list(practices), list(tokens), MAX_CANDIDATES + 1)).fetchall()
+    return [row["demographics"] for row in rows]
+
+
+def remember_identity(practice_id: str, policy_key: str, identity_key: str, details: dict) -> None:
+    with patient_store._connection() as db:
+        db.execute("SET LOCAL statement_timeout = '2500ms'")
+        db.execute("""INSERT INTO prebooking_policy_identities
+            (practice_id, policy_key, identity_key, demographics, expires_at)
+            VALUES (%s, %s, %s, %s, now() + INTERVAL '90 days')
+            ON CONFLICT (practice_id, policy_key, identity_key) DO UPDATE
+            SET demographics = EXCLUDED.demographics, expires_at = EXCLUDED.expires_at""",
+            (practice_id, policy_key, identity_key, Jsonb(details)))
+        db.execute("""DELETE FROM prebooking_policy_identities WHERE ctid IN (
+            SELECT ctid FROM prebooking_policy_identities
+            WHERE practice_id = %s AND expires_at <= now() LIMIT 100
+            FOR UPDATE SKIP LOCKED)""", (practice_id,))

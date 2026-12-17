@@ -17,6 +17,7 @@ export const REQUEST_TIMEOUT_MS = 45_000
 export interface RequestContext {
   staffIntakeId?: string
   timeoutMs?: number
+  readBody?: (response: Response) => Promise<unknown>
 }
 
 export function detailFrom(body: unknown, fallback: string): string {
@@ -55,7 +56,10 @@ export async function request<T>(
       credentials: 'same-origin',
       signal: controller.signal,
     })
-    const body: unknown = await response.json().catch(() => null)
+    const body: unknown =
+      response.ok && context.readBody
+        ? await context.readBody(response)
+        : await response.json().catch(() => null)
     if (!response.ok) {
       throw new ApiError(
         response.status,

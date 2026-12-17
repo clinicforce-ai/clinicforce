@@ -108,16 +108,27 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
         basis = collection["basis"]
         deferred = collection["amount_cents"] == 0 and (basis.startswith("clinic_") or basis in {
             "provisional_service_plan", "claim_after_service", "qmb_protection"})
-        collection["decision"] = ("self_pay" if basis == "clinic_self_pay" else
+        collection["decision"] = ("protected" if qmb else
+                                  "self_pay" if basis == "clinic_self_pay" else
                                   "deposit" if basis == "refundable_clinic_deposit" else
                                   "partial" if basis in {"office_copay", "independent_component"}
                                       and result.get("patient_max_cents") is None else
                                   "deferred" if deferred else "insured")
+        status = (result.get("coverage") or {}).get("status")
+        result["eligibility_verification"] = {
+            "active_today": "verified_active", "inactive_today": "verified_inactive",
+            "payer_rejected": "rejected",
+        }.get(status, "unverified")
+        low, high = result.get("patient_min_cents"), result.get("patient_max_cents")
+        collection["estimated_patient_responsibility_cents"] = (
+            collection["amount_cents"] if collection["decision"] == "self_pay" else
+            high if collection["decision"] == "insured" and result["eligibility_verification"] == "verified_active"
+                and result.get("estimate_status") == "priced" and type(high) is int and low == high else None)
         result["next_steps"] = []
-        result["payer_call"] = (prebooking_payer_call.guidance(result, payer, selected, service_date, payload)
+        result["payer_call"] = (prebooking_payer_call.guidance(result, payer, selected, service_date, payload, practice_id=practice_id)
                                 if collection["decision"] == "deferred" else None)
         collection_event("prebooking_collection_decided", practice_id=practice_id, stage="prebooking",
-                         outcome=collection["decision"], basis=basis, amount_cents=collection["amount_cents"],
+                         outcome=collection["decision"], basis=basis,
                          reason_code=result.get("recovery_reason"), count=len(result.get("check_ids") or []))
         return result
 
@@ -130,9 +141,14 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
                  or stedi_payers.original_medicare_route(payer)
                  or any(word in product for word in ("medicare", "medicaid", "dual eligible", "d-snp", "chip"))
                  or benefits.get("qmb_status") == "protected" or benefits.get("has_secondary"))
-    if result.get("qmb_protected") or benefits.get("qmb_status") == "protected":
+    qmb = bool(result.get("qmb_protected") or benefits.get("qmb_status") == "protected")
+    if qmb:
+        if result.get("patient_max_cents") != 0:
+            result.update(patient_min_cents=None, patient_max_cents=None, plan_total_cents=None,
+                          lines=[{**line, "patient_cents": None} for line in result.get("lines") or []])
         collection.update(amount_cents=0, basis="clinic_claim_deferral", components=None,
-            reason="Collect $0 upfront because the payer reports QMB protection; Medicare cost sharing cannot be collected from this patient.")
+            reason="The payer reports QMB protection. Medicare cost sharing cannot be collected for the protected services.")
+        return finish()
     met_oop = (collection.get("amount_cents") is None
                and (result.get("coverage") or {}).get("status") == "active_today"
                and result.get("network_status") == "in_network"
@@ -152,7 +168,7 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
     if met_oop and office_only and no_conflict:
         collection.update(amount_cents=0, basis="clinic_zero_oop_deferral", components=None,
             reason="Collect $0 upfront for this in-network office visit: Stedi reports no remaining in-network out-of-pocket balance. The insured claim and final patient share remain unverified.")
-    if result.get('planning_provisional') and not (result.get('qmb_protected') or benefits.get('qmb_status') == 'protected'):
+    if result.get('planning_provisional'):
         collection.update(amount_cents=0, basis='provisional_service_plan', components=None,
             reason='Collect $0 upfront. The EMG/NCS extent is provisional; use the planned scope for a new ClinicForce check before collecting.')
         result['estimate_status'] = 'conditional' if result.get('patient_max_cents') is not None else 'needs_review'
@@ -160,7 +176,8 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
         return finish()
     if "patient_given_name" in result and not (result.get("patient_given_name") and result.get("patient_family_name")):
         collection.update(amount_cents=0, basis="clinic_identity_deferral", components=None,
-            reason="Collect $0 upfront. ClinicForce did not find one matching member from the available records.")
+            reason=(result.get("coverage") or {}).get("message") or
+            "ClinicForce could not match one patient and policy from the available records.")
         return finish()
     if payment_preference == "self_pay" and not (protected or result.get("collection_blocker")):
         try:

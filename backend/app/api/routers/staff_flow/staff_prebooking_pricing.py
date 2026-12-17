@@ -142,12 +142,22 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
     allowed_total = sum(row["allowed_cents"] for row in priced_rows.values()) if price_ready else None
     protection = bound_protection(details, names, comparison, benefits)
     clearance = prebooking_collection.qmb_clearance(payload, benefits, comparison, service_date)
+    assignment_evidence = str((context or {}).get("evidence_reference") or "")
+    assigned = (medicare_ready and (context or {}).get("place_of_service") == "11"
+                and assignment_evidence.upper().startswith("CMS-460:")
+                and bool(assignment_evidence.partition(":")[2].strip()))
     collection = _prospective_collection(practice_id, payer["stediId"], benefits, comparison,
                                          price, lines, result.get("network_evidence"), ready, payer_name=payer["displayName"],
-                                         billing_protection=clearance or protection)
+                                         billing_protection=clearance or protection,
+                                         medicare_assignment=assigned)
     operational_blocker = (prebooking_collection.operational_blocker(benefits, price)
                            or prebooking_collection.contract_blocker(result, benefits, comparison,
                                practice_id, context or {}, details, service_date))
+    if (original_medicare and details.get("ecw_multiple_policies")
+            and not (benefits.get("has_secondary") or benefits.get("reported_secondary_payer"))):
+        operational_blocker = "eCW lists multiple active policies. ClinicForce could not establish coordination for this visit."
+    if medicare_ready and not assigned and (benefits.get("deductible_remaining_cents") or 0) > 0:
+        operational_blocker = "The remaining Part B deductible was returned. ClinicForce lacks applicable assignment evidence for an upfront amount."
     if original_medicare and not clearance and prebooking_collection.has_qmb_history(payload):
         operational_blocker = "The Medicare response includes QMB history and does not establish current clearance."
     if operational_blocker:

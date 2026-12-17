@@ -14,6 +14,8 @@ def request_body(details: dict, payer: dict, provider: dict, *, service_type: st
     subscriber = {"dateOfBirth": subscriber_birth} if subscriber_birth else {}
     if subscriber_first and subscriber_last:
         subscriber["name"] = {"person": {"firstName": subscriber_first, "lastName": subscriber_last}}
+        if suffix := details.get("subscriber_name_suffix"):
+            subscriber["name"]["person"]["suffix"] = suffix
     body = {
         "payerId": payer["stediId"],
         "provider": {"npi": provider["npi"]},

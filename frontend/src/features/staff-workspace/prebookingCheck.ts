@@ -2,6 +2,7 @@ import {
   checkPrebookingEstimate,
   type PrebookingEstimateIdentity,
   type PrebookingEstimateDetails,
+  type PrebookingPhase,
 } from '../../services/api/prebooking-eligibility'
 
 export type PrebookingScenario = {
@@ -16,14 +17,21 @@ export function checkEstimate(
   identity: PrebookingEstimateIdentity,
   payerName: string,
   scenario: PrebookingScenario,
+  onProgress: (phase: PrebookingPhase) => void,
 ) {
-  return checkPrebookingEstimate({
-    ...identity,
-    insurer_text: payerName,
-    reason: scenario.reason,
-    visit_type: scenario.visitType,
-    network_context_id: scenario.contextId,
-    selected_services: Object.entries(scenario.selected).map(([code, units]) => ({ code, units })),
-    planning_source: scenario.planningSource,
-  })
+  return checkPrebookingEstimate(
+    {
+      ...identity,
+      insurer_text: payerName,
+      reason: scenario.reason,
+      visit_type: scenario.visitType,
+      network_context_id: scenario.contextId,
+      selected_services: Object.entries(scenario.selected).map(([code, units]) => ({
+        code,
+        units,
+      })),
+      planning_source: scenario.planningSource,
+    },
+    onProgress,
+  )
 }

@@ -1,12 +1,21 @@
 import { useRef, useState, type FormEvent } from 'react'
-import { ApiError, json, request } from '../../services/api/client'
+import { ApiError, request } from '../../services/api/client'
+import {
+  prebookingCheck,
+  prebookingPhases,
+  type CollectionDecision,
+  type EligibilityVerification,
+  type PrebookingPhase,
+} from '../../services/api/prebooking-eligibility'
 import PrebookingAmount from '../staff-workspace/PrebookingAmount'
 import '../staff-workspace/StaffWorkspace.css'
 
 type Decision = {
   clinic: string
   amount_cents: number
-  decision: 'insured' | 'partial' | 'deposit' | 'self_pay' | 'deferred'
+  decision: CollectionDecision
+  estimated_patient_responsibility_cents?: number | null
+  eligibility_verification?: EligibilityVerification
   message: string
   question?: string
   question_kind?: 'visit' | 'card'
@@ -15,6 +24,7 @@ type Decision = {
 export default function PatientPrebooking({ clinicNpi }: { clinicNpi: string }) {
   const running = useRef(false)
   const [busy, setBusy] = useState(false)
+  const [phase, setPhase] = useState<PrebookingPhase>('searching_records')
   const [npi, setNpi] = useState(clinicNpi)
   const [insurer, setInsurer] = useState('')
   const [memberId, setMemberId] = useState('')
@@ -31,6 +41,7 @@ export default function PatientPrebooking({ clinicNpi }: { clinicNpi: string }) 
     for (const file of files) upload.append('files', file)
     setReadingCard(true)
     setError('')
+    setSignIn(false)
     try {
       const card = await request<{ insurer: string; member_id: string }>(
         '/api/patient/prebooking/read-card',
@@ -40,6 +51,7 @@ export default function PatientPrebooking({ clinicNpi }: { clinicNpi: string }) 
       if (card.member_id) setMemberId(card.member_id)
       setResult(null)
     } catch (cause) {
+      setSignIn(cause instanceof ApiError && cause.status === 401)
       setError(cause instanceof Error ? cause.message : 'ClinicForce could not read this card.')
     } finally {
       setReadingCard(false)
@@ -57,21 +69,22 @@ export default function PatientPrebooking({ clinicNpi }: { clinicNpi: string }) 
       return
     }
     running.current = true
+    setPhase('searching_records')
     setBusy(true)
     setError('')
     setSignIn(false)
     setResult(null)
     try {
-      const decision = await request<Decision>(
+      const decision = await prebookingCheck<Decision>(
         '/api/patient/prebooking/check',
-        json({
+        {
           clinic_npi: field('clinic_npi'),
           reason: visitReason,
           visit_type: field('visit_type'),
           insurer: field('insurer'),
           member_id: field('member_id'),
-        }),
-        { timeoutMs: 60_000 },
+        },
+        setPhase,
       )
       setReason(visitReason)
       setAnswer('')
@@ -93,7 +106,16 @@ export default function PatientPrebooking({ clinicNpi }: { clinicNpi: string }) 
       <header className="staff-header">
         <h1>Check your visit cost before booking</h1>
       </header>
-      {result && <PrebookingAmount amount={result.amount_cents} message={result.message} />}
+      {result && (
+        <PrebookingAmount
+          amount={result.amount_cents}
+          message={result.message}
+          decision={result.decision}
+          responsibility={result.estimated_patient_responsibility_cents}
+          eligibility={result.eligibility_verification}
+        />
+      )}
+      {busy && <p role="status">{prebookingPhases[phase]}</p>}
       <form
         className="staff-panel print:hidden"
         onSubmit={(event) => void submit(event)}
@@ -188,7 +210,9 @@ export default function PatientPrebooking({ clinicNpi }: { clinicNpi: string }) 
           {signIn && (
             <>
               {' '}
-              <a href="/?patient">Open patient sign-in</a>
+              <a href="/?patient" target="_blank" rel="noopener noreferrer">
+                Open patient sign-in
+              </a>
             </>
           )}
         </p>
