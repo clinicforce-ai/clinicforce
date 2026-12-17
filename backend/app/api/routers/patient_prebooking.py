@@ -57,7 +57,7 @@ def _linked_card(practice_id: str, profile) -> dict:
 
 
 @router.post("/api/patient/prebooking/read-card",
-             description="Read the signed-in patient's insurance card for pre-booking. Card images stay in this request.")
+             description="Read the insurer and member ID from a card uploaded by the signed-in patient. The estimate separately binds coverage to the patient. Card images stay in this request.")
 async def read_card(request: Request, files: list[UploadFile] = File(...)):
     check_origin(request)
     profile = await _profile(request)
@@ -78,9 +78,9 @@ async def read_card(request: Request, files: list[UploadFile] = File(...)):
 
 
 @router.post("/api/patient/prebooking/check", response_model=PatientPrebookingResult,
-             description="Return the signed-in patient’s pre-booking collection decision. The patient supplies "
-             "only available insurance identifiers and the planned service. ClinicForce uses the signed-in profile, linked coverage and current benefits. "
-             "Only the amount, action and a targeted question are returned to the patient.")
+             description="Return the signed-in patient’s pre-booking collection decision. ClinicForce uses the "
+             "patient profile, any linked coverage or supplied insurance identifiers, and current benefits. "
+             "The response includes the amount, collection decision and any targeted question.")
 async def patient_prebooking(value: PatientPrebookingRequest, request: Request):
     check_origin(request)
     profile = await _profile(request)

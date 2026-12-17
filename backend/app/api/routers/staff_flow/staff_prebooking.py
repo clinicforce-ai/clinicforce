@@ -38,11 +38,11 @@ async def prebooking_estimate_plan(value: PrebookingPlanRequest, request: Reques
     return JSONResponse(await run_in_threadpool(_plan, value.reason, value.visit_type, staff['practice_id']), headers=_staff.NO_STORE)
 
 @router.post("/prebooking-estimate/check", response_model=PrebookingEstimateResponse,
-             description="Calculate ClinicForce’s upfront collection decision for the selected services and expected visit date. "
-             "The interactive flow uses the current date and recovers identity and policyholder information from a linked eCW policy or Stedi. "
-             "then matches available benefit, provider, contract and dated price evidence. A finished check returns a numeric "
-             "insured, partial, deposit, self-pay or $0 decision regardless of remaining evidence gaps. The response includes "
-             "the decision basis and any last-resort patient question or payer call information. No appointment or payment is created.")
+             description="Calculate ClinicForce’s upfront collection decision for planned services. "
+             "The interactive flow uses the current coverage date and recovers patient and policyholder details "
+             "from linked eCW or Stedi evidence. ClinicForce matches available benefits, provider scope and dated "
+             "prices. A finished check returns a numeric decision, its basis and any remaining visit question "
+             "or payer call guidance. The check creates no appointment or payment.")
 async def prebooking_estimate_check(value: PrebookingEstimateRequest, request: Request):
     staff = await _staff.require_staff(request)
     if value.billing_protection and staff.get("role") != "admin":
