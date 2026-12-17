@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import os
 from datetime import date
 from pathlib import Path
 from typing import Annotated, Literal
@@ -16,6 +17,8 @@ from app.api.routers import staff
 from app.api.settings import MAX_INSURANCE_CARD_BYTES, PUBLIC_BASE_URL
 from app.core import clinic_card_email, clinic_email, clinic_store, intake_links_store as links, object_store, staff_store
 from app.core.request_address import request_address
+from app.api.schemas.prebooking import PrebookingEstimateResponse
+from app.core import prebooking_card_resume_store
 from app.insurance import ecw_backend, patient_card_extraction, v1_sources
 
 
@@ -268,6 +271,24 @@ async def get_link(link_id: str, request: Request):
     return JSONResponse(public_link(row), headers=HEADERS)
 
 
+class PrebookingRecoveryStatus(BaseModel):
+    state: Literal["awaiting_card", "checking", "complete", "card_unavailable",
+                   "card_unverified", "review_submission", "visit_date_passed", "expired"]
+    result: PrebookingEstimateResponse | None = None
+
+
+@router.get("/api/staff/prebooking/card-recovery/{link_id}", response_model=PrebookingRecoveryStatus,
+            description="Read the original staff-requested estimate after the linked Medicare card is verified. Polling never sends payer inquiries.")
+async def card_recovery_status(link_id: UUID, request: Request):
+    actor = await staff.require_staff(request)
+    row = await call(links.owned_request, str(link_id), actor["practice_id"])
+    if not row or row["created_by"] != actor["id"]:
+        raise HTTPException(404, "Estimate continuation not found.", headers=HEADERS)
+    if row["status"] == "revoked" or row.get("prebooking_resume") is None:
+        return JSONResponse({"state": "expired", "result": None}, headers=HEADERS)
+    return JSONResponse(prebooking_card_resume_store.status(row), headers=HEADERS)
+
+
 @router.post("/api/staff/upload-links/{link_id}/revoke")
 async def revoke(link_id: str, request: Request):
     return JSONResponse(await call(links.revoke, link_id, await staff.require_staff(request)), headers=HEADERS)
@@ -339,13 +360,21 @@ async def submit(clinic_code: LegacyClinicCode, upload_code: UploadCode, request
             raise HTTPException(422, str(exc), headers=HEADERS) from None
     from app.api.routers.patient_clinic_account import portal_patient_for_upload
     portal_patient_id = await portal_patient_for_upload(request, fields, link_account) if not row["expected_patient_id"] else None
+    resume_options = {}
+    if row.get("prebooking_resume"):
+        from app.api.routers.staff_flow.staff_prebooking import origin_ip_chain
+        resume_options["prebooking_ip_chain"] = origin_ip_chain(request)
     try:
         result, is_new = await call(links.submit, clinic_code, upload_code, fields, prepared, submission_id,
-                                    portal_patient_id, bool(known.get("member_id") and member_id.strip() == known["member_id"]))
+                                    portal_patient_id, bool(known.get("member_id") and member_id.strip() == known["member_id"]),
+                                    **resume_options)
     except HTTPException:
         raise
     except Exception:
         raise HTTPException(503, "The card could not be saved. Please try again with the same files.", headers=HEADERS) from None
+    if row.get("prebooking_resume") and not os.getenv("ECS_CONTAINER_METADATA_URI_V4"):
+        from app.api.services.prebooking_card_resume import resume_local_upload
+        background_tasks.add_task(resume_local_upload, row["id"])
     if is_new and row["expected_patient_id"] and not (all(known.get(key) for key in ("given_name", "family_name", "birth_date")) and member_id.strip()):
         background_tasks.add_task(read_submitted_card, row["id"], row["practice_id"], prepared)
     return JSONResponse(result, status_code=201 if is_new else 200, headers=HEADERS)

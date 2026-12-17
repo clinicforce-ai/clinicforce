@@ -239,3 +239,42 @@ def _same_percent(left, right) -> bool:
         return Decimal(str(left)) == Decimal(str(right))
     except InvalidOperation:
         return False
+
+
+def medicare_subscriber_identity(payload: dict, details: dict) -> dict | None:
+    """Read one exact self subscriber from a trusted retained Medicare 271."""
+    segments, _, _ = _segments(payload.get("x12"))
+    if ([row[:2] for row in segments if row[0] == "ST"] != [["ST", "271"]]
+            or any(row[0] == "AAA" and len(row) > 1 and row[1] == "N" for row in segments)):
+        return None
+    loop = None
+    payers, subscribers, dates = [], [], []
+    for row in segments:
+        if row[0] == "HL" and len(row) > 3:
+            loop = row[3]
+            if loop == "23":
+                return None
+        elif row[:2] == ["NM1", "PR"] and loop == "20" and len(row) > 9:
+            payers.append(identity.normalized(row[9]))
+        elif row[:3] == ["NM1", "IL", "1"] and loop == "22" and len(row) > 9 and row[8] == "MI":
+            subscribers.append((row[4], row[3], row[9]))
+        elif row[:2] == ["DMG", "D8"] and loop == "22" and len(row) > 2:
+            dates.append(identity.birth_date(row[2]))
+    payer = payload.get("payer") or {}
+    payer_ids = {identity.normalized(payload.get("payerId")), identity.normalized(payer.get("identification"))}
+    if (len(payers) != 1 or not payers[0] or payers[0] not in payer_ids or len(subscribers) != 1
+            or dates != [details["birth_date"]]):
+        return None
+    first, last, member = subscribers[0]
+    saved = payload.get("subscriber") or {}
+    from app.insurance import commercial
+    name = commercial.payer_person(saved)
+    if (identity.normalized(member) != identity.normalized(details.get("member_id"))
+            or (saved.get("memberId") and identity.normalized(saved["memberId"]) != identity.normalized(member))
+            or (saved.get("dateOfBirth") and identity.birth_date(saved["dateOfBirth"]) != dates[0])
+            or any(name.get(field) and identity.normalized(name[field]) != identity.normalized(value)
+                   for field, value in (("firstName", first), ("lastName", last)))
+            or any(not value.strip() or len(value) > 100 or any(ord(char) < 32 for char in value)
+                   for value in (first, last))):
+        return None
+    return {**details, "given_name": first.strip(), "family_name": last.strip(), "relationship": "self"}

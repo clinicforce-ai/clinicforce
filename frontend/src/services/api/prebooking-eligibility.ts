@@ -160,6 +160,7 @@ export function prebookingCheck<T>(
 export type PrebookingEstimate = {
   eligibility_verification?: EligibilityVerification
   offer_patient_card?: boolean
+  card_recovery?: { link_id: string; url: string } | null
   patient_card_clinic_npi?: string | null
   coverage: Pick<PrebookingResult, 'status' | 'message' | 'coverage_start' | 'coverage_end'>
   payer: string
@@ -300,3 +301,17 @@ export const getPrebookingCardLink = (linkId: string) =>
     status: 'pending' | 'received' | 'revoked' | 'expired'
     intake_id: string | null
   }>(`/api/staff/upload-links/${encodeURIComponent(linkId)}`)
+
+export const getPrebookingCardRecovery = (linkId: string) =>
+  request<{
+    state:
+      | 'awaiting_card'
+      | 'checking'
+      | 'complete'
+      | 'card_unavailable'
+      | 'card_unverified'
+      | 'visit_date_passed'
+      | 'review_submission'
+      | 'expired'
+    result: PrebookingEstimate | null
+  }>(`/api/staff/prebooking/card-recovery/${encodeURIComponent(linkId)}`)

@@ -81,6 +81,8 @@ def test_encounter_sync_resolves_unregistered_chart_and_replaces_policy(monkeypa
     monkeypatch.setattr(prebooking_identity_recovery, "exact_ecw_policy",
                         AsyncMock(return_value=(None, "ecw_member_search_not_advertised")))
     monkeypatch.setattr(prebooking_identity_recovery.prebooking_card_evidence, "recover", AsyncMock(return_value=None))
+    monkeypatch.setattr(prebooking_identity_recovery.prebooking_card_evidence, "recover_stored",
+                        AsyncMock(return_value=(None, "card_match_missing")))
     asyncio.run(run())
 
 

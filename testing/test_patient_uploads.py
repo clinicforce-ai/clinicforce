@@ -515,5 +515,66 @@ class PatientUploadTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(links.owned_request(followup.json()["id"], self.actor["practice_id"])["expected_patient_id"], corrected_patient_id)
 
 
+    async def test_medicare_card_receipt_resumes_original_estimate_once(self):
+        from unittest.mock import AsyncMock
+        from fastapi.responses import JSONResponse
+        from app.api.routers.staff_flow import staff_prebooking
+        from app.api.schemas.prebooking import PrebookingEstimateRequest
+        from app.api.services import prebooking_card_resume as service
+        from app.core import prebooking_card_resume_store as resume_store
+
+        member = "1AA2DD3CC45"
+        value = PrebookingEstimateRequest(payer_id="JDNSN", member_id=member,
+                                         birth_date="1990-01-01", reason="new patient", visit_type="new")
+        recovery = service.begin(self.actor, self.clinic, value, {"stediId": "JDNSN"})
+        link = {"clinic": {"npi": self.clinic["npi"]}, "upload_code": recovery["url"].rsplit("/", 1)[-1]}
+        status_path = f"/api/staff/prebooking/card-recovery/{recovery['link_id']}"
+        self.assertEqual((await self.client.get(status_path)).json()["state"], "awaiting_card")
+        self.assertEqual((await self.public.get(status_path)).status_code, 401)
+        with patch.dict(os.environ, {"ECS_CONTAINER_METADATA_URI_V4": "test"}), patch.object(
+                staff_prebooking, "origin_ip_chain", return_value="192.0.2.11"):
+            uploaded = await self.upload(link, content=card_pdf(
+                f"MEDICARE HEALTH INSURANCE\nName: PAT EXAMPLE\nMedicare Number: {member}"))
+        self.assertEqual(uploaded.status_code, 201, uploaded.text)
+        self.assertTrue("result" not in uploaded.json())
+        rows = resume_store.ready()
+        self.assertEqual(len(rows), 1)
+        estimate = AsyncMock(return_value=JSONResponse({"collection": {"amount_cents": 3151}}))
+        with patch.object(staff_prebooking, "estimate_prebooking", estimate):
+            await service.resume(rows[0])
+            await service.resume(rows[0])
+        estimate.assert_awaited_once()
+        requested, actor = estimate.await_args.args
+        self.assertEqual(requested, value)
+        self.assertEqual(actor["prebooking_verified_card"],
+                         {"given_name": "Pat", "family_name": "Example", "relationship": "self"})
+        self.assertEqual(actor["origin_ip_chain"], "192.0.2.11")
+        result = (await self.client.get(status_path)).json()
+        self.assertEqual(result, {"state": "complete", "result": {"collection": {"amount_cents": 3151}}})
+        self.assertFalse(resume_store.ready())
+
+    async def test_medicare_card_receipt_with_different_printed_member_stops_before_payer(self):
+        from unittest.mock import AsyncMock
+        from app.api.routers.staff_flow import staff_prebooking
+        from app.api.schemas.prebooking import PrebookingEstimateRequest
+        from app.api.services import prebooking_card_resume as service
+        from app.core import prebooking_card_resume_store as resume_store
+
+        value = PrebookingEstimateRequest(payer_id="JDNSN", member_id="1AA2DD3CC45", birth_date="1990-01-01")
+        recovery = service.begin(self.actor, self.clinic, value, {"stediId": "JDNSN"})
+        link = {"clinic": {"npi": self.clinic["npi"]}, "upload_code": recovery["url"].rsplit("/", 1)[-1]}
+        with patch.dict(os.environ, {"ECS_CONTAINER_METADATA_URI_V4": "test"}):
+            uploaded = await self.upload(link, data={"member_id": value.member_id}, content=card_pdf(
+                "MEDICARE HEALTH INSURANCE\nName: PAT EXAMPLE\nMedicare Number: 1AA2DD3CC46"))
+        self.assertEqual(uploaded.status_code, 201, uploaded.text)
+        estimate = AsyncMock()
+        with patch.object(staff_prebooking, "estimate_prebooking", estimate):
+            for row in resume_store.ready():
+                await service.resume(row)
+        estimate.assert_not_awaited()
+        receipt = (await self.client.get(f"/api/staff/prebooking/card-recovery/{recovery['link_id']}")).json()
+        self.assertEqual(receipt, {"state": "card_unverified", "result": None})
+
+
 if __name__ == "__main__":
     unittest.main()

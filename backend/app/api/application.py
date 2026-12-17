@@ -146,6 +146,7 @@ _epic_endpoint_sync_task: asyncio.Task[None] | None = None
 _ecw_card_refresh_task: asyncio.Task[None] | None = None
 _ecw_card_prefetch_task: asyncio.Task[None] | None = None
 _ecw_identity_sync_task: asyncio.Task[None] | None = None
+_prebooking_card_resume_task: asyncio.Task[None] | None = None
 
 
 app = FastAPI(
@@ -265,7 +266,11 @@ async def _epic_endpoint_sync_loop() -> None:
 @app.on_event("startup")
 async def start_epic_endpoint_sync() -> None:
     global _epic_endpoint_sync_task, _ecw_card_refresh_task, _ecw_card_prefetch_task, _ecw_identity_sync_task
+    global _prebooking_card_resume_task
     install_access_log_filter()
+    if os.getenv("ECS_CONTAINER_METADATA_URI_V4"):
+        from app.api.services.prebooking_card_resume import run_loop
+        _prebooking_card_resume_task = asyncio.create_task(run_loop())
     if EPIC_ENDPOINT_SYNC_ENABLED:
         _epic_endpoint_sync_task = asyncio.create_task(_epic_endpoint_sync_loop())
     if ecw_backend.configured():
@@ -279,6 +284,7 @@ async def start_epic_endpoint_sync() -> None:
 @app.on_event("shutdown")
 async def stop_epic_endpoint_sync() -> None:
     global _epic_endpoint_sync_task, _ecw_card_refresh_task, _ecw_card_prefetch_task, _ecw_identity_sync_task
+    global _prebooking_card_resume_task
     if _epic_endpoint_sync_task is not None:
         _epic_endpoint_sync_task.cancel()
         _epic_endpoint_sync_task = None
@@ -288,6 +294,10 @@ async def stop_epic_endpoint_sync() -> None:
     if _ecw_card_prefetch_task is not None:
         _ecw_card_prefetch_task.cancel()
         _ecw_card_prefetch_task = None
+    if _prebooking_card_resume_task is not None:
+        _prebooking_card_resume_task.cancel()
+        await asyncio.gather(_prebooking_card_resume_task, return_exceptions=True)
+        _prebooking_card_resume_task = None
     if _ecw_identity_sync_task is not None:
         _ecw_identity_sync_task.cancel()
         await asyncio.gather(_ecw_identity_sync_task, return_exceptions=True)

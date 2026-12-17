@@ -11,11 +11,12 @@ import httpx
 from fastapi import HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
+from psycopg import Error as DatabaseError
 
 from app.api.routers import staff as _staff
 from app.api.schemas.prebooking import (PrebookingContextsResponse, PrebookingEstimateRequest,
                                         PrebookingEstimateResponse, PrebookingPlanRequest, PrebookingPlanResponse)
-from app.core import clinic_store
+from app.core import clinic_store, intake_links_store
 from app.insurance import (commercial, commercial_store, identity, prebooking, prebooking_271,
                            prebooking_cash, prebooking_ecw, prebooking_identity, prebooking_identity_recovery, prebooking_payer_selection,
                            prebooking_reason, prebooking_recovery, prebooking_requirements, prebooking_runtime, prebooking_unavailable,
@@ -24,6 +25,8 @@ from app.insurance.prebooking_collection import _terms, _unresolved_collection, 
 from app.insurance.prebooking_bootstrap import today as _today, contexts as _contexts, configuration as _configuration, plan as _plan
 from app.insurance.prebooking_bootstrap import prepare_request
 from app.api.routers.staff_flow import prebooking_office_history, prebooking_progress
+from app.api.services import prebooking_card_resume
+from app.logs.collection_audit import collection_event
 from app.api.routers.staff_flow.staff_prebooking_pricing import _estimate_from_payer, append_estimate_issues
 from app.api.routers.staff_flow.staff_prebooking_financial_recovery import reprice
 router = _staff.router
@@ -44,7 +47,7 @@ async def prebooking_estimate_plan(value: PrebookingPlanRequest, request: Reques
              description="Calculate ClinicForce’s upfront collection decision for planned services. "
              "The interactive flow uses the current coverage date and recovers patient and policyholder details "
              "from retained 271, clinic records and eCW before a payer that requires names. ClinicForce uses fresh benefits, provider scope and dated "
-             "prices. Bedrock can select among scoped evidence sources before an identity hold and continues reviewing financial evidence after a supported amount is available. The response includes the remaining benefit gaps and recovery stopping reason. The result includes the supported amount, any verified secondary or additional out-of-network share, or the outstanding evidence and next action. "
+             "prices. Bedrock can select among scoped evidence sources before an identity hold and continues reviewing financial evidence after a supported amount is available. The response includes the remaining benefit gaps and recovery stopping reason. The result includes the supported amount, any verified secondary or additional out-of-network share, or the outstanding evidence and next action. A Medicare identity hold can include a private one-use card upload link and a staff-only continuation ID. "
              "Send Accept: application/x-ndjson for phase events and a terminal result or error. "
              "The check creates no appointment or payment.")
 async def prebooking_estimate_check(value: PrebookingEstimateRequest, request: Request):
@@ -63,7 +66,7 @@ def origin_ip_chain(request: Request) -> str | None:
 
 async def estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) -> JSONResponse:
     key = (staff["practice_id"], staff.get("id", ""), staff.get("origin_ip_chain"),
-           hashlib.sha256(value.model_dump_json().encode()).hexdigest())
+           bool(staff.get("prebooking_verified_card")), hashlib.sha256(value.model_dump_json().encode()).hexdigest())
 
     async def run() -> JSONResponse:
         execution = prebooking_runtime.Execution({
@@ -115,6 +118,15 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
             planning_provisional, reason)
         if answer.get("offer_patient_card") and (card_npi := details.get("patient_card_clinic_npi")):
             answer["patient_card_clinic_npi"] = card_npi
+            if (reason in {"identity_not_found", "identity_source_unavailable", "patient_identity", "identity_conflict"}
+                    and not staff.get("prebooking_verified_card") and config is not None
+                    and stedi_payers.original_medicare_route(chosen) and details["member_id"]
+                    and prebooking_requirements.missing(details, chosen) != ("member_format",)):
+                try:
+                    answer["card_recovery"] = await run_in_threadpool(
+                        prebooking_card_resume.begin, staff, config[0], value, chosen)
+                except (DatabaseError, intake_links_store.UploadLinkError, KeyError):
+                    collection_event("prebooking_card_resume", stage="link_creation", outcome="source_unavailable")
         return JSONResponse(answer, headers=_staff.NO_STORE)
 
     if details.get("payment_preference") == "self_pay":
@@ -196,7 +208,11 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
                                  reason="patient_identity")
     if not patient_self_service and details["member_id"] and not details["given_name"]:
         prebooking_progress.publish("retrieving_identity")
-        identity_resolution = await prebooking_identity_recovery.discover(staff["practice_id"], details, payer, service_date)
+        if confirmed_card := staff.get("prebooking_verified_card"):
+            identity_resolution = await prebooking_identity_recovery.discover(
+                staff["practice_id"], details, payer, service_date, confirmed_card=confirmed_card)
+        else:
+            identity_resolution = await prebooking_identity_recovery.discover(staff["practice_id"], details, payer, service_date)
         if identity_resolution.details:
             details.update(identity_resolution.details)
             if identity_resolution.policy:

@@ -10,8 +10,6 @@ from app.insurance import identity, prebooking_ecw
 
 
 async def recover(practice_id: str, details: dict, payer: dict, day: str) -> dict | None:
-    from app.api.routers.commercial_flow.commercial_previsit_card_hints import _read_card_hints
-
     if not details.get("member_id") or not details.get("birth_date"):
         return None
     try:
@@ -19,7 +17,8 @@ async def recover(practice_id: str, details: dict, payer: dict, day: str) -> dic
             {**details, "given_name": "", "family_name": ""}, None, True)
         if not patient or not patient.get("id"):
             return None
-        card = await asyncio.wait_for(_read_card_hints(
+        from app.api.routers.commercial_flow import commercial_previsit_card_hints
+        card = await asyncio.wait_for(commercial_previsit_card_hints._read_card_hints(
             {"practice_id": practice_id, "patient_id": patient["id"]}, patient.get("ecw_patient_id")), 6)
     except (TimeoutError, asyncio.TimeoutError, ValueError, TypeError, KeyError, RuntimeError, DatabaseError):
         return None
@@ -40,3 +39,53 @@ async def recover(practice_id: str, details: dict, payer: dict, day: str) -> dic
         return None
     return {key: policy[key] for key in ("given_name", "family_name", "relationship", "subscriber_given_name",
                                         "subscriber_family_name", "subscriber_birth_date") if key in policy}
+
+
+def _stored_card_patients(practices: list[str], dob: str) -> list[dict]:
+    """Select a short DOB shortlist of confirmed patients with saved or eCW cards."""
+    from app.core import patient_store
+
+    with patient_store._connection() as db:
+        db.execute("SET LOCAL statement_timeout = '1500ms'")
+        return db.execute("""SELECT p.id,p.practice_id,p.given_name,p.family_name,p.ecw_patient_id
+            FROM staff_patients p WHERE p.practice_id=ANY(%s) AND p.birth_date=%s
+              AND p.identity_status='confirmed' AND (
+                p.ecw_patient_id IS NOT NULL OR EXISTS (
+                  SELECT 1 FROM staff_intakes i WHERE i.practice_id=p.practice_id
+                    AND (i.patient_id=p.id OR i.expected_patient_id=p.id)
+                    AND jsonb_array_length(i.documents)>0))
+            LIMIT 4""", (practices, dob)).fetchall()
+
+
+async def recover_stored(practice_id: str, details: dict, payer: dict) -> tuple[dict | None, str]:
+    from app.insurance.prebooking_identity import _scope
+
+    candidates = await run_in_threadpool(_stored_card_patients, _scope(practice_id), details["birth_date"])
+    if len(candidates) >= 4:
+        return None, "card_candidate_limit"
+    if not candidates:
+        return None, "card_match_missing"
+    from app.api.routers.commercial_flow import commercial_previsit_card_hints
+    matches = []
+    unavailable = False
+    for patient in candidates:
+        card = await commercial_previsit_card_hints._read_card_hints({"practice_id": patient["practice_id"], "patient_id": patient["id"]},
+                                     patient.get("ecw_patient_id"))
+        fields = card.get("fields") or {}
+        unavailable |= card.get("status") == "unavailable"
+        if (card.get("status") != "read" or card.get("reference_only") or card.get("count") not in {1, 2}
+                or not prebooking_ecw.matches_payer(fields.get("payer") or "", payer)
+                or identity.normalized(fields.get("member_id")) != identity.normalized(details["member_id"])
+                or (fields.get("birth_date") and identity.birth_date(fields["birth_date"]) != details["birth_date"])):
+            continue
+        printed = str(fields.get("member_name") or "")
+        if "," in printed:
+            family, given = printed.split(",", 1)
+            printed = f"{given.strip()} {family.strip()}"
+        if identity.normalized(printed) == identity.normalized(f"{patient['given_name']} {patient['family_name']}"):
+            matches.append({"given_name": patient["given_name"], "family_name": patient["family_name"], "relationship": "self"})
+    if len(matches) > 1:
+        return None, "identity_conflict"
+    if unavailable:
+        return None, "card_source_unavailable"
+    return (matches[0], "identity_verified") if matches else (None, "card_match_missing")
