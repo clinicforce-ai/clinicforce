@@ -12,6 +12,7 @@ import {
 } from './provisionalEstimateAmounts'
 import { networkDisplayTone, networkEvidenceStatus, tierLabel } from './networkEvidenceStatus'
 import { arrivalNetworkSource, stediOfficeAdvance, unconfirmedTierAdvance } from './arrivalEvidence'
+import { arrivalAmountLabel } from './arrivalAmountLabel'
 import { emgOptionPresentation } from './emgOptionPresentation'
 import { healthselectZero } from './healthselectRows'
 import { officeOnlyAmount } from './officeOnlyAmount'
@@ -360,31 +361,18 @@ export function deriveCommercialEstimateView({
               : cash
                 ? 'Confirm clinic price'
                 : 'Insured amount unavailable'))
-  const amountLabel = previousEstimate
-    ? 'Previous estimate · needs recheck'
-    : result?.aetna_office_planning && provisionalAmount != null && !supportedAmount
-      ? 'Conditional Aetna patient share · do not collect yet'
-      : readOnly
-        ? estimatedShare
-          ? 'Recorded estimated patient share · do not collect'
-          : 'Recorded recommendation at this visit'
-        : error
-          ? 'Visit needs review'
-          : result?.cash_fallback
-            ? 'Self-pay option for this visit'
-            : provisionalAmount != null
-              ? 'Provisional patient estimate · do not collect'
-              : estimatedShare
-                ? 'Estimated patient share · do not collect'
-                : guidance?.collection_rule?.mode === 'blue_advantage_hmo_oop_deposit' && amount
-                  ? 'Amount to collect at visit'
-                  : !amount && !cash
-                    ? 'Collection decision needed'
-                    : ['bcbstx_refundable_advance', 'cigna_refundable_office_copay'].includes(
-                          guidance?.basis || '',
-                        )
-                      ? 'Refundable advance to collect now'
-                      : 'Amount to collect now'
+  const amountLabel = arrivalAmountLabel({
+    result,
+    guidance,
+    previousEstimate,
+    provisionalAmount,
+    supportedAmount,
+    readOnly,
+    estimatedShare,
+    error,
+    cash,
+    amount,
+  })
   const amountParts = result?.encounter_summary?.components
   const officeDeductible = guidance?.services.find(
     (service) => service.code === copayLine?.code,

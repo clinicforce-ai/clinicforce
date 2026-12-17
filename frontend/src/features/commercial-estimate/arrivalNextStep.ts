@@ -7,6 +7,18 @@ export function nextStep(model: CommercialEstimateModel, result: PrevisitEstimat
   const lines = result.price_range?.mode === 'services' ? result.price_range.lines || [] : []
   const guidance = result.collection_guidance
   if (
+    guidance?.collection_rule?.mode === 'aetna_common_office_copay_advance' &&
+    model.supportedAmount &&
+    result.encounter_summary?.collect_today_cents === guidance.amount_cents
+  )
+    return {
+      title:
+        guidance.amount_cents === 0
+          ? 'Collect $0 at check-in'
+          : `Collect ${money(guidance.amount_cents!)} office copay`,
+      hint: guidance.reason,
+    }
+  if (
     guidance?.collection_rule?.mode === 'bluecard_individual_office_refundable_deposit' &&
     guidance.amount_cents != null &&
     result.encounter_summary?.collect_today_cents === guidance.amount_cents

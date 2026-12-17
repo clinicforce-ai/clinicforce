@@ -5,7 +5,7 @@ from app.insurance.collection.options import emg_option as _emg_option
 from app.insurance.collection.requirements import summarize_requirements
 from app.insurance.collection.refundable_advance import apply as apply_refundable_advance, advance_patient_message
 from app.insurance.collection.bluecard_epo import neurology_office_copay
-from app.insurance.collection.contract_advance import applies as contract_advance_applies
+from app.insurance.collection.contract_advance import applies as contract_advance_applies, common_aetna_office_copay, stamp_common_aetna_office_copay
 from app.insurance.collection.blue_ppo_family_quote import apply as apply_blue_ppo_family_quote
 from app.insurance.collection.cigna_quotes import apply as apply_cigna_quotes
 from app.insurance.collection.office_copay import (cigna_oap_televisit_office_copay, diagnostic_day_copay_amount, office_copay_amount, preview_office_copay_applies, uhc_choice_plus_registration_copay)
@@ -290,8 +290,9 @@ def build(result: dict, review: dict | None = None) -> dict:
         and policy.get('allow_supported_oon_advance') is True) or medicare_office_share is not None
     calculated_in_network_advance = contract_advance_applies(
         benefits, price, lines, guidance['basis'], policy_approved, published_copay)
+    common_aetna_copay = common_aetna_office_copay(result, benefits, price, lines, guidance['basis'], policy_approved)
     if (amount is not None and amount > 0 and guidance['basis'] != 'ecw_billing_note'
-            and not (oon_advance and (policy_allows_advance or calculated_in_network_advance))):
+            and not (oon_advance and (policy_allows_advance or calculated_in_network_advance or common_aetna_copay))):
         if guidance['basis'] == 'diagnostic_day_copay' and not policy_approved and not unconfirmed_zero_oop:
             guidance['diagnostic_copay_reference_cents'] = amount
         amount = None
@@ -312,6 +313,7 @@ def build(result: dict, review: dict | None = None) -> dict:
     if amount is not None and amount > 0 and calculated_in_network_advance:
         guidance['collection_rule'] = {'mode': 'calculated_in_network_advance',
                                        'reference': 'Selected CPTs, active clinic rates and member benefits'}
+    if amount is not None and amount > 0 and common_aetna_copay: stamp_common_aetna_office_copay(guidance, lines)
     if amount is not None and amount > 0 and medicare_office_share is not None: guidance['collection_rule'] = {'mode': 'original_medicare_office_coinsurance', 'reference': 'Clinic-approved Medicare fee schedule and dated Part B benefit'}
     if amount is not None and amount > 0 and uhc_registration_copay:
         guidance['collection_rule'] = {'mode': 'uhc_choice_plus_registration_copay', 'reference': 'Current member-bound Choice Plus specialist office benefit and clinic network agreement'}

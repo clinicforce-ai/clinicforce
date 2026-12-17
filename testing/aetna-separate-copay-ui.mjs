@@ -537,4 +537,46 @@ assert.match(savedMedicareTable, /Clinic Aetna fee reference.*\$96\.33/)
 assert.match(savedMedicareTable, /Conditional patient share.*\$50\.00/)
 assert.match(savedMedicareTable, /Estimated Aetna share.*\$46\.33/)
 assert.match(savedMedicareTable, /Not returned for the in-person specialist visit/)
+const commonOffice = {
+  ...cappedOffice, service_date: '2026-12-17', visit_type: 'new',
+  aetna_office_planning: null, selected_ids: [], codes: [],
+  service_plan: { kind: 'office', alternatives: ['99202', '99203', '99204', '99205'] },
+  benefits: { ...cappedOffice.benefits, service_date_matches: true,
+    network_source: 'clinic_library_contract', oop_remaining_cents: 535110,
+    reported_options: [{ id: 'office-copay', kind: 'copay', service_type_code: '98',
+      network: 'IN_NETWORK', coverage_level: 'EMPLOYEE_ONLY', amount_cents: 3000,
+      payer_note: 'Specialist Visit or Evaluation', places_of_service: ['11'] }] },
+  price_range: { mode: 'alternatives', complete: true, conditional: false,
+    allowed_min_cents: 9325, allowed_max_cents: 18375,
+    patient_min_cents: 3000, patient_max_cents: 3000,
+    lines: [99203, 99204, 99205].map((code, index) => ({
+      id: String(code), code: String(code), units: 1,
+      allowed_basis: 'aetna_fee_schedule', allowed_cents: [9325, 13895, 18375][index],
+      rate_resolution: { status: 'RESOLVED' },
+      benefits: { active: true, copay_cents: 3000, copay_id: 'office-copay',
+        deductible_applies: false, coinsurance_percent: '0', oop_remaining_cents: 535110 },
+      calculation: { patient_cents: 3000 },
+    })) },
+  collection_guidance: { amount_cents: 3000, status: 'estimated', basis: 'office_copay',
+    payer_reported_office_copay_cents: 3000,
+    reason: 'Collect one specialist office copay.',
+    collection_rule: { mode: 'aetna_common_office_copay_advance', reference: 'Synthetic source' },
+    services: [] },
+  encounter_summary: { collect_today_cents: 3000, complete: true,
+    conditional: true, payments_verified_cents: 0 },
+}
+const commonView = deriveCommercialEstimateView({ result: commonOffice,
+  appointments: [], selectedVisit: null, busy: null, error: null, readOnly: true,
+  recovering: false })
+assert.equal(commonView.supportedAmount, true)
+const commonArrival = renderToStaticMarkup(React.createElement(ArrivalAmountSummary,
+  { model: commonView, result: commonOffice, partialCopay: null, visibleAmount: true }))
+const commonTable = renderToStaticMarkup(React.createElement(CommercialCostBreakdown,
+  { model: commonView, result: commonOffice }))
+assert.match(commonArrival, /Collect office copay at visit.*\$30\.00/s)
+assert.match(commonTable, /Clinic Aetna fee reference.*\$93\.25.*\$183\.75/s)
+assert.match(commonTable, /Copay.*\$30\.00 specialist office visit/s)
+assert.match(commonTable, /Amount to collect at visit.*\$30\.00/s)
+assert.doesNotMatch(commonTable, /<th scope="row">Copay<\/th><td><span>Not returned/)
+assert.match(commonTable, /0% specialist office coinsurance/)
 console.log('Aetna separate copay: $40 office reference; $0 general OOP does not erase the separate cap')
