@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 
 import httpx
+from psycopg import Error as DatabaseError
 from fastapi.concurrency import run_in_threadpool
 
 from app.core import staff_store
@@ -14,20 +15,45 @@ from app.insurance.ecw.ecw_coverage_fields import _relationship
 from app.insurance.ecw.ecw_fields import _coding, _display, _name, _period_contains, _reference
 
 
-async def policy(practice_id: str, details: dict, service_date: str) -> dict | None:
-    if not ecw_backend.configured() or not all(details.get(key) for key in
-                                               ("given_name", "family_name", "birth_date")):
+def _linked_patient(practice_id: str, details: dict, portal_patient_id: str | None) -> dict | None:
+    if not portal_patient_id and details.get("given_name") and details.get("family_name"):
+        matches = staff_store.find_patients(practice_id, "", details["given_name"], details["family_name"],
+                                            details["birth_date"])
+        if len(matches) == 1 and matches[0].get("identity_status") == "confirmed":
+            return matches[0]
+        return None
+
+    member = identity.normalized(details.get("member_id"))
+    if portal_patient_id:
+        identity_condition = "i.source = 'patient_upload' AND i.source_portal_patient_id = %s " \
+            "AND lower(p.given_name) = lower(%s) AND lower(p.family_name) = lower(%s)"
+        params = (portal_patient_id, details["given_name"], details["family_name"])
+    elif member and member.isascii():
+        identity_condition = "regexp_replace(lower(i.fields->>'member_id'), '[^a-z0-9]', '', 'g') = %s"
+        params = (member,)
+    else:
+        return None
+    with staff_store._connection() as connection:
+        rows = connection.execute(f"""SELECT DISTINCT p.id, p.ecw_patient_id, p.given_name, p.family_name
+            FROM staff_patients p JOIN staff_intakes i ON i.practice_id = p.practice_id
+                AND p.id = COALESCE(i.patient_id, i.expected_patient_id, i.auto_patient_id)
+            WHERE p.practice_id = %s AND p.birth_date = %s AND p.identity_status = 'confirmed'
+                AND p.ecw_patient_id IS NOT NULL AND {identity_condition}
+            LIMIT 2""", (practice_id, details["birth_date"], *params)).fetchall()
+    return rows[0] if len(rows) == 1 else None
+
+
+async def policy(practice_id: str, details: dict, service_date: str,
+                 *, portal_patient_id: str | None = None) -> dict | None:
+    if not ecw_backend.configured() or not details.get("birth_date"):
         return None
     try:
-        matches = await run_in_threadpool(staff_store.find_patients, practice_id, "",
-            details["given_name"], details["family_name"], details["birth_date"])
-        if len(matches) != 1 or matches[0].get("identity_status") != "confirmed":
+        linked = await run_in_threadpool(_linked_patient, practice_id, details, portal_patient_id)
+        if not linked or not linked.get("ecw_patient_id"):
             return None
-        linked = matches[0].get("ecw_patient_id")
-        if not linked:
-            return None
-        return await asyncio.wait_for(_policy(linked, details, service_date), 6)
-    except (asyncio.TimeoutError, httpx.HTTPError, ecw_backend.EcwBackendError, ValueError, TypeError):
+        verified = {**details, "given_name": linked["given_name"], "family_name": linked["family_name"]}
+        return await asyncio.wait_for(_policy(linked["ecw_patient_id"], verified, service_date), 6)
+    except (asyncio.TimeoutError, httpx.HTTPError, ecw_backend.EcwBackendError, DatabaseError, ValueError, TypeError):
         return None
 
 
@@ -48,6 +74,8 @@ async def _policy(patient_id: str, details: dict, service_date: str) -> dict | N
         if len(active) != 1:
             return {"multiple": True} if len(active) > 1 else None
         coverage = active[0]
+        if details.get("member_id") and identity.normalized(coverage_member_id(coverage)) != identity.normalized(details["member_id"]):
+            return None
         subscriber_ref = _reference(coverage.get("subscriber")) or ""
         resolved = {}
         if subscriber_ref.startswith(("Patient/", "RelatedPerson/")) and subscriber_ref != reference:
@@ -65,6 +93,7 @@ async def _policy(patient_id: str, details: dict, service_date: str) -> dict | N
     if not relation or not (member and first and last):
         return None
     return {"member_id": member, "insurer_text": payer_name,
+            "given_name": details["given_name"], "family_name": details["family_name"],
             "relationship": "self" if relation == "18" else "dependent",
             "subscriber_given_name": first, "subscriber_family_name": last,
             "subscriber_birth_date": subscriber.get("birthDate"),

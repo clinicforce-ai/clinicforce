@@ -39,7 +39,7 @@ async def prebooking_estimate_plan(value: PrebookingPlanRequest, request: Reques
 
 @router.post("/prebooking-estimate/check", response_model=PrebookingEstimateResponse,
              description="Calculate ClinicForce’s upfront collection decision for the selected services and expected visit date. "
-             "ClinicForce uses clinic-linked eCW coverage, Stedi eligibility and bounded Insurance Discovery, "
+             "The interactive flow uses the current date and recovers identity and policyholder information from a linked eCW policy or Stedi. "
              "then matches available benefit, provider, contract and dated price evidence. A finished check returns a numeric "
              "insured, partial, deposit, self-pay or $0 decision regardless of remaining evidence gaps. The response includes "
              "the decision basis and any last-resort patient question or payer call information. No appointment or payment is created.")
@@ -102,6 +102,16 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
     if not date.fromisoformat(today) <= date.fromisoformat(service_date) <= date.fromisoformat(today) + timedelta(days=365):
         raise HTTPException(422, "Choose a prospective service date within one year.")
     patient_self_service = staff.get("patient_self_service") is True
+    portal_patient_id = staff.get("id") if patient_self_service else None
+    insurer = value.insurer_text.strip()
+    ecw_policy = None
+    if (patient_self_service or not details["given_name"] or not details["member_id"]
+            or not (value.payer_id or insurer)):
+        ecw_policy = await prebooking_ecw.policy(staff["practice_id"], details, service_date,
+                                                portal_patient_id=portal_patient_id)
+        details["deposit_protected"] = bool((ecw_policy or {}).get("multiple"))
+    if ecw_policy and ecw_policy.get("insurer_text") and not (value.payer_id or insurer):
+        insurer = ecw_policy["insurer_text"]
     if planning_provisional and not patient_self_service and details["given_name"] and details["family_name"]:
         ordered = await prebooking_ecw.planned_study(staff["practice_id"], details, service_date)
         if ordered:
@@ -115,7 +125,7 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
                 except ValueError:
                     pass
     fallback_payer = {"stediId": value.payer_id,
-                      "displayName": value.insurer_text.strip() or value.payer_id or "No insurer entered"}
+                      "displayName": insurer or value.payer_id or "No insurer entered"}
     fallback_provider = {}
     async def unavailable(message: str, payer: dict | None = None,
                           support: str | None = None, reason: str | None = None) -> JSONResponse:
@@ -129,8 +139,8 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
         return JSONResponse(answer, headers=_staff.NO_STORE)
 
     if value.payment_preference == "self_pay":
-        known_policy = None if patient_self_service else await prebooking_ecw.policy(
-            staff["practice_id"], details, service_date)
+        known_policy = ecw_policy or await prebooking_ecw.policy(
+            staff["practice_id"], details, service_date, portal_patient_id=portal_patient_id)
         if known_policy:
             fallback_payer["displayName"] = known_policy.get("insurer_text") or fallback_payer["displayName"]
             details["deposit_protected"] = known_policy.get("multiple", False)
@@ -169,15 +179,6 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
         api_key = None
     if not api_key:
         return await unavailable("The clinic's Stedi credential is unavailable.", reason="provider_access")
-    insurer = value.insurer_text.strip()
-    ecw_policy = None
-    if not patient_self_service and (not value.member_id or not (value.payer_id or insurer)):
-        ecw_policy = await prebooking_ecw.policy(staff["practice_id"], details, service_date)
-        if ecw_policy and ecw_policy.get("member_id") and not (value.payer_id or insurer):
-            insurer = ecw_policy.get("insurer_text") or ""
-            if not value.member_id or identity.normalized(value.member_id) == identity.normalized(ecw_policy["member_id"]):
-                details.update({key: ecw_policy[key] for key in ("member_id", "relationship",
-                    "subscriber_given_name", "subscriber_family_name", "subscriber_birth_date")})
     try:
         payer = await prebooking_payer_selection.resolve(value.payer_id, insurer,
             value.payer_eligibility_support, api_key)
@@ -185,6 +186,11 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
         payer = None
     if payer and value.payer_id and payer.get("stediId") != value.payer_id:
         payer = None
+    if ecw_policy and ecw_policy.get("member_id") and payer and stedi_payers._same_name(
+            ecw_policy.get("insurer_text") or "", payer["displayName"], []):
+        details.update({key: ecw_policy[key] for key in (
+            "given_name", "family_name", "member_id", "relationship", "subscriber_given_name",
+            "subscriber_family_name", "subscriber_birth_date") if key in ecw_policy})
     discovery_used = False
     if (not patient_self_service and (not payer or not details["member_id"])
             and clinic_store.valid_npi(str(rendering_npi or ""))):
@@ -197,6 +203,9 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
     if (payer.get("transactionSupport") or {}).get("eligibilityCheck") == "NOT_SUPPORTED":
         return await unavailable("The selected payer does not support real-time Stedi eligibility.",
                                  payer, "NOT_SUPPORTED", reason="payer_unsupported")
+    if not details["member_id"] and not details["given_name"]:
+        return await unavailable("ClinicForce could not identify a member for this payer.", payer,
+                                 reason="patient_identity")
     client = stedi.Client(stedi.Settings("production", api_key))
     inquiry_date = service_date if service_date != today else None
     check_ids: list[str] = []
@@ -226,7 +235,8 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
             candidate_provider, candidate = await prebooking_recovery.general_check(client, candidate_details,
                 candidate_payer, rendering_npi, billing_npi, api_key, inquiry_date, check_ids)
             if (candidate.get("outcome") == "complete" and prebooking.evaluate(
-                    prebooking_recovery.payload_of(candidate), candidate_details, service_date)["status"] == "active_today"):
+                    prebooking_recovery.payload_of(candidate), prebooking.fill_payer_name(
+                        prebooking_recovery.payload_of(candidate), candidate_details), service_date)["status"] == "active_today"):
                 details, payer, provider, response = candidate_details, candidate_payer, candidate_provider, candidate
     if not provider.get("npi"):
         return await unavailable(response.get("message") or "ClinicForce could not route this eligibility inquiry.",
@@ -256,7 +266,8 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
             "future_date": service_date != today})
     base = {"coverage": coverage, "payer": payer["displayName"], "checked_at": checked_at,
             "checked_on": service_date, "check_ids": check_ids, "planning_provisional": planning_provisional,
-            "deposit_protected": prebooking_cash.public_program_reported(payload, commercial.plan_details(payload)),
+            "deposit_protected": details.get("deposit_protected") or
+                prebooking_cash.public_program_reported(payload, commercial.plan_details(payload)),
             "collection_blocker": details.get("collection_blocker"),
             "patient_given_name": details["given_name"], "patient_family_name": details["family_name"],
             "patient_birth_date": details["birth_date"],
@@ -268,7 +279,7 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
             "patient_min_cents": None, "patient_max_cents": None, "estimate_status": "needs_review",
             "collection": _unresolved_collection(),
             "recovery_reason": prebooking_recovery.failure_kind(response) if coverage["status"] != "active_today" else None,
-            "patient_question": ("What insurer, member ID and policyholder name are on your current card?"
+            "patient_question": ("Which insurer and member ID are printed on your current insurance card?"
                                  if coverage["status"] != "active_today" and (not details["member_id"]
                                      or prebooking_recovery.codes(payload) & prebooking_recovery.IDENTITY_CODES) else None),
             "issues": []}
@@ -315,7 +326,7 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
                 and (payload.get("subscriber") or payload.get("dependent"))
                 and not prebooking.matches_identity(payload, details)):
             base["collection_blocker"] = "The response could not be tied to this patient and member."
-            base["patient_question"] = "What name, member ID and birth date are on your insurance record?"
+            base["patient_question"] = "Which insurer and member ID are printed on your current insurance card?"
         base["collection"]["reason"] += " " + coverage["message"]
         answer = {**base, "issues": [coverage["message"]]}
         return JSONResponse(await run_in_threadpool(prebooking_cash.finalize, answer, staff["practice_id"], payer, service_date, lines, payload), headers=_staff.NO_STORE)

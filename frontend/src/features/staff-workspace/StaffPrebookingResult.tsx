@@ -284,11 +284,6 @@ export default function StaffPrebookingResult({
           )}
         </div>
       </div>
-      <div className="prebooking-cost-card is-patient">
-        <span>Collect on arrival</span>
-        <strong>{money(result.collection.amount_cents)}</strong>
-        <small>{result.collection.reason}</small>
-      </div>
       {result.collection.amount_cents === 0 && result.payer_call && (
         <section className="prebooking-review" aria-label="Call the insurance company">
           <h3>{result.payer_call.name || result.payer} call guide</h3>

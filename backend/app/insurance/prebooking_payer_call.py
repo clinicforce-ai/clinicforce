@@ -123,7 +123,7 @@ def guidance(result: dict, payer: dict, selected: list[dict], service_date: str,
         "phone": phone,
         "name": name,
         "source": source,
-        "script": (f"I am calling from the clinic about a prospective visit on {service_date} "
+        "script": (f"I am calling from the clinic to check benefits as of {service_date} "
                    f"for {codes}. I can provide the member and provider identifiers through your secure process. "
                    + request +
                    " Please identify the applicable plan, provider network, copay, deductible, coinsurance, "

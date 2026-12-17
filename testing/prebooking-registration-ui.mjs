@@ -62,8 +62,8 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
     checks++
     const inquiry = route.request().postDataJSON()
     assert.equal(inquiry.payer_id, checks === 3 ? 'NEW' : 'EXAMPLE')
-    assert.equal(inquiry.given_name, 'Pat')
-    assert.equal(inquiry.family_name, 'Example')
+    assert.equal(Object.hasOwn(inquiry, 'given_name'), false)
+    assert.equal(Object.hasOwn(inquiry, 'family_name'), false)
     assert.equal(inquiry.birth_date, '1980-01-01')
     assert.equal(inquiry.reason, 'Office consultation')
     body = checks === 1 ? result : checks === 3 ? { ...result, patient_registration: { ...result.patient_registration, member_id: 'SYNTHETIC789' } }
@@ -76,8 +76,6 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
 try {
   await page.goto(process.env.UI_URL || 'http://127.0.0.1:5182/?staff')
   await page.getByRole('button', { name: 'Check before booking' }).click()
-  await page.getByLabel('Patient first name on insurance card').fill('Pat')
-  await page.getByLabel('Patient last name on insurance card').fill('Example')
   await page.getByLabel("Patient's birth date").fill('1980-01-01')
   await page.getByLabel('Member ID').fill('SYNTHETIC123')
   await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
@@ -93,7 +91,11 @@ try {
   await registration.getByText('Example, Pat').waitFor()
   assert.match(await registration.innerText(), /100 Example Ave.*Albany, NY 12207/s)
   assert.match(await registration.innerText(), /SYNTHETIC123.*pat@example.invalid/s)
-  assert.equal(await page.locator('.prebooking-result').evaluate((el) => el.firstElementChild?.className), 'prebooking-registration')
+  const amount = page.getByText('Amount to pay at the visit').locator('..')
+  assert.equal(await amount.evaluate((el) => el.nextElementSibling?.tagName), 'FORM')
+  assert.equal(await amount.evaluate((el) => Boolean(el.compareDocumentPosition(
+    document.querySelector('[aria-label="Patient registration details"]'),
+  ) & Node.DOCUMENT_POSITION_FOLLOWING)), true)
   await page.getByText('Synthetic card').waitFor()
   assert.equal(ecwLookups, 1)
   assert.equal(cardEmails, 0)

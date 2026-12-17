@@ -123,11 +123,6 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
 
     if type(collection.get("amount_cents")) is not int or not 0 <= collection["amount_cents"] <= 100_000_000:
         collection["amount_cents"] = None
-    if "patient_given_name" in result and (not result.get("patient_given_name") or not result.get("patient_family_name")):
-        collection.update(amount_cents=0, basis="clinic_identity_deferral", components=None,
-            reason="Collect $0 upfront. ClinicForce cannot bind these benefits to one patient name; obtain the card name before a new check.")
-        result["patient_question"] = "What first and last name are printed on your insurance card?"
-        return finish()
     unresolved_reason = str(collection.get("reason") or "").strip()
     benefits = result.get("benefits") or {}
     product = f"{payer.get('displayName') or ''} {result.get('plan_name') or ''}".casefold()
@@ -162,6 +157,10 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
             reason='Collect $0 upfront. The EMG/NCS extent is provisional; use the planned scope for a new ClinicForce check before collecting.')
         result['estimate_status'] = 'conditional' if result.get('patient_max_cents') is not None else 'needs_review'
         result["patient_question"] = "What testing is listed on your order, including the number of nerve conduction studies if shown?"
+        return finish()
+    if "patient_given_name" in result and not (result.get("patient_given_name") and result.get("patient_family_name")):
+        collection.update(amount_cents=0, basis="clinic_identity_deferral", components=None,
+            reason="Collect $0 upfront. ClinicForce did not find one matching member from the available records.")
         return finish()
     if payment_preference == "self_pay" and not (protected or result.get("collection_blocker")):
         try:

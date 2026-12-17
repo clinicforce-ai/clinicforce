@@ -125,51 +125,63 @@ def _person_matches(returned: dict, first: str, last: str, birth_date: str | Non
             and (not birth_date or identity.birth_date(person.get("dateOfBirth")) == birth_date))
 
 
+def _payer_name(person: dict) -> tuple[str, str] | None:
+    returned = commercial.payer_person(person)
+    first, last = returned.get("firstName"), returned.get("lastName")
+    if all(isinstance(name, str) and 0 < len(name.strip()) <= 100
+           and not any(ord(char) < 32 for char in name) for name in (first, last)):
+        return first.strip(), last.strip()
+    return None
+
+
 def fill_payer_name(payload: dict, details: dict) -> dict:
-    """Use a unique payer-returned name only after exact member ID and DOB matching."""
-    if (details.get("given_name") or details.get("family_name")
-            or details.get("relationship") == "dependent"
+    """Resolve one patient and subscriber from the returned member ID and birth date."""
+    if (details.get("relationship") == "dependent"
             or str(payload.get("status") or "").upper() in {"ERROR", "FAILED", "REJECTED"}
             or commercial.eligibility_errors(payload)):
         return details
     subscriber = payload.get("subscriber") if isinstance(payload.get("subscriber"), dict) else {}
-    if not (identity.normalized(details.get("member_id"))
-            and identity.normalized(subscriber.get("memberId")) == identity.normalized(details["member_id"])):
+    member = identity.normalized(details.get("member_id"))
+    if not member or identity.normalized(subscriber.get("memberId")) != member:
         return details
-    dependents = payload.get("dependents") if isinstance(payload.get("dependents"), list) else []
-    people = [subscriber, payload.get("dependent"), *dependents]
-    matching = []
-    for person in people:
-        if not isinstance(person, dict) or identity.birth_date(person.get("dateOfBirth")) != details["birth_date"]:
-            continue
-        if (person.get("memberId") and identity.normalized(person["memberId"])
-                != identity.normalized(details["member_id"])):
-            continue
-        matching.append(person)
+    dependent = payload.get("dependent") if isinstance(payload.get("dependent"), dict) else None
+    if payload.get("dependents"):
+        return details
+    people = [subscriber, dependent]
+    declared_name = (details.get("given_name"), details.get("family_name"))
+    matching = [
+        person for person in people if isinstance(person, dict)
+        and identity.birth_date(person.get("dateOfBirth")) == details["birth_date"]
+        and (not person.get("memberId") or identity.normalized(person["memberId"]) == member)
+        and (not all(declared_name) or _person_matches(person, *declared_name, details["birth_date"]))
+    ]
     if len(matching) != 1:
         return details
     person = matching[0]
-    returned = commercial.payer_person(person)
-    first, last = returned.get("firstName"), returned.get("lastName")
-    if (isinstance(first, str) and isinstance(last, str) and 0 < len(first.strip()) <= 100
-            and 0 < len(last.strip()) <= 100
-            and not any(ord(char) < 32 for char in first + last)):
-        return {**details, "given_name": first.strip(), "family_name": last.strip()}
-    return details
+    name = _payer_name(person)
+    if not name:
+        return details
+    if not dependent and person is subscriber:
+        return {**details, "given_name": name[0], "family_name": name[1]}
+    if person is not dependent or not (subscriber_name := _payer_name(subscriber)):
+        return details
+    return {**details, "given_name": name[0], "family_name": name[1], "relationship": "dependent",
+            "subscriber_given_name": subscriber_name[0], "subscriber_family_name": subscriber_name[1],
+            "subscriber_birth_date": identity.birth_date(subscriber.get("dateOfBirth"))}
 
 
 def explain_missing_name(payload: dict, details: dict, outcome: str | None, coverage: dict) -> None:
-    """Ask for card names when a shorter member inquiry cannot bind one person."""
+    """Explain a member binding failure without requesting additional identity fields."""
     if details["given_name"] or details["family_name"]:
         return
     if outcome == "complete" and coverage["status"] == "needs_review":
         coverage["message"] = (
             "The insurer did not return one patient with the entered member ID and birth date. "
-            "Verify the member details with the insurer before registration.")
+            "ClinicForce could not match the policy automatically.")
     elif (coverage["status"] == "payer_rejected"
           and {str(row.get(key) or "") for row in commercial.eligibility_errors(payload)
                for key in ("code", "errorCode", "industryCode")} & {"15", "33", "73", "75", "76"}):
-        coverage["message"] += " This payer may require the patient's name; use the insurer's portal to verify the member."
+        coverage["message"] += " ClinicForce could not match a single patient from the available sources."
 
 
 def matches_identity(payload: dict, details: dict) -> bool:
@@ -236,15 +248,15 @@ def evaluate(payload: dict, details: dict, service_date: str) -> dict:
         codes = {str(row.get(key) or "").strip() for row in errors
                  for key in ("code", "errorCode", "industryCode")}
         messages = {
-            "71": "The insurer rejected the birth date. Check the subscriber birth date on the policy; if the patient is a dependent, enter the policyholder's details and try again.",
+            "71": "The insurer rejected the birth date. Check the patient’s birth date and member ID.",
             "72": "The insurer rejected the member ID. Check the full ID and prefix on the insurance card, then try again.",
-            "73": "The insurer rejected the subscriber name. Check the name on the insurance card, then try again.",
-            "75": "The insurer could not find the subscriber. Check the insurer, member ID and policyholder details, then try again.",
+            "73": "The insurer rejected the subscriber name.",
+            "75": "The insurer could not find the subscriber. Check the insurer and member ID on the current card.",
             "62": "The insurer could not check coverage for the requested service date. Try again closer to the visit.",
             "63": "The insurer could not check coverage for the requested service date. Try again closer to the visit.",
-            "65": "The insurer could not match the patient to this policy. Check the patient and policyholder details on the card.",
-            "67": "The insurer could not match the patient to this policy. Check the patient and policyholder details on the card.",
-            "76": "The insurer could not match the patient to this policy. Check the patient and policyholder details on the card.",
+            "65": "The insurer could not match the patient to this policy. Check the member ID on the current card.",
+            "67": "The insurer could not match the patient to this policy. Check the member ID on the current card.",
+            "76": "The insurer could not match the patient to this policy. Check the member ID on the current card.",
             "42": "The insurer's eligibility service is temporarily unavailable. Try the inquiry again later.",
             "80": "The insurer's eligibility service is temporarily unavailable. Try the inquiry again later.",
             "41": "The insurer rejected this clinic's payer or provider access. The clinic administrator must review enrollment and the payer connection.",
@@ -259,7 +271,7 @@ def evaluate(payload: dict, details: dict, service_date: str) -> dict:
         result.update(status="payer_rejected", message="The insurer rejected this inquiry. Check the card details and try again.")
         return result
     if not matches_identity(payload, details):
-        result["message"] = "The insurer did not match this person and member ID. Check the card details or dependent option and try again."
+        result["message"] = "The insurer did not match this person and member ID. Check the member ID and insurer on the current card."
         return result
     try:
         benefits = commercial.normalize_stedi_271(payload, "30", False, service_date=service_date)
