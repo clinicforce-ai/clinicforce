@@ -9,7 +9,7 @@ from psycopg.types.json import Jsonb
 from app.core import intake_links_store
 
 
-def ready() -> list[dict]:
+def ready(link_id: str | None = None) -> list[dict]:
     with intake_links_store._connection() as db:
         return db.execute("""SELECT l.id, l.practice_id, l.intake_id, l.prebooking_resume,
                     s.id AS staff_id, s.practice_name, s.role
@@ -17,7 +17,8 @@ def ready() -> list[dict]:
                AND s.practice_id = l.practice_id AND s.disabled_at IS NULL
             WHERE l.status = 'received' AND l.prebooking_resume->>'state' = 'awaiting_card'
               AND CAST(l.expires_at AS timestamptz) > now()
-            ORDER BY l.submitted_at LIMIT 3""").fetchall()
+              AND (%s::text IS NULL OR l.id=%s)
+            ORDER BY l.submitted_at LIMIT 3""", (link_id, link_id)).fetchall()
 
 
 def claim(row: dict) -> bool:

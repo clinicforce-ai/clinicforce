@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import os
 from datetime import date
 from pathlib import Path
 from typing import Annotated, Literal
@@ -371,6 +372,9 @@ async def submit(clinic_code: LegacyClinicCode, upload_code: UploadCode, request
         raise
     except Exception:
         raise HTTPException(503, "The card could not be saved. Please try again with the same files.", headers=HEADERS) from None
+    if row.get("prebooking_resume") and not os.getenv("ECS_CONTAINER_METADATA_URI_V4"):
+        from app.api.services.prebooking_card_resume import resume_local_upload
+        background_tasks.add_task(resume_local_upload, row["id"])
     if is_new and row["expected_patient_id"] and not (all(known.get(key) for key in ("given_name", "family_name", "birth_date")) and member_id.strip()):
         background_tasks.add_task(read_submitted_card, row["id"], row["practice_id"], prepared)
     return JSONResponse(result, status_code=201 if is_new else 200, headers=HEADERS)

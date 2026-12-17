@@ -103,6 +103,12 @@ async def resume(row: dict) -> None:
         collection_audit.request_id.reset(token)
 
 
+async def resume_local_upload(link_id: str) -> None:
+    """Handle the committed receipt in a standalone server without the ECS worker."""
+    for receipt in await run_in_threadpool(store.ready, link_id):
+        await resume(receipt)
+
+
 async def run_loop() -> None:
     await asyncio.sleep(SCAN_SECONDS)
     ticks = 0

@@ -531,7 +531,8 @@ class PatientUploadTests(unittest.IsolatedAsyncioTestCase):
         status_path = f"/api/staff/prebooking/card-recovery/{recovery['link_id']}"
         self.assertEqual((await self.client.get(status_path)).json()["state"], "awaiting_card")
         self.assertEqual((await self.public.get(status_path)).status_code, 401)
-        with patch.object(staff_prebooking, "origin_ip_chain", return_value="192.0.2.11"):
+        with patch.dict(os.environ, {"ECS_CONTAINER_METADATA_URI_V4": "test"}), patch.object(
+                staff_prebooking, "origin_ip_chain", return_value="192.0.2.11"):
             uploaded = await self.upload(link, content=card_pdf(
                 f"MEDICARE HEALTH INSURANCE\nName: PAT EXAMPLE\nMedicare Number: {member}"))
         self.assertEqual(uploaded.status_code, 201, uploaded.text)
@@ -562,8 +563,9 @@ class PatientUploadTests(unittest.IsolatedAsyncioTestCase):
         value = PrebookingEstimateRequest(payer_id="JDNSN", member_id="1AA2DD3CC45", birth_date="1990-01-01")
         recovery = service.begin(self.actor, self.clinic, value, {"stediId": "JDNSN"})
         link = {"clinic": {"npi": self.clinic["npi"]}, "upload_code": recovery["url"].rsplit("/", 1)[-1]}
-        uploaded = await self.upload(link, data={"member_id": value.member_id}, content=card_pdf(
-            "MEDICARE HEALTH INSURANCE\nName: PAT EXAMPLE\nMedicare Number: 1AA2DD3CC46"))
+        with patch.dict(os.environ, {"ECS_CONTAINER_METADATA_URI_V4": "test"}):
+            uploaded = await self.upload(link, data={"member_id": value.member_id}, content=card_pdf(
+                "MEDICARE HEALTH INSURANCE\nName: PAT EXAMPLE\nMedicare Number: 1AA2DD3CC46"))
         self.assertEqual(uploaded.status_code, 201, uploaded.text)
         estimate = AsyncMock()
         with patch.object(staff_prebooking, "estimate_prebooking", estimate):

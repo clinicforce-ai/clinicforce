@@ -268,8 +268,9 @@ async def start_epic_endpoint_sync() -> None:
     global _epic_endpoint_sync_task, _ecw_card_refresh_task, _ecw_card_prefetch_task, _ecw_identity_sync_task
     global _prebooking_card_resume_task
     install_access_log_filter()
-    from app.api.services.prebooking_card_resume import run_loop
-    _prebooking_card_resume_task = asyncio.create_task(run_loop())
+    if os.getenv("ECS_CONTAINER_METADATA_URI_V4"):
+        from app.api.services.prebooking_card_resume import run_loop
+        _prebooking_card_resume_task = asyncio.create_task(run_loop())
     if EPIC_ENDPOINT_SYNC_ENABLED:
         _epic_endpoint_sync_task = asyncio.create_task(_epic_endpoint_sync_loop())
     if ecw_backend.configured():
