@@ -6,6 +6,11 @@ import re
 from app.insurance import commercial, cpt_policy, cpt_rules, identity, provider_specialty, visit_estimate
 
 
+def cash_election(insurer: str, member: str, payer_id: str = "") -> bool:
+    """Recognize an explicit self-pay selection in the existing insurer field."""
+    return not member.strip() and not payer_id and insurer.strip().casefold() in {"self-pay", "self pay", "no insurance"}
+
+
 def request_body(details: dict, payer: dict, provider: dict, *, service_type: str = "30",
                  service_date: str | None = None) -> dict:
     subscriber_first = details.get("subscriber_given_name") if details.get("relationship") == "dependent" else details["given_name"]
@@ -14,6 +19,8 @@ def request_body(details: dict, payer: dict, provider: dict, *, service_type: st
     subscriber = {"dateOfBirth": subscriber_birth} if subscriber_birth else {}
     if subscriber_first and subscriber_last:
         subscriber["name"] = {"person": {"firstName": subscriber_first, "lastName": subscriber_last}}
+        if suffix := details.get("subscriber_name_suffix"):
+            subscriber["name"]["person"]["suffix"] = suffix
     body = {
         "payerId": payer["stediId"],
         "provider": {"npi": provider["npi"]},
@@ -408,7 +415,7 @@ def validate_services(services: list[dict], visit_type: str, reason: str) -> lis
     if issues:
         raise ValueError(issues[0])
     return [{"id": f"prospective:{row['code']}", "code": row["code"], "units": row["units"],
-             "modifiers": [], "source": "Prospective planning scenario", "confirmed": True}
+             "modifiers": row.get("modifiers") or [], "source": "Prospective planning scenario", "confirmed": True}
             for row in services]
 
 

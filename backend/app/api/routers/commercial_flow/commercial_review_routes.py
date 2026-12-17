@@ -292,7 +292,7 @@ async def update_visit_review(case_id: str, value: _api.VisitReviewInput, reques
                 raise _api.HTTPException(422, 'Link the payer product, rendering provider NPI, place of service and CPT units first.')
             if quote.valid_through < _api.date.fromisoformat(inputs['service_date']):
                 raise _api.HTTPException(422, 'The payer quote must cover the appointment date.')
-            entry = {**quote.model_dump(mode='json'), 'id': 'payer-allowance:' + uuid4().hex,
+            entry = {**quote.model_dump(mode='json', exclude_none=True), 'id': 'payer-allowance:' + uuid4().hex,
                      'code': line['code'], 'modifiers': ','.join(line.get('modifiers') or []),
                      'units': units, 'payer_id': context['payer_id'],
                      'service_date': inputs['service_date'], 'provider_npi': provider_npi,

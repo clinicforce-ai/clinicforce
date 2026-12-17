@@ -1,4 +1,4 @@
-"""Use eCW only through an existing clinic-owned patient link."""
+"""Resolve prospective policies from linked or exact eCW charts."""
 
 from __future__ import annotations
 
@@ -9,13 +9,13 @@ from psycopg import Error as DatabaseError
 from fastapi.concurrency import run_in_threadpool
 
 from app.core import staff_store
-from app.insurance import cpt_rules, ecw_backend, identity, stedi_payers
+from app.insurance import cpt_rules, ecw_backend, identity, network_participation, stedi_payers
 from app.insurance.ecw.ecw_coverage import coverage_member_id, coverage_subscriber
 from app.insurance.ecw.ecw_coverage_fields import _relationship
 from app.insurance.ecw.ecw_fields import _coding, _display, _name, _period_contains, _reference
 
 
-def _linked_patient(practice_id: str, details: dict, portal_patient_id: str | None) -> dict | None:
+def _linked_patient(practice_id: str, details: dict, portal_patient_id: str | None, include_local: bool = False) -> dict | None:
     if not portal_patient_id and details.get("given_name") and details.get("family_name"):
         matches = staff_store.find_patients(practice_id, "", details["given_name"], details["family_name"],
                                             details["birth_date"])
@@ -33,12 +33,13 @@ def _linked_patient(practice_id: str, details: dict, portal_patient_id: str | No
         params = (member,)
     else:
         return None
+    ecw_condition = "" if include_local else "AND p.ecw_patient_id IS NOT NULL"
     with staff_store._connection() as connection:
-        rows = connection.execute(f"""SELECT DISTINCT p.id, p.ecw_patient_id, p.given_name, p.family_name
+        rows = connection.execute(f"""SELECT DISTINCT p.id, p.ecw_patient_id, p.given_name, p.family_name, p.birth_date
             FROM staff_patients p JOIN staff_intakes i ON i.practice_id = p.practice_id
                 AND p.id = COALESCE(i.patient_id, i.expected_patient_id, i.auto_patient_id)
             WHERE p.practice_id = %s AND p.birth_date = %s AND p.identity_status = 'confirmed'
-                AND p.ecw_patient_id IS NOT NULL AND {identity_condition}
+                {ecw_condition} AND {identity_condition}
             LIMIT 2""", (practice_id, details["birth_date"], *params)).fetchall()
     return rows[0] if len(rows) == 1 else None
 
@@ -68,40 +69,100 @@ async def _policy(patient_id: str, details: dict, service_date: str) -> dict | N
                 or identity.normalized(first) != identity.normalized(details["given_name"])
                 or identity.normalized(last) != identity.normalized(details["family_name"])):
             return None
-        rows = await ecw_backend._search(client, issuer, token, "Coverage", {"patient": patient_id})
-        active = [row for row in rows if _reference(row.get("beneficiary")) == reference
-                  and row.get("status") == "active" and _period_contains(row, service_date)]
-        if len(active) != 1:
-            return {"multiple": True} if len(active) > 1 else None
-        coverage = active[0]
-        if details.get("member_id") and identity.normalized(coverage_member_id(coverage)) != identity.normalized(details["member_id"]):
+        return await _coverage(client, issuer, token, patient, details, service_date)
+
+
+async def corroborate(practice_id: str, details: dict, payer: dict, service_date: str) -> dict | None:
+    # The backend token is for the configured NMCT issuer. Unlinked searches are only authorized there.
+    if not network_participation.is_nmct_practice(practice_id) or not ecw_backend.configured():
+        return None
+    try:
+        return await asyncio.wait_for(_demographic_policy(details, payer, service_date), 6)
+    except (asyncio.TimeoutError, httpx.HTTPError, ecw_backend.EcwBackendError, ValueError, TypeError):
+        return None
+
+
+async def _demographic_policy(details: dict, payer: dict, service_date: str) -> dict | None:
+    client_id, issuer = ecw_backend.settings()
+    async with httpx.AsyncClient(timeout=5, follow_redirects=False) as client:
+        token = await ecw_backend._access_token(client, client_id, issuer, ecw_backend.SCOPES)
+        params = {"given": details["given_name"], "family": details["family_name"],
+                  "birthdate": details["birth_date"]}
+        matches = await ecw_backend._search(client, issuer, token, "Patient", params)
+        expected = tuple(map(identity.normalized, (params["given"], params["family"])))
+        exact = {row["id"]: row for row in matches if row.get("id") and row.get("active") is not False
+                 and row.get("birthDate") == params["birthdate"]
+                 and tuple(map(identity.normalized, _name(row))) == expected}
+        if len(exact) != 1:
             return None
-        subscriber_ref = _reference(coverage.get("subscriber")) or ""
-        resolved = {}
-        if subscriber_ref.startswith(("Patient/", "RelatedPerson/")) and subscriber_ref != reference:
-            resolved[subscriber_ref] = await ecw_backend._read(client, issuer, token, subscriber_ref)
-        subscriber = coverage_subscriber(coverage, patient, resolved)
-        payors = coverage.get("payor") or []
-        payor = payors[0] if len(payors) == 1 else {}
-        payer_ref = _reference(payor) or ""
-        payer_name = payor.get("display")
-        if not payer_name and payer_ref.startswith("Organization/"):
-            payer_name = _display(await ecw_backend._read(client, issuer, token, payer_ref))
+        return await _coverage(client, issuer, token, next(iter(exact.values())), details, service_date, payer)
+
+
+def matches_payer(name: str, payer: dict) -> bool:
+    if stedi_payers._same_name(name, payer.get("displayName") or "", []):
+        return True
+    return stedi_payers.original_medicare_route(payer) and identity.normalized(name) in {
+        "cms", "medicare", "medicarepartb", "originalmedicare", "medicareoftexas", "medicareoftexaspartb",
+        "medicaretexas", "medicaretx", "nationalcentersformedicaremedicaidservices",
+    }
+
+
+async def _coverage(client, issuer, token, patient, details, service_date, payer=None) -> dict | None:
+    patient_id = patient["id"]
+    reference = f"Patient/{patient_id}"
+    rows = await ecw_backend._search(client, issuer, token, "Coverage", {"patient": patient_id})
+    active = [row for row in rows if _reference(row.get("beneficiary")) == reference
+              and row.get("status") == "active" and _period_contains(row, service_date)]
+    member = identity.normalized(details.get("member_id"))
+    matches = [row for row in active if not member or identity.normalized(coverage_member_id(row)) == member]
+    coverage = matches[0] if len(matches) == 1 else None
+    if not coverage:
+        return {"multiple": True} if len(active) > 1 else None
+    answer = await _coverage_record(client, issuer, token, patient, details, coverage, payer)
+    if not answer:
+        return None
+    if payer or len(active) > 1:
+        answer["multiple"] = len(active) > 1
+    # Retain exact candidates only from the same verified chart and visit date.
+    if len(active) == 2:
+        other = next(row for row in active if row is not coverage)
+        secondary = await _coverage_record(client, issuer, token, patient, details, other)
+        if secondary:
+            answer["other_policies"] = [secondary]
+    return answer
+
+
+async def _coverage_record(client, issuer, token, patient, details, coverage, payer=None) -> dict | None:
+    patient_id = patient["id"]
+    reference = f"Patient/{patient_id}"
+    subscriber_ref = _reference(coverage.get("subscriber")) or ""
+    resolved = {}
+    if subscriber_ref.startswith(("Patient/", "RelatedPerson/")) and subscriber_ref != reference:
+        resolved[subscriber_ref] = await ecw_backend._read(client, issuer, token, subscriber_ref)
+    subscriber = coverage_subscriber(coverage, patient, resolved)
+    payors = coverage.get("payor") or []
+    payor = payors[0] if len(payors) == 1 else {}
+    payer_ref = _reference(payor) or ""
+    payer_name = payor.get("display")
+    if not payer_name and payer_ref.startswith("Organization/"):
+        payer_name = _display(await ecw_backend._read(client, issuer, token, payer_ref))
     first, last = _name(subscriber)
     relation = _relationship(coverage)
-    member = coverage_member_id(coverage)
-    if not relation or not (member and first and last):
+    member_id = coverage_member_id(coverage)
+    if not (relation and member_id and first and last) or payer and not matches_payer(payer_name or "", payer):
         return None
-    return {"member_id": member, "insurer_text": payer_name,
-            "given_name": details["given_name"], "family_name": details["family_name"],
-            "relationship": "self" if relation == "18" else "dependent",
-            "subscriber_given_name": first, "subscriber_family_name": last,
-            "subscriber_birth_date": subscriber.get("birthDate"),
-            "source": {"_patient_id": patient_id, "coverage_id": coverage.get("id")}}
+    answer = {"member_id": member_id, "insurer_text": payer_name,
+              "given_name": details["given_name"], "family_name": details["family_name"],
+              "relationship": "self" if relation == "18" else "dependent",
+              "subscriber_given_name": first, "subscriber_family_name": last,
+              "subscriber_birth_date": subscriber.get("birthDate"),
+              "order": coverage.get("order"),
+              "source": {"_patient_id": patient_id, "coverage_id": coverage.get("id")}}
+    return answer
 
 
 async def saved_coverage(policy: dict, payer: dict, service_date: str) -> dict:
-    if not stedi_payers._same_name(policy.get("insurer_text") or "", payer.get("displayName") or "", []):
+    if not matches_payer(policy.get("insurer_text") or "", payer):
         return {}
     try:
         return await asyncio.wait_for(ecw_backend.fetch_saved_eligibility(policy["source"], service_date), 5)
@@ -109,16 +170,16 @@ async def saved_coverage(policy: dict, payer: dict, service_date: str) -> dict:
         return {}
 
 
-async def planned_study(practice_id: str, details: dict, service_date: str) -> list[dict]:
+async def planned_study(practice_id: str, details: dict, service_date: str, *,
+                        ecw_patient_id: str | None = None, allow_clinic_lookup: bool = True) -> list[dict]:
     """Recover exact dated orders from an already linked patient when the requested scope is unclear."""
     if not ecw_backend.configured():
         return []
     try:
-        matches = await run_in_threadpool(staff_store.find_patients, practice_id, "",
-            details["given_name"], details["family_name"], details["birth_date"])
-        if len(matches) != 1 or matches[0].get("identity_status") != "confirmed":
-            return []
-        patient_id = matches[0].get("ecw_patient_id")
+        patient_id = ecw_patient_id
+        if not patient_id and allow_clinic_lookup:
+            linked = await run_in_threadpool(_linked_patient, practice_id, details, None)
+            patient_id = (linked or {}).get("ecw_patient_id")
         if not patient_id:
             return []
         client_id, issuer = ecw_backend.settings()
@@ -140,3 +201,53 @@ async def planned_study(practice_id: str, details: dict, service_date: str) -> l
     if len(candidates & cpt_rules.NCS_CODES) != 1 or len(candidates & cpt_rules.EMG_ADD_ONS) != 1:
         return []
     return [{"code": code, "units": 1} for code in sorted(candidates)]
+
+
+async def established_office(evidence: dict, provider_npi: str, service_date: str) -> bool:
+    """Find a completed office E/M with the exact rendering provider within three years."""
+    from datetime import date
+    import re
+
+    from app.insurance.ecw.ecw_appointment_fields import _history_summary
+    from app.insurance.ecw.ecw_fields import _npi
+
+    chart = evidence.get("_patient_id")
+    if not chart or not provider_npi or not ecw_backend.configured():
+        return False
+    day = date.fromisoformat(service_date)
+    try:
+        try:
+            earliest = day.replace(year=day.year - 3)
+        except ValueError:
+            earliest = day.replace(year=day.year - 3, day=28)
+        client_id, issuer = ecw_backend.settings()
+        async with httpx.AsyncClient(timeout=3, follow_redirects=False) as client:
+            token = await ecw_backend._access_token(client, client_id, issuer, ecw_backend.SCOPES)
+            rows, timed_out = await ecw_backend._bounded_search(client, issuer, token, "Encounter",
+                [("patient", chart), ("date", f"ge{earliest.isoformat()}"), ("date", f"lt{service_date}")],
+                timeout_seconds=3)
+            if timed_out:
+                return False
+            practitioners = set()
+            for visit in rows[:20]:
+                if (_reference(visit.get("subject")) != f"Patient/{chart}"
+                        or visit.get("status") not in {"finished", "completed"}):
+                    continue
+                history = _history_summary(visit, [], [])
+                if not earliest.isoformat() <= str(history["date"] or "") < service_date:
+                    continue
+                if not any(re.fullmatch(r"992(?:0[2-5]|1[2-5])", code) for code in history["coded_services"]):
+                    continue
+                refs = {_reference(participant.get("individual")) for participant in visit.get("participant") or []
+                        if isinstance(participant, dict)}
+                refs = {ref for ref in refs if re.fullmatch(r"Practitioner/[A-Za-z0-9.-]{1,100}", ref or "")}
+                if len(refs) == 1:
+                    practitioners.update(refs)
+            for ref in sorted(practitioners)[:3]:
+                practitioner = await ecw_backend._read(client, issuer, token, ref)
+                if (practitioner.get("resourceType") == "Practitioner"
+                        and ref == f"Practitioner/{practitioner.get('id')}" and _npi(practitioner) == provider_npi):
+                    return True
+    except (asyncio.TimeoutError, httpx.HTTPError, ecw_backend.EcwBackendError, ValueError, TypeError):
+        return False
+    return False

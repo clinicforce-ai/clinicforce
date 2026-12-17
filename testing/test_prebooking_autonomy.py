@@ -26,14 +26,14 @@ def test_retry_honors_payer_followup_and_does_not_repeat_an_uncertain_submission
         "errors": [{"code": "42", "followupAction": "Resubmission Allowed"}]}})
 
 
-def test_self_pay_and_insured_deposit_use_different_decisions(monkeypatch):
+def test_self_pay_does_not_substitute_for_unresolved_insurance(monkeypatch):
     schedule = {"id": "cash", "filename": "Synthetic cash schedule", "effective_from": "2026-01-01",
                 "rows": [{"code": "99213", "cash_cents": 15000}]}
     monkeypatch.setattr(prebooking_cash.practice_prices, "current", lambda *_: schedule)
     selected = [{"id": "office", "code": "99213", "units": 1}]
     base = {"collection": {"amount_cents": None}, "coverage": {"status": "needs_review"}}
     payer = {"displayName": "Example Commercial"}
-    assert prebooking_cash.finalize(base, "clinic", payer, "2027-01-15", selected)["collection"]["decision"] == "deposit"
+    assert prebooking_cash.finalize(base, "clinic", payer, "2027-01-15", selected)["collection"]["decision"] == "deferred"
     chosen = prebooking_cash.finalize({**base, "payment_preference": "self_pay"},
                                      "clinic", payer, "2027-01-15", selected)
     assert chosen["collection"]["decision"] == "self_pay"
@@ -46,13 +46,13 @@ def test_self_pay_and_insured_deposit_use_different_decisions(monkeypatch):
 def test_payer_policy_overrides_cash_reference_for_insurance(monkeypatch):
     monkeypatch.setattr(prebooking_collection, "configured_policy",
                         lambda *_: {"mode": "collect_verified_copay"})
-    deposit = AsyncMock()
-    monkeypatch.setattr(prebooking_cash, "deposit_quote", deposit)
+    cash_lookup = AsyncMock()
+    monkeypatch.setattr(prebooking_cash, "quote", cash_lookup)
     decision = prebooking_cash.finalize({"collection": {"amount_cents": None}},
         "clinic", {"stediId": "EXAMPLE", "displayName": "Example Health"}, "2027-01-15",
         [{"code": "99213", "units": 1}])
-    assert decision["collection"]["amount_cents"] == 0
-    deposit.assert_not_called()
+    assert decision["collection"]["amount_cents"] is None
+    cash_lookup.assert_not_called()
 
 
 def test_good_faith_estimate_requires_the_organization_and_service_location(monkeypatch):
@@ -150,3 +150,92 @@ def test_ecw_member_and_birth_date_recover_the_bound_policyholder(monkeypatch):
     rows.append({**linked, "ecw_patient_id": "another-patient"})
     assert asyncio.run(prebooking_ecw.policy("clinic", values, "2026-12-17")) is None
     assert access.await_count == 1
+
+
+def test_bedrock_selects_only_one_available_tool_without_demographics(monkeypatch):
+    from app.insurance import prebooking_agent
+
+    sent = []
+    calls = []
+
+    def converse(**body):
+        sent.append(body)
+        return {"stopReason": "tool_use", "output": {"message": {"content": [
+            {"toolUse": {"name": "inspect_raw_271", "input": {}}}]}}}
+
+    async def a():
+        calls.append("discovery")
+        return {"active": True}
+
+    async def b():
+        calls.append("alternate")
+        return None
+
+    monkeypatch.setattr(prebooking_agent.prebooking_runtime.boto3, "client", lambda *_args, **_kw: SimpleNamespace(converse=converse))
+    recovery = prebooking_agent.Recovery()
+    result = asyncio.run(recovery.run({"insurance_discovery": a, "inspect_raw_271": b}, {
+        "aaa": [{"codes": ["73"], "location": "SUBSCRIBER", "followup": "C"}], "identity_resolved": True}))
+    assert result == {"active": True}
+    assert calls == ["alternate", "discovery"]
+    assert list(recovery.attempts) == ["bedrock", "inspect_raw_271", "insurance_discovery"]
+    body = sent[0]
+    assert {tool["toolSpec"]["name"] for tool in body["toolConfig"]["tools"]} == {
+        "insurance_discovery", "inspect_raw_271"}
+    assert "73" in body["messages"][0]["content"][0]["text"]
+
+
+def test_retained_policy_query_is_scoped_and_recent_identities_expire(monkeypatch):
+    import json
+    import os
+    from uuid import uuid4
+
+    import psycopg
+    import pytest
+    from psycopg import sql
+    from psycopg.conninfo import make_conninfo
+
+    from app.core import patient_store, prebooking_identity_store as store
+    from app.insurance import prebooking_identity
+
+    url = os.getenv("STAFF_TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("Set STAFF_TEST_DATABASE_URL to a disposable PostgreSQL database")
+    schema = "prospective_" + uuid4().hex
+    with psycopg.connect(url, autocommit=True) as db:
+        db.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+    try:
+        monkeypatch.setattr(patient_store, "DATABASE_URL", make_conninfo(url, options=f"-csearch_path={schema}"))
+        monkeypatch.setattr(patient_store, "_schema_initialized", False)
+        monkeypatch.setattr(store, "MAX_CANDIDATES", 12)
+        with patient_store._connection() as db:
+            store.initialize(db)
+            for clinic in ("clinic_a", "clinic_b"):
+                raw = {"previsit_raw_object_key": "synthetic", "previsit_raw_sha256": "synthetic",
+                       "previsit_context": {"inputs": {"coverage": {"member_id": "ABC-123",
+                                                              "patient_birth_date": "1980-01-01"}}}}
+                db.execute("""INSERT INTO insurance_cases (id, practice_id, share_manifest_id,
+                    evidence_manifest_id, workflow_json, created_at)
+                    VALUES (%s, %s, 'synthetic', 'synthetic', %s, '2026-11-23')""",
+                    (clinic, clinic, json.dumps(raw)))
+        assert [row["id"] for row in store.historical_responses(["clinic_a"], "abc123", "1980-01-01")] == ["clinic_a"]
+        assert not store.historical_responses(["clinic_a"], "abc123", "1980-01-02")
+        assert not store.historical_responses(["clinic_c"], "abc123", "1980-01-01")
+        payer = {"stediId": "SYNTHETIC"}
+        details = {"member_id": "ABC123", "birth_date": "1980-01-01"}
+        a = prebooking_identity._policy_key("synthetic-secret", "clinic_a", details, payer)
+        b = prebooking_identity._policy_key("synthetic-secret", "clinic_b", details, payer)
+        assert a != b
+        assert a != prebooking_identity._policy_key("synthetic-secret", "clinic_a", details, {"stediId": "OTHER"})
+        assert a != prebooking_identity._policy_key("synthetic-secret", "clinic_a",
+                                                   {**details, "birth_date": "1980-01-02"}, payer)
+        info = {"given_name": "Pat", "family_name": "Example"}
+        store.remember_identity("clinic_a", a, "first", info)
+        store.remember_identity("clinic_b", b, "second", {"given_name": "Different"})
+        assert store.recent_identities([("clinic_a", a)]) == [info]
+        assert not store.recent_identities([("clinic_b", a)])
+        with patient_store._connection() as db:
+            db.execute("UPDATE prebooking_policy_identities SET expires_at = now() WHERE practice_id = 'clinic_a'")
+        assert not store.recent_identities([("clinic_a", a)])
+    finally:
+        with psycopg.connect(url, autocommit=True) as db:
+            db.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))

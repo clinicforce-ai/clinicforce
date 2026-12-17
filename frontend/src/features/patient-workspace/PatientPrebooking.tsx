@@ -1,20 +1,31 @@
 import { useRef, useState, type FormEvent } from 'react'
-import { ApiError, json, request } from '../../services/api/client'
+import { ApiError, request } from '../../services/api/client'
+import {
+  prebookingCheck,
+  prebookingPhases,
+  type CollectionDecision,
+  type EligibilityVerification,
+  type PrebookingPhase,
+} from '../../services/api/prebooking-eligibility'
 import PrebookingAmount from '../staff-workspace/PrebookingAmount'
 import '../staff-workspace/StaffWorkspace.css'
 
 type Decision = {
   clinic: string
-  amount_cents: number
-  decision: 'insured' | 'partial' | 'deposit' | 'self_pay' | 'deferred'
+  amount_cents: number | null
+  decision: CollectionDecision
+  estimated_patient_responsibility_cents?: number | null
+  eligibility_verification?: EligibilityVerification
   message: string
   question?: string
   question_kind?: 'visit' | 'card'
+  payer_contact?: { name?: string | null; phone?: string | null; questions: string[] } | null
 }
 
 export default function PatientPrebooking({ clinicNpi }: { clinicNpi: string }) {
   const running = useRef(false)
   const [busy, setBusy] = useState(false)
+  const [phase, setPhase] = useState<PrebookingPhase>('searching_records')
   const [npi, setNpi] = useState(clinicNpi)
   const [insurer, setInsurer] = useState('')
   const [memberId, setMemberId] = useState('')
@@ -31,6 +42,7 @@ export default function PatientPrebooking({ clinicNpi }: { clinicNpi: string }) 
     for (const file of files) upload.append('files', file)
     setReadingCard(true)
     setError('')
+    setSignIn(false)
     try {
       const card = await request<{ insurer: string; member_id: string }>(
         '/api/patient/prebooking/read-card',
@@ -40,6 +52,7 @@ export default function PatientPrebooking({ clinicNpi }: { clinicNpi: string }) 
       if (card.member_id) setMemberId(card.member_id)
       setResult(null)
     } catch (cause) {
+      setSignIn(cause instanceof ApiError && cause.status === 401)
       setError(cause instanceof Error ? cause.message : 'ClinicForce could not read this card.')
     } finally {
       setReadingCard(false)
@@ -57,21 +70,23 @@ export default function PatientPrebooking({ clinicNpi }: { clinicNpi: string }) 
       return
     }
     running.current = true
+    setPhase('searching_records')
     setBusy(true)
     setError('')
     setSignIn(false)
     setResult(null)
     try {
-      const decision = await request<Decision>(
+      const decision = await prebookingCheck<Decision>(
         '/api/patient/prebooking/check',
-        json({
+        {
           clinic_npi: field('clinic_npi'),
           reason: visitReason,
           visit_type: field('visit_type'),
           insurer: field('insurer'),
           member_id: field('member_id'),
-        }),
-        { timeoutMs: 60_000 },
+          ...(field('service_date') ? { service_date: field('service_date') } : {}),
+        },
+        setPhase,
       )
       setReason(visitReason)
       setAnswer('')
@@ -93,7 +108,36 @@ export default function PatientPrebooking({ clinicNpi }: { clinicNpi: string }) 
       <header className="staff-header">
         <h1>Check your visit cost before booking</h1>
       </header>
-      {result && <PrebookingAmount amount={result.amount_cents} message={result.message} />}
+      {result && (
+        <PrebookingAmount
+          amount={result.amount_cents}
+          message={result.message}
+          decision={result.decision}
+          responsibility={result.estimated_patient_responsibility_cents}
+          eligibility={result.eligibility_verification}
+        />
+      )}
+      {result?.payer_contact && (
+        <section className="staff-panel" aria-label="Insurance follow-up">
+          <h2>Insurance follow-up</h2>
+          <p>
+            Share these questions with the clinic.
+            {result.payer_contact.phone && (
+              <>
+                {' '}
+                Provider services for {result.payer_contact.name || 'your insurer'} can be reached
+                at <a href={`tel:${result.payer_contact.phone}`}>{result.payer_contact.phone}</a>.
+              </>
+            )}
+          </p>
+          <ul>
+            {result.payer_contact.questions.map((question) => (
+              <li key={question}>{question}</li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {busy && <p role="status">{prebookingPhases[phase]}</p>}
       <form
         className="staff-panel print:hidden"
         onSubmit={(event) => void submit(event)}
@@ -125,6 +169,7 @@ export default function PatientPrebooking({ clinicNpi }: { clinicNpi: string }) 
               Insurance company
               <input
                 name="insurer"
+                placeholder="Enter your insurer or Self-pay"
                 value={insurer}
                 maxLength={200}
                 onChange={(event) => setInsurer(event.target.value)}
@@ -138,6 +183,10 @@ export default function PatientPrebooking({ clinicNpi }: { clinicNpi: string }) 
                 maxLength={80}
                 onChange={(event) => setMemberId(event.target.value)}
               />
+            </label>
+            <label className="staff-field">
+              Planned visit date (optional)
+              <input name="service_date" type="date" />
             </label>
           </div>
           <label className="staff-field">
@@ -188,7 +237,9 @@ export default function PatientPrebooking({ clinicNpi }: { clinicNpi: string }) 
           {signIn && (
             <>
               {' '}
-              <a href="/?patient">Open patient sign-in</a>
+              <a href="/?patient" target="_blank" rel="noopener noreferrer">
+                Open patient sign-in
+              </a>
             </>
           )}
         </p>

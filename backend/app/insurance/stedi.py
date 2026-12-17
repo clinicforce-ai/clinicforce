@@ -7,6 +7,8 @@ from typing import Any
 
 import httpx
 
+from app.insurance.stedi_payers import original_medicare_route
+
 
 ELIGIBILITY_URL = "https://healthcare.us.stedi.com/2026-06-01/eligibility-check"
 
@@ -74,16 +76,21 @@ def request_body(inputs: dict, practice: dict, *, service_type: str = "98") -> t
 
 
 class Client:
-    def __init__(self, settings: Settings, *, transport: httpx.AsyncBaseTransport | None = None):
+    def __init__(self, settings: Settings, *, transport: httpx.AsyncBaseTransport | None = None,
+                 forwarded_for: str | None = None):
         self.settings = settings
         self.transport = transport
+        self.forwarded_for = forwarded_for
 
     async def check(self, body: dict) -> dict:
         if not self.settings.api_key:
             return {"outcome": "unavailable", "message": "Stedi is not configured on the backend."}
+        headers = {"Authorization": self.settings.api_key, "Content-Type": "application/json"}
+        if self.forwarded_for and original_medicare_route({"stediId": body.get("payerId")}):
+            headers["X-Forwarded-For"] = self.forwarded_for
         try:
             async with httpx.AsyncClient(timeout=httpx.Timeout(15, connect=5), transport=self.transport) as client:
-                response = await client.post(ELIGIBILITY_URL, headers={"Authorization": self.settings.api_key, "Content-Type": "application/json"}, json=body)
+                response = await client.post(ELIGIBILITY_URL, headers=headers, json=body)
         except httpx.HTTPError:
             return {"outcome": "unavailable", "message": "Stedi could not be reached."}
         try:

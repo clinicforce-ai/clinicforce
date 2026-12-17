@@ -1,4 +1,4 @@
-import { json, request } from './client'
+import { ApiError, detailFrom, json, request } from './client'
 
 export type PrebookingDetails = {
   payer_id: string
@@ -61,9 +61,18 @@ export type PrebookingEstimateDetails = PrebookingEstimateIdentity & {
   insurer_text: string
   reason: string
   visit_type: 'new' | 'established' | 'unknown'
+  service_date?: string
   network_context_id: string | null
   selected_services: Array<{ code: string; units: number }>
   planning_source?: string | null
+}
+
+export type PrebookingAccumulator = {
+  annual_cents: number | null
+  accumulated_cents: number | null
+  remaining_cents: number | null
+  conflict: boolean
+  evidence_ids: string[]
 }
 
 export type PrebookingTerms = {
@@ -77,9 +86,80 @@ export type PrebookingTerms = {
   authorization_signal: string | null
   referral_signal: string | null
   resolved_service_type: string | null
+  accumulator_evidence?: Record<
+    string,
+    Record<string, Record<string, PrebookingAccumulator>>
+  > | null
+}
+
+export type CollectionDecision =
+  'insured' | 'partial' | 'deposit' | 'self_pay' | 'protected' | 'deferred'
+export type EligibilityVerification =
+  'verified_active' | 'verified_inactive' | 'rejected' | 'unverified'
+
+export const prebookingPhases = {
+  starting_agent: 'Starting your insurance estimate…',
+  searching_records: 'Searching patient records…',
+  retrieving_identity: 'Retrieving patient identity…',
+  verifying_coverage: 'Verifying insurance coverage…',
+  recovering_eligibility: 'Recovering eligibility…',
+  checking_secondary_coverage: 'Checking the second insurance policy…',
+  checking_transaction_status: 'Checking the payer transaction status…',
+  checking_clinic_pricing: 'Checking clinic pricing and contracts…',
+  checking_payer_rules: 'Checking applicable payer rules…',
+  checking_benefits: 'Checking applicable benefits…',
+  calculating_collection: 'Calculating the collection amount…',
+}
+
+export type PrebookingPhase = keyof typeof prebookingPhases
+
+export function prebookingCheck<T>(
+  path: string,
+  payload: object,
+  onProgress: (phase: PrebookingPhase) => void,
+) {
+  return request<T>(
+    path,
+    {
+      ...json(payload),
+      headers: { 'Content-Type': 'application/json', Accept: 'application/x-ndjson' },
+    },
+    {
+      timeoutMs: 60_000,
+      readBody: async (response) => {
+        if (!response.headers.get('content-type')?.includes('application/x-ndjson'))
+          return response.json()
+        const reader = response.body?.pipeThrough(new TextDecoderStream()).getReader()
+        if (!reader) throw new ApiError(502, 'The check response did not arrive.')
+        let remainder = ''
+        try {
+          for (;;) {
+            const chunk = await reader.read()
+            if (chunk.done) break
+            const lines = (remainder + chunk.value).split('\n')
+            remainder = lines.pop() ?? ''
+            for (const line of lines) {
+              if (!line) continue
+              const event = JSON.parse(line)
+              if ('error' in event)
+                throw new ApiError(event.error.status, detailFrom(event.error, 'The check failed.'))
+              if ('result' in event) return event.result
+              if (Object.hasOwn(prebookingPhases, event.phase)) onProgress(event.phase)
+            }
+          }
+          throw new ApiError(502, 'The check ended before ClinicForce returned a decision.')
+        } finally {
+          await reader.cancel().catch(() => {})
+        }
+      },
+    },
+  )
 }
 
 export type PrebookingEstimate = {
+  eligibility_verification?: EligibilityVerification
+  offer_patient_card?: boolean
+  patient_card_clinic_npi?: string | null
   coverage: Pick<PrebookingResult, 'status' | 'message' | 'coverage_start' | 'coverage_end'>
   payer: string
   checked_at: string
@@ -124,6 +204,7 @@ export type PrebookingEstimate = {
     allowed_cents: number | null
     patient_cents: number | null
     rate_source: string | null
+    rate_basis?: string | null
     benefits: PrebookingTerms
     issues: string[]
     conditions: string[]
@@ -134,7 +215,10 @@ export type PrebookingEstimate = {
   patient_max_cents: number | null
   collection: {
     amount_cents: number | null
-    decision?: 'insured' | 'partial' | 'deposit' | 'self_pay' | 'deferred'
+    decision?: CollectionDecision
+    estimated_patient_responsibility_cents?: number | null
+    secondary_share_cents?: number | null
+    balance_billing_cents?: number | null
     basis: string
     reason: string
     components: {
@@ -145,7 +229,16 @@ export type PrebookingEstimate = {
       oop_adjustment_cents: number | null
     } | null
   }
-  payer_call?: { name?: string; phone: string | null; source?: string; script: string } | null
+  place_of_service?: string | null
+  coordination_status?: string | null
+  payer_call?: {
+    name?: string
+    phone: string | null
+    source?: string
+    contact_evidence?: string
+    questions?: string[]
+    script: string
+  } | null
   patient_question?: string | null
   cash_reference?: {
     amount_cents: number
@@ -177,8 +270,11 @@ export const planPrebookingServices = (
   visit_type: PrebookingEstimateDetails['visit_type'],
 ) => request<PrebookingPlan>('/api/staff/prebooking-estimate/plan', json({ reason, visit_type }))
 
-export const checkPrebookingEstimate = (details: PrebookingEstimateDetails) =>
-  request<PrebookingEstimate>('/api/staff/prebooking-estimate/check', json(details))
+export const checkPrebookingEstimate = (
+  details: PrebookingEstimateDetails,
+  onProgress: (phase: PrebookingPhase) => void,
+) =>
+  prebookingCheck<PrebookingEstimate>('/api/staff/prebooking-estimate/check', details, onProgress)
 
 export type PrebookingCardEmailResult = {
   status: 'accepted' | 'unknown' | 'failed' | 'sending'

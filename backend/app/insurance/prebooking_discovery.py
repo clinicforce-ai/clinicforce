@@ -8,7 +8,7 @@ from app.insurance import identity, stedi_discovery, stedi_payers
 
 
 async def lookup(details: dict, provider_npi: str, api_key: str,
-                 *, transport: httpx.AsyncBaseTransport | None = None) -> dict:
+                 *, transport: httpx.AsyncBaseTransport | None = None, named_payer: str | None = None) -> dict:
     """Return one routable active policy; never choose between distinct policies."""
     inputs = {"patient": {"patient_first_name": details["given_name"],
                           "patient_last_name": details["family_name"],
@@ -44,6 +44,10 @@ async def lookup(details: dict, provider_npi: str, api_key: str,
                 and row["identity_status"] == "MATCHED"
                 and (not inputs["member_id"] or identity.normalized(row.get("member_id"))
                      == identity.normalized(inputs["member_id"]))]
+    if named_payer:
+        matching = [row for row in matching if identity.normalized(
+            (stedi_discovery.parse_discovery_candidate(items[row["index"]]) or {}).get("payer"))
+            == identity.normalized(named_payer)]
     policies = stedi_discovery.active_policy_count(matching, items, ["30"])
     if policies > 1:
         return {"status": "multiple", "message": "Stedi found more than one active policy for these demographics; no insurer was selected automatically."}

@@ -1,6 +1,7 @@
 """Request and response contracts for pre-booking and its eligibility tools."""
 from __future__ import annotations
 
+import re
 from datetime import date, datetime
 from typing import Any, Literal
 
@@ -52,6 +53,8 @@ class PrebookingDiscoveryRequest(Model):
     member_id: str = Field(default="", max_length=80, description="Optional card ID used to reject a conflicting discovery match")
     service_date: date | None = Field(default=None, description="Tentative visit date; defaults to today")
     network_context_id: str | None = Field(default=None, max_length=100)
+    appointment_id: str | None = Field(default=None, max_length=120,
+        description="Optional existing eCW appointment key. Verified payments and approvals require this exact visit.")
     discovery_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,200}$",
         description="Resume a pending Stedi discovery without submitting another paid search")
 
@@ -133,22 +136,33 @@ class PrebookingPlanRequest(Model):
 class PrebookingSelectedService(Model):
     code: str = Field(pattern=r"^(?:[0-9]{5}|[A-Z][0-9]{4}|[0-9]{4}[A-Z])$")
     units: int = Field(ge=1, le=4, strict=True)
+    modifiers: list[str] = Field(default_factory=list, max_length=4,
+        description="Validated billing modifiers for exact fee matching.")
+
+    @field_validator("modifiers")
+    @classmethod
+    def valid_modifiers(cls, values: list[str]) -> list[str]:
+        if len(values) != len(set(values)) or any(not re.fullmatch(r"[A-Z0-9]{2}", value) for value in values):
+            raise ValueError("Enter distinct two-character CPT modifiers")
+        return values
 
 
 class PrebookingEstimateRequest(PrebookingEligibility, PrebookingPlanRequest):
     """Prospective planning scenario; no eCW encounter is implied."""
 
-    payer_id: str = Field(default="", max_length=100, description="Selected Stedi payer ID when known; an unlisted administrator can still receive a clinic deposit quote")
-    insurer_text: str = Field(default="", max_length=200, description="Insurance administrator printed on the card; used for exact payer matching and labeled clinic deposit fallback")
+    payer_id: str = Field(default="", max_length=100, description="Selected Stedi payer ID when known.")
+    insurer_text: str = Field(default="", max_length=200, description="Insurance administrator printed on the card, or an explicit Self-pay election without a member ID.")
     given_name: str = Field(default="", max_length=100, description="Optional legacy input. ClinicForce recovers names in the interactive flow using member and birth-date evidence.")
     family_name: str = Field(default="", max_length=100, description="Optional legacy input. ClinicForce recovers names in the interactive flow using member and birth-date evidence.")
     member_id: str = Field(default="", max_length=80, description="Optional for name-and-birth-date discovery; needed for a member-bound insured estimate unless the payer returns it")
-    selected_services: list[PrebookingSelectedService] = Field(min_length=1, max_length=8)
+    selected_services: list[PrebookingSelectedService] = Field(default_factory=list, max_length=8, description="Optional selected services. The clinic planner supplies provisional services when omitted.")
     planning_source: Literal['explicit_reason', 'bedrock_provisional', 'clinic_scenario', 'front_desk_correction', 'office_baseline', 'reason'] | None = Field(
         default=None, description='Source of the selected service scenario; provisional assumptions never authorize collection')
     payer_eligibility_support: Literal["NOT_SUPPORTED"] | None = Field(default=None, description="Stedi directory option marker; the server verifies an unsupported route before skipping a 270")
     network_context_id: str | None = Field(default=None, max_length=100)
-    service_date: date | None = Field(default=None, description="Legacy integration input. The pre-booking screens use the current coverage date.")
+    appointment_id: str | None = Field(default=None, max_length=120,
+        description="Optional existing eCW appointment key. Verified payments and approvals require this exact visit.")
+    service_date: date | None = Field(default=None, description="Optional intended visit date. Defaults to the current clinic date when omitted.")
     payment_preference: Literal["insurance", "self_pay"] = Field(
         default="insurance", description="Legacy integration input. The pre-booking screens use insurance coverage by default.")
     relationship: Literal["self", "dependent"] = Field(default="self",
@@ -244,6 +258,7 @@ class PrebookingEstimateTerms(Model):
     authorization_signal: str | None
     referral_signal: str | None
     resolved_service_type: str | None
+    accumulator_evidence: dict | None = Field(default=None, description="Reported individual and family accumulators by benefit tier, including amounts, source paths and conflicts.")
 
 
 class PrebookingEstimateCoverage(Model):
@@ -261,6 +276,7 @@ class PrebookingEstimateLine(Model):
     service_type: str | None
     allowed_cents: int | None
     patient_cents: int | None
+    rate_basis: str | None = Field(default=None, description="Dated fee source classification, including the BCBSTX estimation reference.")
     rate_source: str | None = Field(description="Matched NMCT contract or dated Medicare fee source for this selected service; available even when patient cost sharing is unknown")
     benefits: PrebookingEstimateTerms
     issues: list[str]
@@ -298,10 +314,14 @@ class PrebookingCollectionComponents(Model):
 class PrebookingCollection(Model):
     """Automatic insured share or separately labeled clinic collection policy."""
 
-    amount_cents: int = Field(ge=0, description="Nonnegative automatic amount to collect on arrival in cents: insured share, refundable clinic deposit, or explicit clinic $0 deferral.")
-    basis: str = Field(description="Insured calculation, refundable clinic deposit, or explicit clinic deferral basis")
-    decision: Literal["insured", "partial", "deposit", "self_pay", "deferred"] = "deferred"
+    amount_cents: int | None = Field(ge=0, description="Supported amount in cents. Null means collection is on hold. Zero denotes an evidence-backed zero or a billing protection.")
+    estimated_patient_responsibility_cents: int | None = Field(default=None, ge=0,
+        description="Complete supported patient estimate in cents. Null when patient responsibility is undetermined, even if the upfront collection decision is $0.")
+    basis: str = Field(description="Insured calculation, refundable clinic deposit, billing protection, or explicit clinic deferral basis")
+    decision: Literal["insured", "partial", "deposit", "self_pay", "protected", "deferred"] = "deferred"
     reason: str = Field(description="Collection policy and any remaining insurer benefit or pricing uncertainty")
+    balance_billing_cents: int | None = Field(default=None, ge=0, description="Additional charge independently authorized for this exact out-of-network visit.")
+    secondary_share_cents: int | None = Field(default=None, ge=0, description="Amount covered by a verified secondary plan.")
     components: PrebookingCollectionComponents | None
 
 
@@ -330,19 +350,28 @@ class PrebookingPayerCall(Model):
     name: str | None = None
     phone: str | None = Field(description="Payer contact number from the selected payer or its eligibility response; null if neither supplies one")
     source: str | None = Field(default=None, description="Official payer provider directory link when the phone is sourced from it.")
-    script: str = Field(description="Exact staff call script for resolving a $0 pre-booking deferral; member identifiers are provided only through the payer's secure process")
+    contact_evidence: str | None = None
+    missing_information: list[str] = Field(default_factory=list)
+    questions: list[str] = Field(default_factory=list)
+    script: str = Field(description="Questions for the payer after electronic recovery. Use the payer’s secure process for member identifiers.")
 
 
 class PrebookingEstimateResponse(Model):
     """An unsaved estimate; a named scenario can receive a clinic deposit without a payer route."""
 
     coverage: PrebookingEstimateCoverage
+    eligibility_verification: Literal["verified_active", "verified_inactive", "rejected", "unverified"] = Field(
+        default="unverified", description="Whether a bound insurer response verified coverage for the requested date.")
+    offer_patient_card: bool = Field(default=False,
+        description="Offer the signed-in patient pre-booking card upload when clinic sources cannot resolve identity.")
+    patient_card_clinic_npi: str | None = Field(default=None,
+        description="Public clinic NPI for the patient self-service upload link.")
     payer: str
     checked_at: datetime
     checked_on: date
     check_ids: list[str]
-    patient_given_name: str = Field(description="Entered first name or payer-returned first name after exact member ID and birth-date binding")
-    patient_family_name: str = Field(description="Entered last name or payer-returned last name after exact member ID and birth-date binding")
+    patient_given_name: str = Field(description="First name supplied by an existing caller or resolved from scoped patient and policy evidence")
+    patient_family_name: str = Field(description="Last name supplied by an existing caller or resolved from scoped patient and policy evidence")
     patient_birth_date: date = Field(description="Entered birth date for this unsaved inquiry")
     patient_address: PrebookingPatientAddress | None = Field(
         description="Patient address returned by the matched Stedi response; null if absent or identity is unverified")
@@ -366,7 +395,12 @@ class PrebookingEstimateResponse(Model):
     self_pay_items: list[dict[str, Any]] = Field(default_factory=list)
     patient_question: str | None = Field(default=None, description="A missing patient fact ClinicForce can act on after electronic recovery.")
     recovery_reason: str | None = Field(default=None, description="Classified payer or visit evidence gap.")
-    payer_call: PrebookingPayerCall | None = Field(default=None, description="Payer phone and staff script when ClinicForce decides to collect $0 upfront; null for positive collection")
+    place_of_service: str | None = Field(default=None, description="Place of service used to bind the estimate and any payer inquiry.")
+    secondary_evidence: dict | None = Field(default=None, description="Bound secondary eligibility check, evidence paths and applicable verified rule.")
+    cost_share_protected: bool = Field(default=False, description="The current member-bound payer response establishes a medical cost-sharing protection.")
+    coordination_status: str | None = Field(default=None, description="Classification from an applicable Stedi coordination check.")
+    financial_gaps: list[str] = Field(default_factory=list, description="Classified outstanding financial facts after electronic recovery.")
+    payer_call: PrebookingPayerCall | None = Field(default=None, description="Verified payer contact and exact missing evidence when a payer inquiry is needed after electronic recovery.")
     cash_reference: PrebookingCashReference | None = Field(default=None, description="Exact dated clinic cash price supporting a separately labeled refundable deposit when insured liability is unknown")
     deposit_lines: list[PrebookingDepositLine] = Field(default_factory=list, description="Clinic cash or dated fee references used only to set a refundable deposit, never an insurer allowed amount")
     stedi_eligibility_support: Literal["NOT_SUPPORTED"] | None = Field(default=None, description="Stedi directory confirms this payer has no live eligibility route; no patient 270 was submitted")

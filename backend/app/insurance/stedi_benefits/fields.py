@@ -29,7 +29,7 @@ def eligibility_errors(payload: dict) -> list[dict]:
 
 
 def _stedi_cents(value: object) -> int | None:
-    if value in {None, ""}:
+    if value is None or value == "" or isinstance(value, bool):
         return None
     try:
         amount = Decimal(str(value))
@@ -88,7 +88,7 @@ def _stedi_entries(payload: dict[str, Any]) -> list[dict[str, Any]]:
                                 "timeQualifier": row.get("timePeriod"), "serviceTypeCodes": stcs,
                                 "plan_index": index, "planCoverage": plan.get("name"),
                                 "evidence_path": f"plans[{index}].benefits.{category}[{i}]"})
-    return entries
+    return [*entries, *(payload.get("_prebooking_raw_rows") or [])]
 
 
 def coverage_kind(row: dict, payload: dict) -> str:
@@ -382,7 +382,7 @@ def _dates_apply(dates: dict, service_date: str) -> bool:
     from datetime import date
     visit = date.fromisoformat(service_date)
     for key, value in dates.items():
-        if key not in {'planBegin', 'planEnd', 'eligibilityBegin', 'eligibilityEnd', 'benefitBegin', 'benefitEnd', 'plan', 'eligibility', 'benefit', 'policyEffective', 'policyExpiration'} or not value:
+        if key not in {'planBegin', 'planEnd', 'eligibilityBegin', 'eligibilityEnd', 'benefitBegin', 'benefitEnd', 'service', 'plan', 'eligibility', 'benefit', 'policyEffective', 'policyExpiration'} or not value:
             continue
         if isinstance(value, dict):
             start, end = value.get('start'), value.get('end')

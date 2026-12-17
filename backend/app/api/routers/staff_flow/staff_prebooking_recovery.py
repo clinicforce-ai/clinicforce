@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse
 from app.api.routers import staff as _staff
 from app.api.schemas.prebooking import PrebookingRecoveryRequest, PrebookingRecoveryResponse
 from app.core import clinic_store
-from app.insurance import commercial, prebooking, stedi, stedi_financial, stedi_payers
+from app.insurance import commercial, prebooking, prebooking_requirements, stedi, stedi_financial, stedi_payers
 from app.insurance.prebooking_bootstrap import today
 
 
@@ -41,7 +41,7 @@ def recovery_result(payload: dict, details: dict, outcome: str) -> dict:
 
 
 @_staff.router.post('/prebooking-estimate/recovery-check', response_model=PrebookingRecoveryResponse,
-    description='Run one STC 30 identity-recovery inquiry with a staff-supplied name and selected payer. A variant may omit member ID or birth date from the 270, but a result is matched only when the 271 returns the original member ID and DOB for one named person. No patient, appointment or saved estimate is created. Stop after three targeted attempts per workflow; uncertain requests require Stedi activity review before retry.')
+    description='Run one STC 30 identity-recovery inquiry with a staff-supplied name and selected payer. An applicable commercial variant may omit member ID or birth date from the 270. Original Medicare always requires MBI and subscriber names, but a result is matched only when the 271 returns the original member ID and DOB for one named person. No patient, appointment or saved estimate is created. Stop after three targeted attempts per workflow; uncertain requests require Stedi activity review before retry.')
 async def prebooking_recovery_check(value: PrebookingRecoveryRequest, request: Request):
     actor = await _staff.require_staff(request)
     if (os.getenv('STEDI_EXECUTION_MODE', 'off') != 'commercial_pilot'
@@ -69,12 +69,21 @@ async def prebooking_recovery_check(value: PrebookingRecoveryRequest, request: R
         if not enrolled:
             raise HTTPException(503, stedi_payers.enrollment_error(payer))
     details = value.model_dump(mode='json')
+    chain = None
+    if stedi_payers.original_medicare_route(payer):
+        from app.api.routers.staff_flow.staff_prebooking import origin_ip_chain
+
+        details = prebooking_requirements.normalize_member(details, payer)
+        if value.variant == "without_member" or prebooking_requirements.missing(details, payer):
+            raise HTTPException(422, "An Original Medicare recovery inquiry requires a valid MBI and subscriber names.")
+        if not (chain := origin_ip_chain(request)):
+            raise HTTPException(422, "ClinicForce could not establish the request's Medicare network trace.")
     body = prebooking.request_body({**details, 'relationship': 'self'}, payer, {'npi': clinic['npi']})
     if value.variant == 'without_member':
         body['subscriber'].pop('memberId', None)
     elif value.variant == 'without_birth_date':
         body['subscriber'].pop('dateOfBirth', None)
-    response = await stedi.Client(stedi.Settings('production', api_key)).check(body)
+    response = await stedi.Client(stedi.Settings('production', api_key), forwarded_for=chain).check(body)
     if response.get('outcome') == 'unavailable':
         return JSONResponse({'status': 'unavailable', 'message': 'The inquiry may have reached Stedi. Check Stedi activity before another attempt.'}, headers=_staff.NO_STORE)
     payload = response.get('payload') if isinstance(response.get('payload'), dict) else {}

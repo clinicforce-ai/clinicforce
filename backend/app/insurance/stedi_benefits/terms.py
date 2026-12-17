@@ -183,3 +183,37 @@ def select_cost_share_rows(entries: list[dict[str, Any]], payload: dict[str, Any
     coinsurance = pick("A", label='coinsurance')
     return CostShareRows(wanted, deductible, oop, annual_deductible, annual_oop, copay, coinsurance,
                          conflicts, oop_medical_candidate_ids, oop_quarantined_ids)
+
+
+
+def documented_cost_share_order(copay: dict | None, coinsurance: dict | None) -> dict:
+    labels = {note.casefold().strip().rstrip('.') for row in (copay, coinsurance) if row
+              for note in _benefit_notes([row.get("messages"), row.get("additionalInformation")])}
+    first = bool(labels & {"copay before deductible", "copay applies before deductible"})
+    last = bool(labels & {"copay after deductible", "copay applies after deductible"})
+    return {"cost_share_sequence": "copay_first" if first and not last else "deductible_first" if last and not first else None,
+            "cost_share_sequence_conflict": first and last,
+            "cumulative_cost_share": bool(labels & {"copay plus coinsurance", "both copay and coinsurance apply"})}
+
+
+
+def network_tier_applies(row: dict, tier: int) -> bool:
+    labels = " ".join(_benefit_notes([row.get("messages"), row.get("additionalInformation")]))
+    exclusions = {int(value) for value in re.findall(r"\bnon[ -]?(?:network )?tier[ -]([1-9])\b", labels, re.I)}
+    labels = re.sub(r"\bnon[ -]?(?:network )?tier[ -][1-9]\b", "", labels, flags=re.I)
+    inclusions = {int(value) for value in re.findall(r"\b(?:network )?tier[ -]([1-9])\b", labels, re.I)}
+    return tier not in exclusions and (not inclusions or inclusions == {tier})
+
+
+
+def applicable_raw_conflict(payload: dict, service: str, procedure: str | None,
+                            accepted_networks: set, service_date: str | None) -> bool:
+    from app.insurance.stedi_benefits.status import dated_rows
+
+    rows = payload.get("_prebooking_raw_conflicts") or []
+    if service_date:
+        rows, _ = dated_rows(payload, rows, service_date)
+    return any(_network_indicator(row) in accepted_networks
+               and (_procedure(row) == procedure if _procedure(row) else
+                    bool({service, "30"} & set(row.get("serviceTypeCodes") or [])))
+               for row in rows)

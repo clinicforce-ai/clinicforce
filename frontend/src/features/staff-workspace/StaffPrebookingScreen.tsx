@@ -17,6 +17,8 @@ import {
   getPrebookingContexts,
   getPrebookingOptions,
   planPrebookingServices,
+  prebookingPhases,
+  type PrebookingPhase,
   type PrebookingEstimateIdentity,
   type PrebookingEstimate,
   type PrebookingPlan,
@@ -42,10 +44,12 @@ export default function StaffPrebookingScreen({
   const [contexts, setContexts] = useState<Array<{ id: string; label: string }>>([])
   const [contextId, setContextId] = useState('')
   const [busy, setBusy] = useState<'planning' | 'checking' | null>(null)
+  const [phase, setPhase] = useState<PrebookingPhase>('searching_records')
   const checkRunning = useRef(false)
   const [error, setError] = useState('')
   const [form, setForm] = useState<PrebookingEstimateIdentity>(empty)
   const [reason, setReason] = useState('')
+  const [serviceDate, setServiceDate] = useState('')
   const [visitType, setVisitType] = useState<VisitType>('new')
   const [plan, setPlan] = useState<PrebookingPlan | null>(null)
   const [selected, setSelected] = useState<Record<string, number>>({})
@@ -153,6 +157,7 @@ export default function StaffPrebookingScreen({
     }
     const useExistingPlan = Boolean(plan && !answer && studyCorrection === null)
     checkRunning.current = true
+    setPhase('searching_records')
     setBusy(useExistingPlan ? 'checking' : 'planning')
     clearResult()
     setError('')
@@ -176,14 +181,20 @@ export default function StaffPrebookingScreen({
         return
       }
       setBusy('checking')
-      const estimate = await checkEstimate(form, insurer.trim(), {
-        reason: nextReason,
-        visitType,
-        contextId: contextId || null,
-        selected: included,
-        planningSource:
-          studyCorrection === null ? planned.planning.source : 'front_desk_correction',
-      })
+      const estimate = await checkEstimate(
+        form,
+        insurer.trim(),
+        {
+          reason: nextReason,
+          visitType,
+          contextId: contextId || null,
+          serviceDate,
+          selected: included,
+          planningSource:
+            studyCorrection === null ? planned.planning.source : 'front_desk_correction',
+        },
+        setPhase,
+      )
       showResult(estimate)
     } catch (caught) {
       setError(
@@ -227,7 +238,21 @@ export default function StaffPrebookingScreen({
         <PrebookingAmount
           amount={result.collection.amount_cents}
           message={result.collection.reason}
+          decision={result.collection.decision}
+          responsibility={result.collection.estimated_patient_responsibility_cents}
+          eligibility={result.eligibility_verification}
         />
+      )}
+      {busy === 'checking' && <p role="status">{prebookingPhases[phase]}</p>}
+      {result?.offer_patient_card && (
+        <p className="staff-alert">
+          The patient can sign in and upload their current insurance card for a new check.{' '}
+          <a
+            href={`/?prebooking${result.patient_card_clinic_npi ? `=${result.patient_card_clinic_npi}` : ''}`}
+          >
+            Open secure patient card upload
+          </a>
+        </p>
       )}
       <form className="staff-panel" onSubmit={(event) => void check(event)} autoComplete="off">
         <h2>Patient and insurance</h2>
@@ -286,6 +311,19 @@ export default function StaffPrebookingScreen({
             disabled={Boolean(busy)}
             onChange={(event) => changeReason(event.target.value)}
             placeholder="Example: Headache consultation, or hand numbness with EMG planned"
+          />
+        </label>
+        <label className="staff-field">
+          Planned visit date (optional)
+          <input
+            type="date"
+            min={today}
+            value={serviceDate}
+            disabled={Boolean(busy)}
+            onChange={(event) => {
+              setServiceDate(event.target.value)
+              clearResult()
+            }}
           />
         </label>
         {contexts.length === 1 && (

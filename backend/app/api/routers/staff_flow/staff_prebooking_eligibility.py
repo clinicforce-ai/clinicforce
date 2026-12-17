@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse
 from app.api.routers import staff as _staff
 from app.api.schemas.prebooking import PrebookingEligibility, PrebookingOptions, PrebookingResult
 from app.core import clinic_store
-from app.insurance import commercial, prebooking, stedi, stedi_financial, stedi_payers
+from app.insurance import commercial, prebooking, prebooking_requirements, stedi, stedi_financial, stedi_payers
 from app.insurance.prebooking_bootstrap import today as _today
 
 router = _staff.router
@@ -26,7 +26,7 @@ async def prebooking_options(request: Request, query: str = Query(min_length=2, 
     except (httpx.HTTPError, ValueError, TypeError):
         raise HTTPException(503, "Insurance companies are temporarily unavailable.") from None
     return JSONResponse({"payers": payers}, headers=_staff.NO_STORE)
-@router.post("/prebooking-eligibility/check", response_model=PrebookingResult, description="Check today's general medical coverage (STC 30) through Stedi using prospective patient name, birth date, selected insurer and optional member ID. The clinic's saved name and NPI supply the provider identity. Returns active_today, inactive_today, payer_rejected with an actionable payer error when available, or needs_review when the response is indeterminate. No patient, intake, case, appointment, or saved eligibility result is created; repeat the check after booking for the visit date.")
+@router.post("/prebooking-eligibility/check", response_model=PrebookingResult, description="Check today's general medical coverage (STC 30) through Stedi using prospective patient name, birth date, selected insurer and optional member ID. Original Medicare requires a valid MBI, subscriber name and birth date. The clinic's saved NPI supplies the provider identity. Returns active_today, inactive_today, payer_rejected with an actionable payer error when available, or needs_review when the response is indeterminate. No patient, intake, case, appointment, or saved eligibility result is created; repeat the check after booking for the visit date.")
 async def prebooking_check(value: PrebookingEligibility, request: Request):
     staff = await _staff.require_staff(request)
     if (os.getenv("STEDI_EXECUTION_MODE", "off") != "commercial_pilot"
@@ -48,8 +48,18 @@ async def prebooking_check(value: PrebookingEligibility, request: Request):
     if stedi_payers.enrollment_required(payer) and not await stedi_payers.eligibility_enrolled(value.payer_id, provider["npi"], api_key):
         raise HTTPException(503, stedi_payers.enrollment_error(payer))
     details = value.model_dump(mode="json")
+    chain = None
+    if stedi_payers.original_medicare_route(payer):
+        from app.api.routers.staff_flow.staff_prebooking import origin_ip_chain
+
+        details = prebooking_requirements.normalize_member(details, payer)
+        if prebooking_requirements.missing(details, payer):
+            raise HTTPException(422, "Original Medicare requires a valid MBI, subscriber name and birth date.")
+        if not (chain := origin_ip_chain(request)):
+            raise HTTPException(422, "ClinicForce could not establish the request's Medicare network trace.")
+        provider = {"npi": provider["npi"]}
     body = prebooking.request_body(details, payer, provider)
-    response = await stedi.Client(stedi.Settings("production", api_key)).check(body)
+    response = await stedi.Client(stedi.Settings("production", api_key), forwarded_for=chain).check(body)
     checked_at = datetime.now(timezone.utc).isoformat()
     payload = response.get("payload") if isinstance(response.get("payload"), dict) else {}
     check_id = payload.get("id") if isinstance(payload.get("id"), str) and re.fullmatch(r"ec_[A-Za-z0-9-]{1,80}", payload["id"]) else None

@@ -57,17 +57,8 @@ def resolve_coverage_status(payload: dict[str, Any], entries: list[dict[str, Any
         except (ValueError, TypeError):
             invalid_dates = True
     if service_date:
-        applicable = []
-        for row in entries:
-            plan = (payload.get('plans') or [])[row['plan_index']] if 'plan_index' in row else payload
-            bounds = [person_dates, payload.get('planDateInformation') or {}, plan.get('planDateInformation') or {},
-                      plan.get('dates') or {}, row.get('benefitsDateInformation') or {}, row.get('dates') or {}]
-            try:
-                if all(_dates_apply(bound, service_date) for bound in bounds):
-                    applicable.append(row)
-            except (ValueError, TypeError):
-                invalid_dates = True
-        entries = applicable
+        entries, invalid_rows = dated_rows(payload, entries, service_date)
+        invalid_dates |= invalid_rows
     if office and selected_ids is None:
         # Use the best returned category that actually contains cost sharing.
         service_type_code = next((stc for stc in priorities if any(
@@ -102,3 +93,20 @@ def resolve_coverage_status(payload: dict[str, Any], entries: list[dict[str, Any
     return CoverageStatus(entries, service_type_code, coverage, active, inactive,
                           has_active, invalid_dates, date_matches, returned_service,
                           response_failed)
+
+
+
+def dated_rows(payload: dict, entries: list[dict], service_date: str) -> tuple[list[dict], bool]:
+    applicable = []
+    invalid_dates = False
+    person_dates = (payload.get('dependent') or payload.get('subscriber') or {}).get('dates') or {}
+    for row in entries:
+        plan = (payload.get('plans') or [])[row['plan_index']] if 'plan_index' in row else payload
+        bounds = [person_dates, payload.get('planDateInformation') or {}, plan.get('planDateInformation') or {},
+                  plan.get('dates') or {}, row.get('benefitsDateInformation') or {}, row.get('dates') or {}]
+        try:
+            if all(_dates_apply(bound, service_date) for bound in bounds):
+                applicable.append(row)
+        except (ValueError, TypeError):
+            invalid_dates = True
+    return applicable, invalid_dates

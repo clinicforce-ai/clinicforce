@@ -1,0 +1,135 @@
+"""Resolve prospective accumulator scope before the shared cent calculation."""
+from __future__ import annotations
+
+import re
+
+from app.insurance.stedi_benefits.accumulator_evidence import IN_NETWORK, LEVELS, OUT_OF_NETWORK, SHARED, balance
+from app.insurance.stedi_benefits.fields import _benefit_notes, _network_indicator, _procedure
+from app.insurance.stedi_benefits.selection import select_benefit_rows
+from app.insurance.stedi_benefits.status import dated_rows
+
+
+def apply(terms: dict, payload: dict, stc: str, code: str, day: str, rules: dict) -> None:
+    """Require an explicit household rule before choosing between competing balances."""
+    tier = terms.get("network_status")
+    if tier not in {"in_network", "out_of_network"}:
+        return
+    selected = select_benefit_rows(payload, stc, tier == "in_network", procedure_code=code,
+        service_date=day, selected_ids=None, provider_out_of_network_verified=tier == "out_of_network",
+        office_service_types=rules.get("office_service_types"), place_of_service=rules.get("place_of_service"),
+        office_visit=code.startswith("992"), include_all_accumulator_tiers=True,
+        visit_context=rules.get("visit_context"), provider_npi=rules.get("provider_npi"),
+        provider_specialties=rules.get("provider_specialties"))
+    category = selected.service_type_code
+    entries, _ = dated_rows(payload, selected.entries, day)
+    for kind, eb, missing in (
+        ("deductible", "C", "Confirm the remaining individual deductible that applies to this visit."),
+        ("oop", "G", "Confirm the remaining individual out-of-pocket maximum."),
+    ):
+        candidates = []
+        for row in entries:
+            if row.get("code") != eb:
+                continue
+            level = LEVELS.get(str(row.get("coverageLevelCode") or row.get("coverageLevel") or "").upper())
+            services = row.get("serviceTypeCodes") or []
+            proc = _procedure(row)
+            specificity = (3 if proc == code else 0 if proc
+                           else 2 if category != "30" and category in services else 1 if "30" in services else 0)
+            if level and specificity:
+                candidates.append((level, specificity, _network_indicator(row), row))
+        by_tier = {}
+        scoped_rows = {}
+        for tier_name, network in (("in_network", IN_NETWORK), ("out_of_network", OUT_OF_NETWORK)):
+            by_tier[tier_name] = {}
+            scoped_rows[tier_name] = {}
+            for level in ("individual", "family"):
+                eligible = [((score, int(indicator in network)), row)
+                            for row_level, score, indicator, row in candidates
+                            if row_level == level and indicator in network | SHARED]
+                if not eligible:
+                    continue
+                top = max(rank for rank, _ in eligible)
+                selected_rows = [row for rank, row in eligible if rank == top]
+                scoped_rows[tier_name][level] = selected_rows
+                by_tier[tier_name][level] = balance(selected_rows)
+        terms.setdefault("accumulator_evidence", {})[kind] = by_tier
+        if kind == "deductible" and terms.get("deductible_applies") is False:
+            continue
+        scoped = scoped_rows[tier]
+        individual, family = (by_tier[tier].get(level, {}) for level in ("individual", "family"))
+        ind, ind_id, ind_conflict = (individual.get(key) for key in ("remaining_cents", "source_id", "conflict"))
+        fam, fam_id, fam_conflict = (family.get(key) for key in ("remaining_cents", "source_id", "conflict"))
+        labels = {re.sub(r"[^a-z ]", "", note.casefold().replace("-", " ")).strip()
+                  for rows in scoped.values() for row in rows
+                  for note in _benefit_notes([row.get("messages"), row.get("additionalInformation")])}
+        name = "deductible" if kind == "deductible" else "out of pocket"
+        if f"separate procedure {name}" in labels:
+            terms[f"{kind}_pool"] = f"service:cpt:{code}"
+        elif f"separate service {name}" in labels and category != "30":
+            terms[f"{kind}_pool"] = f"service:{category}"
+        modes = set()
+        if f"embedded individual {name}" in labels or f"embedded {name}" in labels:
+            modes.add("embedded")
+        if f"aggregate family {name}" in labels or f"nonembedded family {name}" in labels or f"non embedded family {name}" in labels:
+            modes.add("aggregate")
+        # An active exact clinic profile may supply a documented plan rule.
+        configured = rules.get(f"{kind}_family_rule")
+        if kind == "oop" and terms.get("individual_oop_limit_not_applicable") is True:
+            modes.add("aggregate")
+        if configured in {"embedded", "aggregate"}:
+            modes.add(configured)
+        mode = next(iter(modes), None)
+        if len(modes) > 1 or (ind_conflict and mode != "aggregate") or (fam_conflict and mode in {"aggregate", "embedded"}):
+            terms[f"{kind}_balance_scope"] = "conflict"
+            terms["review_reasons"].append(f"Conflicting applicable {name} accumulator evidence.")
+            continue
+        if mode == "aggregate":
+            remaining, source = fam, fam_id
+        elif mode == "embedded" and ind is not None and fam is not None:
+            remaining, source = min(ind, fam), f"{ind_id}+{fam_id}"
+        elif mode == "embedded" and (ind == 0 or fam == 0):
+            remaining, source = 0, ind_id if ind == 0 else fam_id
+        elif mode == "embedded":
+            remaining, source = None, None
+        else:
+            # Explicit individual remaining evidence stays usable in the
+            # absence of a household rule unless a competing positive family
+            # remaining could reduce what the member would pay.
+            if ind is not None and fam is not None and fam != ind:
+                terms[f"{kind}_balance_scope"] = "family_rule_unverified"
+                terms["review_reasons"].append(f"Confirm whether the family or individual {name} controls this service.")
+                continue
+            if ind is None:
+                if fam is not None:
+                    terms[f"{kind}_balance_scope"] = "family_rule_unverified"
+                    terms["review_reasons"].append(f"Confirm which family {name} rule applies to this service.")
+                continue
+            remaining, source = ind, ind_id
+        terms[f"{kind}_remaining_cents"] = remaining
+        terms[f"{kind}_id"] = source
+        terms[f"{kind}_balance_scope"] = mode or "individual"
+        if source and all("30" in (row.get("serviceTypeCodes") or []) and not _procedure(row)
+                for level_rows in scoped.values() for row in level_rows if row["evidence_path"] in source.split("+")):
+            terms[f"{kind}_pool"] = f"medical:{tier}:{mode or 'individual'}"
+        terms["review_reasons"] = [reason for reason in terms["review_reasons"] if reason != missing]
+        if remaining is None:
+            terms["review_reasons"].append(f"Confirm the remaining {mode} {name} for this service.")
+        elif kind == "deductible" and remaining == 0:
+            terms["deductible_applicability"] = "ALREADY_MET"
+    terms["requires_review"] = bool(terms["review_reasons"])
+
+
+
+def apply_calculation_rules(terms: dict, rules: dict, issues: list[str]) -> None:
+    sequence = terms.get("cost_share_sequence")
+    if terms.get("cost_share_sequence_conflict") or sequence and rules.get("cost_share_sequence") not in {None, sequence}:
+        issues.append("Confirm the conflicting order of deductible and copay.")
+    elif sequence:
+        rules["cost_share_sequence"] = sequence
+    if terms.get("cumulative_cost_share") and rules.get("cost_share") == "payer_returned":
+        rules["cost_share"] = "cumulative"
+    if (terms.get("deductible_applies") is False or terms.get("deductible_remaining_cents") == 0
+            and terms.get("deductible_balance_scope") not in {"conflict", "family_rule_unverified"}):
+        if terms.get("copay_cents") in {None, 0} and terms.get("coinsurance_percent") in {"0", "0.0", "0.00"}:
+            missing = "Confirm the remaining individual out-of-pocket maximum."
+            issues[:] = [issue for issue in issues if issue != missing]

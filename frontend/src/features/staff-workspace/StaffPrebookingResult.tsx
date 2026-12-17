@@ -120,21 +120,23 @@ export default function StaffPrebookingResult({
             ? 'Insurer rejected inquiry'
             : 'Insurer gave no coverage answer'
   const resultLabel =
-    result.collection.decision === 'deferred'
-      ? 'Upfront collection deferred'
-      : result.collection.decision === 'partial'
-        ? 'Partial collection'
-        : result.collection.decision === 'self_pay'
-          ? 'Self-pay estimate'
-          : result.collection.amount_cents == null
-            ? 'Collection amount not calculated'
-            : result.collection.basis === 'refundable_clinic_deposit'
-              ? 'Refundable clinic deposit'
-              : priced
-                ? result.estimate_status === 'conditional'
-                  ? 'Conditional estimate'
-                  : 'Estimate ready'
-                : 'Arrival amount ready'
+    result.collection.decision === 'protected'
+      ? 'Billing protection applies'
+      : result.collection.decision === 'deferred'
+        ? 'Upfront collection deferred'
+        : result.collection.decision === 'partial'
+          ? 'Partial collection'
+          : result.collection.decision === 'self_pay'
+            ? 'Self-pay estimate'
+            : result.collection.amount_cents == null
+              ? 'Collection amount not calculated'
+              : result.collection.basis === 'refundable_clinic_deposit'
+                ? 'Refundable clinic deposit'
+                : priced
+                  ? result.estimate_status === 'conditional'
+                    ? 'Conditional estimate'
+                    : 'Estimate ready'
+                  : 'Arrival amount ready'
   const networkSource =
     result.network_status === 'unknown'
       ? null
@@ -284,7 +286,21 @@ export default function StaffPrebookingResult({
           )}
         </div>
       </div>
-      {result.collection.amount_cents === 0 && result.payer_call && (
+      {(result.collection.secondary_share_cents != null ||
+        result.collection.balance_billing_cents != null) && (
+        <div className="prebooking-cost-card">
+          {result.collection.secondary_share_cents != null && (
+            <p>Verified secondary plan share {money(result.collection.secondary_share_cents)}</p>
+          )}
+          {result.collection.balance_billing_cents != null && (
+            <p>
+              Authorized charges above the payer allowance{' '}
+              {money(result.collection.balance_billing_cents)}
+            </p>
+          )}
+        </div>
+      )}
+      {result.payer_call && (
         <section className="prebooking-review" aria-label="Call the insurance company">
           <h3>{result.payer_call.name || result.payer} call guide</h3>
           <p>
@@ -301,7 +317,7 @@ export default function StaffPrebookingResult({
             <strong>What to say:</strong> “{result.payer_call.script}”
           </p>
           <p className="staff-small staff-muted">
-            ClinicForce’s $0 upfront decision requires no call to take effect.
+            Keep collection on hold until the payer confirms these details.
           </p>
         </section>
       )}
@@ -341,8 +357,8 @@ export default function StaffPrebookingResult({
           <ol>
             {result.next_steps?.map((step, index) => (
               <li key={index}>
-                <strong>Why:</strong> {step.why} <strong>Do:</strong> {step.action}{' '}
-                <strong>Check:</strong> {step.value_to_check}
+                <p>{step.action}</p>
+                <span>{step.value_to_check}</span>
               </li>
             ))}
           </ol>
@@ -353,7 +369,13 @@ export default function StaffPrebookingResult({
           <div className="prebooking-cost-card">
             <span>Total estimated visit cost</span>
             <strong>{money(result.allowed_total_cents)}</strong>
-            <small>Contract-allowed cost for selected services</small>
+            <small>
+              {result.network_status === 'out_of_network'
+                ? 'Payer allowance for selected services'
+                : result.lines.some((line) => line.rate_basis === 'bcbstx_rate_fallback')
+                  ? 'Allowed cost estimate includes a BCBS Texas reference rate'
+                  : 'Allowed cost for selected services'}
+            </small>
           </div>
           <div className="prebooking-cost-card is-patient">
             <span>Estimated patient share</span>
@@ -413,7 +435,9 @@ export default function StaffPrebookingResult({
                   </span>
                 </div>
                 <div>
-                  <span>Allowed cost</span>
+                  <span>
+                    {line.rate_basis === 'bcbstx_rate_fallback' ? 'Reference fee' : 'Allowed cost'}
+                  </span>
                   <strong>{money(line.allowed_cents)}</strong>
                 </div>
                 <div>
@@ -422,7 +446,7 @@ export default function StaffPrebookingResult({
                 </div>
                 <small className="prebooking-rate-source">
                   {line.rate_source
-                    ? `Rate source: ${line.rate_source}`
+                    ? `${line.rate_basis === 'bcbstx_rate_fallback' ? 'BCBSTX estimation reference' : 'Rate source'}: ${line.rate_source}`
                     : 'No matched contract rate'}
                 </small>
                 {(line.issues.length > 0 || line.conditions.length > 0) && (

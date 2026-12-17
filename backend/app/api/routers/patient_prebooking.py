@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import date
+
 import json
 from typing import Literal
 
@@ -13,10 +15,11 @@ from pydantic import BaseModel, Field, ValidationError
 from app.api.routers.patient_clinic_account import _profile
 from app.api.routers.patient_uploads import prepared_cards
 from app.api.routers.staff import NO_STORE, check_origin
-from app.api.routers.staff_flow.staff_prebooking import estimate_prebooking
+from app.api.routers.staff_flow import prebooking_progress
+from app.api.routers.staff_flow.staff_prebooking import estimate_prebooking, origin_ip_chain
 from app.api.schemas.prebooking import PrebookingEstimateRequest, PrebookingPlanRequest
 from app.core import clinic_store, staff_store
-from app.insurance import identity, v1_sources
+from app.insurance import identity, prebooking, v1_sources
 from app.insurance.patient_card_extraction import _pages
 from app.insurance.prebooking_bootstrap import plan
 
@@ -26,16 +29,27 @@ router = APIRouter(tags=["Patient pre-booking"])
 class PatientPrebookingRequest(PrebookingPlanRequest):
     clinic_npi: str = Field(pattern=r"^[0-9]{10}$")
     insurer: str = Field(default="", max_length=200)
+    service_date: date | None = Field(default=None, description="Optional intended visit date; defaults to the clinic current date.")
     member_id: str = Field(default="", max_length=80)
+
+
+class PatientPrebookingContact(BaseModel):
+    name: str | None = None
+    phone: str | None = None
+    questions: list[str] = Field(default_factory=list)
 
 
 class PatientPrebookingResult(BaseModel):
     clinic: str
-    amount_cents: int = Field(ge=0)
-    decision: Literal["insured", "partial", "deposit", "self_pay", "deferred"]
+    amount_cents: int | None = Field(ge=0, description="Supportable upfront collection amount in cents, or null when collection is on hold.")
+    estimated_patient_responsibility_cents: int | None = Field(default=None, ge=0,
+        description="Complete supported patient estimate. Null when responsibility is undetermined.")
+    eligibility_verification: Literal["verified_active", "verified_inactive", "rejected", "unverified"] = "unverified"
+    decision: Literal["insured", "partial", "deposit", "self_pay", "protected", "deferred"]
     message: str
     question: str | None = None
     question_kind: Literal["visit", "card"] | None = None
+    payer_contact: PatientPrebookingContact | None = None
 
 
 def _linked_card(practice_id: str, profile) -> dict:
@@ -78,9 +92,11 @@ async def read_card(request: Request, files: list[UploadFile] = File(...)):
 
 
 @router.post("/api/patient/prebooking/check", response_model=PatientPrebookingResult,
+             responses={200: {"content": {prebooking_progress.MEDIA_TYPE: {"schema": {"type": "string"}}}}},
              description="Return the signed-in patient’s pre-booking collection decision. ClinicForce uses the "
              "patient profile, any linked coverage or supplied insurance identifiers, and current benefits. "
-             "The response includes the amount, collection decision and any targeted question.")
+             "The response separates estimated patient responsibility, upfront collection and eligibility. It includes an applicable payer contact and unresolved questions when electronic recovery is exhausted. "
+             "Send Accept: application/x-ndjson to receive phase events before the terminal decision.")
 async def patient_prebooking(value: PatientPrebookingRequest, request: Request):
     check_origin(request)
     profile = await _profile(request)
@@ -93,12 +109,20 @@ async def patient_prebooking(value: PatientPrebookingRequest, request: Request):
                                   f"{profile.patient_id}:{clinic['id']}", 10, 3600):
         raise HTTPException(429, "You’ve reached the hourly limit for pre-booking checks.")
 
+    chain = origin_ip_chain(request)
+    return await prebooking_progress.response(request, lambda: _check(value, profile, clinic, chain))
+
+
+async def _check(value: PatientPrebookingRequest, profile, clinic: dict, chain: str | None) -> JSONResponse:
     def deferred(question: str, kind: str) -> JSONResponse:
-        return JSONResponse({"clinic": clinic["name"], "amount_cents": 0, "decision": "deferred",
-                             "message": "ClinicForce’s current decision is $0 upfront.",
+        return JSONResponse({"clinic": clinic["name"], "amount_cents": None, "decision": "deferred",
+                             "estimated_patient_responsibility_cents": None, "eligibility_verification": "unverified",
+                             "message": "Patient responsibility will depend on the visit details and applicable coverage.",
                              "question": question, "question_kind": kind}, headers=NO_STORE)
 
-    if not (value.member_id.strip() and value.insurer.strip()):
+    prebooking_progress.publish("searching_records")
+    elects_cash = prebooking.cash_election(value.insurer, value.member_id)
+    if not elects_cash and not (value.member_id.strip() and value.insurer.strip()):
         linked = await run_in_threadpool(_linked_card, clinic["id"], profile)
         if (linked and (not value.member_id or identity.normalized(value.member_id) ==
                         identity.normalized(linked["member_id"]))
@@ -120,7 +144,8 @@ async def patient_prebooking(value: PatientPrebookingRequest, request: Request):
     except ValidationError:
         raise HTTPException(422, "Enter valid insurance card details.") from None
     response = await estimate_prebooking(scenario, {"practice_id": clinic["id"], "practice_name": clinic["name"],
-                                                    "id": profile.patient_id, "patient_self_service": True})
+                                                    "id": profile.patient_id, "patient_self_service": True,
+                                                    "origin_ip_chain": chain})
     result = json.loads(response.body)
     collection = result["collection"]
     messages = {
@@ -128,9 +153,17 @@ async def patient_prebooking(value: PatientPrebookingRequest, request: Request):
         "partial": "ClinicForce found an amount for one part of your visit. Other services may have a separate balance.",
         "deposit": "ClinicForce calculated a refundable deposit for the planned visit.",
         "self_pay": "ClinicForce priced the planned visit using the clinic’s active self-pay schedule.",
-        "deferred": "ClinicForce’s current decision is $0 upfront. Insurance may apply a balance after processing the visit.",
+        "protected": ("The payer reports Medicaid protection for your medical cost sharing."
+                      if result.get("cost_share_protected") else
+                      "The payer reports QMB protection for Medicare cost sharing on covered services."),
+        "deferred": "The clinic needs more information before it can set an amount to collect.",
     }
+    call = result.get("payer_call")
+    contact = {key: call.get(key) for key in ("name", "phone", "questions")} if call else None
     return JSONResponse({"clinic": clinic["name"], "amount_cents": collection["amount_cents"],
+                         "payer_contact": contact,
+                         "estimated_patient_responsibility_cents": collection.get("estimated_patient_responsibility_cents"),
+                         "eligibility_verification": result.get("eligibility_verification", "unverified"),
                          "decision": collection["decision"], "message": messages[collection["decision"]],
                          "question": result.get("patient_question"),
                          "question_kind": ("visit" if result.get("planning_provisional") or

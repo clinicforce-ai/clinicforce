@@ -28,10 +28,10 @@ export default function PrebookingInsurerField({
         maxLength={200}
         disabled={busy}
         aria-describedby="prebooking-insurer-help"
-        placeholder="Search Aetna, BCBS, Cigna…"
+        placeholder="Search an insurer or enter Self-pay"
         onChange={(event) => onText(event.target.value)}
       />
-      {payers.length > 0 && !payerId && (
+      {payers.length > 0 && !payerId && !/^(self[ -]pay|no insurance)$/i.test(insurer.trim()) && (
         <div
           className="prebooking-payer-options"
           role="listbox"
@@ -55,15 +55,17 @@ export default function PrebookingInsurerField({
         </div>
       )}
       <small id="prebooking-insurer-help" aria-live="polite">
-        {payerId
-          ? 'Insurer selected.'
-          : optionsState === 'loading'
-            ? 'Searching insurance companies…'
-            : optionsState === 'ready' && !payers.length
-              ? 'No matching insurer found. Search the administrator shown on the card.'
-              : optionsState === 'failed'
-                ? 'Payer search is unavailable. Try again when the directory is available.'
-                : 'Select the insurer from the search results when available.'}
+        {/^(self[ -]pay|no insurance)$/i.test(insurer.trim())
+          ? 'Leave member ID blank for an approved self-pay quote.'
+          : payerId
+            ? 'Insurer selected.'
+            : optionsState === 'loading'
+              ? 'Searching insurance companies…'
+              : optionsState === 'ready' && !payers.length
+                ? 'No matching insurer found. Search the administrator shown on the card.'
+                : optionsState === 'failed'
+                  ? 'Payer search is unavailable. Try again when the directory is available.'
+                  : 'Select the insurer from the search results when available.'}
       </small>
       {/\b(?:phcs|multiplan)\b/i.test(insurer) && !/\bsbma\b/i.test(insurer) && (
         <small>

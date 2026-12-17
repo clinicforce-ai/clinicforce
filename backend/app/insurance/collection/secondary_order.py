@@ -46,6 +46,8 @@ def original_medicare_office_share(result: dict, *, safe: bool, qmb_protected: b
     terms = line.get('benefits') or {}
     allowed = line.get('allowed_cents')
     patient = (line.get('calculation') or {}).get('patient_cents')
+    remaining = terms.get('deductible_remaining_cents')
+    assigned_prebooking = result.get('prebooking_medicare_assignment') is True
     if not (safe and not qmb_protected and original and benefits.get('has_secondary') is not True
             and not classify(names or [], payer_id=payer_id).startswith('medicare_advantage_')
             and not (benefits.get('medicare_part_b_secondary') or {}).get('status') == 'reported'
@@ -61,15 +63,18 @@ def original_medicare_office_share(result: dict, *, safe: bool, qmb_protected: b
             and terms.get('service_date_matches') is not False
             and not any(terms.get(key) for key in ('source_errors', 'coverage_status_conflict',
                                                   'coverage_dates_invalid', 'network_conflict', 'historical_only'))
-            and type(terms.get('deductible_remaining_cents')) is int
-            and terms['deductible_remaining_cents'] == 0
+            and type(remaining) is int
+            and (remaining == 0 or (assigned_prebooking and remaining > 0
+                                   and terms.get('deductible_applicability') == 'APPLIES'))
             and terms.get('copay_cents') in {None, 0}):
         return None
     try:
         percent = Decimal(str(terms.get('coinsurance_percent')))
     except (InvalidOperation, ValueError, TypeError):
         return None
-    expected = int((Decimal(allowed) / 5).quantize(Decimal('1'), rounding=ROUND_HALF_UP))
+    deductible = min(remaining, allowed)
+    coinsurance = int((Decimal(allowed - deductible) / 5).quantize(Decimal('1'), rounding=ROUND_HALF_UP))
+    expected = deductible + coinsurance
     if not percent.is_finite() or percent != 20:
         return None
     return patient if (price.get('complete') is True and type(patient) is int

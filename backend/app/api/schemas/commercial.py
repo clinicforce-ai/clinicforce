@@ -187,6 +187,22 @@ class ProductMapping(BaseModel):
     network_identifiers: list[str] = Field(default_factory=list, max_length=10, description='Payer network identifiers confirmed by the same scoped agreement and administrator evidence.')
 
 
+class BalanceBillingEvidenceInput(BaseModel):
+    model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
+    permission: Literal['permitted', 'prohibited']
+    max_additional_cents: StrictInt = Field(ge=0, le=100_000_000)
+    compliance_reference: str = Field(min_length=8, max_length=500,
+        description='Clinic-reviewed legal or contractual authority for this visit, including any required valid notice and consent.')
+    charge_reference: str = Field(min_length=8, max_length=500,
+        description='Evidence of the clinic charges and maximum allowed additional amount for this entire CPT line.')
+
+    @model_validator(mode='after')
+    def validate_permitted_amount(self):
+        if (self.max_additional_cents > 0) != (self.permission == 'permitted'):
+            raise ValueError('Enter a positive authorized cap for permitted balance billing or zero for prohibited balance billing.')
+        return self
+
+
 class PayerAllowanceInput(BaseModel):
     model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
     line_id: str = Field(min_length=1, max_length=200)
@@ -194,6 +210,7 @@ class PayerAllowanceInput(BaseModel):
     channel: Literal['payer_portal', 'payer_phone', 'payer_document']
     reference: str = Field(min_length=8, max_length=500)
     valid_through: date
+    balance_billing: BalanceBillingEvidenceInput | None = None
 
 
 class BillingProtectionInput(BaseModel):
