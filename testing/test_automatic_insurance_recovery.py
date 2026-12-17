@@ -120,7 +120,9 @@ def test_conflicting_card_checks_only_its_unique_route(recovery, monkeypatch, ro
         assert result['payment_explanation']['notice']
     else:
         assert case['previsit_discovery']['outcome'] == 'review_needed'
-        assert result['payment_mode'] == 'cash'
+        assert result['payment_mode'] == 'insurance'
+        assert result['collection_guidance']['basis'] == 'claim_after_service'
+        assert result['encounter_summary']['collect_today_cents'] == 0
 
 
 def test_discovery_with_requested_services_reuses_item_without_paid_recheck(recovery):

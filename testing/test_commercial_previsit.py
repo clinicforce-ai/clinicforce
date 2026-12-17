@@ -1184,11 +1184,14 @@ PCP $0 Specialist $50''')])
                 self.assertEqual(client.post.await_args.kwargs['json']['subscriber']['memberId'], 'M123')
                 if two_coverages:
                     self.assertTrue(result['card_check']['independent_ecw_check'])
-                    self.assertIsNone(result['collection_guidance']['amount_cents'])
+                    self.assertEqual(result['collection_guidance']['amount_cents'], 0)
+                    self.assertEqual(result['collection_guidance']['basis'], 'claim_after_service')
+                    self.assertEqual(result['encounter_summary']['collect_today_cents'], 0)
                 return
             if card_status == 'multiple_cards':
                 self.assertEqual(result['card_check']['status'], 'multiple_cards')
                 self.assertEqual(result['eligibility_failure']['kind'], 'multiple_cards')
+                self.assertEqual(result['encounter_summary']['collect_today_cents'], 0)
                 client.post.assert_not_awaited()
                 return
             if card_fields:
