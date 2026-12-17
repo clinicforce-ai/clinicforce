@@ -232,10 +232,13 @@ class PrebookingEstimateRequest(PrebookingEligibility, PrebookingPlanRequest):
     payer_eligibility_support: Literal["NOT_SUPPORTED"] | None = Field(default=None, description="Stedi directory option marker; the server verifies an unsupported route before skipping a 270")
     network_context_id: str | None = Field(default=None, max_length=100)
     service_date: date | None = Field(default=None, description="Tentative date; defaults to today")
+    payment_preference: Literal["insurance", "self_pay"] = Field(
+        default="insurance", description="Explicit patient choice for this visit. A failed insurer inquiry never elects self-pay.")
     relationship: Literal["self", "dependent"] = "self"
     subscriber_given_name: str = Field(default="", max_length=100)
     subscriber_family_name: str = Field(default="", max_length=100)
     subscriber_birth_date: date | None = Field(default=None, description="Optional policyholder birth date; Stedi discovery may omit it for a dependent")
+
     billing_protection: BillingProtectionInput | None = Field(default=None, description="Optional administrator-verified QMB status with current payer or Medicaid source; applied only after exact member and Medicare Advantage plan binding")
 
     @field_validator("member_id")
@@ -263,9 +266,9 @@ class PrebookingEstimateRequest(PrebookingEligibility, PrebookingPlanRequest):
             raise ValueError("Enter both patient names or leave both blank for a member ID and birth-date inquiry")
         if self.relationship == "dependent" and not (self.given_name.strip() and self.family_name.strip()):
             raise ValueError("Enter the dependent patient name before checking their policy")
-        if self.relationship == "dependent" and not (self.member_id and self.subscriber_given_name
+        if self.relationship == "dependent" and not (self.subscriber_given_name
                                                        and self.subscriber_family_name):
-            raise ValueError("Enter the policyholder name and member ID for dependent coverage")
+            raise ValueError("Enter the policyholder name for dependent coverage")
         return self
 
 
@@ -377,8 +380,9 @@ class PrebookingCollectionComponents(Model):
 class PrebookingCollection(Model):
     """Automatic insured share or separately labeled clinic collection policy."""
 
-    amount_cents: int | None = Field(ge=0, description="Amount to collect at the visit in cents when supported; null when benefits, billing protection or price remain unresolved. Zero requires a supported zero-cost or explicit protected-member decision.")
-    basis: str = Field(description="Insured calculation, refundable clinic deposit, supported zero, or needs_review when the amount is undetermined")
+    amount_cents: int = Field(ge=0, description="Nonnegative automatic amount to collect on arrival in cents: insured share, refundable clinic deposit, or explicit clinic $0 deferral.")
+    basis: str = Field(description="Insured calculation, refundable clinic deposit, or explicit clinic deferral basis")
+    decision: Literal["insured", "partial", "deposit", "self_pay", "deferred"] = "deferred"
     reason: str = Field(description="Collection policy and any remaining insurer benefit or pricing uncertainty")
     components: PrebookingCollectionComponents | None
 
@@ -400,8 +404,15 @@ class PrebookingDepositLine(Model):
     code: str
     units: int
     amount_cents: int = Field(ge=0)
-    basis: Literal["clinic_cash_schedule", "medicare_fee_benchmark", "payer_fee_benchmark", "clinic_minimum_deposit"]
+    basis: Literal["clinic_cash_schedule", "medicare_fee_benchmark", "payer_fee_benchmark"]
     source: str
+
+
+class PrebookingPayerCall(Model):
+    name: str | None = None
+    phone: str | None = Field(description="Payer contact number from the selected payer or its eligibility response; null if neither supplies one")
+    source: str | None = Field(default=None, description="Official payer provider directory link when the phone is sourced from it.")
+    script: str = Field(description="Exact staff call script for resolving a $0 pre-booking deferral; member identifiers are provided only through the payer's secure process")
 
 
 class PrebookingEstimateResponse(Model):
@@ -433,6 +444,11 @@ class PrebookingEstimateResponse(Model):
     patient_min_cents: int | None
     patient_max_cents: int | None
     collection: PrebookingCollection
+    collection_blocker: str | None = None
+    self_pay_items: list[dict[str, Any]] = Field(default_factory=list)
+    patient_question: str | None = Field(default=None, description="A missing patient fact ClinicForce can act on after electronic recovery.")
+    recovery_reason: str | None = Field(default=None, description="Classified payer or visit evidence gap.")
+    payer_call: PrebookingPayerCall | None = Field(default=None, description="Payer phone and staff script when ClinicForce decides to collect $0 upfront; null for positive collection")
     cash_reference: PrebookingCashReference | None = Field(default=None, description="Exact dated clinic cash price supporting a separately labeled refundable deposit when insured liability is unknown")
     deposit_lines: list[PrebookingDepositLine] = Field(default_factory=list, description="Clinic cash or dated fee references used only to set a refundable deposit, never an insurer allowed amount")
     stedi_eligibility_support: Literal["NOT_SUPPORTED"] | None = Field(default=None, description="Stedi directory confirms this payer has no live eligibility route; no patient 270 was submitted")
@@ -440,7 +456,7 @@ class PrebookingEstimateResponse(Model):
     planning_provisional: bool = Field(default=False, description='Selected testing extent is a cost-planning assumption; do not collect from this scenario')
     issues: list[str]
     next_steps: list[PrebookingNextStep] = Field(default_factory=list,
-        description="Ordered reasons, actions and exact values needed to resolve an unknown amount at the visit; empty when a supported amount is set")
+        description="Ordered reasons, actions and exact values needed to resolve an unknown insured share; empty when the numeric arrival policy is set")
 
 
 class IntakeSearch(Model):

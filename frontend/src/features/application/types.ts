@@ -3,6 +3,7 @@ export type View =
   | 'patient'
   | 'staff'
   | 'patient-upload'
+  | 'patient-prebooking'
   | 'staff-create'
   | 'staff-join'
   | 'scan'

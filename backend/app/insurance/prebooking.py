@@ -30,7 +30,21 @@ def request_body(details: dict, payer: dict, provider: dict, *, service_type: st
                              "dateOfBirth": details["birth_date"]}
     if service_date:
         body["encounter"]["dates"] = {"service": {"start": service_date}}
+    if provider.get("prebooking_pos") in {"02", "10"}:
+        body["encounter"]["placeOfService"] = {"code": provider["prebooking_pos"]}
     return body
+
+
+def visit_setting(reason: str) -> tuple[str | None, str | None]:
+    if not visit_estimate.is_telehealth({"reason": reason}):
+        return None, None
+    home = bool(re.search(r"\b(?:at home|from home|home video|home telehealth)\b", reason, re.I))
+    other = bool(re.search(r"\b(?:not at home|outside (?:the )?home|from (?:a|the) clinic)\b", reason, re.I))
+    remote = "02" if other else "10" if home else None
+    audio = bool(re.search(r"\b(?:phone only|audio[- ]only|telephone visit)\b", reason, re.I))
+    video = bool(re.search(r"\b(?:video|audio[- ]video)\b", reason, re.I))
+    modality = "audio_only" if audio and not video else "audio_video" if video and not audio else None
+    return remote, modality
 
 
 def plan_type(payload: dict) -> str | None:
@@ -79,12 +93,14 @@ def explicit_service_benefits(payload: dict, category: str, service_date: str,
             for note in row.get("messages") or []) for row in selected_rows)
     return (terms.get("active") is True and terms.get("service_date_matches") is not False
             and not terms.get("coverage_dates_invalid") and not terms.get("coverage_status_conflict")
+            and not terms.get("oop_remaining_conflict_ids") and not terms.get("oop_annual_conflict_ids")
             and not terms.get("source_errors") and type(terms.get("copay_cents")) is int
             and terms.get("coinsurance_percent") is not None and specialist_rows)
 
 
 def confirmed_service_category(payload: dict, category: str, service_date: str,
-                               lines: list[dict], provider: dict, context: dict | None) -> bool:
+                               lines: list[dict], provider: dict, context: dict | None,
+                               *, explicit_date: bool = False) -> bool:
     """Evaluate an office response as the selected visit, not all STC 98 care."""
     office_code = next((str(line["code"]) for line in lines
         if category == "98" and visit_estimate.clinical_group(line["code"]) == "visit"), None)
@@ -93,7 +109,8 @@ def confirmed_service_category(payload: dict, category: str, service_date: str,
         office_visit=bool(office_code),
         place_of_service=((context or {}).get("place_of_service") or "11") if office_code else None,
         provider_specialties=provider.get("roles") or [])
-    return terms.get("active") is True
+    return (terms.get("active") is True and terms.get("service_date_matches") is not False
+            and (not explicit_date or terms.get("service_date_matches") is True))
 
 
 def _person_matches(returned: dict, first: str, last: str, birth_date: str | None) -> bool:
@@ -201,9 +218,12 @@ def registration_details(payload: dict, details: dict) -> dict | None:
               for email in (contact.get("emailAddresses") or [])
               if isinstance(email, str) and 3 <= len(email) <= 254
               and re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email)]
+    dependent = payload.get("dependent") if isinstance(payload.get("dependent"), dict) else {}
+    relation = (dependent.get("relationToSubscriber") or dependent.get("relationToSubscriberCode")
+                or "Dependent") if dependent else "Self"
     return {"member_id": (payload.get("subscriber") or {}).get("memberId"),
             "gender": gender if isinstance(gender, str) and len(gender) <= 30 else None,
-            "relationship": "Dependent" if details.get("relationship") == "dependent" else "Self",
+            "relationship": relation if isinstance(relation, str) and len(relation) <= 30 else "Dependent",
             "email": emails[0] if len(set(emails)) == 1 else None}
 
 
@@ -353,19 +373,23 @@ def plan(reason: str, visit_type: str, suggestions: dict, policy: dict | None = 
             "planning": scenario or {"kind": "office", "source": "office_baseline", "question": "", "assumptions": []}}
 
 
+class ServicePlanNeedsRebuild(ValueError):
+    """The visit description can be used to rebuild an inconsistent selection."""
+
+
 def validate_services(services: list[dict], visit_type: str, reason: str) -> list[dict]:
     codes = [row["code"] for row in services]
     if (visit_estimate.is_emg_visit({'reason': reason})
             and not set(codes) & cpt_rules.NCS_CODES):
-        raise ValueError("The planned EMG/NCS service is missing its nerve-conduction level. Replan the testing before checking its price.")
+        raise ServicePlanNeedsRebuild("The planned EMG/NCS service is missing its nerve-conduction level.")
     if len(set(codes)) != len(codes):
         raise ValueError("Choose each planned code only once.")
     if sum(cpt_rules.service_definition(code)["group"] == "visit" for code in codes) > 1:
         raise ValueError("Choose only one office visit level.")
     if visit_type == "new" and any(code in {str(n) for n in range(99212, 99216)} for code in codes):
-        raise ValueError("Established-patient visit codes do not match a new patient.")
+        raise ServicePlanNeedsRebuild("Established-patient visit codes do not match a new patient.")
     if visit_type == "established" and any(code in {str(n) for n in range(99202, 99206)} for code in codes):
-        raise ValueError("New-patient visit codes do not match an established patient.")
+        raise ServicePlanNeedsRebuild("New-patient visit codes do not match an established patient.")
     issues = cpt_rules.service_selection_issues(codes)
     if issue := cpt_rules.dbs_plan_issue(codes, {"reason": reason}):
         issues.append(issue)

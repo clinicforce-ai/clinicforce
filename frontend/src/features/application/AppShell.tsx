@@ -24,6 +24,7 @@ const InsuranceVerificationV2 = lazy(() => import('../insurance-v2/InsuranceVeri
 const CommercialEstimator = lazy(() => import('../commercial-estimate/CommercialEstimator'))
 const StaffWorkspace = lazy(() => import('../staff-workspace/StaffWorkspace'))
 const PatientInsuranceUpload = lazy(() => import('../patient-upload/PatientInsuranceUpload'))
+const PatientPrebooking = lazy(() => import('../patient-workspace/PatientPrebooking'))
 const StaffOnboarding = lazy(() => import('../staff-workspace/StaffOnboarding'))
 
 export function AppShell() {
@@ -153,6 +154,7 @@ export function AppShell() {
         )}
         <Suspense fallback={<FeatureFallback />}>
           {view === 'patient' && <PatientPortal onBack={returnHome} />}
+          {view === 'patient-prebooking' && <PatientPrebooking clinicNpi={entry.prebooking} />}
           {view === 'patient-upload' && (
             <PatientInsuranceUpload
               key={`${entry.clinic}/${entry.upload}`}

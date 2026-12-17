@@ -1,0 +1,113 @@
+"""Use eCW only through an existing clinic-owned patient link."""
+
+from __future__ import annotations
+
+import asyncio
+
+import httpx
+from fastapi.concurrency import run_in_threadpool
+
+from app.core import staff_store
+from app.insurance import cpt_rules, ecw_backend, identity, stedi_payers
+from app.insurance.ecw.ecw_coverage import coverage_member_id, coverage_subscriber
+from app.insurance.ecw.ecw_coverage_fields import _relationship
+from app.insurance.ecw.ecw_fields import _coding, _display, _name, _period_contains, _reference
+
+
+async def policy(practice_id: str, details: dict, service_date: str) -> dict | None:
+    if not ecw_backend.configured() or not all(details.get(key) for key in
+                                               ("given_name", "family_name", "birth_date")):
+        return None
+    try:
+        matches = await run_in_threadpool(staff_store.find_patients, practice_id, "",
+            details["given_name"], details["family_name"], details["birth_date"])
+        if len(matches) != 1 or matches[0].get("identity_status") != "confirmed":
+            return None
+        linked = matches[0].get("ecw_patient_id")
+        if not linked:
+            return None
+        return await asyncio.wait_for(_policy(linked, details, service_date), 6)
+    except (asyncio.TimeoutError, httpx.HTTPError, ecw_backend.EcwBackendError, ValueError, TypeError):
+        return None
+
+
+async def _policy(patient_id: str, details: dict, service_date: str) -> dict | None:
+    client_id, issuer = ecw_backend.settings()
+    reference = f"Patient/{patient_id}"
+    async with httpx.AsyncClient(timeout=5, follow_redirects=False) as client:
+        token = await ecw_backend._access_token(client, client_id, issuer, ecw_backend.SCOPES)
+        patient = await ecw_backend._read(client, issuer, token, reference)
+        first, last = _name(patient)
+        if (patient.get("id") != patient_id or patient.get("birthDate") != details["birth_date"]
+                or identity.normalized(first) != identity.normalized(details["given_name"])
+                or identity.normalized(last) != identity.normalized(details["family_name"])):
+            return None
+        rows = await ecw_backend._search(client, issuer, token, "Coverage", {"patient": patient_id})
+        active = [row for row in rows if _reference(row.get("beneficiary")) == reference
+                  and row.get("status") == "active" and _period_contains(row, service_date)]
+        if len(active) != 1:
+            return {"multiple": True} if len(active) > 1 else None
+        coverage = active[0]
+        subscriber_ref = _reference(coverage.get("subscriber")) or ""
+        resolved = {}
+        if subscriber_ref.startswith(("Patient/", "RelatedPerson/")) and subscriber_ref != reference:
+            resolved[subscriber_ref] = await ecw_backend._read(client, issuer, token, subscriber_ref)
+        subscriber = coverage_subscriber(coverage, patient, resolved)
+        payors = coverage.get("payor") or []
+        payor = payors[0] if len(payors) == 1 else {}
+        payer_ref = _reference(payor) or ""
+        payer_name = payor.get("display")
+        if not payer_name and payer_ref.startswith("Organization/"):
+            payer_name = _display(await ecw_backend._read(client, issuer, token, payer_ref))
+    first, last = _name(subscriber)
+    relation = _relationship(coverage)
+    member = coverage_member_id(coverage)
+    if not relation or not (member and first and last):
+        return None
+    return {"member_id": member, "insurer_text": payer_name,
+            "relationship": "self" if relation == "18" else "dependent",
+            "subscriber_given_name": first, "subscriber_family_name": last,
+            "subscriber_birth_date": subscriber.get("birthDate"),
+            "source": {"_patient_id": patient_id, "coverage_id": coverage.get("id")}}
+
+
+async def saved_coverage(policy: dict, payer: dict, service_date: str) -> dict:
+    if not stedi_payers._same_name(policy.get("insurer_text") or "", payer.get("displayName") or "", []):
+        return {}
+    try:
+        return await asyncio.wait_for(ecw_backend.fetch_saved_eligibility(policy["source"], service_date), 5)
+    except (asyncio.TimeoutError, httpx.HTTPError, ecw_backend.EcwBackendError, ValueError, TypeError):
+        return {}
+
+
+async def planned_study(practice_id: str, details: dict, service_date: str) -> list[dict]:
+    """Recover exact dated orders from an already linked patient when the requested scope is unclear."""
+    if not ecw_backend.configured():
+        return []
+    try:
+        matches = await run_in_threadpool(staff_store.find_patients, practice_id, "",
+            details["given_name"], details["family_name"], details["birth_date"])
+        if len(matches) != 1 or matches[0].get("identity_status") != "confirmed":
+            return []
+        patient_id = matches[0].get("ecw_patient_id")
+        if not patient_id:
+            return []
+        client_id, issuer = ecw_backend.settings()
+        async with httpx.AsyncClient(timeout=4, follow_redirects=False) as client:
+            token = await asyncio.wait_for(ecw_backend._access_token(client, client_id, issuer, ecw_backend.SCOPES), 4)
+            rows, _, _ = await asyncio.wait_for(ecw_backend._optional_search(
+                client, issuer, token, "ServiceRequest", {"patient": patient_id}), 4)
+    except (asyncio.TimeoutError, ecw_backend.EcwBackendError, httpx.HTTPError, ValueError, TypeError):
+        return []
+    candidates = set()
+    for row in rows:
+        if (row.get("status") != "active" or row.get("intent") != "order"
+                or _reference(row.get("subject")) != f"Patient/{patient_id}"
+                or str(row.get("occurrenceDateTime") or "")[:10] != service_date):
+            continue
+        codes = set(_coding(row.get("code"), "procedure"))
+        if len(codes) == 1 and codes <= cpt_rules.NCS_CODES | cpt_rules.EMG_ADD_ONS:
+            candidates.update(codes)
+    if len(candidates & cpt_rules.NCS_CODES) != 1 or len(candidates & cpt_rules.EMG_ADD_ONS) != 1:
+        return []
+    return [{"code": code, "units": 1} for code in sorted(candidates)]

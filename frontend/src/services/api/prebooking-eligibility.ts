@@ -60,6 +60,7 @@ export type PrebookingEstimateDetails = PrebookingDetails & {
   reason: string
   visit_type: 'new' | 'established' | 'unknown'
   service_date: string | null
+  payment_preference?: 'insurance' | 'self_pay'
   network_context_id: string | null
   relationship: 'self' | 'dependent'
   subscriber_given_name: string
@@ -67,44 +68,6 @@ export type PrebookingEstimateDetails = PrebookingDetails & {
   subscriber_birth_date: string | null
   selected_services: Array<{ code: string; units: number }>
   planning_source?: string | null
-}
-
-export function prebookingEstimateRequest({
-  details,
-  billingProtection,
-  insurerText,
-  reason,
-  visitType,
-  contextId,
-  selected,
-  planningSource,
-  discovery,
-}: {
-  details: PrebookingDetails
-  billingProtection: PrebookingEstimateDetails['billing_protection']
-  insurerText: string
-  reason: string
-  visitType: PrebookingEstimateDetails['visit_type']
-  contextId: string
-  selected: Record<string, number>
-  planningSource: string
-  discovery?: PrebookingDiscovery
-}): PrebookingEstimateDetails {
-  return {
-    ...details,
-    billing_protection: billingProtection,
-    insurer_text: insurerText,
-    reason,
-    visit_type: visitType,
-    service_date: null,
-    network_context_id: contextId || null,
-    relationship: discovery?.relationship === 'dependent' ? 'dependent' : 'self',
-    subscriber_given_name: discovery?.subscriber_given_name || '',
-    subscriber_family_name: discovery?.subscriber_family_name || '',
-    subscriber_birth_date: discovery?.subscriber_birth_date || null,
-    selected_services: Object.entries(selected).map(([code, units]) => ({ code, units })),
-    planning_source: planningSource,
-  }
 }
 
 export type PrebookingTerms = {
@@ -175,6 +138,7 @@ export type PrebookingEstimate = {
   patient_max_cents: number | null
   collection: {
     amount_cents: number | null
+    decision?: 'insured' | 'partial' | 'deposit' | 'self_pay' | 'deferred'
     basis: string
     reason: string
     components: {
@@ -185,6 +149,8 @@ export type PrebookingEstimate = {
       oop_adjustment_cents: number | null
     } | null
   }
+  payer_call?: { name?: string; phone: string | null; source?: string; script: string } | null
+  patient_question?: string | null
   cash_reference?: {
     amount_cents: number
     source: string
@@ -195,11 +161,7 @@ export type PrebookingEstimate = {
     code: string
     units: number
     amount_cents: number
-    basis:
-      | 'clinic_cash_schedule'
-      | 'medicare_fee_benchmark'
-      | 'payer_fee_benchmark'
-      | 'clinic_minimum_deposit'
+    basis: 'clinic_cash_schedule' | 'medicare_fee_benchmark' | 'payer_fee_benchmark'
     source: string
   }>
   stedi_eligibility_support?: 'NOT_SUPPORTED' | null
@@ -214,30 +176,6 @@ export const getPrebookingContexts = () =>
     '/api/staff/prebooking-estimate/contexts',
   )
 
-export type PrebookingDiscovery = {
-  status: 'matched' | 'no_match' | 'multiple' | 'pending' | 'unavailable'
-  message: string
-  discovery_id?: string | null
-  payer_id?: string | null
-  payer_name?: string | null
-  member_id?: string | null
-  relationship?: 'self' | 'dependent' | null
-  subscriber_given_name?: string | null
-  subscriber_family_name?: string | null
-  subscriber_birth_date?: string | null
-  payer_eligibility_support?: 'NOT_SUPPORTED' | null
-}
-
-export const discoverPrebookingInsurance = (details: {
-  given_name: string
-  family_name: string
-  birth_date: string
-  member_id: string
-  service_date: string | null
-  network_context_id: string | null
-  discovery_id?: string | null
-}) => request<PrebookingDiscovery>('/api/staff/prebooking-estimate/discover', json(details))
-
 export const planPrebookingServices = (
   reason: string,
   visit_type: PrebookingEstimateDetails['visit_type'],
@@ -245,32 +183,6 @@ export const planPrebookingServices = (
 
 export const checkPrebookingEstimate = (details: PrebookingEstimateDetails) =>
   request<PrebookingEstimate>('/api/staff/prebooking-estimate/check', json(details))
-
-export type PrebookingRecovery = {
-  status: 'matched' | 'unresolved' | 'unavailable'
-  check_id?: string | null
-  error_codes?: string[]
-  given_name?: string | null
-  family_name?: string | null
-  message: string
-}
-
-export const checkPrebookingRecovery = (
-  details: PrebookingDetails & {
-    variant: 'full' | 'without_member' | 'without_birth_date'
-  },
-) =>
-  request<PrebookingRecovery>(
-    '/api/staff/prebooking-estimate/recovery-check',
-    json({
-      payer_id: details.payer_id,
-      given_name: details.given_name,
-      family_name: details.family_name,
-      birth_date: details.birth_date,
-      member_id: details.member_id,
-      variant: details.variant,
-    }),
-  )
 
 export type PrebookingCardEmailResult = {
   status: 'accepted' | 'unknown' | 'failed' | 'sending'

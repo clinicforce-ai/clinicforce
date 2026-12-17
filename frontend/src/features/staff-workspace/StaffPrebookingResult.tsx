@@ -120,15 +120,21 @@ export default function StaffPrebookingResult({
             ? 'Insurer rejected inquiry'
             : 'Insurer gave no coverage answer'
   const resultLabel =
-    result.collection.amount_cents == null
-      ? 'Amount at visit undetermined'
-      : result.collection.basis === 'refundable_clinic_deposit'
-        ? 'Refundable clinic deposit'
-        : priced
-          ? result.estimate_status === 'conditional'
-            ? 'Conditional estimate'
-            : 'Estimate ready'
-          : 'Arrival amount ready'
+    result.collection.decision === 'deferred'
+      ? 'Upfront collection deferred'
+      : result.collection.decision === 'partial'
+        ? 'Partial collection'
+        : result.collection.decision === 'self_pay'
+          ? 'Self-pay estimate'
+          : result.collection.amount_cents == null
+            ? 'Collection amount not calculated'
+            : result.collection.basis === 'refundable_clinic_deposit'
+              ? 'Refundable clinic deposit'
+              : priced
+                ? result.estimate_status === 'conditional'
+                  ? 'Conditional estimate'
+                  : 'Estimate ready'
+                : 'Arrival amount ready'
   const networkSource =
     result.network_status === 'unknown'
       ? null
@@ -192,7 +198,7 @@ export default function StaffPrebookingResult({
               </div>
             </dl>
             <p className="staff-small staff-muted">
-              Verify these payer details with the patient before registration.
+              ClinicForce used these payer details for this decision.
             </p>
           </>
         ) : (
@@ -240,9 +246,7 @@ export default function StaffPrebookingResult({
             {result.plan_name ? ` · ${result.plan_name}` : ''} · Checked for {result.checked_on}
           </p>
         </div>
-        <span
-          className={`prebooking-result-badge ${priced && result.collection.amount_cents != null ? 'is-ready' : 'needs-review'}`}
-        >
+        <span className={`prebooking-result-badge ${priced ? 'is-ready' : 'needs-review'}`}>
           {resultLabel}
         </span>
       </header>
@@ -281,14 +285,31 @@ export default function StaffPrebookingResult({
         </div>
       </div>
       <div className="prebooking-cost-card is-patient">
-        <span>Amount to collect at visit</span>
-        <strong>
-          {result.collection.amount_cents == null
-            ? 'Undetermined'
-            : money(result.collection.amount_cents)}
-        </strong>
+        <span>Collect on arrival</span>
+        <strong>{money(result.collection.amount_cents)}</strong>
         <small>{result.collection.reason}</small>
       </div>
+      {result.collection.amount_cents === 0 && result.payer_call && (
+        <section className="prebooking-review" aria-label="Call the insurance company">
+          <h3>{result.payer_call.name || result.payer} call guide</h3>
+          <p>
+            {result.payer_call.phone ? (
+              <>
+                Call <a href={`tel:${result.payer_call.phone}`}>{result.payer_call.phone}</a>
+              </>
+            ) : (
+              'The payer did not supply a phone number in this check. Use the provider services number on the patient’s insurance card.'
+            )}
+          </p>
+          {result.payer_call.source && <a href={result.payer_call.source}>Payer contact source</a>}
+          <p>
+            <strong>What to say:</strong> “{result.payer_call.script}”
+          </p>
+          <p className="staff-small staff-muted">
+            ClinicForce’s $0 upfront decision requires no call to take effect.
+          </p>
+        </section>
+      )}
       {result.collection.basis === 'refundable_clinic_deposit' &&
         (result.deposit_lines?.length ?? 0) > 0 && (
           <div className="prebooking-cost-card" role="note">
@@ -344,7 +365,7 @@ export default function StaffPrebookingResult({
             <strong>{patient || 'Not calculated'}</strong>
             <small>
               {patient
-                ? 'The estimated patient share may differ from the supported amount to collect at the visit.'
+                ? 'Not an amount to collect before the visit'
                 : 'The selected service has a clinic rate, but member cost sharing could not be calculated.'}
             </small>
           </div>
