@@ -203,6 +203,7 @@ async def submit_previsit_eligibility(api: ModuleType, *, payer: dict, provider:
             card_candidate, payload, inputs, payer_id, payer.get('primaryPayerId')):
         result['card_check']['payer_response_match'] = True
     result["checked_at"] = api._now()
+    result["eligibility_request_state"] = inquiry_state
     api.collection_event('eligibility_received', practice_id=session['practice_id'], intake_id=(session.get('intake') or {}).get('id'),
                      case_id=case['id'], stage='eligibility', source='stedi', http_status=response.status_code)
     await api.run_in_threadpool(api._finish_previsit, result, case, inputs, source, payload, session, payer_id)

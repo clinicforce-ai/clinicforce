@@ -1182,6 +1182,53 @@ def test_aetna_prior_date_televisit_with_met_individual_oop_defers_check_in():
         assert collection_guidance.build(altered)['amount_cents'] is None
 
 
+def test_humana_essentials_emg_returns_zero_check_in_with_unresolved_qmb():
+    result = scenario()
+    result.pop('collection_policy')
+    result.update(payment_mode='insurance', payer='Humana Health Plan', benefit_source='Stedi',
+                  service_date='2026-12-18', eligibility_request_state='complete',
+                  appointment_context={'place_of_service': '11'},
+                  nmct_fixed_office_copay_advance_enabled=True,
+                  plan_details={'stedi': {'names': ['Humana Essentials'],
+                                         'medicare_ppo_evidence': 'synthetic-active-stc30'}},
+                  codes=[{'id': 'ncs', 'code': '95908', 'units': 1},
+                         {'id': 'emg', 'code': '95886', 'units': 2}])
+    result['identity']['status'] = 'matched'
+    result['benefits'].update(service_date_matches=True, qmb_status='unknown')
+    result['price_range'] = {
+        'mode': 'services', 'complete': False,
+        'lines': [{**code, 'allowed_cents': None, 'benefits': {'active': True}}
+                  for code in result['codes']],
+    }
+
+    def guidance_for(value):
+        return arrival_zero_default.apply(value, collection_guidance.build(value))
+
+    guidance = guidance_for(result)
+    assert guidance['amount_cents'] == 0
+    assert guidance['basis'] == 'claim_after_service'
+    summary = encounter_summary.build({**result, 'collection_guidance': guidance})
+    assert summary['collect_today_cents'] == 0
+    assert summary['estimated_total_patient_min_cents'] is None
+    assert summary['estimated_total_patient_max_cents'] is None
+    assert summary['integrity_error'] is None
+
+    protected = deepcopy(result)
+    protected['benefits']['qmb_status'] = 'protected'
+    assert guidance_for(protected)['basis'] == 'qmb_protection'
+
+    for key, change in (
+        ('benefits', {'active': False}),
+        ('benefits', {'service_date_matches': False}),
+        ('benefits', {'source_errors': [{'kind': 'saved_raw_unavailable'}]}),
+        ('identity', {'status': 'review'}),
+        ('plan_details', {'stedi': {'names': ['Humana Essentials']}}),
+    ):
+        altered = deepcopy(result)
+        altered[key].update(change)
+        assert guidance_for(altered)['amount_cents'] is None
+
+
 def test_humana_medicare_ppo_withholds_copay_until_qmb_check():
     result = scenario(4000)
     result.update(payer='Humana Health Plan', plan_details={'stedi': {

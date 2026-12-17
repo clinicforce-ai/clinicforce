@@ -1,8 +1,9 @@
-"""Clinic-directed Humana Medicare PPO specialist copay advance."""
+"""Clinic-directed check-in collection for Humana Medicare PPO office care."""
 from __future__ import annotations
 
 import re
 
+from app.insurance import cpt_rules, payer_fees
 from app.insurance.identity import patient_benefits_bound
 from app.insurance.network_participation import verified_in_network
 
@@ -70,3 +71,35 @@ def apply(result: dict, guidance: dict, review: dict | None, *, allowed: bool) -
     guidance.pop('policy_setup_required', None)
     guidance.pop('positive_advance_policy_missing', None)
     return amount
+
+
+def defer_emg(result: dict, guidance: dict, plan: dict, *, qmb_unresolved: bool, blocked: bool) -> None:
+    """Defer an unpriced Humana Essentials EMG/NCS visit to the claim."""
+    benefits = result.get('benefits') or {}
+    price = result.get('price_range') or {}
+    lines = price.get('lines') or []
+    codes = {line.get('code') for line in lines}
+    if (blocked or guidance.get('basis') != 'missing_collection_inputs'
+            or result.get('nmct_fixed_office_copay_advance_enabled') is not True
+            or payer_fees.payer_key(str(result.get('payer') or '')) != 'humana'
+            or [str(name).strip().casefold() for name in plan.get('names') or []] != ['humana essentials']
+            or not plan.get('medicare_ppo_evidence') or result.get('eligibility_request_state') != 'complete'
+            or benefits.get('active') is not True or benefits.get('service_date_matches') is not True
+            or not patient_benefits_bound(result.get('identity') or benefits.get('identity') or {})
+            or not verified_in_network(benefits)
+            or (result.get('appointment_context') or {}).get('place_of_service') != '11'
+            or (result.get('card_check') or {}).get('status') in {'conflict', 'multiple_cards'}
+            or any((benefits.get('has_secondary'), benefits.get('coverage_status_conflict'),
+                    benefits.get('coverage_dates_invalid'), benefits.get('historical_only'),
+                    result.get('refresh_requires_selection'), price.get('service_issues')))
+            or (price.get('complete') and not qmb_unresolved)
+            or price.get('mode') != 'services' or len(lines) != 2
+            or not codes & cpt_rules.NCS_CODES or not codes & cpt_rules.EMG_ADD_ONS):
+        return
+    guidance.update(amount_cents=0, status='zero_advance', basis='claim_after_service',
+        reason=('Collect $0.00 at check-in for the planned Humana EMG and nerve conduction studies. '
+                'Any later balance follows the processed Humana claim and applicable Medicare cost-sharing protections.'),
+        patient_message='No payment is requested at arrival. Any later balance follows the processed Humana claim.',
+        collection_rule={'mode': 'clinic_zero_arrival_default',
+                         'reference': 'NMCT Humana Essentials EMG no-advance rule'})
+    guidance.pop('policy_setup_required', None)

@@ -427,6 +427,7 @@ def test_active_uhc_271_with_other_coverage_starts_cob_followup():
     client.__aenter__ = AsyncMock(return_value=client)
     client.__aexit__ = AsyncMock(return_value=None)
     def finish(current_result, current_case, *_args):
+        assert current_result['eligibility_request_state'] == 'complete'
         current_case['previsit_context']['result'] = current_result
     with patch.object(api.httpx, 'AsyncClient', return_value=client), \
          patch.object(api, '_post_stedi_eligibility', new=AsyncMock(return_value=(response, RESPONSE, False))), \

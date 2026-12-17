@@ -14,7 +14,7 @@ from app.insurance.collection.benefit_gates import apply_aetna_televisit_oop_def
 from app.insurance.collection.family_balance_zero import apply_family_balance_zero_deferral
 from app.insurance.collection.finalize_guidance import finalize as finalize_guidance
 from app.insurance.collection.healthselect_zero import applies as healthselect_zero_applies
-from app.insurance.collection.humana_office import apply as apply_humana_office_copay
+from app.insurance.collection.humana_office import apply as apply_humana_office_copay, defer_emg as defer_humana_emg
 from app.insurance.identity import patient_benefits_bound
 from app.insurance.benefit_review import annual_oop_conflict_with_known_remaining, selected_service_blocker, selected_service_detail
 from app.insurance.network_participation import participation_conflict, verified_in_network, verified_out_of_network
@@ -450,8 +450,6 @@ def build(result: dict, review: dict | None = None) -> dict:
             guidance['reason'] = 'Confirm the selected CPT benefit terms and applicable clinic rates before collecting.'
         guidance.update(amount_cents=None, status='action_required', basis='missing_collection_inputs',
             patient_message='The insurance estimate is not available yet. Coverage, applicable benefits and clinic prices are needed before an insured amount can be quoted.')
-        policy = result.get('collection_policy')
-        policy = policy if isinstance(policy, dict) else {}
         if (policy.get('mode') == 'defer_to_claim' and policy.get('approved_by')
                 and policy.get('approved_at') and policy.get('reference')):
             guidance.update(amount_cents=0, status='zero_advance', basis='claim_after_service',
@@ -472,6 +470,9 @@ def build(result: dict, review: dict | None = None) -> dict:
                 'reference': 'Cigna Open Access Plus cost-of-care estimate guidance'}
         elif active_payer_benefits and not policy_approved:
             guidance['policy_setup_required'] = True
+        defer_humana_emg(result, guidance, payer_plan, qmb_unresolved=bool(qmb_unresolved),
+            blocked=bool(source_errors or line_blocker or adverse or unresolved_order
+                         or same_policy_conflict or qmb_protected))
         if guidance.get('cigna_estimate_required') and guidance['basis'] != 'claim_after_service':
             guidance.update(reason='The Cigna visit share needs its Explanation of Estimate before a check-in amount can be set.',
                 patient_message='Your visit payment is pending a Cigna estimate; this does not mean you owe $0.')
