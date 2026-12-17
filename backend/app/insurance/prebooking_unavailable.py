@@ -32,6 +32,7 @@ def result(practice_id: str, details: dict, payer: dict, service_date: str,
               "payment_preference": details.get("payment_preference"),
               "collection_blocker": details.get("collection_blocker"),
               "recovery_reason": recovery_reason,
+              "identity_dependencies": details.get("identity_dependencies") or [],
               "offer_patient_card": details.get("offer_patient_card", False),
               "deposit_protected": details.get("deposit_protected", False),
               "patient_question": details.get("patient_question") or ("Which insurer and member ID are printed on your current insurance card?"

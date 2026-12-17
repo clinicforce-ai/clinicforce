@@ -32,26 +32,35 @@ class Recovery:
     attempts: dict[str, str] = field(default_factory=dict)
     max_actions: int = 3
     model_used: bool = False
+    stage: str = "eligibility"
+    stop_reason: str = "no_available_tools"
 
     def note(self, name: str, outcome: str, start: float) -> None:
         self.attempts[name] = outcome
-        collection_event("prebooking_recovery_attempt", stage="eligibility", source=name, outcome=outcome,
+        collection_event("prebooking_recovery_attempt", stage=self.stage, source=name, outcome=outcome,
                          duration_ms=round((monotonic() - start) * 1000))
 
-    async def run(self, actions, facts):
+    async def run(self, actions, facts, *, report=None, stop=None):
         for _ in range(self.max_actions):
+            if stop and (reason := stop()):
+                self.stop_reason = reason
+                break
             available = actions() if callable(actions) else actions
             names = [name for name in available if name not in self.attempts]
             if not names:
-                return None
+                break
             snapshot = facts() if callable(facts) else facts
             chosen = names[0]
             step_ref = None
             execution = prebooking_runtime.current.get()
             if execution:
-                proposed, step_ref = await execution.select(names, {**snapshot, "attempts": self.attempts.copy()})
-                if proposed in names:
-                    chosen = proposed
+                if execution.seconds_left() < 2.5:
+                    self.stop_reason = "request_deadline"
+                    break
+                if len(names) > 1:
+                    proposed, step_ref = await execution.select(names, {**snapshot, "attempts": self.attempts.copy()})
+                    if proposed in names:
+                        chosen = proposed
             elif len(names) > 1 and not self.model_used:
                 self.model_used = True
                 start = monotonic()
@@ -64,11 +73,32 @@ class Recovery:
                 if proposed in names:
                     chosen = proposed
             start = monotonic()
-            result = await available[chosen]()
+            try:
+                if execution and self.stage == "financial_evidence":
+                    result = await asyncio.wait_for(available[chosen](), timeout=execution.seconds_left())
+                else:
+                    result = await available[chosen]()
+            except asyncio.TimeoutError:
+                self.note(chosen, "source_deadline", start)
+                self.stop_reason = "request_deadline"
+                if execution:
+                    execution.record(step_ref, "source_deadline")
+                break
             outcome = "matched" if result is not None else "no_usable_result"
+            structured = report(chosen, result) if report else {}
+            outcome = structured.get("outcome", outcome)
             if execution:
-                execution.record(step_ref, outcome)
+                execution.record(step_ref, outcome, structured)
             self.note(chosen, outcome, start)
-            if result is not None:
+            if result is not None and stop is None:
+                self.stop_reason = "evidence_validated"
+                self._stopped()
                 return result
+        else:
+            self.stop_reason = "tool_budget_exhausted"
+        self._stopped()
         return None
+
+    def _stopped(self) -> None:
+        collection_event("prebooking_recovery_stopped", stage=self.stage, source="agent",
+                         reason_code=self.stop_reason, count=len(self.attempts))

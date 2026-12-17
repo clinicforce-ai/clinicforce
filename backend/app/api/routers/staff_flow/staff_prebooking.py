@@ -17,11 +17,12 @@ from app.api.schemas.prebooking import (PrebookingContextsResponse, PrebookingEs
                                         PrebookingEstimateResponse, PrebookingPlanRequest, PrebookingPlanResponse)
 from app.core import clinic_store
 from app.insurance import (commercial, commercial_store, identity, prebooking, prebooking_271,
-                           prebooking_card_evidence, prebooking_cash, prebooking_ecw, prebooking_identity, prebooking_payer_selection,
+                           prebooking_cash, prebooking_ecw, prebooking_identity, prebooking_identity_recovery, prebooking_payer_selection,
                            prebooking_reason, prebooking_recovery, prebooking_requirements, prebooking_runtime, prebooking_unavailable,
                            provider_specialty, stedi, stedi_financial, stedi_payers, visit_estimate)
 from app.insurance.prebooking_collection import _terms, _unresolved_collection, _prospective_collection
 from app.insurance.prebooking_bootstrap import today as _today, contexts as _contexts, configuration as _configuration, plan as _plan
+from app.insurance.prebooking_bootstrap import prepare_request
 from app.api.routers.staff_flow import prebooking_office_history, prebooking_progress
 from app.api.routers.staff_flow.staff_prebooking_pricing import _estimate_from_payer, append_estimate_issues
 from app.api.routers.staff_flow.staff_prebooking_financial_recovery import reprice
@@ -43,7 +44,7 @@ async def prebooking_estimate_plan(value: PrebookingPlanRequest, request: Reques
              description="Calculate ClinicForce’s upfront collection decision for planned services. "
              "The interactive flow uses the current coverage date and recovers patient and policyholder details "
              "from retained 271, clinic records and eCW before a payer that requires names. ClinicForce uses fresh benefits, provider scope and dated "
-             "prices. The agent rechecks applicable secondary care and can retry as each gap is resolved. The result includes the supported amount, any verified secondary or additional out-of-network share, or the outstanding evidence and next action. "
+             "prices. Bedrock can select among scoped evidence sources before an identity hold and continues reviewing financial evidence after a supported amount is available. The response includes the remaining benefit gaps and recovery stopping reason. The result includes the supported amount, any verified secondary or additional out-of-network share, or the outstanding evidence and next action. "
              "Send Accept: application/x-ndjson for phase events and a terminal result or error. "
              "The check creates no appointment or payment.")
 async def prebooking_estimate_check(value: PrebookingEstimateRequest, request: Request):
@@ -91,30 +92,8 @@ async def estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) -> 
 async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) -> JSONResponse:
     details = prebooking_recovery.normalize_member(value.model_dump(mode="json"))
     prebooking_progress.publish("starting_agent")
-    config = await prebooking_runtime.required("start_estimate",
-        lambda: run_in_threadpool(_configuration, staff["practice_id"], staff["practice_name"]))
-    planning_provisional = prebooking.provisional_scope(details['reason'], value.planning_source)
-    try:
-        if not details["selected_services"]:
-            raise prebooking.ServicePlanNeedsRebuild("What type of visit or test is planned?")
-        lines = prebooking.validate_services(details["selected_services"], details["visit_type"], details["reason"])
-    except prebooking.ServicePlanNeedsRebuild as exc:
-        planned = await run_in_threadpool(_plan, details["reason"], details["visit_type"], staff["practice_id"])
-        proposed = [{"code": row["code"], "units": row["default_units"]}
-                    for group in planned["groups"] for row in group["codes"] if row["selected_by_default"]]
-        if not proposed:
-            raise HTTPException(422, planned["planning"].get("question") or str(exc)) from exc
-        try:
-            lines = prebooking.validate_services(proposed, details["visit_type"], details["reason"])
-        except ValueError:
-            raise HTTPException(422, str(exc)) from exc
-        planning_provisional = prebooking.provisional_scope(details["reason"], planned["planning"]["source"])
-    except ValueError as exc:
-        raise HTTPException(422, str(exc)) from exc
-    today = _today()
-    service_date = details.get("service_date") or today
-    if not date.fromisoformat(today) <= date.fromisoformat(service_date) <= date.fromisoformat(today) + timedelta(days=365):
-        raise HTTPException(422, "Choose a prospective service date within one year.")
+    config, (today, service_date, lines, planning_provisional) = await prepare_request(
+        details, staff, value.planning_source, _configuration, _plan, _today)
     patient_self_service = staff.get("patient_self_service") is True
     portal_patient_id = staff.get("id") if patient_self_service else None
     insurer = value.insurer_text.strip()
@@ -217,8 +196,7 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
                                  reason="patient_identity")
     if not patient_self_service and details["member_id"] and not details["given_name"]:
         prebooking_progress.publish("retrieving_identity")
-        identity_resolution = await prebooking_runtime.required("search_clinic_identity",
-            lambda: prebooking_identity.resolve(staff["practice_id"], details, payer, service_date))
+        identity_resolution = await prebooking_identity_recovery.discover(staff["practice_id"], details, payer, service_date)
         if identity_resolution.details:
             details.update(identity_resolution.details)
             if identity_resolution.policy:
@@ -230,9 +208,6 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
             return await unavailable("ClinicForce found conflicting patient and policy evidence. "
                                      "The patient can supply their current insurance card securely.",
                                      payer, reason="identity_conflict")
-        elif card_identity := await prebooking_runtime.required("read_card_evidence", lambda:
-                prebooking_card_evidence.recover(staff["practice_id"], details, payer, service_date)):
-            details.update(card_identity)
     if planning_provisional and details["given_name"] and details["family_name"] and (not patient_self_service or ecw_policy):
         ordered = await prebooking_runtime.required("read_ecw_orders", lambda:
             prebooking_ecw.planned_study(staff["practice_id"], details, service_date,
@@ -250,6 +225,8 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
                     pass
     missing = prebooking_requirements.missing(details, payer)
     if missing:
+        if identity_resolution:
+            details["identity_dependencies"] = list(identity_resolution.dependencies)
         details["offer_patient_card"] = not patient_self_service
         reason = "identity_source_unavailable" if identity_resolution and identity_resolution.outcome == "unavailable" else "identity_not_found" if identity_resolution and identity_resolution.outcome == "missing" else "patient_identity"
         message = ("ClinicForce could not reach the identity sources for this check."
@@ -401,6 +378,10 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
     issues = []
     unresolved_categories = set()
     administrator = await prebooking_recovery.benefits_administrator(payload, payer, provider["npi"], api_key)
+    if payload.get("x12") and any(category and category != "30" and not prebooking.explicit_service_benefits(
+            payload, category, service_date, lines, provider, context) for category in categories):
+        payload = await prebooking_runtime.required("inspect_raw_271", lambda:
+            run_in_threadpool(prebooking_271.recover, payload, details, provider["npi"])) or payload
     uncertain_service = False
     for index, category in enumerate(categories):
         if not category:

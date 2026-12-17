@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import os
 import re
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import HTTPException
+from fastapi.concurrency import run_in_threadpool
 
 from app.core import clinic_store
-from app.insurance import commercial_store, cpt_policy, cpt_suggester, network_participation, prebooking, prebooking_emg_plan
+from app.insurance import commercial_store, cpt_policy, cpt_suggester, network_participation, prebooking, prebooking_agent, prebooking_emg_plan
 
 
 def today() -> str:
@@ -68,3 +69,52 @@ def contexts(practice_id: str) -> list[dict]:
         choices.append({"id": row["id"], "label": f"{row.get('organization_name') or 'Clinic'} · "
                         f"location {row['location_id']} · provider {row['rendering_npi']} · POS {row['place_of_service']}"})
     return choices
+
+
+async def _initial_visit(details: dict, practice_id: str, planning_source: str | None, planner, clinic_today):
+    planning_provisional = prebooking.provisional_scope(details['reason'], planning_source)
+    try:
+        if not details["selected_services"]:
+            raise prebooking.ServicePlanNeedsRebuild("What type of visit or test is planned?")
+        lines = prebooking.validate_services(details["selected_services"], details["visit_type"], details["reason"])
+    except prebooking.ServicePlanNeedsRebuild as exc:
+        planned = await run_in_threadpool(planner, details["reason"], details["visit_type"], practice_id)
+        proposed = [{"code": row["code"], "units": row["default_units"]}
+                    for group in planned["groups"] for row in group["codes"] if row["selected_by_default"]]
+        if not proposed:
+            raise HTTPException(422, planned["planning"].get("question") or str(exc)) from exc
+        try:
+            lines = prebooking.validate_services(proposed, details["visit_type"], details["reason"])
+        except ValueError:
+            raise HTTPException(422, str(exc)) from exc
+        planning_provisional = prebooking.provisional_scope(details["reason"], planned["planning"]["source"])
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    today = clinic_today()
+    service_date = details.get("service_date") or today
+    if not date.fromisoformat(today) <= date.fromisoformat(service_date) <= date.fromisoformat(today) + timedelta(days=365):
+        raise HTTPException(422, "Choose a prospective service date within one year.")
+    return today, service_date, lines, planning_provisional
+
+
+async def prepare_request(details, staff, planning_source, configure, planner, clinic_today):
+    """Let the model order independent setup reads, then require validated input."""
+    prepared = {}
+
+    async def clinic_scope():
+        prepared["clinic"] = await run_in_threadpool(configure, staff["practice_id"], staff["practice_name"])
+
+    async def visit_scope():
+        prepared["visit"] = await _initial_visit(details, staff["practice_id"], planning_source, planner, clinic_today)
+
+    steps = {"start_estimate": clinic_scope, "plan_visit_scope": visit_scope}
+    await prebooking_agent.Recovery(stage="prebooking_setup").run(steps, {"cause": "request_scope"},
+        stop=lambda: "request_scope_ready" if len(prepared) == 2 else None,
+        report=lambda name, _: ({"outcome": "provider_configured" if prepared["clinic"] else "provider_unavailable"}
+            if name == "start_estimate" else {"outcome": "services_validated",
+                "service_count": len(prepared["visit"][2]), "provisional": prepared["visit"][3]}))
+    if "visit" not in prepared:
+        await visit_scope()
+    if "clinic" not in prepared:
+        await clinic_scope()
+    return prepared["clinic"], prepared["visit"]

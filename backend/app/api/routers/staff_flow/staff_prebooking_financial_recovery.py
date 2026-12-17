@@ -10,7 +10,7 @@ from psycopg import Error as DatabaseError
 from fastapi.concurrency import run_in_threadpool
 
 from app.api.routers.staff_flow import prebooking_progress
-from app.insurance import (commercial, prebooking, prebooking_271, prebooking_agent, prebooking_coordination, prebooking_diagnostics, prebooking_ecw, prebooking_knowledge, prebooking_library, prebooking_secondary,
+from app.insurance import (commercial, prebooking, prebooking_271, prebooking_agent, prebooking_benefit_review, prebooking_coordination, prebooking_diagnostics, prebooking_ecw, prebooking_knowledge, prebooking_library, prebooking_secondary,
                            prebooking_recovery, prebooking_requirements, prebooking_runtime, stedi_payers, visit_estimate)
 from app.insurance.stedi_benefits.fields import _procedure, _stedi_entries
 from app.insurance.stedi_benefits.linked import same_member_and_medical_plan
@@ -66,9 +66,7 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
     registered = ecw_policy or {}
     coordination = {}
     secondary_contact = None
-    if provisional or current and (current.get("qmb_protected") or current.get("cost_share_protected")):
-        return current, evidence, unresolved
-    if current and (current.get("collection") or {}).get("amount_cents") is not None and not unresolved:
+    if provisional:
         return current, evidence, unresolved
     recovered_categories: set[str] = set()
     diagnostic_facts: dict = {}
@@ -86,7 +84,15 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
         if current and (current.get("collection") or {}).get("amount_cents") is not None and not (unresolved - recovered_categories):
             return current
         return None
-    prebooking_progress.publish("recovering_eligibility")
+
+    def review():
+        return prebooking_benefit_review.completeness(current)
+
+    def stop():
+        findings = review()
+        if complete() and not findings["missing_fields"] and not findings["conflicting_accumulators"]:
+            return "benefits_reconciled"
+        return None
 
     async def inspect_raw():
         nonlocal current, evidence
@@ -210,18 +216,26 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
 
     def available():
         gaps = gaps_now()
+        findings = review()
+        descriptive_gaps = findings["missing_fields"] or findings["conflicting_accumulators"]
         tools = {}
-        if evidence.get("x12") or any(source.get("x12") for source in (evidence.get("_service_payloads") or {}).values()):
+        has_raw = evidence.get("x12") or any(source.get("x12") for source in (evidence.get("_service_payloads") or {}).values())
+        if has_raw:
             tools["inspect_raw_271"] = inspect_raw
-        if gaps & (_PAYER_GAPS | {"clinic_rate", "network_tier"}):
+        if descriptive_gaps or gaps & (_PAYER_GAPS | {"clinic_rate", "network_tier"}):
             tools["read_clinical_library"] = refresh_library
-        if gaps & _PAYER_GAPS:
+        if descriptive_gaps or gaps & _PAYER_GAPS:
             tools["read_payer_knowledge"] = read_payer_knowledge
-        if not uncertain and "secondary_coverage" in gaps and context:
+        protected = current and (current.get("qmb_protected") or current.get("cost_share_protected"))
+        if not uncertain and not protected and "secondary_coverage" in gaps and context:
             if (payer.get("transactionSupport") or {}).get("coordinationOfBenefits") == "SUPPORTED":
                 tools["check_payer_coordination"] = check_coordination
             tools["verify_secondary_benefits"] = verify_secondary
-        if not uncertain and gaps & (_PAYER_GAPS - {"secondary_coverage"}) and context and not stedi_payers.original_medicare_route(payer):
+        execution = prebooking_runtime.current.get()
+        can_submit = (not uncertain and not protected and (not has_raw or "inspect_raw_271" in recovery.attempts)
+                      and (execution is None or execution.seconds_left() > 16))
+        if (can_submit and gaps & (_PAYER_GAPS - {"secondary_coverage"}) and context
+                and not stedi_payers.original_medicare_route(payer) and complete() is None):
             tools["targeted_service_inquiry"] = targeted_check
         if (uncertain or current is None or unresolved - recovered_categories) and os.getenv("PREBOOKING_DIAGNOSTICS_LOG_GROUP"):
             tools["read_transaction_diagnostics"] = inspect_diagnostics
@@ -229,15 +243,28 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
             tools["retry_financial_calculation"] = retry_calculation
         return tools
 
-    recovery = prebooking_agent.Recovery(max_actions=8)
-    await recovery.run(available, lambda: {
-        **prebooking_knowledge.facts("billing_protection" if "billing_protection" in gaps_now() else None),
-        "cause": "financial_evidence", "gaps": sorted(gaps_now()),
-        "completed_service_categories": sorted(evidence.get("_service_payloads") or {}),
-        "uncertain_submission": uncertain, "diagnostics": diagnostic_facts, "evidence_summary": diagnostics})
+    recovery = prebooking_agent.Recovery(max_actions=8, stage="financial_evidence")
+
+    def facts():
+        return {
+            **prebooking_knowledge.facts("billing_protection" if "billing_protection" in gaps_now() else None),
+            "cause": "financial_evidence", "gaps": sorted(gaps_now()), **review(),
+            "completed_service_categories": sorted(evidence.get("_service_payloads") or {}),
+            "uncertain_submission": uncertain, "diagnostics": diagnostic_facts, "evidence_summary": diagnostics,
+        }
+
+    if not stop():
+        prebooking_progress.publish("recovering_eligibility")
+    await recovery.run(available, facts, stop=stop, report=lambda name, result: {
+        **facts(), "outcome": "evidence_reconciled" if stop() else
+        "evidence_updated" if result is not None else "gaps_remain"})
     if current is not None:
+        current["benefit_review"] = {**review(), "stop_reason": recovery.stop_reason}
         current["coordination_status"] = diagnostics.get("secondary_status") or diagnostics.get("coordination_status")
         if secondary_contact:
             current["_secondary_contact"] = secondary_contact
-        current["_financial_recovery"] = {"uncertain_submission": uncertain, "attempts": recovery.attempts}
+        current["_financial_recovery"] = {"uncertain_submission": uncertain or any(recovery.attempts.get(tool) == "source_deadline"
+                                            for tool in ("targeted_service_inquiry", "verify_secondary_benefits",
+                                                         "check_payer_coordination")), "attempts": recovery.attempts,
+                                          "stop_reason": recovery.stop_reason}
     return current, evidence, unresolved - recovered_categories

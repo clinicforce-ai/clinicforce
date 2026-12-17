@@ -149,7 +149,7 @@ def test_prebooking_agent_recovers_raw_office_copay_and_reference(monkeypatch):
     assert {"phase": "recovering_eligibility"} in events
     result = events[-1]["result"]
     assert payer_calls == ["30", "98"]
-    assert model_calls[0] == ["start_estimate"]
+    assert model_calls[0] == ["start_estimate", "plan_visit_scope"]
     assert any("inspect_raw_271" in tools for tools in model_calls)
     assert result["network_status"] == "in_network"
     assert result["lines"][0]["rate_basis"] == "bcbstx_rate_fallback"

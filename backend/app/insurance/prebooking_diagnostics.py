@@ -18,7 +18,8 @@ _STATUS = {"uncertain_submission", "provider_access", "payer_route", "patient_id
            "identity_conflict", "identity_source_unavailable", "identity_source_deadline", "identity_db_statement_timeout",
            "identity_db_access_denied", "identity_db_schema_missing", "identity_db_unavailable", "object_access_denied",
            "object_not_found", "invalid_digest", "object_scope_mismatch", "source_unavailable",
-           "ecw_not_configured", "ecw_deadline", "ecw_source_unavailable"}
+           "ecw_not_configured", "ecw_deadline", "ecw_source_unavailable", "ecw_member_search_not_advertised",
+           "ecw_member_search_unavailable", "ecw_member_search_incomplete"}
 
 
 def read() -> dict | None:

@@ -24,6 +24,7 @@ class Resolution:
     outcome: str
     details: dict | None = None
     policy: dict | None = None
+    dependencies: tuple[str, ...] = ()
 
 
 def _scope(practice_id: str) -> list[str]:
