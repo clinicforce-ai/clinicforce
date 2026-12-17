@@ -14,8 +14,28 @@ def _clinic_today():
     return datetime.now(ZoneInfo('America/New_York')).date()
 
 
+def _booked_card_hold(result: dict, guidance: dict) -> bool:
+    card = result.get('card_check') or {}
+    amount = guidance.get('amount_cents')
+    return (result.get('payment_mode') == 'insurance' and bool(result.get('appointment_id'))
+            and not (type(amount) is int and amount >= 0)
+            and (card.get('status') in {'conflict', 'multiple_cards'}
+                 or card.get('verified_policy_source') == 'ecw'))
+
+
 def apply(result: dict, guidance: dict, review: dict | None = None) -> dict:
     guidance = stedi_office_copay.apply(result, guidance, review)
+    if _booked_card_hold(result, guidance):
+        card = result['card_check']
+        pending = ('the visit benefits needed for collection are incomplete'
+                   if card.get('verified_policy_source') == 'ecw'
+                   else 'ClinicForce verifies the insurance policy')
+        return {**guidance, 'amount_cents': 0, 'status': 'zero_advance',
+                'basis': 'claim_after_service',
+                'collection_rule': {'mode': 'clinic_zero_arrival_default',
+                                    'reference': 'Booked insurance policy verification hold'},
+                'reason': f'Collect $0 at check-in while {pending}. The final patient balance remains open.',
+                'patient_message': 'No payment is requested at check-in. The final balance follows the claim.'}
     if result.get('eligibility_request_state') in {'pending', 'indeterminate'}:
         return {**guidance, 'amount_cents': None, 'status': 'action_required',
                 'basis': 'eligibility_pending',

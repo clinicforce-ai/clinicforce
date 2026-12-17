@@ -317,7 +317,9 @@ def restore_active_blue_cross_insurance(result: dict, case: dict) -> None:
 
 def retain_conflicted_insurance(result: dict, case: dict) -> bool:
     """Keep conflicting payer coverage in insured review, including old cash saves."""
-    conflict = bool((result.get('benefits') or {}).get('coverage_status_conflict'))
+    conflict = (bool((result.get('benefits') or {}).get('coverage_status_conflict'))
+                or bool(result.get('appointment_id') and (result.get('card_check') or {}).get('status')
+                        in {'conflict', 'multiple_cards'}))
     if conflict and result.get('cash_fallback') is not None and (case.get('visit_review') or {}).get('payment_mode') != 'cash':
         result.update(payment_mode='insurance')
         result.pop('cash_fallback', None)

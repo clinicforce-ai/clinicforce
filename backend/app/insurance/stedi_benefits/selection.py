@@ -14,6 +14,21 @@ from app.insurance.provider_specialty import office_role
 from app.insurance.stedi_payers import original_medicare_271
 
 
+_WALMART_PREMIER = 'WALMART NATIONAL OFFERINGS PREMIER PPO PLAN FAMILY'
+_WALMART_TELEHEALTH_NOTE = 'DOCTOR ON DEMAND BY INCLUDED HEALTH TELEHEALTH VISITS ARE PAID AT 100%.'
+
+
+def _walmart_premier_office_row(row: dict) -> dict:
+    """Remove the 2026 product-wide vendor note from the specialist office row."""
+    if (row.get('code') in {'A', 'B'} and '98' in (row.get('serviceTypeCodes') or [])
+            and not _procedure(row) and _network_indicator(row) in {'Y', 'YES', 'IN_NETWORK'}
+            and {note.strip().upper() for note in _benefit_notes(
+                [row.get('messages'), row.get('additionalInformation')])}
+            == {'SPECIALIST', _WALMART_TELEHEALTH_NOTE}):
+        return {**row, 'messages': ['SPECIALIST OFFICE VISIT'], 'additionalInformation': None}
+    return row
+
+
 @dataclass
 class BenefitRows:
     entries: list[dict[str, Any]]
@@ -91,6 +106,10 @@ def select_benefit_rows(payload: dict[str, Any], service_type_code: str,
         # in-person office copay, even when the payer omits POS on that row.
         role = ' '.join(str(value).casefold() for value in (provider_specialties or []))
         office_provider_role = office_role(provider_specialties or [])
+        if (office_provider_role == 'specialist' and (service_date or '').startswith('2026-')
+                and str(payload.get('payerId') or '') in {'84980', 'QDTRP'}
+                and [name.upper() for name in plan_details(payload)['names']] == [_WALMART_PREMIER]):
+            entries = [_walmart_premier_office_row(row) for row in entries]
         if office_provider_role:
             opposite = 'PCP' if office_provider_role == 'specialist' else 'Specialist'
             entries = [row for row in entries if row.get('code') not in {'A', 'B'} or not any(

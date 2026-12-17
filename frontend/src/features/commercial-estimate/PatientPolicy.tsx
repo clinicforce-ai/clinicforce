@@ -233,16 +233,18 @@ export default function PatientPolicy({
                   matched:
                     'Card OCR matched the available eCW policy details before the payer check.',
                   payer_verified:
-                    'The payer confirmed the card-based policy for this visit. Update the differing eCW coverage details.',
+                    result.card_check.verified_policy_source === 'ecw'
+                      ? 'ClinicForce verified the eCW policy with the payer for this visit. The card discrepancy remains in the visit record.'
+                      : 'The payer confirmed the card-based policy for this visit.',
                   conflict: result.card_check.independent_ecw_check
-                    ? 'The saved card differs from eCW. ClinicForce checked the selected first eCW policy independently; review the card before changing policy details.'
+                    ? 'The saved card differs from eCW. ClinicForce checked the selected first eCW policy independently.'
                     : result.recovery?.outcome === 'recovered'
                       ? 'The payer confirmed the card-based check. eCW was not changed.'
                       : result.recovery?.state === 'pending'
                         ? 'The card and eCW differ. A single card-based payer check is in progress.'
                         : result.card_check.alternative_supported
-                          ? 'The card and eCW differ. The card-based check did not confirm this policy. Review both sources.'
-                          : 'The card and eCW differ. There was not enough matching evidence to send a card-based check.',
+                          ? 'ClinicForce could not verify the policy from the card-based payer check.'
+                          : 'ClinicForce has insufficient evidence to verify this card against the policy.',
                   unverified: result.card_check.supplementary_plan
                     ? `${result.card_check.supplementary_plan} appears on a separate supplement card${result.card_check.reference_only ? ' awaiting staff confirmation' : ''}. Original Medicare remains the primary payer; the card does not verify active benefits or an amount to collect.`
                     : result.card_check.reference_only
@@ -256,7 +258,8 @@ export default function PatientPolicy({
                       : result.card_check.failure_reason === 'ecw_patient_unlinked'
                         ? 'No eCW patient was linked for card lookup. Link the patient or upload the card here.'
                         : 'No insurance card was available to compare with eCW before the payer check.',
-                  multiple_cards: 'Multiple card sets need review. No new Stedi check was sent.',
+                  multiple_cards:
+                    'ClinicForce could not identify one applicable policy from the saved cards.',
                   unavailable:
                     result.card_check.failure_reason === 'card_read_timeout'
                       ? 'The insurance-card read timed out. Retry the card preview or upload the card here.'
