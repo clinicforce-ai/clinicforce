@@ -43,9 +43,9 @@ async def recover(practice_id: str, details: dict, payer: dict, day: str) -> dic
 
 def _stored_card_patients(practices: list[str], dob: str) -> list[dict]:
     """Select a short DOB shortlist of confirmed patients with saved or eCW cards."""
-    from app.core import staff_store
+    from app.core import patient_store
 
-    with staff_store._connection() as db:
+    with patient_store._connection() as db:
         db.execute("SET LOCAL statement_timeout = '1500ms'")
         return db.execute("""SELECT p.id,p.practice_id,p.given_name,p.family_name,p.ecw_patient_id
             FROM staff_patients p WHERE p.practice_id=ANY(%s) AND p.birth_date=%s
