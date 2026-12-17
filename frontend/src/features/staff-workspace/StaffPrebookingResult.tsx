@@ -120,15 +120,21 @@ export default function StaffPrebookingResult({
             ? 'Insurer rejected inquiry'
             : 'Insurer gave no coverage answer'
   const resultLabel =
-    result.collection.amount_cents == null
-      ? 'Collection amount not calculated'
-      : result.collection.basis === 'refundable_clinic_deposit'
-        ? 'Refundable clinic deposit'
-        : priced
-          ? result.estimate_status === 'conditional'
-            ? 'Conditional estimate'
-            : 'Estimate ready'
-          : 'Arrival amount ready'
+    result.collection.decision === 'deferred'
+      ? 'Upfront collection deferred'
+      : result.collection.decision === 'partial'
+        ? 'Partial collection'
+        : result.collection.decision === 'self_pay'
+          ? 'Self-pay estimate'
+          : result.collection.amount_cents == null
+            ? 'Collection amount not calculated'
+            : result.collection.basis === 'refundable_clinic_deposit'
+              ? 'Refundable clinic deposit'
+              : priced
+                ? result.estimate_status === 'conditional'
+                  ? 'Conditional estimate'
+                  : 'Estimate ready'
+                : 'Arrival amount ready'
   const networkSource =
     result.network_status === 'unknown'
       ? null
@@ -192,7 +198,7 @@ export default function StaffPrebookingResult({
               </div>
             </dl>
             <p className="staff-small staff-muted">
-              Verify these payer details with the patient before registration.
+              ClinicForce used these payer details for this decision.
             </p>
           </>
         ) : (
@@ -283,6 +289,27 @@ export default function StaffPrebookingResult({
         <strong>{money(result.collection.amount_cents)}</strong>
         <small>{result.collection.reason}</small>
       </div>
+      {result.collection.amount_cents === 0 && result.payer_call && (
+        <section className="prebooking-review" aria-label="Call the insurance company">
+          <h3>{result.payer_call.name || result.payer} call guide</h3>
+          <p>
+            {result.payer_call.phone ? (
+              <>
+                Call <a href={`tel:${result.payer_call.phone}`}>{result.payer_call.phone}</a>
+              </>
+            ) : (
+              'The payer did not supply a phone number in this check. Use the provider services number on the patient’s insurance card.'
+            )}
+          </p>
+          {result.payer_call.source && <a href={result.payer_call.source}>Payer contact source</a>}
+          <p>
+            <strong>What to say:</strong> “{result.payer_call.script}”
+          </p>
+          <p className="staff-small staff-muted">
+            ClinicForce’s $0 upfront decision requires no call to take effect.
+          </p>
+        </section>
+      )}
       {result.collection.basis === 'refundable_clinic_deposit' &&
         (result.deposit_lines?.length ?? 0) > 0 && (
           <div className="prebooking-cost-card" role="note">

@@ -27,6 +27,7 @@ TAG_NAMES = {
 
 TAG_GUIDES = [
     ("Patient account", "Register, sign in, inspect the current session, and edit the patient profile. A portal patient is a different identity from a clinic's `staff_patients` row."),
+    ("Patient pre-booking", "Use the signed-in patient profile and insurance card to calculate an upfront visit amount, ask for a missing visit detail, or show an itemized self-pay estimate."),
     ("Patient records and files", "Upload or remove patient documents, add manual records, choose S3 or encrypted Google Drive storage, and read the workspace. PostgreSQL holds metadata and selected FHIR JSON; object storage holds file bytes."),
     ("EHR connections", "Authorize Epic/MyChart or eClinicalWorks/healow, handle callbacks, inspect live records, and import selected data. The backend owns OAuth state and calls the EHR; the browser does not receive provider credentials."),
     ("Health links and clinician view", "Create a patient-controlled SMART Health Link, verify its PIN, and render the clinician summary. External links have a separate import path. A share is not a clinic insurance intake."),
@@ -42,6 +43,8 @@ TAG_GUIDES = [
 
 
 def _tag_for(path: str) -> str:
+    if path.startswith("/api/patient/prebooking/"):
+        return "Patient pre-booking"
     if path.startswith("/api/patient/idme"):
         return "Patient identity"
     if path.startswith("/api/patient/epic") or path.startswith("/api/patient/ecw") or path.startswith("/api/patient/google-"):

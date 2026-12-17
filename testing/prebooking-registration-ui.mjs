@@ -8,7 +8,6 @@ let checks = 0
 let discoveries = 0
 let cardEmails = 0
 let ecwLookups = 0
-let recoveryChecks = 0
 const result = {
   coverage: { status: 'active_today', message: 'Synthetic active coverage.', coverage_start: null, coverage_end: null },
   payer: 'Example Health', checked_at: '2026-12-15T12:00:00Z', checked_on: '2026-12-15', check_ids: ['ec_synthetic'],
@@ -34,12 +33,6 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
     discoveries++
     assert.equal(route.request().postDataJSON().member_id, '')
     body = { status: 'matched', payer_id: 'NEW', payer_name: 'Other Health', member_id: 'SYNTHETIC789', relationship: 'self', message: 'One policy found.' }
-  }
-  else if (path === '/api/staff/prebooking-estimate/recovery-check') {
-    const variants = ['full', 'without_member', 'without_birth_date']
-    assert.equal(route.request().postDataJSON().variant, variants[recoveryChecks])
-    recoveryChecks++
-    body = { status: 'unresolved', error_codes: ['75'], message: 'No patient identified.' }
   }
   else if (path === '/api/staff/intakes/ecw-lookup') {
     ecwLookups++
@@ -69,8 +62,8 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
     checks++
     const inquiry = route.request().postDataJSON()
     assert.equal(inquiry.payer_id, checks === 3 ? 'NEW' : 'EXAMPLE')
-    assert.equal(inquiry.given_name, checks === 3 ? 'Pat' : '')
-    assert.equal(inquiry.family_name, checks === 3 ? 'Example' : '')
+    assert.equal(inquiry.given_name, 'Pat')
+    assert.equal(inquiry.family_name, 'Example')
     assert.equal(inquiry.birth_date, '1980-01-01')
     assert.equal(inquiry.reason, 'Office consultation')
     body = checks === 1 ? result : checks === 3 ? { ...result, patient_registration: { ...result.patient_registration, member_id: 'SYNTHETIC789' } }
@@ -83,11 +76,12 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
 try {
   await page.goto(process.env.UI_URL || 'http://127.0.0.1:5182/?staff')
   await page.getByRole('button', { name: 'Check before booking' }).click()
-  assert.equal(await page.getByLabel("Patient's first name").count(), 0)
-  assert.equal(await page.getByLabel("Patient's last name").count(), 0)
+  await page.getByLabel('Patient first name on insurance card').fill('Pat')
+  await page.getByLabel('Patient last name on insurance card').fill('Example')
   await page.getByLabel("Patient's birth date").fill('1980-01-01')
   await page.getByLabel('Member ID').fill('SYNTHETIC123')
   await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
+  await page.getByLabel('What service is planned for this visit?').waitFor()
   assert.equal(checks, 0)
   await page.getByLabel('Insurance company').fill('Example')
   await page.getByRole('option', { name: 'Example Health (EXAMPLE)' }).click()
@@ -119,16 +113,8 @@ try {
   await page.getByRole('button', { name: 'Email upload link' }).click()
   await page.getByText(/SES accepted the card request to caller@example.invalid/).waitFor()
   assert.equal(cardEmails, 2)
-  await page.getByLabel('First name on card').fill('Pat')
-  await page.getByLabel('Last name on card').fill('Example')
-  await page.getByRole('button', { name: 'Recover coverage' }).click()
-  await page.getByRole('button', { name: 'Use confirmed insurance details' }).waitFor()
-  assert.equal(recoveryChecks, 3)
-  assert.equal(discoveries, 1)
-  await page.getByRole('button', { name: 'Use confirmed insurance details' }).click()
-  await registration.getByText('Example, Pat').waitFor()
-  assert.equal(checks, 3)
-  console.log('PASS: member-only form and registration-first identity gating')
+  assert.equal(await page.getByRole('button', { name: 'Recover coverage' }).count(), 0)
+  console.log('PASS: patient registration stays separate from card availability')
 } finally {
   await browser.close()
 }
