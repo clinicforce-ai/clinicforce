@@ -152,10 +152,10 @@ async def saved_previsit(case_id: str, request: _api.Request) -> dict:
     An uncoded PPO Medical Botox injection preview with patient-bound in-network 0%
     injection coinsurance, no copay and $0 remaining on the same medical family's
     deductible and out-of-pocket limit can defer check-in at $0; final claim share remains unresolved.
-    For Cigna, separate exact-CPT
-    Stedi inquiries may supply authorization and financial terms. When every
-    selected line has compatible terms, fee_proxy_estimate shows a provisional
-    BCBS-priced share; an absent copay is treated as $0 in that calculation.
+    A single, member-bound in-network Cigna Open Access Plus Botox office injection without a verified
+    injection copay can defer check-in at $0 under Cigna's Explanation of Estimate rule.
+    Exact-CPT Stedi inquiries may supply authorization and financial terms. When every selected line has compatible
+    terms, fee_proxy_estimate shows a provisional BCBS-priced share with an absent copay treated as $0 for that calculation.
     For a single in-network Cigna OAP office E/M CPT, an explicit family-only
     payer statement permits exact-CPT family accumulator terms in that proxy.
     Diagnosis-qualified exact-CPT terms are excluded from unrelated visits;
