@@ -37,6 +37,7 @@ def case():
     published_plan_benefits.apply_plan_terms(benefits, PLAN, DAY, True)
     return {'benefits': benefits, 'identity': IDENTITY, 'service_date': DAY,
             'payer': 'United Healthcare', 'plan_details': {'stedi': deepcopy(PLAN)},
+            'appointment_context': {'place_of_service': '11'},
             'price_range': {'mode': 'services', 'conditional': True,
                             'service_issues': [], 'lines': [
                                 {'id': 'office', 'code': '99213', 'units': 1,
@@ -57,8 +58,10 @@ def test_exact_qmb_product_collects_zero_despite_raw_accumulators_and_unknown_ne
     assert (guidance['amount_cents'], guidance['basis']) == (0, 'published_uhc_tx_qmb_office')
 
 
-def test_saved_projection_refreshes_match_and_rejects_changed_product():
+@pytest.mark.parametrize('code', ['99203', '99213'])
+def test_saved_projection_refreshes_match_and_rejects_changed_product(code):
     result = case()
+    result['price_range']['lines'][0]['code'] = code
     result['benefits'].pop('published_plan_rule')
     saved = {'previsit_context': {'result': result, 'source': {}, 'inputs': {}, 'payer_id': ''}}
     projected = api._previsit_result(saved)
@@ -116,15 +119,28 @@ def test_older_saved_response_restores_identifiers_only_from_its_verified_raw(mo
     assert 'plan_number' not in changed['plan_details']['stedi']
 
 
-def test_exact_product_reports_referral_and_delegated_authorization_review():
+@pytest.mark.parametrize('code', ['99203', '99213'])
+@pytest.mark.parametrize('dated', [True, None, False])
+def test_exact_product_reports_referral_and_delegated_authorization_review(code, dated):
     result = case()
-    result.update(codes=[{'id': 'office', 'code': '99213', 'units': 1}], benefit_source='Stedi')
+    result.update(codes=[{'id': 'office', 'code': code, 'units': 1}], benefit_source='Stedi')
+    result['benefits'].update(service_date_matches=dated, coverage_evidence={'status': 'ACTIVE'})
     context = {'service_date': DAY, 'payer_names': {'unitedhealthcare'},
                'plans': PLAN['names'], 'member_id': 'SYNTHETIC',
                'pos': '11', 'rendering_npi': '1111111111'}
     decisions = evaluate(result, context, [])
-    assert decisions['referral']['status'] == 'Required'
+    assert decisions['referral']['status'] == ('Verification required' if dated is False else 'Required')
     assert decisions['authorization']['status'] == 'Verification required'
+    if dated is not False:
+        assert 'ePRG' in decisions['authorization']['reason']
+
+
+@pytest.mark.parametrize('pos,modifiers', [('10', []), ('', []), ('11', ['95'])])
+def test_new_patient_qmb_zero_requires_unmodified_physician_office_service(pos, modifiers):
+    result = case()
+    result['appointment_context']['place_of_service'] = pos
+    result['price_range']['lines'][0].update(code='99203', modifiers=modifiers)
+    assert collection_guidance.build(result)['basis'] != 'published_uhc_tx_qmb_office'
 
 
 @pytest.mark.parametrize('change', [

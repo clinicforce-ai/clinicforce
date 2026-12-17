@@ -1,7 +1,7 @@
 """Zero arrival collection for verified UHC Medicare office scenarios."""
 
 from app.insurance.identity import patient_benefits_bound
-from app.insurance.published_plan_benefits import UHC_TX_QMB_H4514_024_2026
+from app.insurance.published_plan_benefits import UHC_TX_QMB_H4514_024_2026, UHC_TX_QMB_OFFICE_CODES
 
 
 def apply(result: dict, guidance: dict, amount: int | None, unresolved_order: bool,
@@ -10,6 +10,9 @@ def apply(result: dict, guidance: dict, amount: int | None, unresolved_order: bo
     benefits = result.get('benefits') or {}
     price = result.get('price_range') or {}
     lines = price.get('lines') or []
+    line = lines[0] if len(lines) == 1 else {}
+    code = line.get('code')
+    pos = (result.get('appointment_context') or {}).get('place_of_service')
     identity = result.get('identity') or benefits.get('identity') or {}
     matched_office = (
         benefits.get('published_plan_rule') == UHC_TX_QMB_H4514_024_2026
@@ -22,15 +25,16 @@ def apply(result: dict, guidance: dict, amount: int | None, unresolved_order: bo
         and not benefits.get('historical_only') and not source_errors
         and not line_blocker and not price.get('service_issues')
         and result.get('refresh_requires_selection') is not True
-        and price.get('mode') == 'services' and len(lines) == 1
-        and (not result.get('selected_ids') or result['selected_ids'] == [lines[0].get('id')])
-        and lines[0].get('code') == '99213' and lines[0].get('units') == 1
-        and (lines[0].get('benefits') or {}).get('active') is True
-        and (lines[0].get('benefits') or {}).get('copay_cents') == 0
+        and price.get('mode') == 'services'
+        and (not result.get('selected_ids') or result['selected_ids'] == [line.get('id')])
+        and code in UHC_TX_QMB_OFFICE_CODES and line.get('units') == 1
+        and (code == '99213' or (pos == '11' and not line.get('modifiers')))
+        and (line.get('benefits') or {}).get('active') is True
+        and (line.get('benefits') or {}).get('copay_cents') == 0
     )
     if matched_office:
         guidance.update(status='zero_advance', basis='published_uhc_tx_qmb_office',
-            reason='The matched 2026 UHC Dual Complete QMB plan publishes a $0 specialist office visit. QMB billing protection prohibits collecting Medicare cost sharing for covered care. Collect $0 for the proposed CPT 99213 visit; confirm the referral, provider participation and final billed services.')
+            reason=f'The matched 2026 UHC Dual Complete QMB plan publishes a $0 specialist office visit. QMB billing protection prohibits collecting Medicare cost sharing for covered care. Collect $0 for the proposed CPT {code} visit. Confirm the referral, provider participation and final billed services.')
         return 0
     card = result.get('card_check') or {}
     selected = lines[0] if len(lines) == 1 else {}
