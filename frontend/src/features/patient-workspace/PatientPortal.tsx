@@ -80,6 +80,9 @@ export default function PatientPortal({ onBack }: PatientPortalProps) {
         </div>
       )}
 
+      <a className="button button-ghost" href="/?prebooking">
+        Check visit cost before booking
+      </a>
       <div className="workspace-stats" aria-label="Workspace summary">
         <div>
           <FileText aria-hidden="true" />

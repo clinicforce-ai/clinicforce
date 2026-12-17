@@ -11,7 +11,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
 from app.api.routers import staff as _staff
-from app.api.schemas.staff import PrebookingDiscoveryRequest, PrebookingDiscoveryResponse
+from app.api.schemas.prebooking import PrebookingDiscoveryRequest, PrebookingDiscoveryResponse
 from app.insurance import prebooking_discovery, stedi_financial
 from app.insurance.prebooking_bootstrap import configuration, today
 

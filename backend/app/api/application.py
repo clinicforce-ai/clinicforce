@@ -180,11 +180,11 @@ async def collection_audit_request_id(request: Request, call_next):
              'previsit' if path == '/api/doctor/insurance/commercial/appointments/previsit' else
              'prebooking_plan' if path == '/api/staff/prebooking-estimate/plan' else
              'prebooking_discover' if path == '/api/staff/prebooking-estimate/discover' else
-             'prebooking_check' if path == '/api/staff/prebooking-estimate/check' else
+             'prebooking_check' if path in {'/api/staff/prebooking-estimate/check', '/api/patient/prebooking/check'} else
              'identity' if path.startswith('/api/staff/intakes/') and path.endswith('/patient') else None)
     try:
         response = await call_next(request)
-        if share_stage or path.startswith(("/api/staff/intakes", "/api/staff/prebooking-estimate",
+        if share_stage or path.startswith(("/api/staff/intakes", "/api/staff/prebooking-estimate", "/api/patient/prebooking",
                                            "/api/doctor/insurance/commercial")):
             response.headers["X-ClinicForce-Request-ID"] = collection_request_id.get()
         if share_stage:
@@ -237,11 +237,13 @@ app.include_router(staff_router)
 from app.api.routers.staff_registration import router as staff_registration_router
 from app.api.routers.patient_uploads import router as patient_uploads_router
 from app.api.routers.patient_clinic_account import router as patient_clinic_account_router
+from app.api.routers.patient_prebooking import router as patient_prebooking_router
 from app.api.routers.idme import router as idme_router
 from app.api.routers.public_entry import install_access_log_filter, router as public_entry_router
 app.include_router(staff_registration_router)
 app.include_router(patient_uploads_router)
 app.include_router(patient_clinic_account_router)
+app.include_router(patient_prebooking_router)
 app.include_router(idme_router)
 app.add_api_route("/api/doctor/insurance/staff-intake", staff_intake_from_share, methods=["POST"])
 app.include_router(system_router)

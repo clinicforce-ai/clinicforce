@@ -352,7 +352,6 @@ export default function StaffWorkspaceView({ model }: { model: StaffWorkspaceMod
             onBack={() => navigate('patients')}
             onOpenIssues={() => navigate('issues')}
             practiceId={session.practice_id}
-            admin={session.role === 'admin'}
           />
         )}
         {screen === 'issues' && <StaffIssueHistory onBack={() => navigate('patients')} />}

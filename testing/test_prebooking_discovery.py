@@ -10,7 +10,7 @@ from fastapi import FastAPI
 
 from app.api.routers import staff
 from app.api.routers.staff_flow import staff_prebooking_discovery
-from app.api.schemas.staff import PrebookingDiscoveryResponse
+from app.api.schemas.prebooking import PrebookingDiscoveryResponse
 from app.insurance import prebooking_discovery
 from test_visit_estimate import payload
 

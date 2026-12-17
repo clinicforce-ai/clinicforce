@@ -11,6 +11,25 @@ import urllib.request
 from smoke_issue_report import exercise as exercise_issue_report
 
 
+def exercise_prebooking(request):
+    result = json.loads(request("/api/staff/prebooking-estimate/check", "POST", {
+        "given_name": "Synthetic", "family_name": "Release", "birth_date": "1980-01-01",
+        "payer_id": "84980", "insurer_text": "Blue Cross and Blue Shield of Texas",
+        "reason": "EMG", "visit_type": "new", "planning_source": "clinic_scenario",
+        "payment_preference": "self_pay",
+        "selected_services": [{"code": "95907", "units": 1}, {"code": "95886", "units": 1}],
+    }))
+    collection = result["collection"]
+    call = result.get("payer_call") or {}
+    if (collection["amount_cents"] != 0 or collection["decision"] != "deferred"
+            or collection["basis"] != "provisional_service_plan" or not result["planning_provisional"]
+            or result["patient_max_cents"] is not None or result["check_ids"]
+            or not result.get("patient_question") or call.get("phone") != "1-800-451-0287"
+            or not all(code in call.get("script", "") for code in ("95907", "95886"))):
+        raise RuntimeError("Synthetic pre-booking did not defer the provisional visit with payer guidance")
+    print("PASS synthetic pre-booking decision, payer phone, call script and patient question", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("environment", choices=["staging", "production"])
@@ -78,6 +97,7 @@ def main():
             if staff["practice_id"] != "release-qa":
                 raise RuntimeError("Smoke account must belong to the isolated release-qa practice")
             exercise_issue_report(base, request)
+            exercise_prebooking(request)
         finally:
             request("/api/staff/logout", "POST", expected=204)
         try:

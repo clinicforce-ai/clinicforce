@@ -1,28 +1,23 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { ArrowLeft } from 'lucide-react'
 import { ApiError } from '../../services/api/client'
-import StaffPrebookingResult from './StaffPrebookingResult'
 import StaffPrebookingPlan from './StaffPrebookingPlan'
 import { correctedPlan, defaultSelection, withStudyCount } from './prebookingSelection'
 import { visitTypeHint } from './prebookingHints'
 import { answeredReason } from './prebookingReason'
 import PrebookingIssueReport from './PrebookingIssueReport'
-import PrebookingCardRequest from './PrebookingCardRequest'
-import PrebookingRecovery from './PrebookingRecovery'
+import PrebookingPatientFields from './PrebookingPatientFields'
+import PrebookingInsurerField from './PrebookingInsurerField'
+import PrebookingOutcome from './PrebookingOutcome'
+import { checkEstimate } from './prebookingCheck'
 import { usePrebookingEcwLookup } from './usePrebookingEcwLookup'
-import PrebookingBillingProtection, {
-  type PrebookingBillingCheck,
-} from './PrebookingBillingProtection'
 import type { StaffIntake } from '../../services/api/staff-contracts'
 import {
-  checkPrebookingEstimate,
   getPrebookingContexts,
   getPrebookingOptions,
   planPrebookingServices,
-  prebookingEstimateRequest,
   type PrebookingDetails,
   type PrebookingEstimate,
-  type PrebookingDiscovery,
   type PrebookingPlan,
 } from '../../services/api/prebooking-eligibility'
 type Payer = Awaited<ReturnType<typeof getPrebookingOptions>>['payers'][number]
@@ -37,12 +32,10 @@ const empty: PrebookingDetails = {
 export default function StaffPrebookingScreen({
   onBack,
   onOpenIssues,
-  admin,
 }: {
   onBack: () => void
   onOpenIssues: () => void
   practiceId: string
-  admin: boolean
 }) {
   const [payers, setPayers] = useState<Payer[]>([])
   const [insurer, setInsurer] = useState('')
@@ -50,9 +43,15 @@ export default function StaffPrebookingScreen({
   const [contexts, setContexts] = useState<Array<{ id: string; label: string }>>([])
   const [contextId, setContextId] = useState('')
   const [busy, setBusy] = useState<'planning' | 'checking' | null>(null)
+  const checkRunning = useRef(false)
   const [error, setError] = useState('')
   const [form, setForm] = useState<PrebookingDetails>(empty)
-  const [billingProtection, setBillingProtection] = useState<PrebookingBillingCheck | null>(null)
+  const [serviceDate, setServiceDate] = useState(() => new Date().toLocaleDateString('en-CA'))
+  const [paymentPreference, setPaymentPreference] = useState<'insurance' | 'self_pay'>('insurance')
+  const [relationship, setRelationship] = useState<'self' | 'dependent'>('self')
+  const [subscriberFirst, setSubscriberFirst] = useState('')
+  const [subscriberLast, setSubscriberLast] = useState('')
+  const [subscriberBirth, setSubscriberBirth] = useState('')
   const [reason, setReason] = useState('')
   const [visitType, setVisitType] = useState<VisitType>('new')
   const [plan, setPlan] = useState<PrebookingPlan | null>(null)
@@ -113,7 +112,6 @@ export default function StaffPrebookingScreen({
     }
   }, [insurer, form.payer_id])
   function change(key: keyof PrebookingDetails, value: string) {
-    setBillingProtection(null)
     setForm((current) => ({
       ...current,
       [key]: value,
@@ -146,13 +144,17 @@ export default function StaffPrebookingScreen({
   }
   async function check(event?: FormEvent<HTMLFormElement>, answer?: string) {
     event?.preventDefault()
-    if (busy) return
-    if (!answer && (!form.birth_date || !form.member_id.trim())) {
-      setError('Enter the patient birth date and member ID.')
+    if (checkRunning.current) return
+    if (!answer && (!form.birth_date || !form.given_name.trim() || !form.family_name.trim())) {
+      setError('Enter the patient name and birth date from the insurance card.')
       return
     }
-    if (!answer && !form.payer_id) {
-      setError('Select an insurance company from the search results.')
+    if (
+      !answer &&
+      relationship === 'dependent' &&
+      (!subscriberFirst.trim() || !subscriberLast.trim())
+    ) {
+      setError('Enter the policyholder name for a dependent.')
       return
     }
     const answered = answeredReason(reason, answer, plan)
@@ -165,6 +167,7 @@ export default function StaffPrebookingScreen({
       return
     }
     const useExistingPlan = Boolean(plan && !answer && studyCorrection === null)
+    checkRunning.current = true
     setBusy(useExistingPlan ? 'checking' : 'planning')
     clearResult()
     setError('')
@@ -183,25 +186,30 @@ export default function StaffPrebookingScreen({
         return
       }
       if (!useExistingPlan) setSelected(included)
-      if (!form.birth_date || !form.member_id.trim() || !form.payer_id) {
-        setError(
-          'Plan updated. Enter the birth date, member ID and selected insurer to check Stedi.',
-        )
+      if (!form.birth_date || !form.given_name.trim() || !form.family_name.trim()) {
+        setError('Plan updated. Enter the patient name and birth date to check coverage.')
         return
       }
       setBusy('checking')
-      const estimate = await checkPrebookingEstimate(
-        prebookingEstimateRequest({
-          details: form,
-          billingProtection,
-          insurerText: insurer.trim(),
+      const estimate = await checkEstimate(
+        {
+          form,
+          payerName: insurer.trim(),
+          relationship,
+          subscriberFirst: subscriberFirst.trim(),
+          subscriberLast: subscriberLast.trim(),
+          subscriberBirth: subscriberBirth || null,
+        },
+        {
           reason: nextReason,
           visitType,
-          contextId,
+          serviceDate,
+          paymentPreference,
+          contextId: contextId || null,
           selected: included,
           planningSource:
             studyCorrection === null ? planned.planning.source : 'front_desk_correction',
-        }),
+        },
       )
       showResult(estimate)
     } catch (caught) {
@@ -213,44 +221,7 @@ export default function StaffPrebookingScreen({
             : 'The insurer check could not be completed.',
       )
     } finally {
-      setBusy(null)
-    }
-  }
-  async function checkRecovered({
-    details,
-    payerName,
-    discovery,
-  }: {
-    details: PrebookingDetails
-    payerName: string
-    discovery?: PrebookingDiscovery
-  }) {
-    if (!plan || !Object.keys(selected).length)
-      throw new Error('The visit plan is unavailable. Start a new check.')
-    setBusy('checking')
-    setError('')
-    try {
-      const estimate = await checkPrebookingEstimate(
-        prebookingEstimateRequest({
-          details,
-          billingProtection: null,
-          insurerText: payerName,
-          reason: reason.trim(),
-          visitType,
-          contextId,
-          selected,
-          planningSource: plan.planning.source,
-          discovery,
-        }),
-      )
-      setForm(details)
-      setBillingProtection(null)
-      setInsurer(payerName)
-      showResult(estimate)
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'The corrected insurer check failed.')
-      throw caught
-    } finally {
+      checkRunning.current = false
       setBusy(null)
     }
   }
@@ -264,11 +235,16 @@ export default function StaffPrebookingScreen({
           <div className="staff-eyebrow">Prospective patient</div>
           <h1>Check insurance before booking</h1>
           <p className="staff-muted">
-            Enter the patient's birth date and member ID, then select the insurance company from the
-            Stedi directory. The insurer's matched registration details appear above the estimate.
+            Enter the patient's insurance-card name, birth date, planned visit and insurer.
+            ClinicForce decides the amount to collect before booking.
           </p>
         </div>
-        <PrebookingIssueReport onOpenIssues={onOpenIssues} />
+        <div>
+          <a className="staff-text-button" href="/?prebooking">
+            Patient self-service
+          </a>
+          <PrebookingIssueReport onOpenIssues={onOpenIssues} />
+        </div>
       </header>
       {error && (
         <p className="staff-alert staff-error" role="alert">
@@ -278,96 +254,60 @@ export default function StaffPrebookingScreen({
       <form className="staff-panel" onSubmit={(event) => void check(event)} autoComplete="off">
         <h2>Patient and insurance</h2>
         <div className="staff-two-columns">
-          <label className="staff-field">
-            <span>Patient's birth date *</span>
-            <input
-              type="date"
-              value={form.birth_date}
-              required
-              min="1850-01-01"
-              max={today}
-              disabled={Boolean(busy)}
-              onChange={(event) => change('birth_date', event.target.value)}
-            />
-          </label>
-          <label className="staff-field">
-            <span>Member ID *</span>
-            <input
-              value={form.member_id}
-              required
-              maxLength={80}
-              disabled={Boolean(busy)}
-              onChange={(event) => change('member_id', event.target.value)}
-            />
-            <small>Enter the complete ID from the insurance card.</small>
-          </label>
-          <div className="staff-field">
-            <label htmlFor="prebooking-insurer">Insurance company *</label>
-            <input
-              id="prebooking-insurer"
-              value={insurer}
-              maxLength={200}
-              disabled={Boolean(busy)}
-              aria-describedby="prebooking-insurer-help"
-              placeholder="Search Aetna, BCBS, Cigna…"
-              onChange={(event) => {
-                const value = event.target.value
-                setInsurer(value)
-                setPayers([])
-                setOptionsState(value.trim().length >= 2 ? 'loading' : 'idle')
-                change('payer_id', '')
-              }}
-            />
-            {payers.length > 0 && !form.payer_id && (
-              <div
-                className="prebooking-payer-options"
-                role="listbox"
-                aria-label="Matching insurance companies"
-              >
-                {payers.map((payer) => (
-                  <button
-                    key={payer.id}
-                    type="button"
-                    role="option"
-                    aria-selected={false}
-                    disabled={Boolean(busy)}
-                    onClick={() => {
-                      setInsurer(`${payer.name} (${payer.id})`)
-                      setPayers([])
-                      setOptionsState('idle')
-                      change('payer_id', payer.id)
-                      setForm((current) => ({
-                        ...current,
-                        payer_eligibility_support: payer.eligibility_support ?? null,
-                      }))
-                    }}
-                  >
-                    {payer.name} ({payer.id})
-                    {payer.eligibility_support === 'NOT_SUPPORTED'
-                      ? ' · Stedi eligibility unavailable'
-                      : ''}
-                  </button>
-                ))}
-              </div>
-            )}
-            <small id="prebooking-insurer-help" aria-live="polite">
-              {form.payer_id
-                ? 'Insurer selected.'
-                : optionsState === 'loading'
-                  ? 'Searching insurance companies…'
-                  : optionsState === 'ready' && !payers.length
-                    ? 'No matching insurer found. Search the administrator shown on the card.'
-                    : optionsState === 'failed'
-                      ? 'Payer search is unavailable. Try again when the directory is available.'
-                      : 'Select the insurer from the search results to check this member.'}
-            </small>
-            {/\b(?:phcs|multiplan)\b/i.test(insurer) && !/\bsbma\b/i.test(insurer) && (
-              <small>
-                PHCS and MultiPlan name a provider network. Search for the benefits administrator
-                printed on the card, such as SBMA.
-              </small>
-            )}
-          </div>
+          <PrebookingPatientFields
+            form={form}
+            today={today}
+            serviceDate={serviceDate}
+            relationship={relationship}
+            subscriberFirst={subscriberFirst}
+            subscriberLast={subscriberLast}
+            subscriberBirth={subscriberBirth}
+            busy={Boolean(busy)}
+            onPatientChange={change}
+            onServiceDate={(value) => {
+              setServiceDate(value)
+              clearResult()
+            }}
+            onRelationship={(value) => {
+              setRelationship(value)
+              clearResult()
+            }}
+            onSubscriberFirst={(value) => {
+              setSubscriberFirst(value)
+              clearResult()
+            }}
+            onSubscriberLast={(value) => {
+              setSubscriberLast(value)
+              clearResult()
+            }}
+            onSubscriberBirth={(value) => {
+              setSubscriberBirth(value)
+              clearResult()
+            }}
+          />
+          <PrebookingInsurerField
+            insurer={insurer}
+            payerId={form.payer_id}
+            payers={payers}
+            optionsState={optionsState}
+            busy={Boolean(busy)}
+            onText={(value) => {
+              setInsurer(value)
+              setPayers([])
+              setOptionsState(value.trim().length >= 2 ? 'loading' : 'idle')
+              change('payer_id', '')
+            }}
+            onSelect={(payer) => {
+              setInsurer(`${payer.name} (${payer.id})`)
+              setPayers([])
+              setOptionsState('idle')
+              change('payer_id', payer.id)
+              setForm((current) => ({
+                ...current,
+                payer_eligibility_support: payer.eligibility_support ?? null,
+              }))
+            }}
+          />
           <label className="staff-field">
             <span>Patient visit type (optional)</span>
             <select
@@ -383,6 +323,20 @@ export default function StaffPrebookingScreen({
             </select>
             <small>{visitTypeHint(visitType)}</small>
           </label>
+          <label className="staff-field">
+            <span>Patient's payment choice</span>
+            <select
+              value={paymentPreference}
+              disabled={Boolean(busy)}
+              onChange={(event) => {
+                setPaymentPreference(event.target.value === 'self_pay' ? 'self_pay' : 'insurance')
+                clearResult()
+              }}
+            >
+              <option value="insurance">Use insurance</option>
+              <option value="self_pay">Patient requests self-pay</option>
+            </select>
+          </label>
         </div>
         <label className="staff-field">
           <span>Reason for visit (optional)</span>
@@ -395,16 +349,6 @@ export default function StaffPrebookingScreen({
             placeholder="Example: Headache consultation, or hand numbness with EMG planned"
           />
         </label>
-        {admin && (
-          <PrebookingBillingProtection
-            value={billingProtection}
-            disabled={Boolean(busy)}
-            onChange={(value) => {
-              setBillingProtection(value)
-              clearResult()
-            }}
-          />
-        )}
         {contexts.length === 1 && (
           <p className="staff-small staff-muted">
             {`Clinic provider and office used for pricing: ${contexts[0]?.label || 'None selected'}.`}
@@ -449,30 +393,13 @@ export default function StaffPrebookingScreen({
           update to recheck Stedi. No patient or appointment is saved.
         </p>
       </form>
-      {result && plan && (
-        <StaffPrebookingResult
-          result={result}
-          plan={plan}
-          ecwIntakeId={ecwIntake?.id}
-          ecwStatus={ecwStatus}
-          cardRefresh={cardRefresh}
-        />
-      )}
-      {result && !result.patient_registration && result.check_ids.length > 0 && (
-        <PrebookingRecovery
-          key={result.check_ids.join(':')}
-          result={result}
-          details={form}
-          payerName={insurer}
-          networkContextId={contextId || null}
-          onResolved={checkRecovered}
-        />
-      )}
-      <PrebookingCardRequest
-        key={cardSession}
-        ecwIntakeId={ecwIntake?.id || null}
-        ecwLoading={ecwStatus === 'loading'}
-        suggestedEmail={result?.patient_registration?.email || ''}
+      <PrebookingOutcome
+        result={result}
+        plan={plan}
+        ecwIntake={ecwIntake}
+        ecwStatus={ecwStatus}
+        cardRefresh={cardRefresh}
+        cardSession={cardSession}
         onCardReceived={onCardReceived}
       />
     </div>

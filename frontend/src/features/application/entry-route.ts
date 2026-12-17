@@ -13,6 +13,7 @@ export function parseEntryRoute(location: Pick<Location, 'pathname' | 'search'>)
       : '') ||
     ''
   const upload = query.get('upload') || (clinic && parts.length === 2 ? parts[1] : '') || ''
+  const prebooking = query.get('prebooking') || ''
   const view: View =
     query.get('staff') === 'create'
       ? 'staff-create'
@@ -20,10 +21,12 @@ export function parseEntryRoute(location: Pick<Location, 'pathname' | 'search'>)
         ? 'staff-join'
         : query.has('staff') || parts[0] === 'staff'
           ? 'staff'
-          : query.has('patient') || parts[0] === 'patient'
-            ? 'patient'
-            : clinic || parts[0] === 'upload' || query.has('upload')
-              ? 'patient-upload'
-              : 'landing'
-  return { view, clinic, upload, invitation }
+          : query.has('prebooking')
+            ? 'patient-prebooking'
+            : query.has('patient') || parts[0] === 'patient'
+              ? 'patient'
+              : clinic || parts[0] === 'upload' || query.has('upload')
+                ? 'patient-upload'
+                : 'landing'
+  return { view, clinic, upload, invitation, prebooking }
 }
