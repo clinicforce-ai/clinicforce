@@ -117,6 +117,15 @@
   margin-top: 5px;
 }
 
+.clinical-coverage-warning {
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.clinical-coverage-warning svg {
+  flex-shrink: 0;
+}
+
 .clinical-patient-row > button:last-child {
   flex-shrink: 0;
 }

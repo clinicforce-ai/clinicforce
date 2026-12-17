@@ -334,6 +334,7 @@ export default function ClinicalPatientDashboard({
       day={day}
       patients={group}
       expanded={day === 'search' ? searchExpanded : day === today || day === expandedDay}
+      coverageEnabled={visible && !busy}
       visibleRows={visibleRows[day] || 0}
       onToggle={() =>
         day === 'search'

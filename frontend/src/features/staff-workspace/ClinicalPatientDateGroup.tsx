@@ -1,7 +1,8 @@
-import { ChevronRight, Mail } from 'lucide-react'
+import { ChevronRight, Mail, TriangleAlert } from 'lucide-react'
 import type { ClinicalPatient } from '../../services/api/staff-patients'
 import { accountLabel, name } from './clinical-patient-labels'
 import { formatVisitDay } from './clinical-patient-groups'
+import { useEcwCoverageStatuses } from './useEcwCoverageStatuses'
 
 const PATIENTS_PER_GROUP = 50
 
@@ -9,6 +10,7 @@ export default function ClinicalPatientDateGroup({
   day,
   patients,
   expanded,
+  coverageEnabled,
   visibleRows,
   onToggle,
   onShowMore,
@@ -18,12 +20,15 @@ export default function ClinicalPatientDateGroup({
   day: string
   patients: ClinicalPatient[]
   expanded: boolean
+  coverageEnabled: boolean
   visibleRows: number
   onToggle: () => void
   onShowMore: () => void
   onOpen: (patient: ClinicalPatient) => void
   onRequestCard: (patient: ClinicalPatient) => void
 }) {
+  const displayed = patients.slice(0, visibleRows || PATIENTS_PER_GROUP)
+  const coverageStatuses = useEcwCoverageStatuses(displayed, expanded && coverageEnabled)
   return (
     <details className="clinical-visit-group" open={expanded}>
       <summary
@@ -46,7 +51,7 @@ export default function ClinicalPatientDateGroup({
         </span>
       </summary>
       <div>
-        {patients.slice(0, visibleRows || PATIENTS_PER_GROUP).map((patient) => (
+        {displayed.map((patient) => (
           <article className="clinical-patient-row" key={patient.id}>
             <button className="clinical-patient-open" onClick={() => onOpen(patient)}>
               <span>
@@ -56,6 +61,19 @@ export default function ClinicalPatientDateGroup({
                   {accountLabel(patient.account_status)}
                   {patient.ecw_account_number && ` · ACCT ${patient.ecw_account_number}`}
                 </small>
+                {patient.ecw_linked &&
+                  patient.clinic_patient_id &&
+                  coverageStatuses[patient.clinic_patient_id] === 'empty' && (
+                    <span className="staff-status staff-status-attention clinical-coverage-warning">
+                      <TriangleAlert size={14} aria-hidden="true" />
+                      <span>No insurance on file in eCW. Confirm self-pay.</span>
+                    </span>
+                  )}
+                {patient.ecw_linked &&
+                  patient.clinic_patient_id &&
+                  coverageStatuses[patient.clinic_patient_id] === 'unavailable' && (
+                    <small>Could not check eCW coverage.</small>
+                  )}
               </span>
               <span
                 className={`staff-status ${patient.card_status === 'missing' ? 'staff-status-attention' : ''}`}
