@@ -7,6 +7,7 @@ from app.api.routers.commercial_flow.commercial_previsit_saved_identity import r
 from app.api.routers.commercial_flow.commercial_previsit_pricing import _verified_umr_choice_plus
 from app.api.routers.commercial_flow.commercial_previsit_rate_reference import refresh_saved_temporary_rates
 from app.api.routers.commercial_flow import commercial_previsit_epo
+from app.api.routers.commercial_flow.commercial_previsit_benefits import refresh_expired_other_payer
 from app.insurance import aetna_fees, blue_cross_proxy, bluecard_mri_planning, choice_plus_emg_proxy, cigna_clinic_quote, group_contract_support, identity as insurance_identity, payer_fees, published_plan_benefits, uhc_dsnp_office_proxy
 from app.insurance.identity import patient_plan_applies
 from app.insurance.stedi_benefits.normalize import ambiguous_combined_zero_oop
@@ -375,6 +376,7 @@ def _reprice_saved_new_network(result: dict, case: dict, practice_id: str, payer
                   or context.get('source') or {})
         plan = ((result.get('plan_details') or {}).get('stedi') or {})
         benefits = result.get('benefits') or {}
+        refresh_expired_other_payer(benefits, payload, case, source)
         identity = result.get('identity') or benefits.get('identity') or {}
         exact = {**_payer_plan_pricing_source(source, plan, benefits, identity,
                                              str(inputs.get('service_date') or '')),
@@ -403,6 +405,8 @@ def _reprice_saved_new_network(result: dict, case: dict, practice_id: str, payer
         # clinic pricing configuration is temporarily unavailable.
         return
     result['price_range'] = price
+    if benefits.get('expired_other_payer_ids') and price.get('complete'):
+        result['arrival_collection'] = _api.visit_estimate.arrival_collection(price, benefits, case.get('visit_review') or {})
     epo_reference = commercial_previsit_epo.refresh_saved_summary(benefits, price, issues)
     if ((price.get('complete') and (not issues or epo_reference))
             or is_schedule_payer and (price.get('complete') or price.get('lines')

@@ -118,9 +118,9 @@ async def previsit_estimate(value: _api.PrevisitInput, request: _api.Request, ba
     support a charge; a missing amount does not become a $0 clinic default.
     Staff-facing explanations identify the missing payer, provider, CPT or clinic-rate evidence and the next check; a network value without a matched product and provider says No provider-plan network match.
     Pending or indeterminate eligibility returns eligibility_request_state and a null amount. For a completed Stedi visit check, identity.reconciliation_rule=stedi_payer_response binds the payer-returned patient name and member ID without comparing them with eCW registration or Coverage; an eCW difference alone does not block collection. Missing payer-returned identity cannot support a positive insured amount. Saved GET can reproject a prior identity review from a checksum-verified retained 271 without a payer request. Supported advances and approved payer policies still take precedence. For NMCT, potential_office_collection gives a capped, payment-adjusted Stedi STC 98 office copay separately from amount_cents, with QMB status and unpriced proposed services. It is conditional and makes no payer request.
-    A scoped Blue Cross Clinical Library CPT price can appear in
-    temporary_rate_reference as a disclosed planning reference only; it does
-    not establish UnitedHealthcare participation or a collection amount.
+    A scoped Blue Cross Clinical Library CPT price can appear in temporary_rate_reference for planning; participation and collection use their own evidence.
+    For a matched, active NMCT Choice Plus office visit with CPT 95908 and 95886, an omitted service-date echo can still permit dated UHC Commercial and BCBSTX fallback fee references.
+    Payer-order checks use reported coordination effective periods. Expired rows stay in the retained response and a qualifying saved estimate reprices without their collection blocker.
     UnitedHealthcare Medicare Advantage is checked through the UHC payer route;
     the separate Original Medicare integration is outside this workflow.
     benefits.oop_annual_cents reports only a unique individual plan-wide

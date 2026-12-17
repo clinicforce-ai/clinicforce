@@ -16,6 +16,23 @@ def _payer_label(result: dict, fallback: str) -> str:
     return 'UHC' if commercial.is_united_healthcare_payer(result) else current or fallback
 
 
+def other_coverage_cause(result: dict, recovery: dict) -> str:
+    count = recovery.get('active_policy_count')
+    if type(count) is not int:
+        count = sum(row.get('active_medical') is True for row in recovery.get('candidates') or [])
+    if count < 2 and recovery.get('reason_code') != 'multiple_active_policies':
+        return 'the eligibility response reports other coverage without establishing payer order'
+    count_label = f'{count} active policies' if count > 1 else 'more than one active policy'
+    status = (result.get('coordination') or {}).get('status')
+    if status == 'primacy_reported':
+        return (f'the insurance search returned {count_label} but the payer-reported roles '
+                'are not yet tied to this patient and all active policies')
+    if status == 'primacy_conflict':
+        payer = 'UHC' if commercial.is_united_healthcare_payer(result) else 'Stedi'
+        return f'the insurance search returned {count_label} and {payer} COB reported conflicting medical payer roles'
+    return f'the insurance search returned {count_label} and did not identify which pays first'
+
+
 def _mismatch_fields(result: dict) -> str:
     identity = result.get('identity') or (result.get('benefits') or {}).get('identity') or {}
     fields = {row.get('field') for row in [*(identity.get('differences') or []),
@@ -98,6 +115,8 @@ def _collection_action(code: str, result: dict, source_errors: list[dict] | None
             if coordination.get('status') == 'primacy_conflict':
                 return 'ask UHC to reconcile conflicting medical payer roles by benefit scope and visit date, then select the office CPT'
             if coordination.get('status') == 'no_cob_found':
+                if count < 2 and recovery.get('reason_code') != 'multiple_active_policies':
+                    return 'ask UHC to reconcile its other-coverage report with the Stedi COB result for the planned services'
                 return f'ask all payers to establish {order} because Stedi COB found no other plan, then select the office CPT'
             if coordination.get('status') == 'no_benefit_overlap':
                 return 'select the clinician-documented office CPT, then ask each payer which policy covers it because Stedi COB found no overlapping benefits'
