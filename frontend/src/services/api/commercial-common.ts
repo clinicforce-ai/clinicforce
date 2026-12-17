@@ -45,6 +45,7 @@ export type CommercialCardCheck = {
   fields_added?: string[]
   conflicts: string[]
   resolved_conflicts?: string[]
+  verified_policy_source?: 'ecw'
   differences: string[]
   alternative_supported?: boolean
   independent_ecw_check?: boolean

@@ -265,7 +265,7 @@ def _collection_action(code: str, result: dict, source_errors: list[dict] | None
     if code == 'subscriber_birth_date_rejected':
         return 'verify the policyholder and birth date on the insurance card and with the payer, correct the eCW subscriber record, then rerun eligibility'
     if code == 'card_conflict':
-        return 'compare the insurance card with the eCW policy record, correct the mismatched field, and rerun the payer check'
+        return 'allow ClinicForce to verify the booked insurance policy'
     if code == 'multiple_cards':
         return 'confirm the current card and its policy details, then run eligibility for this visit'
     if code == 'member_identity_unverified':
