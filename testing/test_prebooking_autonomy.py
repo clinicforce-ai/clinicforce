@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -8,7 +9,7 @@ from fastapi.responses import JSONResponse
 
 from app.api.routers import patient_prebooking
 from app.api.settings import PUBLIC_BASE_URL
-from app.insurance import prebooking_cash, prebooking_collection, prebooking_good_faith, prebooking_recovery
+from app.insurance import prebooking_cash, prebooking_collection, prebooking_ecw, prebooking_good_faith, prebooking_recovery
 
 
 def test_retry_honors_payer_followup_and_does_not_repeat_an_uncertain_submission():
@@ -95,16 +96,57 @@ def test_patient_route_owns_plan_and_returns_only_the_decision(monkeypatch):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test",
                                      headers={"Origin": PUBLIC_BASE_URL}) as client:
             route = "/api/patient/prebooking/check"
-            body = {"clinic_npi": "1234567893", "reason": "Office visit", "service_date": "2027-01-15"}
-            missing = await client.post(route, json=body)
-            assert missing.status_code == 200, missing.text
-            assert missing.json()["question"] and missing.json()["amount_cents"] == 0
-            decide.assert_not_awaited()
+            body = {"clinic_npi": "1234567893", "reason": "Office visit"}
             result = await client.post(route, json={**body, "insurer": "Example", "member_id": "SYNTHETIC"})
             assert result.status_code == 200, result.text
             assert result.json()["amount_cents"] == 3000
             assert "PRIVATE" not in result.text and result.headers["cache-control"] == "no-store"
             value, actor = decide.await_args.args
             assert value.given_name == "Casey" and value.selected_services[0].code == "99213"
+            assert value.service_date is None and value.payment_preference == "insurance"
+            assert value.subscriber_given_name == "" and value.relationship == "self"
             assert actor["patient_self_service"] is True
     asyncio.run(run())
+
+
+
+def test_ecw_member_and_birth_date_recover_the_bound_policyholder(monkeypatch):
+    ecw = prebooking_ecw.ecw_backend
+    monkeypatch.setattr(ecw, "configured", lambda: True)
+    monkeypatch.setattr(ecw, "settings", lambda: ("synthetic-client", "https://ecw.example.invalid"))
+    access = AsyncMock(return_value="synthetic-token")
+    monkeypatch.setattr(ecw, "_access_token", access)
+    monkeypatch.setattr(ecw, "_read", AsyncMock(side_effect=[
+        {"id": "child", "resourceType": "Patient", "birthDate": "1980-01-01",
+         "name": [{"given": ["Pat"], "family": "Example"}]},
+        {"id": "parent", "resourceType": "RelatedPerson", "birthDate": "1950-01-01",
+         "patient": {"reference": "Patient/child"},
+         "name": [{"given": ["Sam"], "family": "Example"}]},
+    ]))
+    monkeypatch.setattr(ecw, "_search", AsyncMock(return_value=[
+        {"id": "policy", "status": "active", "subscriberId": "MEM123",
+         "beneficiary": {"reference": "Patient/child"},
+         "subscriber": {"reference": "RelatedPerson/parent"},
+         "relationship": {"coding": [{"code": "child"}]},
+         "payor": [{"display": "Example Health"}]},
+    ]))
+    linked = {"id": "clinic-patient", "ecw_patient_id": "child", "given_name": "Pat", "family_name": "Example"}
+    rows = [linked]
+
+    def lookup(query, params):
+        assert params == ("clinic", "1980-01-01", "mem123")
+        assert "i.practice_id = p.practice_id" in query and "p.identity_status = 'confirmed'" in query
+        return SimpleNamespace(fetchall=lambda: rows)
+
+    monkeypatch.setattr(prebooking_ecw.staff_store, "_connection",
+                        lambda: nullcontext(SimpleNamespace(execute=lookup)))
+    values = {"member_id": "MEM123", "birth_date": "1980-01-01"}
+    details = asyncio.run(prebooking_ecw.policy("clinic", values, "2026-12-17"))
+    assert details["given_name"] == "Pat"
+    assert details["relationship"] == "dependent"
+    assert details["subscriber_given_name"] == "Sam"
+    assert details["source"] == {"_patient_id": "child", "coverage_id": "policy"}
+
+    rows.append({**linked, "ecw_patient_id": "another-patient"})
+    assert asyncio.run(prebooking_ecw.policy("clinic", values, "2026-12-17")) is None
+    assert access.await_count == 1

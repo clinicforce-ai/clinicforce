@@ -54,18 +54,14 @@ export type PrebookingPlan = {
   }
 }
 
-export type PrebookingEstimateDetails = PrebookingDetails & {
+export type PrebookingEstimateIdentity = Omit<PrebookingDetails, 'given_name' | 'family_name'>
+
+export type PrebookingEstimateDetails = PrebookingEstimateIdentity & {
   billing_protection?: { status: 'qmb' | 'not_qmb'; reference: string; notes: string } | null
   insurer_text: string
   reason: string
   visit_type: 'new' | 'established' | 'unknown'
-  service_date: string | null
-  payment_preference?: 'insurance' | 'self_pay'
   network_context_id: string | null
-  relationship: 'self' | 'dependent'
-  subscriber_given_name: string
-  subscriber_family_name: string
-  subscriber_birth_date: string | null
   selected_services: Array<{ code: string; units: number }>
   planning_source?: string | null
 }

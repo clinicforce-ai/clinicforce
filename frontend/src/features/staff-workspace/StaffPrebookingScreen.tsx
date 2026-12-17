@@ -9,6 +9,7 @@ import PrebookingIssueReport from './PrebookingIssueReport'
 import PrebookingPatientFields from './PrebookingPatientFields'
 import PrebookingInsurerField from './PrebookingInsurerField'
 import PrebookingOutcome from './PrebookingOutcome'
+import PrebookingAmount from './PrebookingAmount'
 import { checkEstimate } from './prebookingCheck'
 import { usePrebookingEcwLookup } from './usePrebookingEcwLookup'
 import type { StaffIntake } from '../../services/api/staff-contracts'
@@ -16,16 +17,14 @@ import {
   getPrebookingContexts,
   getPrebookingOptions,
   planPrebookingServices,
-  type PrebookingDetails,
+  type PrebookingEstimateIdentity,
   type PrebookingEstimate,
   type PrebookingPlan,
 } from '../../services/api/prebooking-eligibility'
 type Payer = Awaited<ReturnType<typeof getPrebookingOptions>>['payers'][number]
 type VisitType = 'new' | 'established' | 'unknown'
-const empty: PrebookingDetails = {
+const empty: PrebookingEstimateIdentity = {
   payer_id: '',
-  given_name: '',
-  family_name: '',
   birth_date: '',
   member_id: '',
 }
@@ -45,13 +44,7 @@ export default function StaffPrebookingScreen({
   const [busy, setBusy] = useState<'planning' | 'checking' | null>(null)
   const checkRunning = useRef(false)
   const [error, setError] = useState('')
-  const [form, setForm] = useState<PrebookingDetails>(empty)
-  const [serviceDate, setServiceDate] = useState(() => new Date().toLocaleDateString('en-CA'))
-  const [paymentPreference, setPaymentPreference] = useState<'insurance' | 'self_pay'>('insurance')
-  const [relationship, setRelationship] = useState<'self' | 'dependent'>('self')
-  const [subscriberFirst, setSubscriberFirst] = useState('')
-  const [subscriberLast, setSubscriberLast] = useState('')
-  const [subscriberBirth, setSubscriberBirth] = useState('')
+  const [form, setForm] = useState<PrebookingEstimateIdentity>(empty)
   const [reason, setReason] = useState('')
   const [visitType, setVisitType] = useState<VisitType>('new')
   const [plan, setPlan] = useState<PrebookingPlan | null>(null)
@@ -111,7 +104,7 @@ export default function StaffPrebookingScreen({
       window.clearTimeout(timer)
     }
   }, [insurer, form.payer_id])
-  function change(key: keyof PrebookingDetails, value: string) {
+  function change(key: keyof PrebookingEstimateIdentity, value: string) {
     setForm((current) => ({
       ...current,
       [key]: value,
@@ -145,16 +138,8 @@ export default function StaffPrebookingScreen({
   async function check(event?: FormEvent<HTMLFormElement>, answer?: string) {
     event?.preventDefault()
     if (checkRunning.current) return
-    if (!answer && (!form.birth_date || !form.given_name.trim() || !form.family_name.trim())) {
-      setError('Enter the patient name and birth date from the insurance card.')
-      return
-    }
-    if (
-      !answer &&
-      relationship === 'dependent' &&
-      (!subscriberFirst.trim() || !subscriberLast.trim())
-    ) {
-      setError('Enter the policyholder name for a dependent.')
+    if (!answer && !form.birth_date) {
+      setError("Enter the patient's birth date.")
       return
     }
     const answered = answeredReason(reason, answer, plan)
@@ -186,31 +171,19 @@ export default function StaffPrebookingScreen({
         return
       }
       if (!useExistingPlan) setSelected(included)
-      if (!form.birth_date || !form.given_name.trim() || !form.family_name.trim()) {
-        setError('Plan updated. Enter the patient name and birth date to check coverage.')
+      if (!form.birth_date) {
+        setError('Plan updated. Enter the patient’s birth date to check coverage.')
         return
       }
       setBusy('checking')
-      const estimate = await checkEstimate(
-        {
-          form,
-          payerName: insurer.trim(),
-          relationship,
-          subscriberFirst: subscriberFirst.trim(),
-          subscriberLast: subscriberLast.trim(),
-          subscriberBirth: subscriberBirth || null,
-        },
-        {
-          reason: nextReason,
-          visitType,
-          serviceDate,
-          paymentPreference,
-          contextId: contextId || null,
-          selected: included,
-          planningSource:
-            studyCorrection === null ? planned.planning.source : 'front_desk_correction',
-        },
-      )
+      const estimate = await checkEstimate(form, insurer.trim(), {
+        reason: nextReason,
+        visitType,
+        contextId: contextId || null,
+        selected: included,
+        planningSource:
+          studyCorrection === null ? planned.planning.source : 'front_desk_correction',
+      })
       showResult(estimate)
     } catch (caught) {
       setError(
@@ -235,8 +208,7 @@ export default function StaffPrebookingScreen({
           <div className="staff-eyebrow">Prospective patient</div>
           <h1>Check insurance before booking</h1>
           <p className="staff-muted">
-            Enter the patient's insurance-card name, birth date, planned visit and insurer.
-            ClinicForce decides the amount to collect before booking.
+            Enter the patient's birth date, planned visit and available insurance details.
           </p>
         </div>
         <div>
@@ -251,39 +223,20 @@ export default function StaffPrebookingScreen({
           {error}
         </p>
       )}
+      {result && (
+        <PrebookingAmount
+          amount={result.collection.amount_cents}
+          message={result.collection.reason}
+        />
+      )}
       <form className="staff-panel" onSubmit={(event) => void check(event)} autoComplete="off">
         <h2>Patient and insurance</h2>
         <div className="staff-two-columns">
           <PrebookingPatientFields
             form={form}
             today={today}
-            serviceDate={serviceDate}
-            relationship={relationship}
-            subscriberFirst={subscriberFirst}
-            subscriberLast={subscriberLast}
-            subscriberBirth={subscriberBirth}
             busy={Boolean(busy)}
             onPatientChange={change}
-            onServiceDate={(value) => {
-              setServiceDate(value)
-              clearResult()
-            }}
-            onRelationship={(value) => {
-              setRelationship(value)
-              clearResult()
-            }}
-            onSubscriberFirst={(value) => {
-              setSubscriberFirst(value)
-              clearResult()
-            }}
-            onSubscriberLast={(value) => {
-              setSubscriberLast(value)
-              clearResult()
-            }}
-            onSubscriberBirth={(value) => {
-              setSubscriberBirth(value)
-              clearResult()
-            }}
           />
           <PrebookingInsurerField
             insurer={insurer}
@@ -322,20 +275,6 @@ export default function StaffPrebookingScreen({
               <option value="established">Returning to NMCT</option>
             </select>
             <small>{visitTypeHint(visitType)}</small>
-          </label>
-          <label className="staff-field">
-            <span>Patient's payment choice</span>
-            <select
-              value={paymentPreference}
-              disabled={Boolean(busy)}
-              onChange={(event) => {
-                setPaymentPreference(event.target.value === 'self_pay' ? 'self_pay' : 'insurance')
-                clearResult()
-              }}
-            >
-              <option value="insurance">Use insurance</option>
-              <option value="self_pay">Patient requests self-pay</option>
-            </select>
           </label>
         </div>
         <label className="staff-field">

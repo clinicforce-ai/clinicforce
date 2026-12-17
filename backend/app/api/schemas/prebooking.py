@@ -140,18 +140,19 @@ class PrebookingEstimateRequest(PrebookingEligibility, PrebookingPlanRequest):
 
     payer_id: str = Field(default="", max_length=100, description="Selected Stedi payer ID when known; an unlisted administrator can still receive a clinic deposit quote")
     insurer_text: str = Field(default="", max_length=200, description="Insurance administrator printed on the card; used for exact payer matching and labeled clinic deposit fallback")
-    given_name: str = Field(default="", max_length=100, description="Optional for a self-policy inquiry using member ID and birth date; both names are required for a dependent or when the payer needs them")
-    family_name: str = Field(default="", max_length=100, description="Optional for a self-policy inquiry using member ID and birth date; both names are required for a dependent or when the payer needs them")
+    given_name: str = Field(default="", max_length=100, description="Optional legacy input. ClinicForce recovers names in the interactive flow using member and birth-date evidence.")
+    family_name: str = Field(default="", max_length=100, description="Optional legacy input. ClinicForce recovers names in the interactive flow using member and birth-date evidence.")
     member_id: str = Field(default="", max_length=80, description="Optional for name-and-birth-date discovery; needed for a member-bound insured estimate unless the payer returns it")
     selected_services: list[PrebookingSelectedService] = Field(min_length=1, max_length=8)
     planning_source: Literal['explicit_reason', 'bedrock_provisional', 'clinic_scenario', 'front_desk_correction', 'office_baseline', 'reason'] | None = Field(
         default=None, description='Source of the selected service scenario; provisional assumptions never authorize collection')
     payer_eligibility_support: Literal["NOT_SUPPORTED"] | None = Field(default=None, description="Stedi directory option marker; the server verifies an unsupported route before skipping a 270")
     network_context_id: str | None = Field(default=None, max_length=100)
-    service_date: date | None = Field(default=None, description="Tentative date; defaults to today")
+    service_date: date | None = Field(default=None, description="Legacy integration input. The pre-booking screens use the current coverage date.")
     payment_preference: Literal["insurance", "self_pay"] = Field(
-        default="insurance", description="Explicit patient choice for this visit. A failed insurer inquiry never elects self-pay.")
-    relationship: Literal["self", "dependent"] = "self"
+        default="insurance", description="Legacy integration input. The pre-booking screens use insurance coverage by default.")
+    relationship: Literal["self", "dependent"] = Field(default="self",
+        description="Legacy integration input. ClinicForce recovers policyholder information from coverage evidence.")
     subscriber_given_name: str = Field(default="", max_length=100)
     subscriber_family_name: str = Field(default="", max_length=100)
     subscriber_birth_date: date | None = Field(default=None, description="Optional policyholder birth date; Stedi discovery may omit it for a dependent")

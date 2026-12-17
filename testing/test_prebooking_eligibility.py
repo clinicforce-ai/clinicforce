@@ -1156,7 +1156,9 @@ def test_member_and_birth_date_only_do_not_quote_an_unidentified_person():
                     "selected_services": [{"code": "99204", "units": 1}]})
         assert reply.status_code == 200, reply.text
         assert reply.json()["collection"]["amount_cents"] == 0
-        assert "patient name" in reply.json()["collection"]["reason"].lower()
+        assert reply.json()["collection"]["basis"] == "clinic_identity_deferral"
+        assert not reply.json()["patient_given_name"]
+        assert not reply.json().get("patient_question")
         check.assert_not_awaited()
     asyncio.run(run())
 
@@ -1496,6 +1498,56 @@ def test_member_id_and_birth_date_can_fill_one_payer_returned_name():
         raise AssertionError("A partial patient name must not be submitted")
 
 
+def test_member_only_prebooking_recovers_dependent_for_service_inquiry(monkeypatch):
+    async def run():
+        def payer_response(service):
+            answer = response(service=service)
+            answer["subscriber"].update(dateOfBirth="1950-01-01",
+                name={"person": {"firstName": "Sam", "lastName": "Example"}})
+            answer["dependent"] = {"name": {"person": {"firstName": "Pat", "lastName": "Example"}},
+                                   "dateOfBirth": "1980-01-01", "relationToSubscriber": "Child"}
+            return {"outcome": "complete", "payload": answer}
+
+        app = FastAPI()
+        app.include_router(staff.router)
+        inquiry = AsyncMock(side_effect=[payer_response("30"), payer_response("98")])
+        monkeypatch.setattr(staff, "require_staff", AsyncMock(return_value={
+            "practice_id": "clinic", "practice_name": "Example Clinic"}))
+        monkeypatch.setattr(staff_prebooking, "_today", lambda: "2026-10-27")
+        monkeypatch.setattr(staff_prebooking, "_configuration", lambda *_: (PROVIDER, []))
+        monkeypatch.setattr(staff_prebooking.prebooking_ecw, "policy", AsyncMock(return_value=None))
+        monkeypatch.setattr(staff_prebooking.stedi_financial, "credentials", lambda _: "synthetic-key")
+        monkeypatch.setattr(staff_prebooking.prebooking_payer_selection, "resolve", AsyncMock(return_value=PAYER))
+        monkeypatch.setattr(staff_prebooking.provider_specialty, "lookup", AsyncMock(return_value={}))
+        monkeypatch.setattr(staff_prebooking.prebooking_recovery, "benefits_administrator", AsyncMock(return_value=None))
+        monkeypatch.setattr(stedi.Client, "check", inquiry)
+        monkeypatch.setenv("STEDI_EXECUTION_MODE", "commercial_pilot")
+        monkeypatch.setenv("STEDI_LIVE_ELIGIBILITY_ENABLED", "true")
+        monkeypatch.setattr(prebooking_cash.practice_prices, "current", lambda *_: None)
+        monkeypatch.setattr(staff_prebooking, "_estimate_from_payer", lambda *_: {
+            "collection": {"amount_cents": 500, "basis": "office_copay"}, "issues": [], "lines": []})
+
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test",
+                                     headers={"Origin": "http://test"}) as client:
+            reply = await client.post("/api/staff/prebooking-estimate/check", json={
+                "payer_id": "EXAMPLE", "member_id": "MEM123", "birth_date": "1980-01-01",
+                "reason": "Office consultation", "selected_services": [{"code": "99204", "units": 1}],
+            })
+        assert reply.status_code == 200, reply.text
+        result = reply.json()
+        assert result["checked_on"] == "2026-10-27"
+        assert result["patient_given_name"] == "Pat" and result["patient_registration"]["relationship"] == "Child"
+        assert result["collection"]["amount_cents"] == 500 and not result.get("patient_question")
+        first, scoped = [call.args[0] for call in inquiry.await_args_list]
+        assert first["subscriber"] == {"dateOfBirth": "1980-01-01", "memberId": "MEM123"}
+        assert "dependent" not in first and "dates" not in first["encounter"]
+        assert scoped["subscriber"]["name"]["person"]["firstName"] == "Sam"
+        assert scoped["dependent"]["name"]["person"]["firstName"] == "Pat"
+        assert "dates" not in scoped["encounter"]
+
+    asyncio.run(run())
+
+
 def test_registration_details_require_bound_payer_identity_and_do_not_invent_email():
     details = prebooking.fill_payer_name(response(), {**PERSON, "given_name": "", "family_name": ""})
     payload = response()
@@ -1615,7 +1667,7 @@ def test_only_matching_current_medical_coverage_is_active():
     birth_rejected = {"errors": [{"code": "71"}]}
     birth_result = prebooking.evaluate(birth_rejected, PERSON, "2026-10-27")
     assert birth_result["status"] == "payer_rejected"
-    assert "subscriber birth date" in birth_result["message"]
+    assert "patient’s birth date and member ID" in birth_result["message"]
     assert "temporarily unavailable" in prebooking.evaluate(
         {"errors": [{"code": "42"}]}, PERSON, "2026-10-27")["message"]
     assert "clinic administrator" in prebooking.evaluate(
@@ -2068,7 +2120,7 @@ def test_estimate_route_withholds_registration_when_member_dob_cannot_bind_one_p
                 reply = await client.post("/api/staff/prebooking-estimate/check", json=body)
                 assert reply.status_code == 200, reply.text
                 assert reply.json()["coverage"]["status"] == "needs_review"
-                assert "Verify the member details with the insurer" in reply.json()["coverage"]["message"]
+                assert "could not match the policy automatically" in reply.json()["coverage"]["message"]
                 assert reply.json()["patient_registration"] is None
                 assert reply.json()["patient_given_name"] == ""
                 assert reply.json()["collection"]["amount_cents"] == 0
@@ -2079,7 +2131,7 @@ def test_estimate_route_withholds_registration_when_member_dob_cannot_bind_one_p
                 rejected = await client.post("/api/staff/prebooking-estimate/check", json=body)
                 assert rejected.status_code == 200, rejected.text
                 assert rejected.json()["coverage"]["status"] == "payer_rejected"
-                assert "use the insurer's portal" in rejected.json()["coverage"]["message"]
+                assert "could not match a single patient" in rejected.json()["coverage"]["message"]
                 assert rejected.json()["patient_registration"] is None
                 assert rejected.json()["collection"]["amount_cents"] == 0
                 estimate.assert_not_called()
@@ -2112,7 +2164,7 @@ def test_payer_birth_date_rejection_is_explicit_and_stops_before_pricing():
                 assert reply.status_code == 200, reply.text
                 result = reply.json()
                 assert result["coverage"]["status"] == "payer_rejected"
-                assert "subscriber birth date" in result["coverage"]["message"]
+                assert "patient’s birth date and member ID" in result["coverage"]["message"]
                 assert result["network_status"] == "unknown"
                 assert result["allowed_total_cents"] is None
                 assert result["patient_max_cents"] is None
