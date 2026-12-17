@@ -11,10 +11,14 @@ from botocore.config import Config
 
 from app.logs.collection_audit import request_id
 
-_EVENTS = {"prebooking_recovery_attempt", "prebooking_agent_tool", "prebooking_agent_invocation"}
+_EVENTS = {"prebooking_recovery_attempt", "prebooking_agent_tool", "prebooking_agent_invocation", "prebooking_payer_rejection"}
 _STATUS = {"uncertain_submission", "provider_access", "payer_route", "patient_identity",
            "dependent_identity", "visit_date", "payer_rejected", "payer_unavailable", "throttled",
-           "request_rejected", "incomplete_payer_evidence", "calculation_evidence"}
+           "request_rejected", "incomplete_payer_evidence", "calculation_evidence", "identity_not_found",
+           "identity_conflict", "identity_source_unavailable", "identity_source_deadline", "identity_db_statement_timeout",
+           "identity_db_access_denied", "identity_db_schema_missing", "identity_db_unavailable", "object_access_denied",
+           "object_not_found", "invalid_digest", "object_scope_mismatch", "source_unavailable",
+           "ecw_not_configured", "ecw_deadline", "ecw_source_unavailable"}
 
 
 def read() -> dict | None:

@@ -32,9 +32,9 @@ def _scope(practice_id: str) -> list[str]:
     return [practice_id]
 
 
-def _event(source: str, outcome: str, start: float, count: int = 0) -> None:
+def _event(source: str, outcome: str, start: float, count: int = 0, *, reason: str | None = None) -> None:
     collection_event("prebooking_recovery_attempt", stage="identity", source=source, outcome=outcome,
-                     count=count, duration_ms=round((monotonic() - start) * 1000))
+                     reason_code=reason, count=count, duration_ms=round((monotonic() - start) * 1000))
 
 
 def _person_key(details: dict) -> tuple[str, ...]:
@@ -64,7 +64,14 @@ def _historical_candidate(row: dict, details: dict, payer: dict) -> tuple[dict |
         })
         if candidate["given_name"] and prebooking.matches_identity(payload, candidate):
             return {**candidate, **_subscriber_suffix(payload)}, "matched"
-    except (BotoCoreError, ClientError, RuntimeError, ValueError, AttributeError, TypeError, KeyError):
+    except ClientError as exc:
+        error = exc.response.get("Error", {}).get("Code")
+        if error in {"AccessDenied", "AccessDeniedException", "KMS.AccessDeniedException", "403"}:
+            return None, "object_access_denied"
+        if error in {"NoSuchKey", "NotFound", "404"}:
+            return None, "object_not_found"
+        return None, "source_unavailable"
+    except (BotoCoreError, RuntimeError, ValueError, AttributeError, TypeError, KeyError):
         return None, "source_unavailable"
     return None, "no_exact_identity"
 
@@ -79,10 +86,12 @@ def _history(practices: list[str], details: dict, payer: dict) -> tuple[list[dic
     for row in rows:
         start = monotonic()
         found, status = _historical_candidate(row, details, payer)
-        _event("retained_271", status, start, int(found is not None))
+        _event("retained_271", status, start, int(found is not None),
+               reason=status if status in {"object_access_denied", "object_not_found", "invalid_digest",
+                                            "object_scope_mismatch", "source_unavailable"} else None)
         if found:
             candidates.append(found)
-        unavailable |= status == "source_unavailable"
+        unavailable |= status in {"source_unavailable", "object_access_denied", "object_not_found", "invalid_digest"}
     if unavailable and not candidates:
         raise RuntimeError("The matching protected eligibility evidence could not be read.")
     return candidates, False
@@ -108,12 +117,25 @@ def _intake_names(practices: list[str], details: dict, payer: dict) -> list[dict
     return names
 
 
-async def _read(source, *args):
+async def _read(label, source, *args):
+    start = monotonic()
     try:
         return await asyncio.wait_for(run_in_threadpool(source, *args), 5)
-    except (asyncio.TimeoutError, DatabaseError, RuntimeError, ValueError):
-        return None
-
+    except asyncio.TimeoutError:
+        reason = "identity_source_deadline"
+    except DatabaseError as exc:
+        if exc.sqlstate == "57014":
+            reason = "identity_db_statement_timeout"
+        elif exc.sqlstate == "42501":
+            reason = "identity_db_access_denied"
+        elif exc.sqlstate in {"42P01", "42703"}:
+            reason = "identity_db_schema_missing"
+        else:
+            reason = "identity_db_unavailable"
+    except (RuntimeError, ValueError):
+        reason = "identity_source_unavailable"
+    _event(label, "unavailable", start, reason=reason)
+    return None
 
 async def resolve(practice_id: str, details: dict, payer: dict, service_date: str) -> Resolution:
     member = identity.normalized(details.get("member_id"))
@@ -121,16 +143,22 @@ async def resolve(practice_id: str, details: dict, payer: dict, service_date: st
         return Resolution("missing")
     start = monotonic()
     scope = _scope(practice_id)
-    history, intakes, indexed = await asyncio.gather(_read(_history, scope, details, payer),
-        _read(_intake_names, scope, details, payer), _read(_recent, scope, details, payer))
+    history, intakes, indexed = await asyncio.gather(
+        _read("historical_eligibility", _history, scope, details, payer),
+        _read("patient_intake_card", _intake_names, scope, details, payer),
+        _read("identity_index", _recent, scope, details, payer))
     historical, limited = history or ([], False)
     if indexed is not None:
         limited |= len(indexed) > store.MAX_CANDIDATES
-        historical.extend(indexed[:store.MAX_CANDIDATES])
-    _event("historical_eligibility", "matched" if historical else "limited" if limited else
-           "missing" if history is not None else "unavailable", start, len(historical))
-    _event("patient_intake_card", "found" if intakes else "missing" if intakes is not None else "unavailable",
-           start, len(intakes or []))
+        historical = [*historical, *indexed[:store.MAX_CANDIDATES]]
+    if history is not None:
+        matches, limit_hit = history
+        _event("historical_eligibility", "limited" if limit_hit else "matched" if matches else "missing",
+               start, len(matches))
+    if intakes is not None:
+        _event("patient_intake_card", "found" if intakes else "missing", start, len(intakes))
+    if indexed is not None:
+        _event("identity_index", "found" if indexed else "missing", start, len(indexed))
     canonical = {}
     conflicts = set()
     for item in historical:
@@ -164,15 +192,20 @@ async def resolve(practice_id: str, details: dict, payer: dict, service_date: st
         else:
             canonical[key] = policy
     if limited or len(canonical) > 1 or conflicts:
+        _event("identity_resolution", "conflict", start, reason="identity_conflict")
         return Resolution("conflict")
     if not canonical:
-        return Resolution("unavailable" if history is None or intakes is None else "missing")
+        unavailable = any(source is None for source in (history, intakes, indexed))
+        reason = "identity_source_unavailable" if unavailable else "identity_not_found"
+        _event("identity_resolution", "unavailable" if unavailable else "missing", start, reason=reason)
+        return Resolution("unavailable" if unavailable else "missing")
     key, enriched = next(iter(canonical.items()))
     policy = next((row for row in verified if _person_key(row) == key), None)
     if not policy and (policies_by_person.get(key[:2]) or {}).get("multiple"):
         policy = {"multiple": True}
     if policy and not enriched.get("subscriber_birth_date"):
         enriched = {**enriched, "subscriber_birth_date": policy.get("subscriber_birth_date")}
+    _event("identity_resolution", "matched", start, 1)
     return Resolution("matched", _projection(enriched), policy)
 
 

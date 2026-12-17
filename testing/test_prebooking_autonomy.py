@@ -4,12 +4,57 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
+import psycopg
+import pytest
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
 from app.api.routers import patient_prebooking
 from app.api.settings import PUBLIC_BASE_URL
 from app.insurance import prebooking_cash, prebooking_collection, prebooking_ecw, prebooking_good_faith, prebooking_recovery
+
+
+@pytest.mark.parametrize("history,outcome,reason", [
+    (psycopg.errors.QueryCanceled("sensitive fixture SQL"), "unavailable", "identity_source_unavailable"),
+    (([], False), "missing", "identity_not_found"),
+    (([{"given_name": "First", "family_name": "Example"}, {"given_name": "Second", "family_name": "Example"}], False),
+     "conflict", "identity_conflict"),
+])
+def test_prebooking_identity_outcome_preserves_source_failure(monkeypatch, history, outcome, reason):
+    from app.insurance import prebooking_identity
+
+    events = []
+    def read(*_):
+        if isinstance(history, Exception):
+            raise history
+        return history
+    monkeypatch.setattr(prebooking_identity, "_history", read)
+    monkeypatch.setattr(prebooking_identity, "_recent", lambda *_: [])
+    monkeypatch.setattr(prebooking_identity, "_intake_names", lambda *_: [])
+    monkeypatch.setattr(prebooking_ecw, "corroborate", AsyncMock(return_value=None))
+    monkeypatch.setattr(prebooking_identity, "collection_event", lambda event, **values: events.append(values))
+    result = asyncio.run(prebooking_identity.resolve("clinic", {"member_id": "SYNTHETIC", "birth_date": "1980-01-01"},
+                                                     {"stediId": "EXAMPLE"}, "2026-12-17"))
+    assert result.outcome == outcome and result.details is None
+    assert (events[-1]["source"], events[-1]["reason_code"]) == ("identity_resolution", reason)
+    if outcome == "unavailable":
+        assert any(event.get("reason_code") == "identity_db_statement_timeout" for event in events)
+        assert "sensitive fixture SQL" not in str(events)
+
+
+def test_prebooking_stedi_diagnostics_record_aaa_without_payer_payload(monkeypatch):
+    events = []
+    monkeypatch.setattr(prebooking_recovery, "collection_event",
+        lambda event, **values: events.append((event, values)))
+    gateway = SimpleNamespace(check=AsyncMock(return_value={"outcome": "payer_error",
+        "payload": {"errors": [{"code": "73", "description": "sensitive fixture payer payload"}]}}))
+    asyncio.run(prebooking_recovery.check(gateway,
+        {"given_name": "Synthetic", "family_name": "Patient", "birth_date": "1980-01-01", "member_id": "SYNTHETIC"},
+        {"stediId": "EXAMPLE"}, {"npi": "1234567893"}, None, []))
+    assert ("prebooking_payer_rejection", {
+        "stage": "eligibility", "source": "stedi", "outcome": "payer_rejected",
+        "status": "aaa_73", "reason_code": "patient_identity"}) in events
+    assert "sensitive fixture payer payload" not in str(events)
 
 
 def test_retry_honors_payer_followup_and_does_not_repeat_an_uncertain_submission():
@@ -211,8 +256,10 @@ def test_retained_policy_query_is_scoped_and_recent_identities_expire(monkeypatc
             store.initialize(db)
             for clinic in ("clinic_a", "clinic_b"):
                 raw = {"previsit_raw_object_key": "synthetic", "previsit_raw_sha256": "synthetic",
-                       "previsit_context": {"inputs": {"coverage": {"member_id": "ABC-123",
-                                                              "patient_birth_date": "1980-01-01"}}}}
+                       "previsit_context": {
+                           "inputs": {"coverage": {"member_id": "ABC-123", "patient_birth_date": "1980-01-01"}},
+                           "result": {"insurance_details": {"member_id": "ABC123", "subscriber_birth_date": "1980-01-01"}}},
+                       "intake": {"fields": {"member_id": "ABC123", "birth_date": "1980-01-01"}}}
                 db.execute("""INSERT INTO insurance_cases (id, practice_id, share_manifest_id,
                     evidence_manifest_id, workflow_json, created_at)
                     VALUES (%s, %s, 'synthetic', 'synthetic', %s, '2026-11-23')""",
