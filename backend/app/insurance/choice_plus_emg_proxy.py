@@ -10,6 +10,21 @@ from app.insurance.stedi_cpt_authorization import visit_coverage_bound
 from app.insurance.uhc_biopsy_target import _oop_remaining
 
 
+def unconfirmed_date_fee_reference(benefits: dict, codes: list[dict], pos: str | None) -> bool:
+    """Identify a Choice Plus EMG fee lookup when the payer omitted the visit-date echo."""
+    names = (benefits.get('plan_details') or {}).get('names') or []
+    return (pos == '11'
+            and len(names) == 1 and names[0].strip().casefold() == 'unitedhealthcare choice plus'
+            and len(codes) == 2 and {line.get('code') for line in codes} == {'95908', '95886'}
+            and all(type(line.get('units')) is int and line['units'] == 1 and not line.get('modifiers')
+                    for line in codes)
+            and patient_benefits_bound(benefits.get('identity'))
+            and benefits.get('active') is True and benefits.get('service_date_matches') is None
+            and (benefits.get('coverage_evidence') or {}).get('status') == 'ACTIVE'
+            and not any(benefits.get(key) for key in ('coverage_dates_invalid', 'coverage_status_conflict',
+                                                     'historical_only', 'network_conflict', 'source_errors')))
+
+
 def choice_plus_emg_estimate(result: dict, service_date: str) -> dict | None:
     """Price the editable two-code EMG scenario on clinic BCBSTX reference fees."""
     benefits = result.get('benefits') or {}

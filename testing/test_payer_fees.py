@@ -493,3 +493,50 @@ def test_uhc_choice_epo_fee_schedule_keeps_clinic_network_decision(monkeypatch):
     assert result['price_range']['patient_min_cents'] == 0
     assert guidance['amount_cents'] == 0
     assert guidance['basis'] == 'out_of_pocket_limit'
+
+
+@pytest.mark.parametrize('date_match', [None, False])
+def test_choice_plus_emg_with_unresolved_other_coverage_shows_fees_without_a_charge(date_match):
+    from app.insurance import arrival_zero_default, encounter_summary
+
+    codes = [{'id': 'ncs', 'code': '95908', 'units': 1}, {'id': 'emg', 'code': '95886', 'units': 1}]
+    identity = {'status': 'matched', 'match_version': 2, 'binding': 'synthetic-person'}
+    benefits = {'plan_details': {'names': ['UNITEDHEALTHCARE CHOICE PLUS']},
+                'identity': identity, 'active': True, 'has_secondary': True,
+                'coverage_evidence': {'status': 'ACTIVE'}, 'service_date_matches': date_match,
+                'network_status': 'in_network', 'network_source': 'clinic_library_contract',
+                'copay_cents': 0, 'coinsurance_percent': '10', 'deductible_applies': False}
+    inputs = {'service_date': '2026-12-17', 'place_of_service': '11',
+              'rendering_provider': {'npi': '1234567890'}}
+    source = {'payer_plan_bound': False, 'rendering_provider': inputs['rendering_provider']}
+    database = FakeDatabase([{'code': '95886', 'allowed_cents': 9000,
+                              'source_reference': 'Synthetic UHC schedule', 'effective_from': date(2026, 11, 13)}])
+
+    def bcbstx(reference, *_):
+        reference['temporary_rate_reference'] = {'reference_place_of_service': '11', 'lines': [
+            {'id': 'ncs', 'code': '95908', 'units': 1, 'modifiers': [],
+             'unit_reference_cents': 10000, 'source_reference': 'library:synthetic-bcbstx'}]}
+
+    with patch.object(payer_fees, 'active_schedule', return_value=True), \
+         patch.object(payer_fees, '_connection', return_value=database), \
+         patch.object(commercial_estimator.network_participation, 'is_nmct_practice', return_value=True), \
+         patch('app.api.routers.commercial_flow.commercial_previsit_rate_fallback._attach_temporary_blue_cross_rates',
+               side_effect=bcbstx):
+        priced, _ = _previsit_range('synthetic-practice', inputs, source, 'synthetic-route', codes,
+                                   benefits, payer_name='UnitedHealthcare Group Medicare Advantage (PPO)')
+    result = {'payment_mode': 'insurance', 'payer': 'United Healthcare', 'benefits': benefits,
+              'service_date': inputs['service_date'], 'checked_at': '2026-12-17T10:00:00Z',
+              'eligibility_request_state': 'complete', 'codes': codes, 'price_range': priced,
+              'appointment_context': {'place_of_service': '11'}, 'nmct_fixed_office_copay_advance_enabled': True}
+    guidance = arrival_zero_default.apply(result, collection_guidance.build(result))
+    assert priced.get('patient_max_cents') is None
+    assert not any('Group Medicare Advantage' in issue for line in priced['lines'] for issue in line['issues'])
+    if date_match is False:
+        assert [line['allowed_cents'] for line in priced['lines']] == [None, None]
+        assert guidance['amount_cents'] is None
+        return
+    assert [(line['allowed_cents'], line['allowed_basis']) for line in priced['lines']] == [
+        (10000, 'bcbstx_rate_fallback'), (9000, 'payer_fee_schedule')]
+    summary = encounter_summary.build({**result, 'collection_guidance': guidance})
+    assert guidance['amount_cents'] is None and summary['collect_today_cents'] is None
+    assert summary['integrity_error'] is None

@@ -11,6 +11,8 @@ export function namedCollectionActionFor(result: PrevisitEstimate): string | nul
 
 export function pendingCollectionActionFor(result: PrevisitEstimate): string {
   const blocker = result.payment_explanation
+  if (blocker?.reason_code === 'multiple_active_policies' && blocker.sentence)
+    return blocker.sentence
   const missingRatePrompt = result.price_range?.lines
     ?.flatMap((line) => line.issues || [])
     .find((issue) => issue.startsWith('Please enter rate for CPT '))
