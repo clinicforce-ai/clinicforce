@@ -68,17 +68,20 @@ def initialize_intakes(connection) -> None:
 
 
 def historical_responses(practices: list[str], member: str, dob: str) -> list[dict]:
-    terms = [f"({number} = %s AND {birth} = %s)"
-             for number, birth in (_case_pair(*paths) for paths in _CASE_PAIRS)]
+    # Give each member/DOB expression its own indexed lookup. An OR across the
+    # expressions can choose a practice-wide scan of large legacy workflows.
+    queries = [f"""SELECT practice_id, id FROM insurance_cases
+                     WHERE practice_id = ANY(%s) AND expires_at IS NULL AND {_RAW_CASE}
+                       AND {number} = %s AND {birth} = %s"""
+               for number, birth in (_case_pair(*paths) for paths in _CASE_PAIRS)]
     with patient_store._connection() as db:
         db.execute("SET LOCAL statement_timeout = '2500ms'")
-        return db.execute(f"""SELECT DISTINCT practice_id, id,
-            workflow_json::jsonb->>'previsit_raw_object_key' AS object_key,
-            workflow_json::jsonb->>'previsit_raw_sha256' AS digest
-            FROM insurance_cases
-            WHERE practice_id = ANY(%s) AND expires_at IS NULL AND {_RAW_CASE}
-              AND ({' OR '.join(terms)})
-            LIMIT %s""", (practices, member, dob, member, dob, member, dob, MAX_CANDIDATES + 1)).fetchall()
+        return db.execute(f"""WITH matches AS ({" UNION ".join(queries)} LIMIT %s)
+            SELECT matches.practice_id, matches.id,
+                   c.workflow_json::jsonb->>'previsit_raw_object_key' AS object_key,
+                   c.workflow_json::jsonb->>'previsit_raw_sha256' AS digest
+              FROM matches JOIN insurance_cases c USING (practice_id, id)""",
+            (*((practices, member, dob) * len(queries)), MAX_CANDIDATES + 1)).fetchall()
 
 
 def intake_candidates(practices: list[str], member: str, dob: str) -> list[dict]:

@@ -13,6 +13,7 @@ from app.insurance import cpt_rules, ecw_backend, identity, network_participatio
 from app.insurance.ecw.ecw_coverage import coverage_member_id, coverage_subscriber
 from app.insurance.ecw.ecw_coverage_fields import _relationship
 from app.insurance.ecw.ecw_fields import _coding, _display, _name, _period_contains, _reference
+from app.logs.collection_audit import collection_event
 
 
 def _linked_patient(practice_id: str, details: dict, portal_patient_id: str | None, include_local: bool = False) -> dict | None:
@@ -46,7 +47,10 @@ def _linked_patient(practice_id: str, details: dict, portal_patient_id: str | No
 
 async def policy(practice_id: str, details: dict, service_date: str,
                  *, portal_patient_id: str | None = None) -> dict | None:
-    if not ecw_backend.configured() or not details.get("birth_date"):
+    if not details.get("birth_date"):
+        return None
+    if not ecw_backend.configured():
+        _source_unavailable("linked_policy", "ecw_not_configured")
         return None
     try:
         linked = await run_in_threadpool(_linked_patient, practice_id, details, portal_patient_id)
@@ -54,8 +58,17 @@ async def policy(practice_id: str, details: dict, service_date: str,
             return None
         verified = {**details, "given_name": linked["given_name"], "family_name": linked["family_name"]}
         return await asyncio.wait_for(_policy(linked["ecw_patient_id"], verified, service_date), 6)
-    except (asyncio.TimeoutError, httpx.HTTPError, ecw_backend.EcwBackendError, DatabaseError, ValueError, TypeError):
+    except DatabaseError:
+        _source_unavailable("linked_policy", "identity_db_unavailable")
         return None
+    except (asyncio.TimeoutError, httpx.HTTPError, ecw_backend.EcwBackendError, ValueError, TypeError) as exc:
+        _source_unavailable("linked_policy", "ecw_deadline" if isinstance(exc, asyncio.TimeoutError) else "ecw_source_unavailable")
+        return None
+
+
+def _source_unavailable(source: str, reason: str) -> None:
+    collection_event("prebooking_recovery_attempt", stage="identity", source=source,
+                     outcome="unavailable", reason_code=reason)
 
 
 async def _policy(patient_id: str, details: dict, service_date: str) -> dict | None:
@@ -74,11 +87,15 @@ async def _policy(patient_id: str, details: dict, service_date: str) -> dict | N
 
 async def corroborate(practice_id: str, details: dict, payer: dict, service_date: str) -> dict | None:
     # The backend token is for the configured NMCT issuer. Unlinked searches are only authorized there.
-    if not network_participation.is_nmct_practice(practice_id) or not ecw_backend.configured():
+    if not network_participation.is_nmct_practice(practice_id):
+        return None
+    if not ecw_backend.configured():
+        _source_unavailable("ecw_policy", "ecw_not_configured")
         return None
     try:
         return await asyncio.wait_for(_demographic_policy(details, payer, service_date), 6)
-    except (asyncio.TimeoutError, httpx.HTTPError, ecw_backend.EcwBackendError, ValueError, TypeError):
+    except (asyncio.TimeoutError, httpx.HTTPError, ecw_backend.EcwBackendError, ValueError, TypeError) as exc:
+        _source_unavailable("ecw_policy", "ecw_deadline" if isinstance(exc, asyncio.TimeoutError) else "ecw_source_unavailable")
         return None
 
 

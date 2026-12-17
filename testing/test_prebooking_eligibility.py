@@ -1564,19 +1564,30 @@ def test_registration_details_require_bound_payer_identity_and_do_not_invent_ema
     assert prebooking.registration_details(payload, details)["email"] is None
 
 
-def test_prebooking_reason_can_be_omitted_but_planner_asks_for_service():
-    request = PrebookingEstimateRequest.model_validate({
-        **PERSON, "visit_type": "new", "selected_services": [{"code": "99204", "units": 1}]})
+@pytest.mark.parametrize("reason,visit_type,expected", [
+    ("", "new", "99204"), ("new patient", "new", "99204"),
+    ("", "established", "99213"), ("returning patient", "established", "99213"),
+])
+def test_prebooking_nmct_explicit_visit_type_supplies_an_office_baseline(reason, visit_type, expected):
+    request = PrebookingEstimateRequest.model_validate({**PERSON, "visit_type": visit_type})
     assert request.reason == ""
     with patch.object(prebooking_bootstrap.cpt_suggester, "suggest_preliminary_cpt_codes") as suggest, \
-         patch('app.insurance.prebooking_emg_plan._missing_reason_question',
-               return_value='What service is planned for this visit?'):
-        plan = prebooking_bootstrap.plan("", "new", network_participation.NMCT_PRACTICE_ID)
-    assert not any(code["selected_by_default"]
-                   for group in plan["groups"] for code in group["codes"])
-    assert plan['planning']['kind'] == 'unknown'
-    assert 'planned' in plan['planning']['question'].lower()
+         patch('app.insurance.prebooking_emg_plan._missing_reason_question') as clarify:
+        plan = prebooking_bootstrap.plan(reason, visit_type, network_participation.NMCT_PRACTICE_ID)
+    assert [code["code"] for group in plan["groups"] for code in group["codes"]
+            if code["selected_by_default"]] == [expected]
+    assert plan["planning"]["source"] == "office_baseline"
+    assert not plan["planning"]["question"]
     suggest.assert_not_called()
+    clarify.assert_not_called()
+
+
+def test_prebooking_blank_reason_with_unknown_visit_type_asks_for_service():
+    with patch('app.insurance.prebooking_emg_plan._missing_reason_question',
+               return_value='What service is planned for this visit?'):
+        plan = prebooking_bootstrap.plan("", "unknown", network_participation.NMCT_PRACTICE_ID)
+    assert plan["planning"]["kind"] == "unknown"
+    assert plan["planning"]["question"] == "What service is planned for this visit?"
 
 
 def test_estimate_request_uses_rendering_npi_without_an_organization_name():
@@ -2764,8 +2775,7 @@ def test_original_medicare_resolves_retained_identity_before_fresh_pricing(monke
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
             response = await client.post("/api/staff/prebooking-estimate/check", headers={
                 "Accept": "application/x-ndjson"}, json={"payer_id": "JDNSN", "birth_date": dob,
-                    "member_id": "1ac2-de3-fg45", "reason": "Office consultation", "visit_type": "new",
-                    "selected_services": [{"code": "99204", "units": 1}]})
+                    "member_id": "1ac2-de3-fg45", "visit_type": "new"})
             assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
             events = [json.loads(line) for line in response.text.splitlines()]
         assert events[0] == {"phase": "starting_agent"}

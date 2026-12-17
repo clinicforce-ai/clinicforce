@@ -127,6 +127,10 @@ async def check(client, details: dict, payer: dict, provider: dict, inquiry_date
                          outcome=reply.get("outcome"), http_status=reply.get("http_status"),
                          reason_code=failure_kind(reply) if reply.get("outcome") != "complete" else None,
                          duration_ms=round((monotonic() - start) * 1000), count=attempt + 1)
+        for code in sorted(codes(payload))[:8]:
+            collection_event("prebooking_payer_rejection", stage="eligibility", source="stedi",
+                             outcome="payer_rejected", status=f"aaa_{code}",
+                             reason_code=failure_kind(reply))
         if attempt or not retry or not _retryable(reply):
             return reply
         await asyncio.sleep(0.5)

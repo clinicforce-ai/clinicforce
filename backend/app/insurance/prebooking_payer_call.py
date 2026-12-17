@@ -170,6 +170,7 @@ _LOCAL_ACTIONS = {
     "clinic_rate": ("Check the clinic's active contract and approved reference schedule for the displayed CPTs and visit setting.", "Approved price, effective date, modifiers and units"),
     "clinic_cash_price": ("Ask the clinic pricing owner to confirm the approved cash price for the displayed services.", "Approved visit-date cash schedule entry"),
     "identity_conflict": ("Send the secure insurance-card request to the patient.", "Current card and the matching clinic chart"),
+    "identity_not_found": ("Send a secure current insurance-card request to the patient.", "Exact member ID and date of birth in an authorized identity source"),
     "identity_source_unavailable": ("Restore access to the clinic identity sources or send the patient a secure card request.", "Exact member ID and date of birth in an authorized source"),
     "eligibility_disabled": ("Ask the clinic Stedi administrator to restore eligibility access.", "Clinic Stedi eligibility configuration"),
     "provider_access": ("Check the clinic’s Stedi enrollment for the rendering or billing provider.", "Eligible provider NPI and payer enrollment"),

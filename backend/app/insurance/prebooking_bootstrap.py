@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import os
+import re
 from datetime import datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import HTTPException
 
 from app.core import clinic_store
-from app.insurance import commercial_store, cpt_policy, cpt_suggester, prebooking, prebooking_emg_plan
+from app.insurance import commercial_store, cpt_policy, cpt_suggester, network_participation, prebooking, prebooking_emg_plan
 
 
 def today() -> str:
@@ -37,6 +38,9 @@ def plan(reason: str, visit_type: str, practice_id: str) -> dict:
         policy = cpt_policy.load(practice_id)
     except cpt_policy.PolicyUnavailable as exc:
         raise HTTPException(503, str(exc)) from exc
+    if (network_participation.is_nmct_practice(practice_id) and visit_type in {"new", "established"}
+            and re.fullmatch(r"(?:(?:new|returning|established)[ -]patient[.!]?)?", reason.strip(), re.I)):
+        return prebooking.plan(reason, visit_type, {"groups": [], "notes": []}, policy)
     scenario = {**prebooking_emg_plan.propose(reason, policy),
                 'policy_version': policy.get('version') if policy else None}
     if scenario['kind'] in {'unknown', 'emg_ncs'}:
