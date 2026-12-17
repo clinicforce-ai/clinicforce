@@ -939,6 +939,28 @@ class RecoveryTest(IsolatedAsyncioTestCase):
             card = await api._read_card_hints(session, 'synthetic-patient')
         assert card['status'] == 'multiple_cards'
 
+    async def test_latest_ecw_card_pdf_ignores_older_card_images(self):
+        from app.insurance import v1_sources
+        _, session, _, _ = setup()
+        newest = b'latest PDF'
+        cards = [
+            {'id': 'old-front:0', '_document_date': '2026-09-07T13:53:00-05:00', '_content': b'old front'},
+            {'id': 'new-pdf:0', '_document_date': '2026-09-08T00:00:00-05:00', '_content': newest},
+            {'id': 'old-back:0', '_document_date': '2026-09-07T13:53:00-05:00', '_content': b'old back'},
+        ]
+        fields = {'payer': 'Blue Cross Blue Shield', 'member_name': 'PAT EXAMPLE'}
+        with patch.object(api.staff_store, 'patient_card_intakes', return_value=[]), \
+             patch.object(api.ecw_backend, 'insurance_cards', AsyncMock(return_value=cards)), \
+             patch('app.api.routers.staff.inspect_file'), \
+             patch.object(v1_sources, 'read_pages', return_value=[]), \
+             patch.object(v1_sources, 'read_card_fields', return_value=(fields, [], [1])) as ocr:
+            card = await api._read_card_hints(session, 'synthetic-patient')
+        assert card['status'] == 'read'
+        assert card['source'] == 'ecw_card'
+        assert card['count'] == 1
+        assert card['fields'] == fields
+        ocr.assert_called_once_with([newest])
+
     async def test_identical_card_bytes_with_different_members_still_block(self):
         _, session, _, _ = setup()
         intakes = [{'documents': [{'object_key': key, 'size_bytes': 4}],

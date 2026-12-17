@@ -2,8 +2,30 @@
 from __future__ import annotations
 
 import hashlib
+from datetime import datetime
 
 from app.api.routers import commercial_estimator as _api
+
+
+def _latest_ecw_card_set(cards: list[dict]) -> list[dict]:
+    """Select the newest document when eCW dates order the returned card sets."""
+    if len(cards) < 2:
+        return cards
+    dated = []
+    for card in cards:
+        document_date = str(card.get('_document_date'))
+        try:
+            created = datetime.fromisoformat(document_date.replace('Z', '+00:00'))
+        except ValueError:
+            return cards
+        if created.tzinfo is None or not card.get('id'):
+            return cards
+        dated.append((created, card))
+    latest_date = max(created for created, _ in dated)
+    latest = [card for created, card in dated if created == latest_date]
+    documents = {card['id'].split(':', 1)[0] for card in latest}
+    return latest if len(documents) == 1 else cards
+
 
 async def _read_card_hints(session: dict, patient_id: str | None, *, allow_pending_reference: bool = False) -> dict:
     """Read one patient-bound card set; OCR fields are inquiry hints, not benefits."""
@@ -52,6 +74,7 @@ async def _read_card_hints(session: dict, patient_id: str | None, *, allow_pendi
         elif patient_id:
             source = 'ecw_card'
             cards = await _api.asyncio.wait_for(_api.ecw_backend.insurance_cards(patient_id, include_bytes=True), timeout=35)
+            cards = _latest_ecw_card_set(cards)
             if len(cards) > 2:
                 if len(cards) > 4:
                     return {'status': 'multiple_cards', 'fields': {}, 'count': len(cards)}
