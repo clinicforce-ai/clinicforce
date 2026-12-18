@@ -6,6 +6,8 @@ from zoneinfo import ZoneInfo
 import re
 
 from app.insurance.collection import multiple_policy_copay, stedi_office_copay
+from app.insurance.collection.requirements import requirement_blocker
+from app.insurance.network_participation import verified_in_network
 from app.insurance import aetna_fees, cpt_rules
 from app.insurance.identity import patient_benefits_bound
 
@@ -147,6 +149,42 @@ def apply(result: dict, guidance: dict, review: dict | None = None) -> dict:
             if potential:
                 return {**guidance, 'potential_office_collection': potential}
         return guidance
+    price = result.get('price_range') or {}
+    card = result.get('card_check') or {}
+    # CPT selection controls claim pricing, but an uncoded booked visit can still
+    # have a check-in decision. Defer the advance when no supported service exists.
+    if (amount is None and result.get('payment_mode') == 'insurance'
+            and guidance.get('basis') == 'missing_collection_inputs'
+            and result.get('appointment_id') and result.get('checked_at')
+            and result.get('eligibility_request_state') == 'complete'
+            and visit_day is not None and not result.get('eligibility_failure')
+            and not result.get('codes') and not result.get('selected_ids') and not lines
+            and not price.get('service_issues') and not result.get('refresh_requires_selection')
+            and benefits.get('active') is True and benefits.get('service_date_matches') is not False
+            and coverage.get('status') not in {'INACTIVE', 'EXPIRED', 'FUTURE', 'CONFLICT'}
+            and (not coverage.get('start') or coverage['start'] <= visit_date)
+            and (not coverage.get('end') or coverage['end'] >= visit_date)
+            and patient_benefits_bound(identity) and verified_in_network(benefits)
+            and not any(benefits.get(key) for key in ('source_errors', 'coverage_status_conflict',
+                        'coverage_dates_invalid', 'historical_only', 'has_secondary'))
+            and not guidance.get('source_errors') and not guidance.get('integrity_error')
+            and recovery.get('reason_code') not in {'multiple_active_policies', 'same_policy_evidence_conflict'}
+            and card.get('status') not in {'conflict', 'multiple_cards', 'mismatch'}
+            and not card.get('independent_ecw_check') and not requirement_blocker(result)):
+        met_family_cap = (benefits.get('family_oop_zero_applies') is True
+                          and benefits.get('family_oop_remaining_cents') == 0
+                          and not benefits.get('separate_copay_limit'))
+        reason = ('The payer reports $0 remaining on the applicable in-network family out-of-pocket maximum. '
+                  if met_family_cap else 'No supported advance is established for the provisional services. ')
+        deferred = {**guidance, 'amount_cents': 0, 'status': 'zero_advance', 'basis': 'claim_after_service',
+                    'reason': ('Collect $0 at check-in. ' + reason +
+                               'Use the CPT candidates for planning and reconcile the performed services with the processed claim.'),
+                    'patient_message': 'No payment is requested at check-in. Any final balance follows the claim.',
+                    'collection_rule': {'mode': 'clinic_zero_arrival_default',
+                                        'reference': 'NMCT booked visit provisional CPT no-advance rule'}}
+        deferred.pop('policy_setup_required', None)
+        deferred.pop('positive_advance_policy_missing', None)
+        return deferred
     selected = result.get('codes') or []
     names = ((result.get('plan_details') or {}).get('stedi') or {}).get('names') or []
     if (amount is None and result.get('payment_mode') == 'insurance'

@@ -310,6 +310,10 @@ export function commercialCptRows(
     result.fee_proxy_estimate?.basis === 'bcbstx_uhc_dsnp_office_proxy'
       ? result.fee_proxy_estimate
       : null
+  const uncodedDeferral =
+    result.collection_guidance?.collection_rule?.reference ===
+      'NMCT booked visit provisional CPT no-advance rule' &&
+    result.collection_guidance.amount_cents === 0
   const zeroOopAlternatives =
     supportedAmount &&
     result.price_range?.mode === 'alternatives' &&
@@ -335,14 +339,20 @@ export function commercialCptRows(
               .join('; ')
           : dsnpScenario
             ? `No CPT selected · provisional CPT ${dsnpScenario.scenario_cpt} × 1 pricing scenario`
-            : 'No CPTs selected',
+            : uncodedDeferral
+              ? suggestedCodes.length
+                ? 'Provisional candidates shown below'
+                : 'Clinical service pending'
+              : 'No CPTs selected',
       detail: dbsIssue
         ? 'Confirm the performed code and programming time before billing.'
-        : result.service_selection_status !== 'approved' && !aetnaOfficeCpt
-          ? result.service_plan?.method === 'llm'
-            ? 'Model proposal used for this estimate; billed codes follow the services actually performed'
-            : 'Provisional service scenario used for this estimate'
-          : undefined,
+        : uncodedDeferral
+          ? 'Check-in collection is available before final coding.'
+          : result.service_selection_status !== 'approved' && !aetnaOfficeCpt
+            ? result.service_plan?.method === 'llm'
+              ? 'Model proposal used for this estimate; billed codes follow the services actually performed'
+              : 'Provisional service scenario used for this estimate'
+            : undefined,
     },
     candidates: [
       ...(zeroOopAlternatives
@@ -368,8 +378,9 @@ export function commercialCptRows(
             {
               label: 'Coding assistant candidates',
               value: suggestedCodes.map((code) => `CPT ${code}`).join('; '),
-              detail:
-                'Confirm the planned service and coding details before selecting a billable CPT.',
+              detail: uncodedDeferral
+                ? 'Use these candidates for planning. Bill the services actually performed.'
+                : 'Confirm the planned service and coding details before selecting a billable CPT.',
             },
           ]
         : []),
@@ -384,7 +395,9 @@ export function commercialCptRows(
             ? `CPT ${dsnpScenario.scenario_cpt} × 1 · BCBS Texas planning reference`
             : zeroOopAlternatives
               ? 'No CPT selected · priced alternatives shown above'
-              : 'No priced CPTs selected',
+              : uncodedDeferral
+                ? 'Final CPT and rate follow the performed service'
+                : 'No priced CPTs selected',
       detail: preview
         ? 'Procedure-only scenario; Botox drug and separate E/M are excluded'
         : undefined,

@@ -138,7 +138,7 @@ async def saved_previsit(case_id: str, request: _api.Request) -> dict:
     remaining balance. It is a pre-Medicaid planning share, not the UHC
     allowance or an instruction to collect; the table holds check-in at $0
     while member-specific dual cost-sharing protection is unresolved.
-    A matched in-network UHC Choice Plus hand-EMG scenario may propose editable
+    A booked NMCT insured visit with completed active patient-bound in-network eligibility and no selected or priced CPT can return a zero advance (claim_after_service / clinic_zero_arrival_default). The saved read preserves provisional CPT candidates; final claim liability remains unresolved. Supported numeric advances and adverse evidence retain their existing decisions. A matched in-network UHC Choice Plus hand-EMG scenario may propose editable
     CPT 95908 and 95886 and expose a provisional BCBSTX fee proxy. It applies
     the returned individual deductible before coinsurance, then the reported
     remaining out-of-pocket cap; the UHC allowance remains unknown. Referral
