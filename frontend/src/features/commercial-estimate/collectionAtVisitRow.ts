@@ -439,7 +439,6 @@ export function collectionAtVisitRow(
                 'trs_hd_office_refundable_deposit',
                 'bluecard_family_office_refundable_deposit',
                 'bluecard_individual_office_refundable_deposit',
-                'bcbstx_office_alternative_advance',
               ].includes(result.collection_guidance.collection_rule?.mode || '')
             ? 'Refundable deposit at visit'
             : 'Refundable advance at visit'
@@ -449,18 +448,16 @@ export function collectionAtVisitRow(
         : result.collection_guidance.collection_rule?.mode ===
               'bluecard_family_office_refundable_deposit' && bluecardDeductible
           ? `Deductible: min(${money(bluecardDeductible!.reference)}, ${money(bluecardDeductible!.deductibleRemaining)}) = ${money(bluecardDeductible!.deductible)}; coinsurance: 20% × (${money(bluecardDeductible!.reference)} − ${money(bluecardDeductible!.deductible)}) = ${money(bluecardDeductible!.coinsurance)}; capped at ${money(bluecardDeductible!.oopRemaining)} out-of-pocket remaining${bluecardDeductible!.paid ? `; less ${money(bluecardDeductible!.paid)} already paid` : ''}. ${result.collection_guidance.reason}`
-          : ['blue_ppo_family_deductible_quote', 'cigna_ppo_deductible_quote'].includes(
-                result.collection_guidance.collection_rule?.mode || '',
-              )
+          : [
+                'blue_ppo_family_deductible_quote',
+                'cigna_ppo_deductible_quote',
+                'trs_hd_office_refundable_deposit',
+                'bluecard_family_office_refundable_deposit',
+                'bluecard_individual_office_refundable_deposit',
+                'bcbstx_office_alternative_advance',
+              ].includes(result.collection_guidance.collection_rule?.mode || '')
             ? result.collection_guidance.reason
-            : [
-                  'trs_hd_office_refundable_deposit',
-                  'bluecard_family_office_refundable_deposit',
-                  'bluecard_individual_office_refundable_deposit',
-                  'bcbstx_office_alternative_advance',
-                ].includes(result.collection_guidance.collection_rule?.mode || '')
-              ? result.collection_guidance.reason
-              : 'The payer returned no financial terms. This refundable advance uses the selected CPTs’ BCBS Texas fee references; it is separate from estimated patient liability. Apply it to the processed claim and refund any excess.'
+            : 'The payer returned no financial terms. This refundable advance uses the selected CPTs’ BCBS Texas fee references; it is separate from estimated patient liability. Apply it to the processed claim and refund any excess.'
   }
   if (
     model.supportedAmount &&
