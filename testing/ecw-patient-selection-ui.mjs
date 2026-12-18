@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
 const browser = await chromium.launch({ headless: true })
-const page = await browser.newPage({ viewport: { width: 1280, height: 900 } })
+const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, locale: 'en-GB', permissions: ['clipboard-read', 'clipboard-write'] })
 page.setDefaultTimeout(10000)
 const errors = [], lookups = [], appointments = []
 let mode = 'suggestions', identityFailure = false
@@ -16,6 +16,7 @@ await page.route(url => url.pathname.startsWith('/api/'), async route => {
   if (path === '/api/staff/session') body = { staff: { id: 'staff-1', practice_id: 'clinic', practice_name: 'Synthetic Clinic', display_name: 'Clinician', role: 'staff' } }
   else if (path === '/api/staff/intakes/search') body = { intakes: [], has_more: false }
   else if (path === '/api/staff/patients/dashboard') body = { patients: [], counts: { all: 0 } }
+  else if (path === '/api/staff/patients/today-appointments') body = { date: new Date().toISOString().slice(0, 10), visits: [] }
   else if (path === '/api/staff/intakes/ecw-lookup') {
     const value = route.request().postDataJSON(); lookups.push(value)
     if (mode === 'timeout') return route.fulfill({ status: 502, json: { detail: 'eCW timed out. Retry the lookup.' } })
@@ -38,6 +39,12 @@ await page.route(url => url.pathname.startsWith('/api/'), async route => {
 async function search() {
   await page.getByRole('button', { name: 'Open insurance estimator', exact: true }).click()
 }
+async function pasteBirthDate(text) {
+  await page.evaluate(value => navigator.clipboard.writeText(value), text)
+  const field = page.getByLabel('Date of birth', { exact: true })
+  await field.click()
+  await field.press('ControlOrMeta+V')
+}
 async function start() {
   await page.goto(process.env.UI_URL || 'http://127.0.0.1:5182/?staff')
   await page.getByRole('button', { name: /Pull patient from eCW/ }).click()
@@ -50,12 +57,13 @@ try {
   await page.goto(process.env.UI_URL || 'http://127.0.0.1:5182/?staff')
   await page.getByRole('button', { name: /Pull patient from eCW/ }).click()
   await page.getByLabel('eCW account number (optional)').fill('SYNTHETIC-001')
-  await page.getByLabel('Date of birth', { exact: true }).fill('1980-01-01')
+  await pasteBirthDate('12/03/2000')
+  assert.equal(await page.getByLabel('Date of birth', { exact: true }).inputValue(), '2000-12-03')
   await search()
   const accountSelect = page.getByLabel('Similar eCW patients')
   await accountSelect.waitFor()
   assert.equal(lookups.at(-1).ecw_account_number, 'SYNTHETIC-001')
-  assert.equal(lookups.at(-1).birth_date, '1980-01-01')
+  assert.equal(lookups.at(-1).birth_date, '2000-12-03')
   assert.equal(lookups.at(-1).given_name, '')
   assert.equal(appointments.length, 0)
   await accountSelect.selectOption('ecw-1')
@@ -76,6 +84,22 @@ try {
   await select.selectOption('ecw-1'); await confirm.check()
   await select.selectOption('ecw-2')
   assert(!await confirm.isChecked()); assert(await use.isDisabled())
+  // A pasted date replaces the entire field and invalidates prior suggestions.
+  await pasteBirthDate(' 2/29/2000 ')
+  assert.equal(await page.getByLabel('Date of birth', { exact: true }).inputValue(), '2000-02-29')
+  assert.equal(await select.count(), 0)
+  await pasteBirthDate('2/29/2001')
+  assert.equal(await page.getByLabel('Date of birth', { exact: true }).inputValue(), '')
+  assert.equal(await page.getByLabel('Date of birth', { exact: true }).evaluate(input => input.validity.valid), false)
+  const lookupCount = lookups.length
+  await search()
+  assert.equal(lookups.length, lookupCount)
+  await page.getByLabel('Date of birth', { exact: true }).fill('1980-01-01')
+  assert.equal(await page.getByLabel('Date of birth', { exact: true }).evaluate(input => input.validity.valid), true)
+  await pasteBirthDate('12/31/9999')
+  assert.equal(await page.getByLabel('Date of birth', { exact: true }).evaluate(input => input.validity.rangeOverflow), true)
+  await pasteBirthDate('1980-01-01')
+  assert.equal(await page.getByLabel('Date of birth', { exact: true }).inputValue(), '1980-01-01')
   await page.getByLabel('Last name', { exact: true }).fill('Vale')
   assert.equal(await select.count(), 0)
   await search(); await select.waitFor()
@@ -105,7 +129,7 @@ try {
   mode = 'timeout'; await search()
   await page.getByRole('alert').filter({ hasText: 'eCW timed out' }).waitFor()
   assert.deepEqual(errors, [])
-  console.log('PASS: dropdown, explicit confirmation, keyboard/mobile, stale/no-match/timeout and estimator recovery')
+  console.log('PASS: date paste, dropdown, explicit confirmation, keyboard/mobile, stale/no-match/timeout and estimator recovery')
 } finally {
   await browser.close()
 }

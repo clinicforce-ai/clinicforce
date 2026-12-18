@@ -1,6 +1,17 @@
 import type { StaffWorkspaceModel } from './useStaffWorkspaceModel'
 import { today } from './staff-workspace-utils'
 
+function pastedBirthDate(text: string): string {
+  const value = text.trim()
+  const slashDate = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(value)
+  const iso = slashDate
+    ? `${slashDate[3]}-${slashDate[1].padStart(2, '0')}-${slashDate[2].padStart(2, '0')}`
+    : value
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso) || iso.startsWith('0000-')) return ''
+  const date = new Date(`${iso}T00:00:00Z`)
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === iso ? iso : ''
+}
+
 export default function StaffEcwLookupScreen({ model }: { model: StaffWorkspaceModel }) {
   const {
     lookupDetails,
@@ -67,16 +78,31 @@ export default function StaffEcwLookupScreen({ model }: { model: StaffWorkspaceM
               />
             </label>
             <label className="staff-field">
-              <span>Date of birth</span>
+              <span id="ecw-lookup-dob-label">Date of birth</span>
               <input
                 required
                 type="date"
                 max={today()}
                 autoComplete="bday"
+                aria-labelledby="ecw-lookup-dob-label"
+                aria-describedby="ecw-lookup-dob-format"
                 value={lookupDetails.birth_date}
-                onChange={(event) => changeEcwSearch('birth_date', event.target.value)}
+                onChange={(event) => {
+                  event.currentTarget.setCustomValidity('')
+                  changeEcwSearch('birth_date', event.target.value)
+                }}
+                onPaste={(event) => {
+                  event.preventDefault()
+                  const date = pastedBirthDate(event.clipboardData.getData('text/plain'))
+                  event.currentTarget.setCustomValidity(
+                    date ? '' : 'Paste a valid date in MM/DD/YYYY or YYYY-MM-DD format.',
+                  )
+                  changeEcwSearch('birth_date', date)
+                  if (!date) event.currentTarget.reportValidity()
+                }}
                 disabled={Boolean(busy)}
               />
+              <small id="ecw-lookup-dob-format">Paste MM/DD/YYYY or YYYY-MM-DD.</small>
             </label>
             <label className="staff-field">
               <span>eCW account number (optional)</span>
