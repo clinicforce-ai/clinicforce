@@ -26,7 +26,7 @@ from app.api.routers.commercial_flow.commercial_previsit_appointment import load
     "final MDM or time and modifier need clinician review. An uncoded "
     "established-patient office visit without a supported level starts with provisional CPT 99213, "
     "which requires clinician review before billing. Established TIA follow-up with proposed CTA uses provisional 99214 when moderate MDM is assumed; final coding follows documented MDM or time. "
-    "A generic televisit with no eCW patient-status label may use a completed same-clinic office "
+    "For an NMCT Cash established televisit, one unmodified E/M consultation uses the active clinic cash schedule less recorded payments. A results-review appointment with a completed same-clinic new or established office visit may preview CPT 99213 even when the prior CPT is absent. Saved reads also reprice this scenario without insured POS or Stedi prerequisites. A generic televisit with no eCW patient-status label may use a completed same-clinic office "
     "visit to propose provisional CPT 99213 when the model returns no usable plan; the clinician "
     "must confirm status, modality, patient location and E/M level before billing. A telehealth "
     "appointment inheriting office POS 11 cannot use that office rate or office-only authorization "

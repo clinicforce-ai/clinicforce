@@ -9,7 +9,7 @@ from app.api.routers.commercial_flow.commercial_previsit_network_guard import re
 from app.api.routers.commercial_flow.commercial_previsit_saved_pricing import guard_unresolved_telehealth, guard_telehealth_guidance, restore_active_blue_cross_insurance, restore_saved_part_a_office_coverage, restore_saved_published_product, restore_saved_humana_hmo_product, retain_conflicted_insurance, refresh_saved_aetna_identity, refresh_saved_cigna_office_benefits, refresh_saved_uhc_registration_benefits, refresh_saved_network_pricing, refresh_saved_year_to_date_oop_candidate, upgrade_saved_biopsy_preview, refresh_saved_cross_payer_planning, suppress_saved_ambiguous_combined_zero_oop
 from app.api.routers.commercial_flow.commercial_previsit_card_resolution import refresh_saved_booked_ecw_policy
 from app.api.routers.commercial_flow.commercial_previsit_saved_identity import refresh_saved_stedi_identity
-from app.api.routers.commercial_flow.commercial_saved_cash import finalize_cash_fallback, restore_empty_coverage_cash
+from app.api.routers.commercial_flow.commercial_saved_cash import apply_nmct_cash_televisit, finalize_cash_fallback, restore_empty_coverage_cash
 from app.api.routers.commercial_flow.commercial_previsit_requirements import refresh_saved_requirements
 from app.api.routers.commercial_flow.commercial_previsit_enrollment import _enrollment_failure
 from app.api.routers.commercial_flow.commercial_previsit_medicare import restore_saved_cms_ip_rejection, apply_assumed_met_deductible_plan
@@ -469,13 +469,13 @@ def _previsit_result(case: dict, practice_id: str | None = None) -> dict:
         result['payment_mode'] = 'cash'
         result['cash_fallback'] = {}
     finalize_cash_fallback(result, case.get('visit_review'), coverage_conflict)
+    result['established_for_planning'] = _api.cpt_suggester.established_visit_for_planning({**(case['previsit_context'].get('inputs') or {}), 'separate_em_planned': result.get('separate_em_planned')}, source)
+    apply_nmct_cash_televisit(result, case['previsit_context'].get('inputs') or {}, source, practice_id, case.get('visit_review') or {})
     result['collection_guidance'] = _api.collection_guidance.build(result, case.get('visit_review'))
     guard_telehealth_guidance(result, unresolved_telehealth)
     result['collection_guidance'] = _api.arrival_zero_default.apply(result, result['collection_guidance'], case.get('visit_review'))
     medicare_assumed_office.apply(result, result['collection_guidance'], case.get('visit_review'))
     medicare_verified_office.apply(result, result['collection_guidance'], case.get('visit_review'))
-    result['established_for_planning'] = _api.cpt_suggester.established_visit_for_planning(
-        {**(case['previsit_context'].get('inputs') or {}), 'separate_em_planned': result.get('separate_em_planned')}, source)
     result['combined_emg_plan'] = _api.visit_estimate.combined_emg_plan(result, case.get('visit_review'))
     option = result.get('emg_option')
     if isinstance(option, dict) and (

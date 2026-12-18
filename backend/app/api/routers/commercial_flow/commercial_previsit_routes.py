@@ -216,7 +216,7 @@ async def saved_previsit(case_id: str, request: _api.Request) -> dict:
     Dated Aetna Choice POS II office CPT 99213 may show a refundable MPPO fee-reference deposit, never a calculated patient share.
     encounter_summary retains per-CPT rounding and withholds a saved positive
     advance if a CPT's stated coinsurance rate and base contradict its amount.
-    Saved insured amounts are withheld if the linked clinic contract, scoped
+    Saved NMCT Cash established televisits use the active single E/M consultation cash price less recorded payments. A results-review appointment with completed same-clinic office history can preview CPT 99213 without an insured POS. Saved insured amounts are withheld if the linked clinic contract, scoped
     plan/provider configuration, or active selected CPT rate changed; staff
     must rerun against current configuration. The exact 2026 Texas UHC Dual Complete QMB office rule can still project $0 for a qualifying CPT 99203 or 99213 without an allowance.
     published_requirements_version identifies the current published payer rules
