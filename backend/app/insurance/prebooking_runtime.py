@@ -29,9 +29,12 @@ TOOLS = {
     "read_ecw_orders": "Resolve provisional electrodiagnostic scope using exact dated orders on the bound eCW chart.",
     "discover_plan_identity": "Find the public plan identifier from the verified current policy, bound card OCR and payer evidence.",
     "research_plan_documents": "Retrieve the applicable official plan documents and CMS data for a selected benefit topic; validate the exact product and year.",
+    "discover_provider_contact": "Find the official provider eligibility and benefits telephone number and source for an electronically unresolved payer dependency.",
+    "read_clinical_orders": "Read the exact patient-bound dated clinical order and its associated diagnosis for the selected procedure. Do not infer diagnosis from a procedure or benefit qualifier.",
     "read_financial_policy": "Recheck the chart-bound active coverage and other policies for coordination and protections.",
     "read_card_evidence": "Read bound stored cards with the clinic OCR workflow. Card data are identity and routing evidence.",
     "stedi_eligibility": "Run Stedi eligibility using the verified payer route and authorized rendering or HETS billing provider.",
+    "demographic_eligibility": "After two conflicting member-bound replies, use the uniquely verified chart name and date of birth in one payer demographic inquiry; require the exact current chart member in the result.",
     "medicare_surname_inquiry": "Use the documented HETS surname, member ID and DOB search after a correctable subscriber name rejection.",
     "verify_secondary_benefits": "Verify the second policy and its applicable benefits from the same chart and Stedi. Check payer order and protected member liability.",
     "check_medicare_protection": "Check current CMS HETS QMB enrollment using a Medicare identifier explicitly returned for this exact insured patient and the enrolled billing provider. This does not replace Medicare Advantage benefits.",
@@ -124,6 +127,7 @@ class Execution:
     history: list[dict] = field(default_factory=list)
     unavailable: bool = False
     attempts: int = 0
+    trace_step: int = 0
     started: float = field(default_factory=monotonic)
     budget_seconds: float = 42
     job_id: str | None = None
@@ -133,6 +137,7 @@ class Execution:
     checkpoint_saved: bool = False
     deferred_refs: list[str] = field(default_factory=list)
     transaction_receipts: dict[str, dict | None] = field(default_factory=dict)
+    transaction_states: dict[str, str] = field(default_factory=dict)
 
     def seconds_left(self) -> float:
         return max(0.0, self.budget_seconds - (monotonic() - self.started))
@@ -152,6 +157,8 @@ class Execution:
             if len(messages) > 1 and messages[-2]["role"] == "user":
                 messages[-2:] = [{"role": "user", "content": [*messages[-2]["content"], *message["content"]]}]
             response = await asyncio.wait_for(run_in_threadpool(_converse, messages, names), 5.5)
+            collection_event("prebooking_model_stop", stage="prebooking", source="bedrock",
+                outcome=response.get("stopReason"), step=self.trace_step, lease=self.job_attempt)
             calls = [block["toolUse"] for block in response.get("output", {}).get("message", {}).get("content", [])
                      if isinstance(block.get("toolUse"), dict)]
             if response.get("stopReason") == "tool_use" and calls:
@@ -164,6 +171,9 @@ class Execution:
                             and isinstance(ref, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,80}", ref) and ref not in refs):
                         valid.append({"toolUseId": ref, "name": name, "input": call["input"]})
                         refs.add(ref)
+                collection_event("prebooking_model_proposals", stage="prebooking", source="bedrock",
+                    count=len(valid), revision=len(calls) - len(valid), step=self.trace_step, lease=self.job_attempt,
+                    offered_tools=[item["name"] for item in valid])
                 if valid:
                     # Native models can propose parallel calls. Execute the
                     # first validated choice, then return evidence and mark
@@ -175,7 +185,7 @@ class Execution:
                     self.deferred_refs = [item["toolUseId"] for item in valid[1:]]
                     self.arguments = call["input"]
                     collection_event("prebooking_tool_arguments", stage="prebooking", source=call["name"],
-                                     outcome="validated", tool_arguments=self.arguments)
+                                     outcome="validated", tool_arguments=self.arguments, step=self.trace_step, lease=self.job_attempt)
                     audit_outcome = "tool_selected"
                     reason = "validated_parallel_choices" if len(valid) > 1 else "validated_arguments"
                     return call["name"], call["toolUseId"]

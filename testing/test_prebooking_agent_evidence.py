@@ -62,7 +62,7 @@ def test_identity_agent_uses_source_outcome_before_selecting_next_tool(monkeypat
         assert len(sent) == 3
 
 
-def test_agent_recovers_annual_limit_after_amount_is_supported_without_another_270(monkeypatch):
+def test_agent_stops_when_only_display_annual_limit_is_missing(monkeypatch):
     recovery = staff_prebooking_financial_recovery
     sent = conversation(monkeypatch, ["inspect_raw_271"])
     paid = AsyncMock()
@@ -85,10 +85,10 @@ def test_agent_recovers_annual_limit_after_amount_is_supported_without_another_2
             prebooking_runtime.current.reset(token)
 
     estimate, evidence, remaining = asyncio.run(run())
-    assert "read_payer_knowledge" in sent[0][1] and "targeted_service_inquiry" not in sent[0][1]
-    assert "applicable_oop_annual" in sent[0][0][-1]["content"][-1]["text"]
+    assert not sent
+    assert "applicable_oop_annual" in estimate["benefit_review"]["missing_fields"]
     assert estimate["collection"]["amount_cents"] == 1390
-    assert estimate["lines"][0]["benefits"]["oop_annual_cents"] == 720000
+    assert estimate["lines"][0]["benefits"]["oop_annual_cents"] is None
     assert estimate["benefit_review"]["stop_reason"] == "benefits_reconciled"
-    assert evidence["source"] == "raw" and not remaining
+    assert "source" not in evidence and not remaining
     paid.assert_not_awaited()

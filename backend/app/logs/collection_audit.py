@@ -46,7 +46,10 @@ def collection_event(event: str, *, practice_id: str | None = None, intake_id: s
                      http_status: int | None = None,
                      cloudfront_request_id: str | None = None,
                      tool_arguments: dict | None = None,
-                     evidence_digest: str | None = None) -> None:
+                     evidence_digest: str | None = None,
+                     step: int | None = None, lease: int | None = None,
+                     offered_tools: list[str] | None = None, tool_options: dict | None = None,
+                     evidence_paths: list[str] | None = None, financial_values: dict | None = None) -> None:
     """Only opaque UUIDs, fixed codes and numeric facts may enter this log."""
     if not _code(event):
         raise ValueError("Collection audit events require a fixed code")
@@ -69,19 +72,32 @@ def collection_event(event: str, *, practice_id: str | None = None, intake_id: s
                        "cash_min_cents": cash_min_cents, "cash_max_cents": cash_max_cents,
                        "duration_ms": duration_ms, "revision": revision,
                        "page": page,
-                       "http_status": http_status}.items():
+                       "http_status": http_status, "step": step, "lease": lease}.items():
         if type(value) is int:
             data[key] = value
     if isinstance(evidence_digest, str) and re.fullmatch(r"[0-9a-f]{64}", evidence_digest):
         data["evidence_digest"] = evidence_digest
-    if tool_arguments:
+    if offered_tools is not None:
+        data["offered_tools"] = [value for value in offered_tools[:50] if _code(value)]
+    if evidence_paths:
+        data["evidence_paths"] = [value for value in evidence_paths[:60] if isinstance(value, str) and
+            re.fullmatch(r"(?:(?:inquiry:[0-9a-f]{16}:|primary:|linked:)?(?:plans\[\d{1,3}\]\.benefits\.[A-Za-z]{1,35}\[\d{1,4}\]|benefitsInformation\[\d{1,4}\]|x12:EB:\d{1,5}))", value)]
+    if financial_values:
+        keys = {"allowed_cents", "patient_cents", "plan_cents", "copay_cents", "deductible_remaining_cents",
+                "oop_remaining_cents", "charged_deductible_cents", "charged_copay_cents", "charged_coinsurance_cents"}
+        data["financial_values"] = {key: value for key, value in financial_values.items() if key in keys and type(value) is int}
+    if tool_arguments or tool_options:
         # These argument fields are server-enumerated service or evidence handles.
         # Never serialize arbitrary model text, public query strings or identifiers.
         patterns = {"category": r"[A-Z0-9]{1,3}", "line": r"[A-Z0-9]{5}:[0-9]{1,3}",
                     "topic": r"[a-z_]{1,40}", "document": r"doc_[0-9]{1,3}",
                     "section": r"[a-z_]{1,40}", "rule": r"rule_[0-9]{1,4}"}
-        safe = {key: value for key, value in tool_arguments.items() if key in patterns
+        safe = {key: value for key, value in (tool_arguments or {}).items() if key in patterns
                 and isinstance(value, str) and re.fullmatch(patterns[key], value)}
         if safe:
             data["tool_arguments"] = safe
+        if tool_options:
+            data["tool_options"] = {name: {key: [value for value in values[:80] if isinstance(value, str) and re.fullmatch(patterns[key], value)]
+                for key, values in options.items() if key in patterns and isinstance(values, list)}
+                for name, options in tool_options.items() if _code(name) and isinstance(options, dict)}
     logger.info(json.dumps(data, separators=(",", ":")))

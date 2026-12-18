@@ -466,7 +466,8 @@ def test_rejected_member_can_recover_exact_current_chart_policy(monkeypatch, ret
         assert check.await_count == 1
     elif conflicting:
         assert entered["_prebooking_payer_identity_conflict"] is True
-        assert check.await_count == 1
+        assert check.await_count == 2
+        assert check.await_args_list[1].args[1]["member_id"] == ""
     else:
         assert chart_read.await_count == 0 and check.await_count == 0
 

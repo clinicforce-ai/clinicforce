@@ -12,6 +12,7 @@ from app.insurance.stedi_benefits.fields import (
 from app.insurance.cpt_rules import EMG_ADD_ONS, NCS_CODES, STANDALONE_EMG_CODES
 from app.insurance.provider_specialty import office_role
 from app.insurance.stedi_payers import original_medicare_271
+from app.insurance.stedi_benefits.diagnosis import applicability
 
 
 _WALMART_PREMIER = 'WALMART NATIONAL OFFERINGS PREMIER PPO PLAN FAMILY'
@@ -41,6 +42,8 @@ class BenefitRows:
     network_conflict: bool
     provider_rows: list[dict[str, Any]]
     negative_provider_ids: list[str]
+    diagnosis_unverified_ids: list[str]
+    diagnosis_rejected_ids: list[str]
 
 
 def select_benefit_rows(payload: dict[str, Any], service_type_code: str,
@@ -331,6 +334,12 @@ def select_benefit_rows(payload: dict[str, Any], service_type_code: str,
                     (_network_indicator(row) == 'U' and row.get('code') == 'status') or
                     not _network_indicator(row) and (cms_unqualified or
                         row.get('code') in {'status', '1', '2', '3', '4', '5', '6', '7', '8', 'I', 'R', 'D'}))]
+    diagnoses = (visit_context or {}).get("diagnoses") or []
+    # Keep an unknown condition as a conditional estimate; a verified different
+    # diagnosis cannot use its financial or authorization terms.
+    rejected = [row["evidence_path"] for row in entries if applicability(row, diagnoses) == "mismatch"]
+    entries = [row for row in entries if row["evidence_path"] not in rejected]
+    unverified = [row["evidence_path"] for row in entries if applicability(row, diagnoses) == "unverified"]
     return BenefitRows(entries, service_type_code, excluded_service_ids, office,
                        priorities, selected_tier, accepted_networks, network_conflict,
-                       provider_rows, negative_provider_ids)
+                       provider_rows, negative_provider_ids, unverified, rejected)

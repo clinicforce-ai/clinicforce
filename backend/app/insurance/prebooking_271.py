@@ -6,6 +6,7 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 
 from app.insurance import identity
+from app.insurance.stedi_benefits.diagnosis import qualifiers
 from app.insurance.stedi_benefits.fields import _benefit_notes, _network_indicator, _procedure, _stedi_cents, _stedi_entries
 
 _FINANCIAL = {"A", "B", "C", "D", "G"}
@@ -144,6 +145,9 @@ def _raw_rows(payload: dict, details: dict, provider_npi: str) -> list[dict]:
                         row = None
                         continue
                     row["service"] = {"system": "CPT", "value": procedure[0]}
+                if len(fields) > 13 and fields[13]:
+                    kind, *codes = fields[13].split(component)
+                    row["diagnosis"] = [{"system": kind, "value": value} for value in codes] or {"unparsed": True}
                 candidate.append(row)
                 continue
             try:
@@ -174,6 +178,11 @@ def _raw_rows(payload: dict, details: dict, provider_npi: str) -> list[dict]:
                     row = None
                     continue
                 row["service"] = {"system": "CPT", "value": procedure[0]}
+            # EB14 carries the diagnosis composite. Never recover that row
+            # as unconditional when its qualifier cannot be interpreted.
+            if len(fields) > 13 and fields[13]:
+                kind, *codes = fields[13].split(component)
+                row["diagnosis"] = [{"system": kind, "value": code} for code in codes] or {"unparsed": True}
             candidate.append(row)
         elif row is not None and tag == "III" and fields[0] == "ZZ" and re.fullmatch(r"\d{2}", fields[1]):
             row.setdefault("placesOfService", []).append({"code": fields[1]})
@@ -214,6 +223,7 @@ def _scope(row: dict) -> tuple:
             {"Y": "IN_NETWORK", "YES": "IN_NETWORK", "N": "OUT_OF_NETWORK",
              "NO": "OUT_OF_NETWORK", "W": "IN_AND_OUT_OF_NETWORK"}.get(tier, tier),
             _PERIOD.get(period, period), tuple(sorted(row.get("serviceTypeCodes") or [])), _procedure(row),
+            None if qualifiers(row) is None else tuple(sorted(qualifiers(row))),
             tuple(sorted(str(pos.get("code")) for pos in row.get("placesOfService") or [] if isinstance(pos, dict))),
             tuple(sorted({" ".join(note.casefold().split()).rstrip(".")
                 for note in _benefit_notes([row.get("messages"), row.get("additionalInformation")])})))

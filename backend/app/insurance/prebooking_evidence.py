@@ -192,7 +192,7 @@ def nonbinding_family_bound(terms: dict, kind: str, maximum_charge: int) -> int 
 def nonbinding_oop_conflict(terms: dict, maximum_charge: int) -> tuple[int | None, list[str]]:
     proof = terms.get("oop_nonbinding_floor") or {}
     floor = proof.get("cents")
-    if (terms.get("network_status") != "in_network" or terms.get("oop_balance_scope") != "conflict"
+    if (terms.get("network_status") not in {"in_network", "out_of_network"} or terms.get("oop_balance_scope") != "conflict"
             or terms.get("separate_copay_limit") or type(floor) is not int
             or not proof.get("evidence_ids") or floor < maximum_charge):
         return None, []
@@ -214,11 +214,11 @@ def separate_copay_bound(terms: dict, encounter_upper: int) -> int | None:
     """
     individual = terms.get("copay_remaining_cents")
     family = terms.get("copay_family_remaining_cents")
-    if (terms.get("network_status") != "in_network" or not terms.get("separate_copay_limit")
+    if (terms.get("network_status") not in {"in_network", "out_of_network"} or not terms.get("separate_copay_limit")
             or terms.get("deductible_applies") is not False or str(terms.get("coinsurance_percent")) not in {"0", "0.0", "0.00"}
             or type(terms.get("copay_cents")) is not int or type(individual) is not int or not terms.get("copay_limit_ids")):
         return None
-    household = (((terms.get("accumulator_evidence") or {}).get("oop") or {}).get("in_network") or {}).get("family")
+    household = (((terms.get("accumulator_evidence") or {}).get("oop") or {}).get(terms.get("network_status")) or {}).get("family")
     if not household and not terms.get("copay_family_limit_ids"):
         return individual
     if type(family) is not int:
@@ -240,7 +240,10 @@ def invariant_calculation_inputs(terms: dict, allowed: int | None, selected: lis
         return {}, []
     upper = sum(maxima)
     values, issues = {}, []
-    copay_cap = separate_copay_bound(terms, upper)
+    # A pure one-line copay can never exceed its own amount, even when
+    # the allowance is much larger. Retain the encounter bound for bundles.
+    copay_upper = min(upper, terms["copay_cents"] * selected[0]["units"]) if len(selected) == 1 and type(terms.get("copay_cents")) is int else upper
+    copay_cap = separate_copay_bound(terms, copay_upper)
     if copay_cap is not None and (len(selected) == 1 or copay_cap >= upper):
         return {"oop_remaining_cents": copay_cap, "separate_copay_limit": False}, [
             "Confirm the remaining individual out-of-pocket maximum.",
@@ -348,7 +351,8 @@ def bind_cpt(reply: dict, primary: dict, details: dict, payer: dict,
     if not pos_rows:
         return None
     terms = commercial.normalize_stedi_271(fresh, visit_estimate.service_type(code, {}) or "30",
-        False, service_date=day, procedure_code=code, place_of_service=pos, provider_npi=npi)
+        False, service_date=day, procedure_code=code, place_of_service=pos, provider_npi=npi,
+        visit_context={"diagnoses": (details.get("verified_diagnoses_by_code") or {}).get(code, details.get("verified_diagnoses") or [])})
     if (terms.get("active") is not True or (terms.get("service_date_matches") is not True and
                 (terms.get("service_date_matches") is False or day != prebooking_bootstrap.today()))
             or any(terms.get(key) for key in ("coverage_status_conflict", "coverage_dates_invalid", "source_errors"))):

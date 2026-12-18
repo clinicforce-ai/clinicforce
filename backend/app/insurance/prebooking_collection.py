@@ -159,13 +159,17 @@ def operational_blocker(benefits: dict, price: dict, collection: dict | None = N
     amount = (collection or {}).get("amount_cents")
     fixed = len(rows) == 1 and (collection or {}).get("basis") == "office_copay" and type(amount) is int
     total = sum(row.get("allowed_cents") or 0 for row in rows)
-    for terms in scoped_terms:
+    for index, terms in enumerate(scoped_terms):
+        if rows and price.get("complete") and type(((rows[index].get("calculation") or {}).get("household_accumulator_calculation_bounds") or {}).get("oop_remaining_cents")) is int:
+            continue
         if not (terms.get("oop_remaining_conflict_ids") or
                 terms.get("oop_annual_conflict_ids") and type(terms.get("oop_remaining_cents")) is not int):
             continue
         maximum = terms.get("copay_cents") if fixed else total if price.get("complete") else None
         if type(maximum) is not int or nonbinding_oop_conflict(terms, maximum)[0] is None:
             return "The payer returned conflicting out-of-pocket balances for the planned services."
+    if any(terms.get("diagnosis_unverified_ids") for terms in scoped_terms):
+        return "The payer qualifies the financial or authorization terms by diagnosis. Verify the diagnosis for the selected service before collecting."
     for kind in ("authorization", "referral"):
         rows = [row.get("benefits") or {} for row in price.get("lines") or []]
         if not rows:

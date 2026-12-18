@@ -91,8 +91,10 @@ class Client:
         try:
             async with httpx.AsyncClient(timeout=httpx.Timeout(15, connect=5), transport=self.transport) as client:
                 response = await client.post(ELIGIBILITY_URL, headers=headers, json=body)
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
+            return {"outcome": "unavailable", "submission_state": "unsubmitted", "message": "Stedi connection could not be established."}
         except httpx.HTTPError:
-            return {"outcome": "unavailable", "message": "Stedi could not be reached."}
+            return {"outcome": "unavailable", "submission_state": "uncertain", "message": "Stedi could not be reached."}
         try:
             payload = response.json()
         except ValueError:
@@ -101,6 +103,7 @@ class Client:
             payload = {}
         if response.is_error:
             return {"outcome": "payer_error" if response.status_code < 500 else "unavailable", "http_status": response.status_code,
+                    "submission_state": "uncertain" if response.status_code == 504 else "confirmed_failure",
                     "payload": payload, "message": str(payload.get("message") or "Stedi could not complete this eligibility check.")}
         return {"outcome": "complete", "http_status": response.status_code, "payload": payload,
                 "check_id": payload.get("id") if isinstance(payload.get("id"), str) else None,

@@ -42,7 +42,9 @@ class Recovery:
     def note(self, name: str, outcome: str, start: float) -> None:
         self.attempts[name] = outcome
         self.last_action = name
+        execution = prebooking_runtime.current.get()
         collection_event("prebooking_recovery_attempt", stage=self.stage, source=name, outcome=outcome,
+                         step=execution.trace_step if execution else None, lease=execution.job_attempt if execution else None,
                          duration_ms=round((monotonic() - start) * 1000))
 
     async def run(self, actions, facts, *, report=None, stop=None, revision=None, checkpoint=None):
@@ -60,9 +62,15 @@ class Recovery:
             step_ref = None
             execution = prebooking_runtime.current.get()
             if execution:
+                execution.trace_step += 1
+                collection_event("prebooking_tools_offered", stage=self.stage, source="agent",
+                    offered_tools=names, tool_options={name: snapshot.get("tool_inputs", {}).get(name, {}) for name in names},
+                    step=execution.trace_step, lease=execution.job_attempt)
                 execution.arguments = {}
                 if execution.seconds_left() < 2.5:
                     self.stop_reason = "request_deadline"
+                    if checkpoint:
+                        await checkpoint()
                     break
                 if len(names) > 1 or any(snapshot.get("tool_inputs", {}).get(name) for name in names):
                     proposed, step_ref = await execution.select(names, {**snapshot, "attempts": self.attempts.copy()})
@@ -84,7 +92,9 @@ class Recovery:
                 if not prebooking_runtime.valid_input(chosen, execution.arguments, {chosen: options}):
                     execution.arguments = {key: values[0] for key, values in options.items()}
                 collection_event("prebooking_tool_arguments", stage=self.stage, source=chosen,
-                                 outcome="executing", tool_arguments=execution.arguments)
+                                 outcome="executing", tool_arguments=execution.arguments,
+                                 step=execution.trace_step, lease=execution.job_attempt,
+                                 reason_code="model_selected" if step_ref else "deterministic_selection")
             self.scopes.add(keys[chosen])
             start = monotonic()
             try:
@@ -95,7 +105,9 @@ class Recovery:
             except asyncio.TimeoutError:
                 if chosen in {"discover_plan_identity", "research_plan_documents", "find_public_documents",
                                "read_public_document", "find_library_documents", "search_library_document",
-                               "read_clinical_library", "read_financial_policy", "read_historical_claim_evidence"}:
+                               "read_clinical_library", "read_financial_policy", "read_historical_claim_evidence",
+                               "targeted_service_inquiry", "targeted_category_inquiry", "check_payer_coordination",
+                               "verify_secondary_benefits", "check_medicare_protection"}:
                     retry_scope = (chosen, keys[chosen][1] + ":source_retry")
                     if retry_scope not in self.scopes:
                         self.scopes.add(retry_scope)
@@ -138,5 +150,7 @@ class Recovery:
         return None
 
     def _stopped(self) -> None:
+        execution = prebooking_runtime.current.get()
         collection_event("prebooking_recovery_stopped", stage=self.stage, source="agent",
-                         reason_code=self.stop_reason, count=len(self.scopes))
+                         reason_code=self.stop_reason, count=len(self.scopes),
+                         step=execution.trace_step if execution else None, lease=execution.job_attempt if execution else None)

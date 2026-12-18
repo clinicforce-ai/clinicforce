@@ -41,7 +41,15 @@ def balance(rows: list[dict]) -> dict:
             remaining = derived
             source = "+".join(periods[p][0]["evidence_path"] for p in ("annual", "accumulated"))
     annual_rows = periods.get("annual") if annual is not None else periods.get("benefit_year") if benefit_year is not None else None
-    return {"annual_cents": annual if annual is not None else benefit_year,
+    remaining_options = values.get("remaining", set())
+    ceilings = values.get("annual", set()) | values.get("benefit_year", set())
+    spent_options = values.get("accumulated", set())
+    coherent = (bool(remaining_options) and None not in remaining_options | ceilings | spent_options
+                and (not ceilings or max(remaining_options) <= min(ceilings))
+                and (not spent_options or len(ceilings) == 1 and
+                     {next(iter(ceilings)) - amount for amount in spent_options} == remaining_options))
+    return {"remaining_candidates_cents": sorted(remaining_options) if coherent else [],
+            "annual_cents": annual if annual is not None else benefit_year,
             "annual_source_id": annual_rows[0]["evidence_path"] if annual_rows else None,
             "annual_period": "calendar_year" if annual is not None else "service_year" if benefit_year is not None else None,
             "accumulated_cents": accumulated, "remaining_cents": None if conflict else remaining,
@@ -49,14 +57,14 @@ def balance(rows: list[dict]) -> dict:
             "network_scope": "shared_tiers" if rows and all(_network_indicator(row) in SHARED for row in rows) else "tier"}
 
 
-def nonbinding_oop_floor(rows: list[dict]) -> int | None:
+def nonbinding_oop_floor(rows: list[dict], network=IN_NETWORK) -> int | None:
     """A disputed snapshot can be immaterial when every coherent balance is high.
 
     Require a single calendar-year ceiling and all reported year-to-date
     amounts to reconcile exactly with the corresponding remaining candidates.
     Shared-tier balances also have to be explicitly returned.
     """
-    tier = [row for row in rows if _network_indicator(row) in IN_NETWORK]
+    tier = [row for row in rows if _network_indicator(row) in network]
     shared = [row for row in rows if _network_indicator(row) in SHARED]
 
     def values(group, period):

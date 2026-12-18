@@ -1,13 +1,12 @@
 """Normalize a Stedi 271 response without losing source or unknown states."""
 from __future__ import annotations
-
 import json
 import re
 from decimal import Decimal
 
 from app.insurance.stedi_benefits.selection import select_benefit_rows
 from app.insurance.stedi_benefits.status import resolve_coverage_status
-from app.insurance.stedi_benefits.terms import applicable_raw_conflict, documented_cost_share_order, select_cost_share_rows
+from app.insurance.stedi_benefits.terms import applicable_raw_conflict, documented_cost_share_order, select_cost_share_rows, copay_limit_relation
 from app.insurance.stedi_benefits.family_oop import combined_individual_zero_with_family_cap
 from app.insurance.stedi_benefits.payer_order import other_payer_applies
 from app.insurance.stedi_benefits.uhc_office import zero_additional_diagnostic_limit, zero_additional_office_limit
@@ -434,7 +433,8 @@ def normalize_stedi_271(payload: dict[str, Any], service_type_code: str, provide
         and not multiple_plans and not invalid_dates and date_matches is not False and not source_errors)
     if applicable_raw_conflict(payload, service_type_code, procedure_code, accepted_networks, service_date):
         review_reasons.append("The payer's structured and raw responses conflict for applicable cost sharing.")
-    return {"active": active, "coverage_evidence": coverage,
+    return {"active": active, "coverage_evidence": coverage, "diagnosis_unverified_ids": selected.diagnosis_unverified_ids,
+            "diagnosis_rejected_ids": selected.diagnosis_rejected_ids,
             "excluded_service_evidence_ids": excluded_service_ids,
             "unresolved_limit_ids": limit_ids,
             "coverage_status_conflict": bool(inactive and has_active) or coverage['status'] == 'CONFLICT',
@@ -481,7 +481,7 @@ def normalize_stedi_271(payload: dict[str, Any], service_type_code: str, provide
             "copay_family_remaining_cents": next(iter(family_cap_values)) if len(family_cap_values) == 1 and None not in family_cap_values else None,
             "copay_family_limit_ids": [row['evidence_path'] for row in family_cap_rows],
             "copay_limit_ids": [row['evidence_path'] for row in cap_rows],
-            "separate_copay_limit": bool(cap_rows),
+            "separate_copay_limit": bool(cap_rows), "copay_limit_relation": copay_limit_relation(cap_rows + ([copay] if copay else [])),
             **({'deductible_applies': deductible_applies} if deductible_applies is not None else {}),
             'deductible_waiver_ids': [row['evidence_path'] for value, row in deductible_signals if value is False],
             "authorization_basis": authorization_basis,

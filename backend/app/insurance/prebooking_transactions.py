@@ -6,17 +6,20 @@ import hashlib
 import json
 from collections.abc import Awaitable, Callable
 
+import httpx
+
 from fastapi.concurrency import run_in_threadpool
 from psycopg import Error as DatabaseError
 
 from app.core import prebooking_recovery_store as store
 from app.insurance import prebooking_runtime
+from app.logs.collection_audit import collection_event
 
-UNCERTAIN = {"outcome": "unavailable", "message": "Check Stedi activity before another submission."}
+UNCERTAIN = {"outcome": "unavailable", "submission_state": "uncertain", "message": "Check Stedi activity before another submission."}
 
 
 async def recorded(kind: str, inputs: dict, submit: Callable[[], Awaitable[dict]],
-                   *, retry_number: int = 0) -> dict:
+                   *, retry_number: int = 0, reconcile=None) -> dict:
     execution = prebooking_runtime.current.get()
     if not execution:
         return await submit()
@@ -24,24 +27,47 @@ async def recorded(kind: str, inputs: dict, submit: Callable[[], Awaitable[dict]
         [kind, inputs, retry_number],
         sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     if not execution.job_id:
-        if fingerprint in execution.transaction_receipts:
-            prior = execution.transaction_receipts[fingerprint]
-            return prior if prior is not None else UNCERTAIN.copy()
-        execution.transaction_receipts[fingerprint] = None
-        reply = await submit()
-        execution.transaction_receipts[fingerprint] = reply
-        return reply
-    try:
-        new, prior = await run_in_threadpool(store.begin_transaction, execution.job_id, fingerprint)
-    except DatabaseError:
-        return UNCERTAIN.copy()
+        new = fingerprint not in execution.transaction_receipts
+        prior = execution.transaction_receipts.get(fingerprint)
+        if new:
+            execution.transaction_receipts[fingerprint] = None
+    else:
+        try:
+            new, prior = await run_in_threadpool(store.begin_transaction, execution.job_id, fingerprint)
+        except DatabaseError:
+            execution.transaction_states[fingerprint] = "unsubmitted"
+            return {"outcome": "unavailable", "submission_state": "unsubmitted"}
     if not new:
-        return prior if prior is not None else UNCERTAIN.copy()
-    response = await submit()
-    try:
-        await run_in_threadpool(store.finish_transaction, execution.job_id, fingerprint, response)
-    except DatabaseError:
-        # Use received evidence in this execution. A crash leaves the durable
-        # submission uncertain and prevents any duplicate replay.
-        return response
+        uncertain = prior is None or prior.get("submission_state") == "uncertain"
+        if not uncertain:
+            execution.transaction_states[fingerprint] = prior.get("submission_state", "confirmed")
+            return prior
+        execution.transaction_states[fingerprint] = "uncertain"
+        response = await reconcile() if reconcile else None
+        if response is None:
+            collection_event("prebooking_transaction_journal", stage="eligibility", outcome="uncertain", query_kind=kind)
+            return UNCERTAIN.copy()
+        collection_event("prebooking_transaction_journal", stage="eligibility", outcome="reconciled", query_kind=kind)
+    else:
+        collection_event("prebooking_transaction_journal", stage="eligibility", outcome="submitting", query_kind=kind)
+        execution.transaction_states[fingerprint] = "uncertain"
+        try:
+            response = await submit()
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
+            response = {"outcome": "unavailable", "submission_state": "unsubmitted"}
+        except httpx.HTTPStatusError as error:
+            response = {"outcome": "unavailable", "http_status": error.response.status_code,
+                        "submission_state": "uncertain" if error.response.status_code == 504 else "confirmed_failure"}
+        if response.get("submission_state") == "uncertain" and reconcile:
+            response = await reconcile() or response
+    execution.transaction_states[fingerprint] = response.get("submission_state", "confirmed")
+    if not execution.job_id:
+        execution.transaction_receipts[fingerprint] = response
+    else:
+        try:
+            await run_in_threadpool(store.finish_transaction, execution.job_id, fingerprint, response)
+        except DatabaseError:
+            # Received evidence remains usable; the durable reservation still
+            # prevents a duplicate if this worker is reclaimed.
+            pass
     return response

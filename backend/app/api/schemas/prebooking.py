@@ -417,7 +417,7 @@ class PrebookingEstimateResponse(Model):
     secondary_evidence: dict | None = Field(default=None, description="Bound secondary eligibility check, evidence paths and applicable verified rule.")
     cost_share_protected: bool = Field(default=False, description="The current member-bound payer response establishes a medical cost-sharing protection.")
     coordination_status: str | None = Field(default=None, description="Classification from an applicable Stedi coordination check.")
-    financial_gaps: list[str] = Field(default_factory=list, description="Classified outstanding financial facts after electronic recovery.")
+    financial_gaps: list[str] = Field(default_factory=list, description="Material outstanding financial facts after electronic recovery, including an unverified diagnosis condition when a payer quotes diagnosis-qualified terms. Display-only missing accumulator facts remain in benefit review.")
     payer_call: PrebookingPayerCall | None = Field(default=None, description="Verified payer contact and exact missing evidence when a payer inquiry is needed after electronic recovery.")
     cash_reference: PrebookingCashReference | None = Field(default=None, description="Exact dated clinic cash price supporting a separately labeled refundable deposit when insured liability is unknown")
     pricing_reference_lines: list[PrebookingDepositLine] = Field(default_factory=list, description="Scoped planning references for selected CPTs when an insured share is incomplete.")

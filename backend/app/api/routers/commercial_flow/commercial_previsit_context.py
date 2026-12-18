@@ -37,7 +37,7 @@ def benefit_context(inputs: dict, source: dict) -> dict:
     npi = None if conflict else (visit_npi or source_npi)
     npi = npi if npi and len(npi) == 10 and npi.isdigit() else None
     return {'place_of_service': inputs.get('place_of_service'),
-            'visit_context': {key: inputs.get(key) for key in ('reason', 'diagnoses')},
+            'visit_context': {key: inputs.get(key) for key in ('reason', 'diagnoses', 'verified_diagnoses_by_code')},
             'provider_office_role': provider_specialty.office_role(rendering.get('roles') or []),
             'provider_specialties': rendering.get('roles') or [],
             'provider_npi': npi, 'provider_npi_conflict': conflict}

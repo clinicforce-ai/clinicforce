@@ -11,7 +11,7 @@ from typing import Callable
 import httpx
 from fastapi.concurrency import run_in_threadpool
 
-from app.insurance import prebooking_runtime, prebooking_transactions
+from app.insurance import prebooking_runtime, prebooking_transactions, prebooking_transaction_lookup
 from app.core import clinic_store
 from app.logs.collection_audit import collection_event
 from app.insurance import (commercial, identity, prebooking, prebooking_271, prebooking_agent,
@@ -94,6 +94,8 @@ def _retryable(reply: dict) -> bool:
     if rejected and rejected <= CONNECTIVITY_CODES | {"79"} and rejected & CONNECTIVITY_CODES:
         actions = {_followup(row) for row in commercial.eligibility_errors(payload)}
         return actions <= {"", "P", "R", "PLEASERESUBMITORIGINALTRANSACTION", "RESUBMISSIONALLOWED"}
+    if reply.get("submission_state") == "unsubmitted":
+        return True
     return status in {429, 503} and not rejected and not payload.get("id")
 
 
@@ -117,7 +119,8 @@ async def check(client, details: dict, payer: dict, provider: dict, inquiry_date
         start = monotonic()
         try:
             reply = await prebooking_transactions.recorded("eligibility", body, lambda: client.check(body),
-                retry_number=attempt + 2 if after_credential_refresh else attempt)
+                retry_number=attempt + 2 if after_credential_refresh else attempt,
+                reconcile=lambda: prebooking_transaction_lookup.reconcile(client, body))
         except (httpx.HTTPError, ValueError, TypeError):
             reply = {"outcome": "unavailable"}
         track_check(ids, reply)
@@ -239,6 +242,12 @@ async def try_unsupported_route(details, payer, npi, api_key, today, day, *, all
 def failure_kind(reply: dict) -> str:
     payload = payload_of(reply)
     rejected = codes(payload)
+    if payload.get("code") == "historical_replay_miss":
+        return "historical_replay_miss"
+    if reply.get("submission_state") == "unsubmitted":
+        return "unsubmitted_request"
+    if reply.get("submission_state") == "uncertain":
+        return "uncertain_submission"
     if reply.get("outcome") == "payer_mismatch":
         return "payer_route"
     if "patient_identity" in warning_actions(payload):
@@ -293,6 +302,7 @@ async def recover(client, details: dict, trial_details: dict, payer: dict, provi
     payload = payload_of(response)
     failure = failure_kind(response)
     attempted = [prebooking.request_body(details, payer, {"npi": ""})]
+    chart_demographics = {}
 
     async def confirm_candidate(candidate_details, candidate_payer, *, chart_replacement=False):
         candidate_details = prebooking_requirements.normalize_member(candidate_details, candidate_payer)
@@ -352,10 +362,27 @@ async def recover(client, details: dict, trial_details: dict, payer: dict, provi
             return None
         proposed = {**details, **prebooking_identity._projection(current), "member_id": current["member_id"],
                     "ecw_multiple_policies": bool(current.get("multiple")), "deposit_protected": bool(current.get("multiple"))}
+        if proposed.get("relationship") != "dependent" and all(proposed.get(key) for key in ("given_name", "family_name", "birth_date")):
+            chart_demographics.update(proposed, _recovered_ecw_policy=current)
         confirmed = await confirm_candidate(proposed, payer, chart_replacement=True)
         if confirmed:
             confirmed[0]["_recovered_ecw_policy"] = current
         return confirmed
+
+    async def demographic_eligibility():
+        # Two exact member enquiries disagree. A unique chart-bound name/DOB
+        # search may establish the correct current policy independently. Only
+        # accept the member already corroborated by that chart, never a guessed
+        # or contradictory replacement identifier.
+        proposed = {**chart_demographics, "member_id": ""}
+        confirmed = await confirm_candidate(proposed, payer)
+        if not confirmed:
+            return None
+        fresh = payload_of(confirmed[3])
+        if (not prebooking.matches_identity(fresh, chart_demographics)
+                or not prebooking_requirements.same_payer(fresh, payer)):
+            return None
+        return chart_demographics, confirmed[1], confirmed[2], confirmed[3]
 
     async def medicare_surname_inquiry():
         reply = await check(client, details, payer, provider, inquiry_date,
@@ -409,7 +436,11 @@ async def recover(client, details: dict, trial_details: dict, payer: dict, provi
         actions["read_transaction_diagnostics"] = read_diagnostics
     if actions:
         on_start()
-    return await prebooking_agent.Recovery(max_actions=len(actions)).run(actions, lambda: {
+    def available():
+        if chart_demographics and details.get("_prebooking_payer_identity_conflict") and not stedi_payers.original_medicare_route(payer):
+            actions["demographic_eligibility"] = demographic_eligibility
+        return actions
+    return await prebooking_agent.Recovery(max_actions=len(actions) + 1).run(available, lambda: {
         **prebooking_knowledge.facts(failure, original_medicare=stedi_payers.original_medicare_route(payer)),
         "cause": failure, "aaa": aaa, "transaction_diagnostics": diagnostics,
         "coverage_status": trial_coverage,

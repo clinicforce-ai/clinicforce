@@ -82,6 +82,8 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
     inputs = {"reason": details["reason"], "visit_type": details["visit_type"],
               "service_date": service_date, "place_of_service": (context or {}).get("place_of_service"),
               "telehealth_modality": details.get("telehealth_modality"),
+              "diagnoses": details.get("verified_diagnoses") or [],
+              "verified_diagnoses_by_code": details.get("verified_diagnoses_by_code") or {},
               "rendering_provider": {"npi": (context or {}).get("rendering_npi")},
               "lines": [], "payer_id": payer["stediId"]}
     result = {"payer": payer["displayName"],
@@ -338,6 +340,8 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
         gaps.append("billing_protection")
     if benefits.get("has_secondary") or benefits.get("reported_secondary_payer") or details.get("ecw_multiple_policies") and not benefits.get("resolved_secondary"):
         gaps.append("secondary_coverage")
+    if any((row.get("benefits") or {}).get("diagnosis_unverified_ids") for row in priced_rows.values()):
+        gaps.append("diagnosis_applicability")
     if amount is None and operational_blocker:
         if benefits.get("has_secondary") or benefits.get("reported_secondary_payer") or details.get("ecw_multiple_policies"):
             gaps.append("secondary_coverage")
@@ -400,7 +404,7 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
             "patient_max_cents": 0 if direct_zero else price.get("patient_max_cents") if ready or reference_ready else None,
             "collection": collection,
             "collection_blocker": operational_blocker,
-            "estimate_status": "conditional" if reference_ready or ready and (price.get("conditional") or original_medicare and not assigned) else "priced" if ready else "needs_review",
+            "estimate_status": "conditional" if reference_ready or ready and (price.get("conditional") or "diagnosis_applicability" in gaps or original_medicare and not assigned) else "priced" if ready else "needs_review",
             "issues": issues[:20]}
 
 

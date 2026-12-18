@@ -30,6 +30,6 @@ def completeness(estimate: dict | None) -> dict[str, list[str] | bool]:
     return {"missing_fields": sorted(missing), "conflicting_accumulators": sorted(conflicts),
             "insured_estimate_resolved": type(current.get("patient_min_cents")) is int
             and current.get("patient_min_cents") == current.get("patient_max_cents")
-            and "payer_allowance" not in (current.get("financial_gaps") or []),
+            and not {"payer_allowance", "diagnosis_applicability"}.intersection(current.get("financial_gaps") or []),
             "collection_supported": (current.get("collection") or {}).get("amount_cents") is not None
             and (current.get("collection") or {}).get("basis") not in {"clinic_claim_deferral", "clinic_identity_deferral"}}
