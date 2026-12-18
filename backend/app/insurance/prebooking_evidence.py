@@ -68,7 +68,7 @@ def with_general_accumulators(primary: dict, selected: dict) -> dict:
     if primary is selected or not same_member_and_medical_plan(primary, selected):
         return selected
     existing = _stedi_entries(selected)
-    linked = []
+    linked = list(selected.get("_prebooking_linked_rows") or [])
     for row in _stedi_entries(primary):
         if (row.get("code") not in {"C", "G"} or _procedure(row)
                 or "30" not in (row.get("serviceTypeCodes") or [])):

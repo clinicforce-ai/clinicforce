@@ -312,5 +312,6 @@ def test_cpt_status_only_keeps_verified_category_copay(monkeypatch):
     bound = prebooking_evidence.bind_cpt({"outcome": "complete", "payload": fresh}, primary, PERSON, PAYER, NPI,
                                         DAY, {"code": "99213"}, "11")
     assert bound
-    terms = commercial.normalize_stedi_271(bound, "98", True, procedure_code="99213", place_of_service="11", service_date=DAY)
+    linked = prebooking_evidence.with_general_accumulators(primary, bound)
+    terms = commercial.normalize_stedi_271(linked, "98", True, procedure_code="99213", place_of_service="11", service_date=DAY)
     assert terms["copay_cents"] == 6000 and terms["coinsurance_percent"] == "0"
