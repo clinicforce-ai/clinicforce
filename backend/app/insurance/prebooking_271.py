@@ -11,7 +11,7 @@ from app.insurance.stedi_benefits.fields import _benefit_notes, _network_indicat
 _FINANCIAL = {"A", "B", "C", "D", "G"}
 _COVERAGE = {"1": "ACTIVE_COVERAGE", "6": "INACTIVE"}
 _DATES = {"472": "service", "291": "plan", "307": "eligibility",
-          "346": "planBegin", "347": "planEnd", "348": "benefitBegin", "349": "benefitEnd"}
+          "290": "coordinationOfBenefits", "346": "planBegin", "347": "planEnd", "348": "benefitBegin", "349": "benefitEnd"}
 _PERIOD = {"7": "DAY", "22": "SERVICE_YEAR", "23": "CALENDAR_YEAR", "24": "YEAR_TO_DATE",
            "26": "EPISODE", "27": "VISIT", "29": "REMAINING"}
 
@@ -118,13 +118,18 @@ def _raw_rows(payload: dict, details: dict, provider_npi: str) -> list[dict]:
                 # A single unqualified plan/eligibility date has no known start or end meaning.
                 continue
             scope = row.setdefault("dates", {}) if row is not None else visit_dates
-            value = {"start": dates[0], "end": dates[-1]} if len(dates) == 2 or key == "service" else dates[0]
+            value = {"start": dates[0], "end": dates[-1]} if len(dates) == 2 or key in {"service", "coordinationOfBenefits"} else dates[0]
             if key in scope and scope[key] != value:
                 return []
             scope[key] = value
         elif tag == "EB":
             began_benefits = True
             row = None
+            if loop == expected_loop and fields[0] == "R" and fields[3] == "QM":
+                row = {"code": "R", "insuranceTypeCode": "QM", "serviceTypeCodes": [],
+                       "evidence_path": f"x12:EB:{index}"}
+                candidate.append(row)
+                continue
             if loop != expected_loop or fields[0] not in _FINANCIAL | _COVERAGE.keys():
                 continue
             if fields[0] in _COVERAGE:
@@ -204,7 +209,8 @@ def _scope(row: dict) -> tuple:
     level = str(row.get("coverageLevel") or row.get("coverageLevelCode") or "").upper()
     tier = _network_indicator(row)
     period = str(row.get("timeQualifierCode") or row.get("timeQualifier") or "").upper()
-    return (row.get("code"), {"IND": "INDIVIDUAL", "FAM": "FAMILY"}.get(level, level),
+    return (row.get("code"), {"IND": "INDIVIDUAL", "FAM": "FAMILY", "ECH": "EMPLOYEE_AND_CHILDREN",
+             "EMP": "EMPLOYEE_ONLY", "ESP": "EMPLOYEE_AND_SPOUSE"}.get(level, level),
             {"Y": "IN_NETWORK", "YES": "IN_NETWORK", "N": "OUT_OF_NETWORK",
              "NO": "OUT_OF_NETWORK", "W": "IN_AND_OUT_OF_NETWORK"}.get(tier, tier),
             _PERIOD.get(period, period), tuple(sorted(row.get("serviceTypeCodes") or [])), _procedure(row),
@@ -234,8 +240,9 @@ def recover(payload: dict, details: dict, npi: str) -> dict | None:
     """Preserve structured evidence and conflicting rows. Fill omissions only."""
     from app.insurance.commercial import plan_details
 
-    if len(plan_details(payload).get("names") or []) != 1 or payload.get("errors"):
+    if payload.get("errors"):
         return None
+    one_plan = len(plan_details(payload).get("names") or []) == 1
     structured = _stedi_entries({key: value for key, value in payload.items()
                                 if key not in {"_prebooking_raw_rows", "_prebooking_raw_conflicts"}})
     existing = {}
@@ -247,6 +254,11 @@ def recover(payload: dict, details: dict, npi: str) -> dict | None:
                        for code in row.get("serviceTypeCodes") or []}
     rows, conflicts = [], []
     for row in (scoped for whole in _raw_rows(payload, details, npi) for scoped in _atomic_rows(whole)):
+        if row.get("insuranceTypeCode") == "QM" and row.get("dates", {}).get("coordinationOfBenefits"):
+            rows.append(row)
+            continue
+        if not one_plan or row.get("insuranceTypeCode") == "QM":
+            continue
         if row["code"] == "status" and status_services.intersection(row["serviceTypeCodes"]):
             continue
         scope = _scope(row)

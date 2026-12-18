@@ -125,7 +125,15 @@ def _same_request(original: dict, requested: dict) -> bool:
                identity.normalized(commercial.payer_person(second).get(key)) for key in ("firstName", "lastName")):
             return False
     first, second = original.get("encounter") or {}, requested.get("encounter") or {}
-    return (first.get("services") == second.get("services") and first.get("dates") == second.get("dates")
+    def dates(encounter):
+        original_dates = encounter.get("dates") or {}
+        service = original_dates.get("service") or {}
+        if not isinstance(service, dict) or not service.get("start"):
+            return original_dates
+        start = identity.birth_date(service["start"])
+        end = identity.birth_date(service.get("end") or service["start"])
+        return {**original_dates, "service": {**service, "start": start, "end": end}}
+    return (first.get("services") == second.get("services") and dates(first) == dates(second)
             and first.get("placeOfService") == second.get("placeOfService"))
 
 
@@ -215,7 +223,7 @@ async def run_agent(practice, details, context, payer, provider, payload, day, l
         logger.removeHandler(handler)
 
 
-def replay(case: dict, practice: str, *, baseline: bool = False, agent: bool = False) -> dict:
+def replay(case: dict, practice: str, *, baseline: bool = False, agent: bool = False, live_scope=None) -> dict:
     receipts = []
     original_ask = None
     if "saved_case" in case:
@@ -272,6 +280,12 @@ def replay(case: dict, practice: str, *, baseline: bool = False, agent: bool = F
 
     if not all(details.get(field) for field in ("given_name", "family_name", "birth_date", "member_id")):
         return {"status": "historical_identity_unresolved"}
+    if live_scope is not None:
+        # Fresh checks use the saved encounter for identity and intended scope only.
+        # The caller must establish the current provider context and obtain a new
+        # member-bound reply. No historical financial terms leave this branch.
+        return live_scope(details, rendering, source, pos, selected, day,
+                          {"stediId": primary.get("payerId"), "displayName": payer_name}, primary.get("id"))
     npi = (primary.get("provider") or {}).get("npi")
     scope_recovery = "exact_configured_context"
     if "saved_case" in case and not npi:

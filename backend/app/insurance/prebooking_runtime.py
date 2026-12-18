@@ -34,6 +34,7 @@ TOOLS = {
     "stedi_eligibility": "Run Stedi eligibility using the verified payer route and authorized rendering or HETS billing provider.",
     "medicare_surname_inquiry": "Use the documented HETS surname, member ID and DOB search after a correctable subscriber name rejection.",
     "verify_secondary_benefits": "Verify the second policy and its applicable benefits from the same chart and Stedi. Check payer order and protected member liability.",
+    "check_medicare_protection": "Check current CMS HETS QMB enrollment using a Medicare identifier explicitly returned for this exact insured patient and the enrolled billing provider. This does not replace Medicare Advantage benefits.",
     "check_payer_coordination": "Read Stedi coordination of benefits for a bound policy whenever the gateway supports this payer and date.",
     "insurance_discovery": "Locate a unique replacement policy or dependent relationship using validated demographics.",
     "inspect_raw_271": "Check attached raw X12 for omitted financial rows. Prefer this before more payer traffic.",

@@ -326,3 +326,85 @@ def test_exact_current_payer_medicaid_protection_suppresses_positive_collection(
     assert final["collection"]["amount_cents"] == 0 and final["patient_max_cents"] is None
     status["messages"].pop()
     assert not prebooking_collection.payer_cost_share_protection(payload, benefits, comparison, DAY, NPI)
+
+
+@pytest.mark.parametrize("separate_cap,mode,expected", [(False, None, 0), (True, None, None), (False, "aggregate", 500000)])
+def test_member_specific_exhausted_individual_medical_limit(separate_cap, mode, expected):
+    payload = payer_response("98")
+    rows = payload["plans"][0]["benefits"]["outOfPocket"] = []
+    for level, annual, remaining in (("INDIVIDUAL", 5000, 0), ("FAMILY", 10000, 5000)):
+        for period, amount in (("CALENDAR_YEAR", annual), ("REMAINING", remaining)):
+            rows.append({"coverageLevel": level, "network": {"indicator": "IN_NETWORK"},
+                         "service": {"system": "STC", "value": "30"}, "amount": str(amount), "timePeriod": period})
+    terms = {"active": True, "coverage_level": "individual", "network_status": "in_network",
+             "deductible_applies": False, "oop_annual_cents": 500000, "oop_remaining_cents": 0,
+             "oop_id": "plans[0].benefits.outOfPocket[1]", "separate_copay_limit": separate_cap, "review_reasons": []}
+    accumulators.apply(terms, payload, "98", "99214", DAY, {"oop_family_rule": mode})
+    assert terms["oop_remaining_cents"] == expected
+    if expected == 0:
+        assert terms["oop_balance_scope"] == "individual_limit_met"
+        assert commercial.estimate([{"code": "99214", "allowed_cents": 10656, "units": 1}],
+                                   {**terms, "copay_cents": 4000}, {"cost_share": "payer_returned"})["patient_cents"] == 0
+
+
+@pytest.mark.parametrize("day,expected", [("2026-10-01", True), ("2026-12-18", False)])
+def test_qmb_enrollment_is_dated_by_cob_period(day, expected):
+    from app.insurance.stedi_benefits.qmb import current_ids
+    source = payer_response("30")
+    source["plans"][0]["benefits"]["otherOrAdditionalPayer"] = [{"insuranceTypeCode": "QM",
+        "dates": {"coordinationOfBenefits": {"start": "2026-01-01", "end": "2026-11-30"}}}]
+    assert bool(current_ids(source, day)) is expected
+
+
+def test_qualified_beneficiary_period_omitted_from_json_is_recovered():
+    from app.insurance import prebooking_271
+    from app.insurance.stedi_benefits.qmb import current_ids
+    from testing.test_prebooking_financial_agent import RAW
+    raw = RAW.replace("SE*11*0001~", "EB*R***QM*State QMB Plan~DTP*290*RD8*20260101-20261231~SE*13*0001~")
+    payload = payer_response("30", x12=raw)
+    recovered = prebooking_271.recover(payload, PERSON, NPI)
+    assert recovered and current_ids(recovered, DAY)
+    assert current_ids(recovered, "2027-01-01") == []
+
+
+def test_exact_procedure_deductible_waiver_overrides_plan_wide_deductible():
+    payload = payer_response("30")
+    benefits = payload["plans"][0]["benefits"]
+    standard = {"coverageLevel": "INDIVIDUAL", "network": {"indicator": "IN_NETWORK"}}
+    benefits["deductible"] = [
+        {**standard, "service": {"system": "STC", "value": "30"}, "timePeriod": "CALENDAR_YEAR", "amount": "500"},
+        {**standard, "service": {"system": "CPT", "value": "64612"}, "timePeriod": "CALENDAR_YEAR", "amount": "0"},
+    ]
+    benefits["coPayment"] = [{**standard, "service": {"system": "CPT", "value": "64612"}, "amount": "50"}]
+    benefits["coInsurance"] = [{**standard, "service": {"system": "CPT", "value": "64612"}, "percent": "0"}]
+    benefits["outOfPocket"] = [{**standard, "service": {"system": "STC", "value": "30"}, "timePeriod": "REMAINING", "amount": "2846.09"}]
+    terms = commercial.normalize_stedi_271(payload, "30", True, procedure_code="64612", service_date=DAY, place_of_service="11")
+    assert terms["deductible_applies"] is False
+    assert terms["deductible_applicability_ids"] == ["plans[0].benefits.deductible[1]"]
+    terms.update(network_status="in_network", requires_review=False)
+    assert commercial.estimate([{"code": "64612", "allowed_cents": 8971, "units": 1}], terms,
+                               {"cost_share": "payer_returned"})["patient_cents"] == 5000
+
+
+def test_medicare_protection_uses_payer_returned_mbi_and_dated_enrollment(monkeypatch):
+    from app.insurance import prebooking_secondary, prebooking_recovery, stedi_payers, stedi
+    mbi = "1EG4TE5MK72"
+    primary = payer_response("30")
+    primary["plans"][0]["name"] = "Example Medicare Advantage PPO"
+    primary["plans"][0]["benefits"]["otherOrAdditionalPayer"] = [{"additionalInformation": {"mbi": mbi}}]
+    medicare = {"stediId": "CMS", "primaryPayerId": "CMS", "displayName": "Medicare Part B"}
+    monkeypatch.setattr(stedi_payers, "search_payer", AsyncMock(return_value=medicare))
+    secondary = payer_response("30")
+    secondary.update(payerId="CMS", payer={"identification": "CMS"})
+    secondary["subscriber"]["memberId"] = mbi
+    secondary["plans"][0]["benefits"]["otherOrAdditionalPayer"] = [{"insuranceTypeCode": "QM",
+        "dates": {"coordinationOfBenefits": {"start": "2026-01-01", "end": DAY}}}]
+    inquiry = AsyncMock(return_value=({"npi": NPI}, {"outcome": "complete", "payload": secondary}))
+    monkeypatch.setattr(prebooking_recovery, "general_check", inquiry)
+    client = stedi.Client(stedi.Settings("production", "example"))
+    assert prebooking_secondary.medicare_member_identifier(primary, PERSON) == mbi
+    proof = asyncio.run(prebooking_secondary.verify_medicare_protection(client, primary, PERSON, OFFICE, DAY, DAY, []))
+    assert proof["status"] == "qmb" and proof["service_date"] == DAY
+    assert inquiry.await_args.args[1]["member_id"] == mbi
+    assert inquiry.await_args.args[4] == OFFICE["billing_npi"]
+    assert primary["subscriber"]["memberId"] == PERSON["member_id"]

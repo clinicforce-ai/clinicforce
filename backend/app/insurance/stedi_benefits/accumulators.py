@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 
 from app.insurance.stedi_benefits.accumulator_evidence import IN_NETWORK, LEVELS, OUT_OF_NETWORK, SHARED, balance
-from app.insurance.stedi_benefits.fields import _benefit_notes, _network_indicator, _procedure
+from app.insurance.stedi_benefits.fields import _benefit_notes, _network_indicator, _procedure, oop_plan_association
 from app.insurance.stedi_benefits.selection import select_benefit_rows
 from app.insurance.stedi_benefits.status import dated_rows
 
@@ -120,6 +120,20 @@ def apply(terms: dict, payload: dict, stc: str, code: str, day: str, rules: dict
             remaining, source = 0, ind_id if ind == 0 else fam_id
         elif mode == "embedded":
             remaining, source = None, None
+        elif (kind == "oop" and tier == "in_network" and ind == 0
+              and type(individual.get("annual_cents")) is int and individual["annual_cents"] > 0
+              and terms.get("oop_id") == ind_id and terms.get("oop_remaining_cents") == 0
+              and terms.get("oop_annual_cents") == individual["annual_cents"]
+              and not terms.get("separate_copay_limit") and not terms.get("individual_oop_limit_not_applicable")
+              and not terms.get("oop_remaining_conflict_ids") and not terms.get("oop_annual_conflict_ids")
+              and all(oop_plan_association(row, payload) == "medical" for row in scoped.get("individual", []))):
+            # The payer supplied a positive individual medical maximum and an
+            # exhausted balance for this member in the verified network. That
+            # individual ceiling controls covered cost sharing independently of
+            # the family's remaining balance. Retain the family evidence; do
+            # not infer how an aggregate family deductible works.
+            remaining, source = ind, ind_id
+            mode = "individual_limit_met"
         else:
             # Explicit individual remaining evidence stays usable in the
             # absence of a household rule unless a competing positive family
@@ -141,6 +155,8 @@ def apply(terms: dict, payload: dict, stc: str, code: str, day: str, rules: dict
         terms[f"{kind}_remaining_cents"] = remaining
         terms[f"{kind}_id"] = source
         terms[f"{kind}_balance_scope"] = mode or "individual"
+        if kind == "oop" and source and mode in {None, "individual_limit_met"}:
+            _reconcile_individual_oop(terms, individual, scoped.get("individual", []), entries)
         if source and all("30" in (row.get("serviceTypeCodes") or []) and not _procedure(row)
                 for level_rows in scoped.values() for row in level_rows if row["evidence_path"] in source.split("+")):
             terms[f"{kind}_pool"] = f"medical:{tier}:{mode or 'individual'}"
@@ -166,3 +182,33 @@ def apply_calculation_rules(terms: dict, rules: dict, issues: list[str]) -> None
         if terms.get("copay_cents") in {None, 0} and terms.get("coinsurance_percent") in {"0", "0.0", "0.00"}:
             missing = "Confirm the remaining individual out-of-pocket maximum."
             issues[:] = [issue for issue in issues if issue != missing]
+
+
+def _reconcile_individual_oop(terms: dict, individual: dict, scoped: list[dict], entries: list[dict]) -> None:
+    """Retain source conflicts but clear material flags when ranked rows agree."""
+    from app.insurance.prebooking_271 import _scope, _compatible_dates
+    from app.insurance.stedi_benefits.fields import _stedi_cents
+    if individual.get("conflict") or not scoped:
+        return
+    by_id = {row["evidence_path"]: row for row in entries}
+    for period in ("remaining", "annual"):
+        amount = individual.get(f"{period}_cents")
+        reference = individual.get("source_id" if period == "remaining" else "annual_source_id")
+        conflict_key = f"oop_{period}_conflict_ids"
+        conflicts = terms.get(conflict_key) or []
+        chosen = by_id.get(reference)
+        if type(amount) is not int or not chosen or not conflicts:
+            continue
+        # Reconcile equivalent rows, including a linked general 271 that
+        # repeats the same amount with an omitted date field. Distinct scopes
+        # or genuinely different values remain a payer dependency.
+        if not all((row := by_id.get(key)) and _scope(row) == _scope(chosen)
+                   and _compatible_dates(row, chosen) and _stedi_cents(row.get("benefitAmount")) == amount
+                   for key in conflicts):
+            continue
+        terms[f"reconciled_{conflict_key}"] = list(conflicts)
+        terms[conflict_key] = []
+        if period == "annual":
+            terms["oop_annual_cents"], terms["oop_annual_id"] = amount, reference
+        prefix = "The payer returned conflicting remaining individual out-of-pocket" if period == "remaining" else "The payer returned a conflicting annual individual out-of-pocket"
+        terms["review_reasons"] = [reason for reason in terms["review_reasons"] if not reason.startswith(prefix)]

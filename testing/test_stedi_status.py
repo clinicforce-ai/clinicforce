@@ -156,6 +156,8 @@ def test_aetna_in_person_specialist_rows_do_not_mix_with_primary_or_virtual_visi
     from copy import deepcopy
     other_product = deepcopy(payload)
     other_product["plans"][0]["name"] = "Different POS"
+    # The identical explicit provider-role and in-person benefit scope is
+    # sufficient for another product too. Unknown provider roles still fail.
     assert normalize_stedi_271(other_product, "98", True, procedure_code="99204",
         office_visit=True, service_date="2026-12-15", place_of_service="11",
-        provider_specialties=["Neurology"])["copay_cents"] is None
+        provider_specialties=["Neurology"])["copay_cents"] == 5000

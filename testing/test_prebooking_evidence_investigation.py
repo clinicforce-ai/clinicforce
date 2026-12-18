@@ -197,3 +197,120 @@ def test_medicare_advantage_missing_rate_can_use_approved_benchmark(monkeypatch)
         {"service_date": "2026-12-17", "place_of_service": "11"}, "example", "Example MA", True)
     assert rates[0]["allowed_cents"] == 12345
     assert rates[0]["basis"] == "medicare_fee_benchmark"
+
+
+@pytest.mark.parametrize("level,raw_level", [("EMPLOYEE_AND_CHILDREN", "ECH"), ("EMPLOYEE_ONLY", "EMP"), ("EMPLOYEE_AND_SPOUSE", "ESP")])
+def test_raw_reconciliation_canonicalizes_household_coverage_codes(monkeypatch, level, raw_level):
+    office = {"coverageLevel": level, "network": {"indicator": "IN_NETWORK"},
+              "service": {"system": "STC", "value": "98"}, "amount": "25",
+              "placesOfService": [{"code": "11"}], "messages": ["Specialist Visit or Evaluation"]}
+    payload = {"plans": [{"name": "Example Medical", "benefits": {"coPayment": [office]}}]}
+    raw = {"code": "B", "coverageLevelCode": raw_level, "inPlanNetworkIndicatorCode": "Y",
+           "serviceTypeCodes": ["98"], "benefitAmount": "25", "placesOfService": [{"code": "11"}],
+           "messages": office["messages"], "evidence_path": "x12:EB:42"}
+    monkeypatch.setattr(prebooking_271, "_raw_rows", lambda *_: [raw])
+    assert prebooking_271.recover(payload, {}, "1234567893") is None
+    office["amount"] = "20"
+    assert prebooking_271.recover(payload, {}, "1234567893")["_prebooking_raw_conflicts"][0]["benefitAmount"] == "25"
+
+
+def test_role_and_pos_select_in_person_specialist_schedule_across_payers():
+    from app.insurance import commercial
+    common = {"coverageLevel": "EMPLOYEE_AND_CHILDREN", "network": {"indicator": "IN_NETWORK"},
+              "service": {"system": "STC", "value": "98"}}
+    def row(amount, labels, pos=False):
+        return {**common, "amount": str(amount), "messages": labels,
+                **({"placesOfService": [{"code": "11"}]} if pos else {})}
+    payload = {"payerId": "generic", "plans": [{"name": "Example Medical", "benefits": {"coPayment": [
+        row(25, ["Specialist Visit or Evaluation"], True), row(15, ["Primary Care Visit or Evaluation"], True),
+        row(10, ["Walk-in Clinic"]), row(15, ["Telemedicine Primary Care"]), row(25, ["Telemedicine Specialist Visit"])
+    ], "coInsurance": [{**common, "percent": "0", "messages": ["Specialist Visit or Evaluation", "Primary Care Visit or Evaluation"],
+                         "placesOfService": [{"code": "11"}]}, {**common, "percent": "0", "messages": ["Telemedicine Specialist Visit", "Walk-in Clinic"]}]}}]}
+    result = commercial.normalize_stedi_271(payload, "98", True, procedure_code="99214", office_visit=True,
+                                           service_date="2026-12-17", place_of_service="11", provider_specialties=["Neurology"])
+    assert result["copay_cents"] == 2500
+    assert result["coinsurance_percent"] == "0"
+    assert result["copay_id"] == "plans[0].benefits.coPayment[0]"
+
+
+def test_explicit_remote_pos_reuses_provider_identity_without_office_contract():
+    from app.insurance.prebooking_bootstrap import selected_context
+    office = {"id": "office", "status": "verified", "rendering_npi": "1234567893", "billing_npi": "1234567893",
+              "tin": "000000001", "location_id": "office", "place_of_service": "11", "evidence_reference": "office-contract"}
+    result = selected_context([office], "office", "2026-12-18", "10")
+    assert result["place_of_service"] == "10" and result["rendering_npi"] == office["rendering_npi"]
+    assert "evidence_reference" not in result
+    remote = {**office, "id": "remote", "place_of_service": "10", "evidence_reference": "remote-contract"}
+    assert selected_context([office, remote], "office", "2026-12-18", "10") == remote
+    assert selected_context([office], "unknown", "2026-12-18", "10") is None
+
+
+def test_card_plan_ocr_unique_intersection_requires_both_bound_layouts(monkeypatch):
+    from app.insurance import v1_sources
+    text = "Example Health\nTest A Patient\nMember ID: X1Y2Z3A4\nCMS H1234001\n"
+    monkeypatch.setattr(v1_sources, "read_pages", lambda *_args, **kwargs: [(1, text + (
+        "H9876002\n" if kwargs.get("local_ocr_mode") == "11" else ""))])
+    details = {"given_name": "Test", "family_name": "Patient", "member_id": "X1Y2Z3A4", "birth_date": "1980-01-01"}
+    assert prebooking_plan_identity._visible_plan([b"example"], details, {"displayName": "Example Health"})["cms_plan_id"] == "H1234-001"
+
+
+def test_general_accumulator_dedup_preserves_equal_amount_without_date_echo():
+    from testing.test_prebooking_financial_agent import payer_response
+    first, second = payer_response("30"), payer_response("98")
+    row = {"coverageLevel": "INDIVIDUAL", "network": {"indicator": "IN_NETWORK"}, "service": {"system": "STC", "value": "30"},
+           "timePeriod": "REMAINING", "amount": "4306.04"}
+    first["plans"][0]["benefits"]["outOfPocket"] = [{**row, "dates": {"benefitBegin": "2026-01-01"}}]
+    second["plans"][0]["benefits"]["outOfPocket"] = [row]
+    assert prebooking_evidence.with_general_accumulators(first, second)["_prebooking_linked_rows"] == []
+    row["amount"] = "3500"
+    assert len(prebooking_evidence.with_general_accumulators(first, second)["_prebooking_linked_rows"]) == 1
+
+
+def test_future_dated_scope_uses_payer_reported_period_when_echo_is_missing(monkeypatch):
+    from app.insurance import prebooking_bootstrap
+    from testing.test_prebooking_financial_agent import DAY, NPI, OFFICE, payer_response
+    monkeypatch.setattr(prebooking_bootstrap, "today", lambda: DAY)
+    payload = payer_response("98")
+    payload["plans"][0]["dates"] = {"plan": {"start": "2026-07-01"}}
+    for row in payload["plans"][0]["benefits"]["statuses"]:
+        row.pop("dates", None)
+    assert prebooking.confirmed_service_category(payload, "98", "2026-12-21", [{"code": "99214"}],
+                                                {"npi": NPI, "roles": ["Neurology"]}, OFFICE, explicit_date=True)
+    assert not prebooking.confirmed_service_category(payload, "98", "2027-01-01", [{"code": "99214"}],
+                                                    {"npi": NPI, "roles": ["Neurology"]}, OFFICE, explicit_date=True)
+    payload["subscriber"]["dates"] = {"service": {"start": DAY}}
+    assert not prebooking.confirmed_service_category(payload, "98", "2026-12-21", [{"code": "99214"}],
+                                                    {"npi": NPI, "roles": ["Neurology"]}, OFFICE, explicit_date=True)
+
+
+def test_card_plan_third_layout_recovers_missing_second_layout(monkeypatch):
+    from app.insurance import v1_sources
+    base = "Example Health\nTest A Patient\nMember ID: X1Y2Z3A4\n"
+    seen = []
+    def read(*_args, **kwargs):
+        mode = kwargs["local_ocr_mode"]
+        seen.append(mode)
+        return [(1, base + ("CMS H1234001\n" if mode != "11" else ""))]
+    monkeypatch.setattr(v1_sources, "read_pages", read)
+    details = {"given_name": "Test", "family_name": "Patient", "member_id": "X1Y2Z3A4", "birth_date": "1980-01-01"}
+    assert prebooking_plan_identity._visible_plan([b"example"], details, {"displayName": "Example Health"})["cms_plan_id"] == "H1234-001"
+    assert seen == ["6", "11", "3"]
+
+
+def test_cpt_status_only_keeps_verified_category_copay(monkeypatch):
+    from app.insurance import commercial, prebooking_bootstrap
+    from testing.test_prebooking_financial_agent import DAY, NPI, PERSON, PAYER, payer_response
+    monkeypatch.setattr(prebooking_bootstrap, "today", lambda: DAY)
+    primary, category, fresh = payer_response("30"), payer_response("98"), payer_response("30")
+    row = {"coverageLevel": "INDIVIDUAL", "network": {"indicator": "IN_NETWORK"}, "service": {"system": "STC", "value": "98"},
+           "amount": "60", "timePeriod": "DAY", "placesOfService": [{"code": "11"}]}
+    category["plans"][0]["benefits"]["coPayment"] = [row]
+    category["plans"][0]["benefits"]["coInsurance"] = [{**row, "percent": "0"}]
+    primary["_service_payloads"] = {"98": category}
+    fresh["plans"][0]["benefits"]["statuses"].append({"status": "ACTIVE_COVERAGE", "service": {"system": "CPT", "value": "99213"},
+                                                       "placesOfService": [{"code": "11"}]})
+    bound = prebooking_evidence.bind_cpt({"outcome": "complete", "payload": fresh}, primary, PERSON, PAYER, NPI,
+                                        DAY, {"code": "99213"}, "11")
+    assert bound
+    terms = commercial.normalize_stedi_271(bound, "98", True, procedure_code="99213", place_of_service="11", service_date=DAY)
+    assert terms["copay_cents"] == 6000 and terms["coinsurance_percent"] == "0"

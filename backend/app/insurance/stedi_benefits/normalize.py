@@ -256,23 +256,8 @@ def normalize_stedi_271(payload: dict[str, Any], service_type_code: str, provide
                 'relatedEntities', 'serviceTypeCodes', 'messages', 'dates',
                 'benefitAmount')))
         for row in relevant)
-    def qmb_period_applies(row: dict) -> bool:
-        dates = row.get('dates')
-        periods = [dates[key] for key in ('eligibility', 'plan', 'benefit')
-                   if isinstance(dates, dict) and isinstance(dates.get(key), dict)]
-        day = str(service_date or '')[:10]
-        return all((not period.get('start') or str(period['start'])[:10] <= day)
-                   and (not period.get('end') or day <= str(period['end'])[:10])
-                   for period in periods)
-
-    qmb_ids = [row['evidence_path'] for row in entries if (
-        (str(row.get('insuranceTypeCode') or row.get('insuranceType') or '').upper()
-            in {'QM', 'QUALIFIED_MEDICARE_BENEFICIARY'}
-         or any(re.search(r'\b(?:qualified medicare beneficiary|QMB)\b', note, re.I)
-               and not re.search(r'\b(?:not|no|non[- ]?)\s+(?:a\s+)?(?:qualified medicare beneficiary|QMB)\b', note, re.I)
-               for note in notes([row.get('messages'), row.get('additionalInformation')])))
-        and qmb_period_applies(row))
-        ]
+    from app.insurance.stedi_benefits.qmb import current_ids
+    qmb_ids = current_ids(payload, service_date or "")
     multiple_plans = len({row["plan_index"] for row in entries if "plan_index" in row and row.get("code") in {"status", "A", "B", "C", "G"}}) > 1
     # Some plans track office copays separately from the general OOP balance.
     # Retain both buckets: a met general maximum must not erase that copay.
@@ -302,6 +287,18 @@ def normalize_stedi_271(payload: dict[str, Any], service_type_code: str, provide
                     applies = _deductible_message(label)
                     if applies is not None:
                         deductible_signals.append((applies, row))
+    if deductible_signals:
+        # A procedure-specific waiver/requirement has a narrower scope than
+        # plan-wide or generic-service deductibles. Preserve disagreements at
+        # the same applicable scope instead of manufacturing cross-scope ones.
+        def applicability_scope(row):
+            if procedure_code and _procedure(row) == procedure_code:
+                return 3
+            if service_type_code != "30" and service_type_code in (row.get("serviceTypeCodes") or []):
+                return 2
+            return 1
+        best_scope = max(applicability_scope(row) for _, row in deductible_signals)
+        deductible_signals = [(value, row) for value, row in deductible_signals if applicability_scope(row) == best_scope]
     deductible_values = {value for value, _ in deductible_signals}
     deductible_applies = next(iter(deductible_values)) if len(deductible_values) == 1 else None
     deductible_conflict = len(deductible_values) > 1

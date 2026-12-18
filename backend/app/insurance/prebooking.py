@@ -93,6 +93,12 @@ def explicit_service_benefits(payload: dict, category: str, service_date: str,
             place_of_service="11", provider_specialties=roles)
     except (ValueError, TypeError, KeyError, AttributeError, IndexError):
         return False
+    # A met individual medical maximum can coexist with a separate copay
+    # maximum in the office response. Retrieve that scope before declaring
+    # liability on household coverage with a positive family balance.
+    if (terms.get("oop_remaining_cents") == 0 and (terms.get("family_oop_remaining_cents") or 0) > 0
+            and not terms.get("separate_copay_limit")):
+        return False
     selected = {terms.get("copay_id"), terms.get("coinsurance_id")}
     selected_rows = [row for row in rows if row.get("evidence_path") in selected]
     specialist_rows = len(selected) == len(selected_rows) == 2 and all(
@@ -116,8 +122,17 @@ def confirmed_service_category(payload: dict, category: str, service_date: str,
         office_visit=bool(office_code),
         place_of_service=((context or {}).get("place_of_service") or "11") if office_code else None,
         provider_specialties=provider.get("roles") or [])
+    period = terms.get("coverage_evidence") or {}
+    # An exact dated request may be answered without a service-date echo.
+    # Accept it only when the payer explicitly supplies a plan/eligibility
+    # window through the date, including an active open-ended period for a
+    # visit within the current benefit year. A contradictory echo still fails.
+    from app.insurance.prebooking_bootstrap import today
+    period_covers_date = bool(period.get("start") and period["start"] <= service_date
+                              and (period.get("end") and service_date <= period["end"]
+                                   or not period.get("end") and service_date[:4] == today()[:4]))
     return (terms.get("active") is True and terms.get("service_date_matches") is not False
-            and (not explicit_date or terms.get("service_date_matches") is True))
+            and (not explicit_date or terms.get("service_date_matches") is True or period_covers_date))
 
 
 def _person_matches(returned: dict, first: str, last: str, birth_date: str | None) -> bool:

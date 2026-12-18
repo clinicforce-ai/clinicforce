@@ -80,6 +80,12 @@ def error_facts(payload: dict) -> list[dict]:
             for row in commercial.eligibility_errors(payload)[:8]]
 
 
+def procedure_scope_rejected(reply: dict) -> bool:
+    """A route/provider AAA on a CPT inquiry redirects same-category recovery."""
+    rejected = codes(payload_of(reply))
+    return bool(rejected and rejected <= PROVIDER_CODES | ROUTING_CODES)
+
+
 def _retryable(reply: dict) -> bool:
     status = reply.get("http_status")
     payload = payload_of(reply)

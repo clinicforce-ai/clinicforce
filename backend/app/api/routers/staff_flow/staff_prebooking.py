@@ -23,7 +23,7 @@ from app.insurance import (commercial, commercial_store, identity, prebooking, p
                            provider_specialty, stedi, stedi_financial, stedi_payers, visit_estimate)
 from app.insurance.prebooking_collection import _terms, _unresolved_collection, _prospective_collection
 from app.insurance.prebooking_bootstrap import today as _today, contexts as _contexts, configuration as _configuration, plan as _plan
-from app.insurance.prebooking_bootstrap import prepare_request
+from app.insurance.prebooking_bootstrap import prepare_request, selected_context
 from app.api.routers.staff_flow import prebooking_office_history, prebooking_progress
 from app.api.services import prebooking_card_resume, prebooking_jobs
 from app.logs.collection_audit import collection_event
@@ -47,7 +47,7 @@ async def prebooking_estimate_plan(value: PrebookingPlanRequest, request: Reques
              description="Calculate ClinicForce’s upfront collection decision for planned services. "
              "The interactive flow uses the current coverage date and recovers patient and policyholder details "
              "from retained 271, clinic records and eCW before querying a payer that requires names. Bedrock reviews applicable "
-             "gaps before and after pricing. Collection is a nonnegative amount with its insured, refundable deposit, "
+             "gaps before and after pricing, including exact service and QMB evidence, and uses explicit remote POS with verified provider identity. Collection is a nonnegative amount with its insured, refundable deposit, "
              "self-pay, billing protection or claim-first basis. When recovery continues beyond the interactive window, "
              "poll the returned recovery_job_id for the completed decision. An unresolved Medicare identity can include "
              "a private one-use card upload link and a staff-only continuation ID. "
@@ -151,15 +151,7 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
             details["collection_blocker"] = "ClinicForce needs the remote visit setting to apply the correct benefits."
             return await unavailable("The remote visit setting is incomplete.", reason="visit_setting")
         details.update(remote_pos=remote_pos, telehealth_modality=modality)
-    candidates = [row for row in contexts if isinstance(row, dict) and row.get("status") == "verified"
-                  and (not remote_pos or row.get("place_of_service") == remote_pos)
-                  and (not row.get("effective_from") or str(row["effective_from"]) <= service_date)
-                  and (not row.get("effective_to") or service_date <= str(row["effective_to"]))]
-    distinct = {(row.get("rendering_npi"), row.get("billing_npi"), row.get("tin"),
-                 row.get("location_id"), row.get("place_of_service")): row for row in candidates}
-    context = next((row for row in candidates if row.get("id") == value.network_context_id), None)
-    if not value.network_context_id and len(distinct) == 1:
-        context = next(iter(distinct.values()))
+    context = selected_context(contexts, value.network_context_id, service_date, remote_pos)
     if context is None and (remote_pos or value.network_context_id):
         return await unavailable("The selected clinic provider and office cannot be verified for this visit date and setting.",
                                  reason="provider_configuration")
@@ -305,6 +297,12 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
     if not provider.get("npi"):
         return await unavailable(response.get("message") or "ClinicForce could not route this eligibility inquiry.",
                                  payer, reason="provider_access")
+    if inquiry_date and response.get("outcome") == "complete" and not prebooking.confirmed_service_category(
+            prebooking_recovery.payload_of(response), "30", service_date, lines, provider, context, explicit_date=True):
+        from app.insurance.prebooking_evidence import recover_dated_scope
+        if dated := await recover_dated_scope(client, details, payer, provider, prebooking_recovery.payload_of(response),
+                                             service_date, lines, context, check_ids):
+            response = dated
     checked_at = datetime.now(timezone.utc).isoformat()
     payload = response.get("payload") if isinstance(response.get("payload"), dict) else {}
     if response.get("outcome") == "complete":
@@ -412,7 +410,7 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
             issues.append("A selected procedure has no supported benefit category. Verify its procedure-specific benefits with the payer.")
             unresolved_categories.add(category)
             continue
-        if category == "30":
+        if category == "30" or category in (payload.get("_service_payloads") or {}):
             continue
         if prebooking.explicit_service_benefits(payload, category, service_date, lines, provider, context):
             continue
