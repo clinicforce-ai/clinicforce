@@ -132,3 +132,102 @@ def apply(result: dict, guidance: dict, review: dict | None = None) -> None:
     if paid is None:
         guidance.setdefault('assumptions', []).append(
             'No prior payments or credits were deducted because the clinic ledger is unavailable; verify any receipt before collecting.')
+
+
+def deductible_office_quote(result: dict) -> int | None:
+    """One booked PPO office visit, using the lowest fully deductible priced scenario."""
+    benefits = result.get('benefits') or {}
+    price = result.get('price_range') or {}
+    lines = price.get('lines') or []
+    codes = result.get('codes') or []
+    policy = result.get('collection_policy') or {}
+    card = result.get('card_check') or {}
+    deductible = benefits.get('deductible_remaining_cents')
+    oop = benefits.get('oop_remaining_cents')
+    appointment = result.get('appointment_context') or {}
+    if (result.get('payment_mode') != 'insurance' or result.get('prebooking')
+            or result.get('nmct_fixed_office_copay_advance_enabled') is not True
+            or (result.get('stedi_payer') or {}).get('id') != 'QDTRP'
+            or ((result.get('plan_details') or {}).get('stedi') or {}).get('names') != ['PREFERRED_PROVIDER_ORG_(PPO)']
+            or appointment.get('place_of_service') != '11'
+            or office_role((appointment.get('rendering_provider') or {}).get('roles') or []) != 'specialist'
+            or not result.get('reason') or result.get('selected_ids')
+            or result.get('service_selection_status') != 'preview'
+            or price.get('mode') != 'alternatives' or price.get('complete') is not True
+            or price.get('conditional') or price.get('service_issues')
+            or len(lines) < 2 or len(lines) != len(codes)
+            or {line.get('id') for line in lines} != {code.get('id') for code in codes}
+            or len({line.get('code') for line in lines}) != len(lines)
+            or len({str(line.get('code'))[:4] for line in lines}) != 1
+            or any(code.get('source') != 'conditional office E/M alternative' for code in codes)
+            or not verified_in_network(benefits) or benefits.get('has_secondary')
+            or (result.get('network_evidence') or {}).get('decision') != 'confirmed_participating'
+            or benefits.get('coverage_level') != 'individual'
+            or benefits.get('copay_cents') is not None or benefits.get('qmb_status') == 'protected'
+            or type(deductible) is not int or deductible <= 0
+            or type(oop) is not int or oop <= 0
+            or not benefits.get('deductible_id') or not benefits.get('oop_id')
+            or card.get('status') in {'conflict', 'mismatch', 'multiple_cards'}
+            or card.get('conflicts') or card.get('independent_ecw_check')
+            or policy.get('mode') != 'collect_supported_advance'
+            or not all(policy.get(key) for key in ('approved_by', 'approved_at', 'reference'))):
+        return None
+
+    office_codes = {str(n) for n in (*range(99202, 99206), *range(99212, 99216))}
+    amounts = []
+    for line in lines:
+        terms = line.get('benefits') or {}
+        calculation = line.get('calculation') or {}
+        fee = line.get('allowed_cents')
+        if (line.get('code') not in office_codes or line.get('units') != 1 or line.get('modifiers')
+                or line.get('issues') or line.get('conditions')
+                or line.get('allowed_basis') not in {'clinic_contract', 'bcbstx_rate_fallback'}
+                or (line.get('rate_resolution') or {}).get('status') != 'RESOLVED'
+                or type(fee) is not int or not 0 < fee <= min(deductible, oop)
+                or terms.get('active') is not True or terms.get('network_status') != 'in_network'
+                or terms.get('copay_cents') is not None
+                or terms.get('deductible_applies') is not True
+                or terms.get('deductible_remaining_cents') != deductible
+                or terms.get('oop_remaining_cents') != oop
+                or terms.get('deductible_id') != benefits['deductible_id']
+                or terms.get('oop_id') != benefits['oop_id']
+                or terms.get('deductible_balance_scope') == 'family_fallback'
+                or terms.get('oop_balance_scope') == 'family_fallback'
+                or terms.get('separate_copay_limit')
+                or str(terms.get('coinsurance_percent')) not in {'20', '20.0', '20.00'}
+                or calculation.get('patient_cents') != fee
+                or calculation.get('deductible_cents') != fee
+                or any(calculation.get(key) != 0 for key in ('copay_cents', 'coinsurance_cents', 'coinsurance_base_cents'))):
+            return None
+        amounts.append(fee)
+    if (min(amounts), max(amounts)) != (price.get('patient_min_cents'), price.get('patient_max_cents')):
+        return None
+    return min(amounts)
+
+
+def apply_deductible_office(result: dict, guidance: dict, review: dict | None, *, safe: bool) -> None:
+    if not safe or guidance.get('amount_cents') is not None or result.get('billing_note'):
+        return
+    amount = deductible_office_quote(result)
+    if amount is None or (result.get('billing_protection') or {}).get('status') == 'qmb':
+        return
+    payments = (review or {}).get('payments') or {}
+    paid = (payments.get('amount_cents') if payments.get('reference') else
+            (result.get('arrival_collection') or {}).get('payments_received_cents'))
+    if paid is not None and (type(paid) is not int or paid < 0):
+        return
+    policy = result['collection_policy']
+    guidance.update(amount_cents=max(0, amount - (paid or 0)), status='estimated',
+        basis='bcbstx_refundable_advance', reference_total_cents=amount,
+        reason=(f'Collect the lowest priced anticipated office visit, ${amount / 100:.2f}, as a refundable advance, '
+                'less any verified prior payment. The clinic fee is fully within the remaining individual '
+                'deductible and out-of-pocket balance, assuming the office deductible applies under clinic policy. '
+                'There is no post-deductible coinsurance base. The final CPT and allowance follow the claim; '
+                'apply the advance and refund any excess.'),
+        patient_message='This refundable office advance will be applied to the processed insurance claim.',
+        collection_rule={'mode': 'bcbstx_office_alternative_advance',
+                         'reference': policy['reference'], 'approved_at': policy['approved_at']})
+    guidance.pop('policy_setup_required', None)
+    if paid is None:
+        guidance.setdefault('assumptions', []).append(
+            'No prior payments or credits were deducted because the clinic ledger is unavailable; verify any receipt before collecting.')

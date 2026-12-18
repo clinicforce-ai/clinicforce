@@ -110,3 +110,70 @@ def test_tier_floor_stops_on_conflicting_or_different_care():
         result = deepcopy(original)
         change(result)
         assert collection_guidance.build(result)['amount_cents'] != 5000
+
+
+def deductible_visit():
+    result = visit()
+    raw = office_271()
+    plan = raw['plans'][0]
+    plan['name'] = 'PREFERRED_PROVIDER_ORG_(PPO)'
+    terms = plan['benefits']
+    office = {'service': {'system': 'STC', 'value': '98'},
+              'coverageLevel': 'INDIVIDUAL', 'network': {'indicator': 'IN_NETWORK'}}
+    general = {**office, 'service': {'system': 'STC', 'value': '30'}}
+    terms['coPayment'] = []
+    terms['coInsurance'] = [{**office, 'percent': '0.20', 'messages': ['SPECIALIST']}]
+    terms['deductible'] = [{**general, 'amount': '4000', 'timePeriod': 'CALENDAR_YEAR'},
+                           {**general, 'amount': '500', 'timePeriod': 'REMAINING'}]
+    terms['outOfPocket'] = [{**general, 'amount': '6000', 'timePeriod': 'CALENDAR_YEAR'},
+                            {**general, 'amount': '1500', 'timePeriod': 'REMAINING'}]
+    benefits = commercial.normalize_stedi_271(raw, '98', True, service_date=DAY,
+        place_of_service='11', provider_specialties=['Neurology'])
+    benefits.update(identity=IDENTITY, network_source='clinic_library_contract')
+    rates = [{'code': code, 'allowed_cents': fee,
+              'basis': 'bcbstx_rate_fallback', 'source_reference': 'library:synthetic-fees'}
+             for code, fee in [('99203', 10000), ('99204', 15000), ('99205', 20000)]]
+    price = visit_estimate.price_lines(result['codes'], rates, benefits,
+        {'cost_share': 'payer_returned', 'office_service_types': ['98'],
+         'provider_specialties': ['Neurology'], 'place_of_service': '11'},
+        payload=raw, service_date=DAY, alternatives=True)
+    result.update(benefits=benefits, price_range=price, plan_details={'stedi': {'names': [plan['name']]}})
+    return result
+
+
+def test_deductible_office_alternatives_have_one_refundable_arrival_amount():
+    result = deductible_visit()
+    assert result['price_range']['complete']
+    assert result['price_range']['patient_min_cents'] == 10000
+    guidance = collection_guidance.build(result)
+    assert guidance['amount_cents'] == 10000
+    assert guidance['collection_rule']['mode'] == 'bcbstx_office_alternative_advance'
+    assert result['selected_ids'] == []
+    summary = encounter_summary.build({**result, 'collection_guidance': guidance})
+    assert summary['collect_today_cents'] == 10000
+    assert summary['integrity_error'] is None
+    assert summary['estimated_later_balance_cents'] is None
+    review = {'payments': {'reference': 'synthetic receipt', 'amount_cents': 2500}}
+    assert collection_guidance.build(result, review)['amount_cents'] == 7500
+    review['payments']['amount_cents'] = 15000
+    assert collection_guidance.build(result, review)['amount_cents'] == 0
+
+
+def test_deductible_office_advance_keeps_financial_and_coverage_gates():
+    result = deductible_visit()
+    for change in (
+        lambda r: r['benefits'].update(has_secondary=True),
+        lambda r: r['benefits'].update(network_status='unknown'),
+        lambda r: r['benefits'].update(service_date_matches=False),
+        lambda r: r['card_check'].update(status='conflict'),
+        lambda r: r['collection_policy'].update(mode='collect_verified_copay'),
+        lambda r: r['price_range'].update(complete=False),
+        lambda r: r['price_range']['lines'][0]['benefits'].update(deductible_applies=False),
+        lambda r: r['price_range']['lines'][0]['calculation'].update(patient_cents=1),
+        lambda r: r['price_range']['lines'][0]['benefits'].update(source_errors=[{'kind': 'invalid'}]),
+        lambda r: r['price_range']['lines'][0]['benefits'].update(requirements={'authorization': {'status': 'denied'}}),
+        lambda r: r['selected_ids'].append('99203'),
+    ):
+        unsafe = deepcopy(result)
+        change(unsafe)
+        assert collection_guidance.build(unsafe).get('collection_rule', {}).get('mode') != 'bcbstx_office_alternative_advance'

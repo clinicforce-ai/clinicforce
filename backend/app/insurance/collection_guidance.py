@@ -1,6 +1,6 @@
 """Derive advance collection from visit evidence and approved clinic policy."""
 from __future__ import annotations
-from app.insurance.collection import cash, office_only, zero_oop, bcbstx_botox_copay, secondary_order, medicare_dbs_advance, blue_advantage_hmo_deposit, bluecard_family_deposit, bluecard_individual_deposit, bluecard_mri_deposit, uhc_qmb_office, aetna_televisit_assumption
+from app.insurance.collection import cash, office_only, zero_oop, bcbstx_botox_copay, secondary_order, medicare_dbs_advance, blue_advantage_hmo_deposit, bluecard_family_deposit, bluecard_individual_deposit, bluecard_mri_deposit, uhc_qmb_office, aetna_televisit_assumption, bcbstx_specialist_floor
 from app.insurance.collection.options import emg_option as _emg_option
 from app.insurance.collection.requirements import summarize_requirements
 from app.insurance.collection.refundable_advance import apply as apply_refundable_advance, advance_patient_message
@@ -105,7 +105,7 @@ def build(result: dict, review: dict | None = None) -> dict:
     preview_zero_oop = unapproved_services and preview_zero_individual_oop_applies(benefits, price, lines)
     safe_without_order = (benefits.get('active') is True and benefits.get('service_date_matches') is not False and (result.get('card_check') or {}).get('status') not in {'conflict', 'multiple_cards'}
             and (result.get('card_check') or {}).get('independent_ecw_check') is not True and result.get('refresh_requires_selection') is not True
-            and (not unapproved_services or suggested_plan or preview_office_copay or preview_zero_oop)
+            and (not unapproved_services or suggested_plan or preview_office_copay or preview_zero_oop or bcbstx_specialist_floor.deductible_office_quote(result) is not None)
             and not benefits.get('coverage_status_conflict')
             and not benefits.get('coverage_dates_invalid')
             and (line_blocker is None or line_blocker[0] == 'service_secondary_coverage')
