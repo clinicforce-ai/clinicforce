@@ -48,8 +48,9 @@ async def prebooking_estimate_plan(value: PrebookingPlanRequest, request: Reques
              "The interactive flow uses the current coverage date and recovers patient and policyholder details "
              "from retained 271, clinic records and eCW before querying a payer that requires names. Bedrock reviews applicable "
              "gaps before and after pricing, including exact service and QMB evidence, and uses explicit remote POS with verified provider identity. Collection is a nonnegative amount with its insured, refundable deposit, "
-             "self-pay, billing protection or claim-first basis. Bedrock can accept an independently supported copay or invariant service share while final claim-liability facts remain unresolved. When recovery continues beyond the interactive window, "
-             "poll the returned recovery_job_id for the completed decision. An unresolved Medicare identity can include "
+             "self-pay, billing protection or claim-first basis. Bedrock can accept an independently supported copay or invariant service share while final claim-liability facts remain unresolved. "
+             "A bound Aetna commercial office inquiry with an earlier payer date echo and applicable plan period can support a refundable fixed copay using the actual snapshot. "
+             "When recovery continues beyond the interactive window, poll the returned recovery_job_id for the completed decision. An unresolved Medicare identity can include "
              "a private one-use card upload link and a staff-only continuation ID. "
              "Send Accept: application/x-ndjson for phase events and a terminal result or error. "
              "The check creates no appointment or payment.")
@@ -257,6 +258,8 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
     prebooking_progress.publish("verifying_coverage")
     client = stedi.Client(stedi.Settings("production", api_key), forwarded_for=chain)
     inquiry_date = service_date if service_date != today else None
+    from app.insurance import prebooking_aetna_snapshot
+    details["_prebooking_aetna_office_scope"] = prebooking_aetna_snapshot.office_scope(staff["practice_id"], lines, context)
     check_ids: list[str] = []
     provider, response = await prebooking_runtime.required("stedi_eligibility",
         lambda: prebooking_recovery.general_check(client, details, payer, rendering_npi, billing_npi,

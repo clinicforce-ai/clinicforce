@@ -145,6 +145,10 @@ async def check(client, details: dict, payer: dict, provider: dict, inquiry_date
             reply = {**reply, "payload": payload}
             collection_event("prebooking_evidence_received", stage="eligibility", source="original_request",
                              outcome="provider_scope_recovered")
+        if reply.get("outcome") == "complete" and inquiry_date:
+            from app.insurance import prebooking_aetna_snapshot
+            payload = prebooking_aetna_snapshot.bind_request(payload, details, payer, provider["npi"], inquiry_date)
+            reply = {**reply, "payload": payload}
         if (category == "30" and reply.get("outcome") == "complete" and stedi_payers.original_medicare_route(payer)
                 and not commercial.eligibility_errors(payload)
                 and not prebooking_requirements.same_payer(payload, payer)):

@@ -82,11 +82,16 @@ class DocumentRecovery:
                          source="search_library_document" if source == "clinic" else "read_public_document",
                          tool_arguments={"document": handle, "topic": topic, "section": section})
         if source == "clinic":
-            found = await run_in_threadpool(prebooking_library.search_document, self.practice, catalog[handle], topic, section)
+            # Read and checksum the selected document once for all currently
+            # relevant scope queries. New topics remain available as gaps change.
+            other_scopes = [scope for scope in remaining if scope != (topic, section)]
+            found = await run_in_threadpool(prebooking_library.search_document, self.practice, catalog[handle], topic, section,
+                                            additional_scopes=other_scopes)
         else:
             found = await run_in_threadpool(prebooking_public_plans.read_document, self.payer["displayName"], catalog[handle], topic, section, self.payer)
         if not found.get("ocr_pages_pending") or found.get("passages"):
-            self.searched[source].add(f"{handle}:{topic}:{section}")
+            self.searched[source].update(f"{handle}:{field}:{scope}" for field, scope in
+                                         found.get("searched_scopes", [(topic, section)]))
         if found.get("status") == "read" and section == "general" and not found.get("passages") and not found.get("ocr_pages_pending"):
             self.searched[source].update(f"{handle}:{topic}:{scope}" for scope in self.sections)
         if found.get("status") in {"document_changed", "checksum_mismatch", "publisher_unknown", "publisher_scope_mismatch"}:

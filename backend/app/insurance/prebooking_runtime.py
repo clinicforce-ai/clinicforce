@@ -52,7 +52,7 @@ TOOLS = {
     "read_public_document": "Search a discovered official document for an applicable benefit topic and return page provenance.",
     "find_library_documents": "List candidate clinical library plan and contract documents scoped to this payer.",
     "apply_document_rule": "Apply a validated, product-bound financial rule candidate from an exact document passage to the selected service.",
-    "search_library_document": "Search a checksum-verified clinic document by its scoped handle and benefit topic.",
+    "search_library_document": "Search a checksum-verified clinic document by its scoped handle and benefit topic. One read also searches the other currently applicable topics and encounter scopes; new topics can be searched after the evidence changes.",
     "read_clinical_library": "Retrieve scoped Clinical Library evidence for contract, network, requirements or rate gaps and publish validated rules.",
     "read_self_pay_schedule": "Read approved clinic cash pricing for a legitimate self-pay request, including its dated Clinical Library Word source.",
     "read_payer_knowledge": "Apply versioned official payer policies and identify verified provider contact and payer-specific recovery.",
@@ -185,7 +185,11 @@ class Execution:
                     # the other calls for reassessment rather than submitting
                     # multiple payer requests before inspecting the first.
                     call = valid[0]
-                    self.history = [*messages, {"role": "assistant", "content": [
+                    # The server supplies cumulative evidence and attempted
+                    # actions in the next facts snapshot. Retain the latest
+                    # complete native tool exchange without resending every
+                    # earlier, increasingly large copy of those same facts.
+                    self.history = [message, {"role": "assistant", "content": [
                         {"toolUse": item} for item in valid]}]
                     self.deferred_refs = [item["toolUseId"] for item in valid[1:]]
                     self.arguments = call["input"]

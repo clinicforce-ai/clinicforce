@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from decimal import Decimal, InvalidOperation
 from itertools import product
+import re
 
 from app.insurance import commercial
 
@@ -244,6 +245,41 @@ def separate_cap(terms, upper):
             return None
         return min(individual, family)
     return individual
+
+
+def ordinary_office_scope_confirmed(payload: dict, rows: list[dict], applicable: list[dict],
+                                    plans: set[int], pos: str) -> bool:
+    """Active medical coverage and explicit ordinary office cost sharing can prove scope."""
+    from app.insurance.stedi_benefits.fields import _benefit_notes, _network_indicator, _procedure, _stedi_cents, coverage_kind
+    from app.insurance.stedi_benefits.accumulator_evidence import IN_NETWORK, OUT_OF_NETWORK
+
+    if len(plans) != 1 or None in plans:
+        return False
+    medical_rows = [row for row in rows if '30' in (row.get('serviceTypeCodes') or [])
+                    and coverage_kind(row, payload) == 'medical' and _network_indicator(row) not in OUT_OF_NETWORK]
+    active_medical = {row.get('plan_index') for row in medical_rows
+        if row.get('code') == '1' or row.get('code') == 'status' and str(row.get('status') or '').upper() in {'ACTIVE', 'ACTIVE_COVERAGE'}}
+    if active_medical != plans or any(row.get('plan_index') in plans and (
+            row.get('code') in {'6', '7', '8', 'I', 'Y'} or row.get('code') == 'status'
+            and str(row.get('status') or '').upper() in {'INACTIVE', 'INACTIVE_COVERAGE', 'NON_COVERED', 'PENDING'})
+            for row in medical_rows):
+        return False
+    role = re.compile(r'(?:(?:NON[ -]?)?TIER\s*[123]\s+|ANTHEM DIAMOND\s+)?(?:PROVIDER\s+)?(?:SPECIALIST|PCP|PRIMARY CARE PHYSICIAN|'
+                      r'PHYSICIAN OFFICE VISIT (?:SPECIALIST|PCP)|SPECIALIST OFFICE VISIT)', re.I)
+    copays = [row for row in applicable if row.get('code') == 'B' and _network_indicator(row) in IN_NETWORK]
+    if not copays:
+        return False
+    for row in copays:
+        notes = _benefit_notes([row.get('messages'), row.get('additionalInformation')])
+        places = {str(place.get('code')) for place in row.get('placesOfService') or [] if isinstance(place, dict)}
+        if (row.get('plan_index') not in plans or _procedure(row) or row.get('diagnosis') or row.get('quantity')
+                or places and places != {pos} or not notes or any(not role.fullmatch(note.strip()) for note in notes)
+                or _stedi_cents(row.get('benefitAmount')) is None
+                or str(row.get('timeQualifierCode') or row.get('timeQualifier') or '').upper() not in {'VISIT', 'DAY', '27', '7'}
+                or str(row.get('authOrCertIndicator') or row.get('priorAuthIndicator') or '').upper()
+                    not in {'', 'N', 'NO', 'NOT_REQUIRED', 'U', 'UNKNOWN'}):
+            return False
+    return True
 
 
 def office_scope_floor(terms: dict, line: dict, payload: dict, day: str, rules: dict) -> dict | None:

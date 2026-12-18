@@ -103,7 +103,8 @@ def document_catalog(practice_id: str, payer: dict, payload: dict) -> dict:
             "effective_to": row.get("effective_to")} for index, row in enumerate(documents[:20])}
 
 
-def search_document(practice_id: str, document: dict, topic: str, section: str = "general") -> dict:
+def search_document(practice_id: str, document: dict, topic: str, section: str = "general",
+                    *, additional_scopes: list[tuple[str, str]] | None = None) -> dict:
     """Read verified text and page provenance without exposing any storage keys."""
     metadata = staff_store.get_library(document["id"], practice_id)
     if not metadata or metadata.get("sha256") != document["sha256"]:
@@ -118,6 +119,12 @@ def search_document(practice_id: str, document: dict, topic: str, section: str =
     else:
         pages, _ = library_files.structured_content(content, metadata["filename"])
     from app.insurance.prebooking_public_plans import search_pages
+    text_pages = [str(page.get("text") or "") for page in pages]
+    scopes = list(dict.fromkeys([(topic, section), *(additional_scopes or [])]))
+    passages = {}
+    for requested_topic, requested_section in scopes:
+        for passage in search_pages(text_pages, requested_topic, requested_section):
+            passages[(passage["page"], passage["text"])] = passage
     return {"status": "read", "sha256": document["sha256"], "kind": document["kind"],
-            "passages": search_pages([str(page.get("text") or "") for page in pages], topic, section),
-            "cover": " ".join(str(page.get("text") or "") for page in pages[:3])[:10000]}
+            "passages": list(passages.values()), "searched_scopes": scopes,
+            "cover": " ".join(text_pages[:3])[:10000]}

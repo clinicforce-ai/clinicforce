@@ -375,7 +375,14 @@ def price_lines(codes: list[dict], rates: list[dict], benefits: dict, rules: dic
             if cap is None and positive_copay:
                 line["issues"].append("Confirm which separate copay limit applies to this service.")
             else:
-                bounds, immaterial = {"copay_remaining_cents": cap, "separate_copay_limit": True}, []
+                bounds = {"copay_remaining_cents": cap, "separate_copay_limit": True}
+                # The general medical limit cannot affect an excluded pure copay.
+                # Preserve the existing nonbinding proof without substituting the
+                # separate copay balance for the general medical accumulator.
+                if not (applied.get('copay_limit_relation') == 'excluded'
+                        and applied.get('deductible_applies') is False
+                        and str(applied.get('coinsurance_percent')) in {'0', '0.0', '0.00'}):
+                    immaterial = []
         if rules.get("prospective_accumulators") and not alternatives and not bounds:
             bounds, immaterial = prebooking_invariants.prove(applied, {**line, 'rate_id': rate.get('id')}, line_rules,
                 deductible_used=deductible_used.get(deductible_key, 0), oop_used=oop_used.get(oop_key, 0),

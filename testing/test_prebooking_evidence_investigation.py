@@ -315,3 +315,63 @@ def test_cpt_status_only_keeps_verified_category_copay(monkeypatch):
     linked = prebooking_evidence.with_general_accumulators(primary, bound)
     terms = commercial.normalize_stedi_271(linked, "98", True, procedure_code="99213", place_of_service="11", service_date=DAY)
     assert terms["copay_cents"] == 6000 and terms["coinsurance_percent"] == "0"
+
+
+def test_library_document_recovery_searches_all_current_scopes_once_and_preserves_new_topics(monkeypatch):
+    import hashlib
+    from app.insurance import prebooking_library
+    from app.insurance.prebooking_document_recovery import DocumentRecovery
+
+    content = b'approved document fixture'
+    checksum = hashlib.sha256(content).hexdigest()
+    pages = [{'text': '2026 Example Medical Plan Group GR123 1/1/2026 - 12/31/2026. '
+                      'In-network specialist office visit $35 copay per visit, deductible waived. '
+                      'For all covered medical services, in-network embedded individual out-of-pocket maximum.'}]
+    reads = []
+    monkeypatch.setattr(prebooking_library.staff_store, 'get_library', lambda *_: {
+        'id': 'fixture', 'sha256': checksum, 'object_key': 'fixture',
+        'extraction': {'sha256': checksum, 'version': prebooking_library.library_files.EXTRACTION_VERSION, 'pages': pages}})
+    monkeypatch.setattr(prebooking_library.object_store, 'get_object_bytes', lambda key: reads.append(key) or content)
+    payload = {'plans': [{'name': 'Example Medical Plan'}]}
+    recovery = DocumentRecovery('fixture', {'displayName': 'Example Medical'}, payload, '2026-12-17')
+    recovery.clinic = {'doc_0': {'id': 'fixture', 'kind': 'plan_matrix', 'sha256': checksum}}
+    recovery.topics = ['cost_sharing', 'deductible']
+    recovery.sections = ['general', 'specialist']
+    asyncio.run(recovery.read('clinic'))
+    assert reads == ['fixture']
+    assert recovery.pending('clinic') == []
+    result = next(iter(recovery.results.values()))
+    assert len(result['searched_scopes']) == 4
+    assert all('page' in passage and passage['page'] == 1 for passage in result['passages'])
+    assert len(result['passages']) == len({passage['text'] for passage in result['passages']})
+    assert any('$35 copay' in passage['text'] for passage in result['passages'])
+    restored = DocumentRecovery('fixture', {'displayName': 'Example Medical'}, payload, '2026-12-17')
+    restored.restore(recovery.snapshot())
+    restored.topics, restored.sections = recovery.topics, recovery.sections
+    assert restored.pending('clinic') == []
+    restored.topics = ['out_of_pocket']
+    assert restored.pending('clinic') == ['doc_0']
+    asyncio.run(restored.read('clinic'))
+    assert reads == ['fixture', 'fixture']
+    assert restored.pending('clinic') == []
+
+
+def test_runtime_retains_latest_tool_exchange_and_cumulative_evidence(monkeypatch):
+    import json
+    requests = []
+    def converse(messages, names):
+        requests.append(deepcopy(messages))
+        return {"stopReason": "tool_use", "output": {"message": {"content": [{"toolUse": {
+            "toolUseId": f"call_{len(requests)}", "name": names[0], "input": {}}}]}}}
+    monkeypatch.setattr(prebooking_runtime, "_converse", converse)
+    execution = prebooking_runtime.Execution({"workflow": "prebooking"})
+    facts = {"evidence": []}
+    for ordinal in range(4):
+        _, ref = asyncio.run(execution.select(["discover_plan_identity"], facts))
+        facts['evidence'].append(ordinal)
+        execution.record(ref, "received", {"evidence": list(facts['evidence'])})
+    assert [len(messages) for messages in requests] == [1, 3, 3, 3]
+    last_result, latest_facts = requests[-1][-1]['content']
+    assert last_result['toolResult']['toolUseId'] == 'call_3'
+    assert last_result['toolResult']['content'][0]['json']['evidence'] == [0, 1, 2]
+    assert json.loads(latest_facts['text'])['evidence'] == [0, 1, 2]

@@ -224,6 +224,54 @@ def test_policy_office_advance_with_missing_ordinary_oop_is_refundable(monkeypat
         assert final['collection']['estimated_patient_responsibility_cents'] is None
 
 
+@pytest.mark.parametrize('restriction,expected', [(None, True), ('medical_inactive', False),
+    ('conditional_specialty', False), ('virtual_only', False), ('required_authorization', False),
+    ('unqualified_financial_scope', False), ('separate_copay_max', False), ('different_plan', False), ('named_tier', True), ('medical_conflict', False), ('other_network_inactive', True)])
+def test_active_medical_and_explicit_office_copays_prove_covered_exhausted_individual_cap(restriction, expected):
+    """A single covered office CPT cannot exceed an exhausted common medical cap."""
+    def row(category, **fields):
+        return {'service': {'system': 'STC', 'value': category}, 'coverageLevel': 'INDIVIDUAL',
+                'network': {'indicator': 'IN_NETWORK'}, **fields}
+
+    payer_benefits = {
+        'statuses': [row('30', status='ACTIVE_COVERAGE', insuranceType='PREFERRED_PROVIDER_ORGANIZATION_PPO')],
+        'coPayment': [row('98', amount='40', timePeriod='VISIT', priorAuthIndicator='U', messages=['TIER 1 PROVIDER SPECIALIST']),
+                      row('98', amount='50', timePeriod='VISIT', priorAuthIndicator='U', messages=['SPECIALIST'])],
+        'outOfPocket': [row('30', amount='3000', timePeriod='CALENDAR_YEAR'), row('30', amount='0', timePeriod='REMAINING')]}
+    payload = {'plans': [{'name': 'Synthetic PPO', 'benefits': payer_benefits}]}
+    ids = ['plans[0].benefits.outOfPocket[0]', 'plans[0].benefits.outOfPocket[1]']
+    terms = {'active': True, 'network_status': 'in_network', 'resolved_service_type': '98',
+             'oop_remaining_cents': 0, 'oop_id': ids[1], 'oop_balance_scope': 'individual_limit_met',
+             'accumulator_evidence': {'oop': {'in_network': {'individual': {
+                 'annual_cents': 300000, 'remaining_cents': 0, 'conflict': False,
+                 'annual_source_id': ids[0], 'source_id': ids[1], 'network_scope': 'tier', 'evidence_ids': ids}}}}}
+    if restriction == 'named_tier':
+        payer_benefits['coPayment'][0]['messages'] = ['ANTHEM DIAMOND PROVIDER SPECIALIST']
+    elif restriction == 'medical_inactive':
+        payer_benefits['statuses'][0]['status'] = 'INACTIVE'
+    elif restriction == 'medical_conflict':
+        payer_benefits['statuses'].append(row('30', status='INACTIVE_COVERAGE'))
+    elif restriction == 'other_network_inactive':
+        payer_benefits['statuses'].append(row('30', status='INACTIVE_COVERAGE', network={'indicator': 'OUT_OF_NETWORK'}))
+    elif restriction == 'conditional_specialty':
+        payer_benefits['coPayment'][1]['messages'] = ['SPECIALIST ONLY AFTER FIRST VISIT']
+    elif restriction == 'virtual_only':
+        for copay in payer_benefits['coPayment']:
+            copay['messages'] = ['TELEMEDICINE SPECIALIST']
+    elif restriction == 'required_authorization':
+        payer_benefits['coPayment'][0]['priorAuthIndicator'] = 'REQUIRED'
+    elif restriction == 'unqualified_financial_scope':
+        for copay in payer_benefits['coPayment']:
+            copay.pop('messages')
+    elif restriction == 'separate_copay_max':
+        terms['separate_copay_limit'] = True
+    elif restriction == 'different_plan':
+        payload['plans'].append({'name': 'Other medical plan', 'benefits': {'coPayment': payer_benefits.pop('coPayment')}})
+    selected = {'id': 'office', 'code': '99203', 'units': 1}
+    price = {'lines': [{'id': 'office', 'benefits': terms}]}
+    assert prebooking_collection.covered_zero_without_allowance(payload, price, [selected], '2026-12-17', '11') is expected
+
+
 @pytest.mark.parametrize('proven,expected_basis,decision',[(True,'verified_zero_share','insured'),
     (False,'claim_after_service','deferred')])
 def test_zero_arrival_decision_requires_verified_zero_evidence(proven, expected_basis, decision):
@@ -237,3 +285,25 @@ def test_zero_arrival_decision_requires_verified_zero_evidence(proven, expected_
     assert finalized['collection']['basis']==expected_basis
     assert finalized['collection']['decision']==decision
     assert finalized['collection']['estimated_patient_responsibility_cents']==(0 if proven else None)
+
+
+@pytest.mark.parametrize('basis', ['office_copay', 'independent_component', 'diagnostic_day_copay', 'covered_oon_share'])
+@pytest.mark.parametrize('verified', [False, True])
+def test_zero_component_is_not_a_resolved_estimate_without_full_liability(basis, verified):
+    from app.insurance.prebooking_benefit_review import supported_collection
+    estimate = {'collection': {'amount_cents': 0, 'basis': basis, 'reason': 'No fixed copay.'},
+                'coverage': {'status': 'active_today'}, 'estimate_status': 'priced' if verified else 'needs_review',
+                'patient_min_cents': 0 if verified else None, 'patient_max_cents': 0 if verified else None,
+                'financial_gaps': [] if verified else ['billing_protection', 'deductible']}
+    assert supported_collection(estimate) is verified
+    result = prebooking_cash.finalize(estimate, 'primary', {'stediId': 'EXAMPLE'}, '2026-12-18', [])
+    assert result['collection']['amount_cents'] == 0
+    if verified:
+        assert result['collection']['basis'] == basis
+        assert result['collection']['estimated_patient_responsibility_cents'] == 0
+    else:
+        assert result['collection']['basis'] == 'clinic_claim_deferral'
+        assert result['collection']['decision'] == 'deferred'
+        assert result['collection']['estimated_patient_responsibility_cents'] is None
+        assert result['financial_gaps'] == ['billing_protection', 'deductible']
+        assert result['next_steps']

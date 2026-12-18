@@ -395,14 +395,14 @@ def _covered_office_zero(payload: dict, selected: dict, terms: dict, day: str, p
     if invalid or chosen.network_conflict or chosen.diagnosis_unverified_ids:
         return False
     applicable = [row for row in rows if _procedure(row) == code or category in (row.get("serviceTypeCodes") or [])]
-    # A general active medical enrollment is insufficient. The same reply
-    # must report active covered office benefits in the actual provider tier.
+    # Establish coverage from an active office status or explicit ordinary
+    # office financial terms under the same active medical plan.
     statuses = [row for row in applicable if not _procedure(row) and row.get("code") in {"1", "status"}
         and (row["code"] == "1" or str(row.get("status") or "").upper() in {"ACTIVE_COVERAGE", "ACTIVE"})
         and _network_indicator(row) in {"IN_NETWORK", "Y", "YES"}
         and str(row.get("authOrCertIndicator") or row.get("priorAuthIndicator") or "").upper()
             in {"", "N", "NO", "NOT_REQUIRED"}]
-    if not statuses or any(row.get("code") in {"I", "6", "7", "8", "Y"}
+    if any(row.get("code") in {"I", "6", "7", "8", "Y"}
             or row.get("code") == "status" and str(row.get("status") or "").upper()
                 in {"INACTIVE", "INACTIVE_COVERAGE", "NON_COVERED", "PENDING"} for row in applicable):
         return False
@@ -412,10 +412,14 @@ def _covered_office_zero(payload: dict, selected: dict, terms: dict, day: str, p
         return False
     cap_ids = set(individual.get("evidence_ids") or [])
     cap_rows = [row for row in rows if row.get("evidence_path") in cap_ids]
-    return bool(cap_rows and len(cap_rows) == len(cap_ids)
-        and all(row.get("code") == "G" and "30" in (row.get("serviceTypeCodes") or [])
-                for row in cap_rows)
-        and {row.get("plan_index") for row in cap_rows} == {row.get("plan_index") for row in statuses})
+    if not (cap_rows and len(cap_rows) == len(cap_ids)
+            and all(row.get("code") == "G" and "30" in (row.get("serviceTypeCodes") or []) for row in cap_rows)):
+        return False
+    plans = {row.get("plan_index") for row in cap_rows}
+    if statuses:
+        return plans == {row.get("plan_index") for row in statuses}
+    from app.insurance.prebooking_invariants import ordinary_office_scope_confirmed
+    return ordinary_office_scope_confirmed(payload, rows, applicable, plans, pos)
 
 
 def covered_zero_without_allowance(payload: dict, price: dict, lines: list[dict], day: str, pos: str | None) -> bool:
