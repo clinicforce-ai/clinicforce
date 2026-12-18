@@ -47,8 +47,7 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
     else:
         saved = {}
     registered = saved.get("registered") or ecw_policy or {}
-    if registered.get("multiple") or registered.get("other_policies"):
-        details["ecw_multiple_policies"] = True
+    prebooking_ecw.update_policy_multiplicity(details, registered)
     current, evidence = await prebooking_runtime.required("calculate_collection", lambda: price(payload)), payload
     coordination, secondary_contact = saved.get("coordination") or {}, saved.get("secondary_contact")
     if provisional:
@@ -202,7 +201,7 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
         services = evidence.get("_service_payloads") or {}
         procedures = dict(evidence.get("_procedure_payloads") or {})
         for line in lines:
-            if category in prebooking_evidence.inquiry_categories(line) and (bound := prebooking_evidence.bind_cpt(reply, evidence, details, payer, provider["npi"], service_date, line, (context or {}).get("place_of_service"))):
+            if category in prebooking_evidence.inquiry_categories(line, (context or {}).get("place_of_service")) and (bound := prebooking_evidence.bind_cpt(reply, evidence, details, payer, provider["npi"], service_date, line, (context or {}).get("place_of_service"))):
                 procedures[line["id"]] = bound
         candidate = {**evidence, "_service_payloads": {**services, category: source}, "_procedure_payloads": procedures}
         revised = await price(candidate)
@@ -294,16 +293,16 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
 
     async def discover_plan():
         prebooking_progress.publish("searching_records")
-        nonlocal plan_identity, registered, evidence
+        nonlocal plan_identity, registered, evidence, current
         if portal:
             return None
         found = prebooking_plan_identity.from_coverage(registered)
         if not found.get("cms_plan_id") and not found.get("conflict"):
-            found = await prebooking_plan_identity.from_card(practice_id, details, payer, service_date)
+            found = await prebooking_plan_identity.from_card(practice_id, details, payer, service_date, registered)
         if policy := found.pop("policy", None):
             registered = policy
-            if policy.get("multiple"):
-                details["ecw_multiple_policies"] = True
+            if prebooking_ecw.update_policy_multiplicity(details, policy):
+                current = await price(evidence) or current
         if found.get("provider_phone"):
             evidence = {**evidence, "_prebooking_card_contact": found["provider_phone"]}
         previous, new = plan_identity.get("cms_plan_id"), found.get("cms_plan_id")
@@ -345,9 +344,8 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
         diagnostics["coverage_policy"] = "matched" if found else "no_bound_policy"
         if found:
             registered = found
-            if registered.get("multiple") or registered.get("other_policies"):
-                details["ecw_multiple_policies"] = True
-                current = await price(evidence)
+            if prebooking_ecw.update_policy_multiplicity(details, registered):
+                current = await price(evidence) or current
         return complete()
 
     def unresolved_lines():
@@ -357,8 +355,8 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
                 or visit_estimate.service_type(line["code"], {}) in unresolved - recovered_categories]
 
     def pending_categories():
-        return sorted({category for line in unresolved_lines() for category in prebooking_evidence.inquiry_categories(line)}
-                      - category_attempts - set(evidence.get("_service_payloads") or {}))
+        return sorted({category for line in unresolved_lines() for category in prebooking_evidence.inquiry_categories(line, (context or {}).get("place_of_service"))}
+                      - category_attempts - set(evidence.get("_service_payloads") or {}) - prebooking_evidence.returned_remote_category(current))
 
     def pending_lines():
         return [line["id"] for line in unresolved_lines() if not line.get("modifiers") and line["id"] not in cpt_attempts

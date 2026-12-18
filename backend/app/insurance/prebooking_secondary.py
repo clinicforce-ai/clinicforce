@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from datetime import datetime, timezone
 
 from app.insurance import (commercial, prebooking, prebooking_ecw, prebooking_recovery,
                            prebooking_knowledge, prebooking_requirements, stedi_payers)
@@ -297,4 +298,5 @@ async def verify_medicare_protection(client, payload: dict, details: dict, conte
         return {"status": "unconfirmed"}
     collection_event("prebooking_medicare_protection", stage="financial_evidence", source="CMS HETS", outcome="not_qmb", count=1)
     return {"status": "not_qmb", "service_date": day, "reference": check_id,
-            "evidence_ids": ["HETS:active_part_b:no_qmb_period"]}
+            "evidence_ids": ["HETS:active_part_b:no_qmb_period"],
+            "verified_at": datetime.now(timezone.utc).isoformat()}

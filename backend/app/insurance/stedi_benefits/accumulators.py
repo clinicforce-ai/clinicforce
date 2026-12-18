@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 import re
+from decimal import Decimal
 
-from app.insurance.stedi_benefits.accumulator_evidence import IN_NETWORK, LEVELS, OUT_OF_NETWORK, SHARED, balance
-from app.insurance.stedi_benefits.fields import _benefit_notes, _network_indicator, _procedure, oop_plan_association
+from app.insurance.stedi_benefits.accumulator_evidence import IN_NETWORK, LEVELS, OUT_OF_NETWORK, SHARED, balance, nonbinding_oop_floor
+from app.insurance.stedi_benefits.fields import _benefit_notes, _network_indicator, _procedure, _stedi_entries, oop_plan_association
 from app.insurance.stedi_benefits.selection import select_benefit_rows
 from app.insurance.stedi_benefits.status import dated_rows
 
@@ -103,6 +104,47 @@ def apply(terms: dict, payload: dict, stc: str, code: str, day: str, rules: dict
             elif published.get("mode") == "conflict":
                 modes.update({"embedded", "aggregate"})
         mode = next(iter(modes), None)
+        if (kind == "oop" and tier == "in_network" and ind_conflict and not modes
+                and not family and not terms.get("separate_copay_limit")
+                and not terms.get("individual_oop_limit_not_applicable")):
+            rows = [row for level, _, indicator, row in candidates
+                    if level == "individual" and indicator in IN_NETWORK | SHARED]
+            # This proof applies only to unqualified, general medical rows
+            # within the same plan and compatible benefit dates.
+            from itertools import combinations
+            from app.insurance.prebooking_271 import _compatible_dates
+            conflict_ids = set(terms.get("oop_remaining_conflict_ids") or []) | set(terms.get("oop_annual_conflict_ids") or [])
+            if (rows and len({row.get("plan_index") for row in rows}) == 1
+                    and conflict_ids <= {row["evidence_path"] for row in rows}
+                    and all(set(row.get("serviceTypeCodes") or []) == {"30"} and not _procedure(row)
+                            and not row.get("placesOfService")
+                            and not _benefit_notes([row.get("messages"), row.get("additionalInformation")])
+                            for row in rows)
+                    and all(_compatible_dates(left, right) for left, right in combinations(rows, 2))
+                    and all(oop_plan_association(row, payload) == "medical" for row in rows
+                            if str(row.get("timeQualifierCode") or row.get("timeQualifier") or "").upper()
+                            in {"23", "CALENDAR_YEAR", "29", "REMAINING"})):
+                floor = nonbinding_oop_floor(rows)
+                if floor is not None:
+                    terms["oop_nonbinding_floor"] = {"cents": floor, "evidence_ids": [row["evidence_path"] for row in rows]}
+                    # The same unqualified combined-tier medical limitations
+                    # excluded for a unique in-network OOP balance are also
+                    # immaterial when the independent bound is proven.
+                    limit_ids = set(terms.get("unresolved_limit_ids") or [])
+                    limit_rows = [row for row in _stedi_entries(payload) if row["evidence_path"] in limit_ids]
+                    from app.insurance.stedi_benefits.fields import financial_source_errors
+                    if (limit_ids and not financial_source_errors(limit_rows) and limit_ids == {row["evidence_path"] for row in limit_rows}
+                            and all(row.get("code") == "F" and _network_indicator(row) in SHARED
+                                    and set(row.get("serviceTypeCodes") or []) == {"30"}
+                                    and not row.get("quantity") and not row.get("placesOfService")
+                                    and not _procedure(row) and not _benefit_notes([row.get("messages"), row.get("additionalInformation")])
+                                    and row.get("benefitAmount") not in {None, ""} for row in limit_rows)
+                            and any(str(row.get("timeQualifierCode") or row.get("timeQualifier") or "").upper() in {"29", "REMAINING"}
+                                    for row in limit_rows)
+                            and all(Decimal(str(row["benefitAmount"])) >= Decimal(floor) / 100 for row in limit_rows
+                                    if str(row.get("timeQualifierCode") or row.get("timeQualifier") or "").upper() in {"29", "REMAINING", "23", "CALENDAR_YEAR"})):
+                        terms["oop_nonbinding_floor"]["nonbinding_limit_ids"] = sorted(limit_ids)
+
         if len(modes) > 1 or (ind_conflict and mode != "aggregate") or (fam_conflict and mode in {"aggregate", "embedded"}):
             terms[f"{kind}_balance_scope"] = "conflict"
             terms[f"{kind}_remaining_cents"] = None
@@ -202,9 +244,30 @@ def _reconcile_individual_oop(terms: dict, individual: dict, scoped: list[dict],
         # Reconcile equivalent rows, including a linked general 271 that
         # repeats the same amount with an omitted date field. Distinct scopes
         # or genuinely different values remain a payer dependency.
-        if not all((row := by_id.get(key)) and _scope(row) == _scope(chosen)
-                   and _compatible_dates(row, chosen) and _stedi_cents(row.get("benefitAmount")) == amount
-                   for key in conflicts):
+        equivalent = all((row := by_id.get(key)) and _scope(row) == _scope(chosen)
+                         and _compatible_dates(row, chosen) and _stedi_cents(row.get("benefitAmount")) == amount
+                         for key in conflicts)
+        # A separate combined-tier ceiling may legitimately exceed the
+        # in-network ceiling. Both snapshots must reconcile, and the shared
+        # remaining amount must not be more restrictive for the visit.
+        distinct_tier = False
+        if not equivalent and period == "annual" and terms.get("network_status") == "in_network":
+            shared = [row for row in entries if row.get("code") == "G"
+                      and _network_indicator(row) in SHARED and _scope(row)[:2] == _scope(chosen)[:2]
+                      and row.get("plan_index") == chosen.get("plan_index")
+                      and _scope(row)[4:7] == _scope(chosen)[4:7] and _compatible_dates(row, chosen)
+                      and (_scope(row)[7] == _scope(chosen)[7] or not _scope(chosen)[7]
+                           and _scope(row)[7] == ("combined",))]
+            combined = balance(shared)
+            distinct_tier = (not combined["conflict"] and type(combined["annual_cents"]) is int
+                             and combined["annual_cents"] >= amount
+                             and type(combined["remaining_cents"]) is int
+                             and type(individual.get("remaining_cents")) is int
+                             and combined["remaining_cents"] >= individual["remaining_cents"]
+                             and all((row := by_id.get(key)) and (_scope(row) == _scope(chosen)
+                                     and _stedi_cents(row.get("benefitAmount")) == amount or row in shared)
+                                     for key in conflicts))
+        if not (equivalent or distinct_tier):
             continue
         terms[f"reconciled_{conflict_key}"] = list(conflicts)
         terms[conflict_key] = []

@@ -408,3 +408,29 @@ def test_medicare_protection_uses_payer_returned_mbi_and_dated_enrollment(monkey
     assert inquiry.await_args.args[1]["member_id"] == mbi
     assert inquiry.await_args.args[4] == OFFICE["billing_npi"]
     assert primary["subscriber"]["memberId"] == PERSON["member_id"]
+
+
+def test_hets_clearance_contains_verification_timestamp(monkeypatch):
+    from datetime import datetime
+    from app.insurance import prebooking_secondary, prebooking_recovery, prebooking_271, stedi_payers, stedi
+
+    mbi = "1EG4TE5MK72"
+    primary = payer_response("30")
+    primary["plans"][0]["name"] = "Example Medicare Advantage PPO"
+    primary["plans"][0]["benefits"]["otherOrAdditionalPayer"] = [{"additionalInformation": {"mbi": mbi}}]
+    route = {"stediId": "CMS", "primaryPayerId": "CMS", "displayName": "Medicare Part B"}
+    secondary = payer_response("30")
+    secondary.update(payerId="CMS", payer={"identification": "CMS"})
+    secondary["subscriber"]["memberId"] = mbi
+    monkeypatch.setattr(stedi_payers, "search_payer", AsyncMock(return_value=route))
+    monkeypatch.setattr(prebooking_recovery, "general_check", AsyncMock(return_value=(
+        {"npi": NPI}, {"outcome": "complete", "payload": secondary})))
+    monkeypatch.setattr(prebooking_271, "recover", lambda *_: secondary)
+    monkeypatch.setattr(prebooking_271, "medicare_subscriber_identity", lambda *_: PERSON)
+    monkeypatch.setattr(prebooking_271, "raw_provider_npis", lambda *_: {NPI})
+    monkeypatch.setattr(stedi_payers, "active_part_b_271", lambda *_: True)
+    client = stedi.Client(stedi.Settings("production", "example"))
+    proof = asyncio.run(prebooking_secondary.verify_medicare_protection(client, primary, PERSON, OFFICE, DAY, None, []))
+    assert proof["status"] == "not_qmb" and proof["service_date"] == DAY
+    assert proof["reference"] == secondary["id"]
+    assert datetime.fromisoformat(proof["verified_at"]).tzinfo is not None

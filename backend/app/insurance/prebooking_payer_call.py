@@ -107,6 +107,8 @@ _QUESTIONS = {
     "dependent_identity": ("Which subscriber does this dependent belong to, and which member identifier should be used?",),
     "visit_date": ("What coverage and benefit period apply on this date?",),
     "payer_route": ("Which plan or benefit administrator handles these services for this policy?",),
+    "payer_identity_conflict": ("Which current member ID belongs to this patient? The electronic responses disagree with the chart member ID or demographics.",
+                                "What active medical product and benefit period apply to the verified patient and provider on this date?"),
     "payer_rejected": ("What is the specific rejection for this member, provider and date, and what corrected identifiers or routing will resolve it?",),
     "incomplete_payer_evidence": ("What active medical coverage and benefit period apply, and why did electronic verification not return them?",),
     "payer_restricted": ("Which provider verification channel can verify this coverage and the planned benefits?",),
@@ -152,6 +154,10 @@ def guidance(result: dict, payer: dict, selected: list[dict], service_date: str,
         source = "Stedi 271 benefits contact" if entity else "Stedi payer directory or bound 271" if phone else None
         if not phone and not use_secondary and (phone := _phone((payload or {}).get("_prebooking_card_contact"))):
             source = "Bound current insurance card provider-services contact"
+        if (not phone and network_participation.is_nmct_practice(practice_id)
+                and str(payer.get("primaryPayerId") or payer.get("stediId") or "").upper() in {"14163", "EGASA"}
+                and "wellcare" in str(payer.get("displayName") or "").casefold()):
+            phone, source = "1-855-538-0454", prebooking_knowledge.SOURCES["wellcare_tx_medicare_provider"]
         if not phone:
             phone, source = _provider_directory(payer, result)
         if not phone and not use_secondary:

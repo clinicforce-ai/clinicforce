@@ -294,6 +294,7 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
             on_start=lambda: prebooking_progress.publish("recovering_eligibility"))
         if isinstance(recovered, tuple):
             details, payer, provider, response = recovered
+            ecw_policy = details.pop("_recovered_ecw_policy", ecw_policy)
     if not provider.get("npi"):
         return await unavailable(response.get("message") or "ClinicForce could not route this eligibility inquiry.",
                                  payer, reason="provider_access")
@@ -340,7 +341,7 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
             "allowed_total_cents": None, "plan_total_cents": None,
             "patient_min_cents": None, "patient_max_cents": None, "estimate_status": "needs_review",
             "collection": _unresolved_collection(),
-            "recovery_reason": prebooking_recovery.failure_kind(response) if coverage["status"] != "active_today" else None,
+            "recovery_reason": ("payer_identity_conflict" if details.get("_prebooking_payer_identity_conflict") else prebooking_recovery.failure_kind(response)) if coverage["status"] != "active_today" else None,
             "offer_patient_card": (not patient_self_service and coverage["status"] != "active_today"
                                    and (failure in {"patient_identity", "dependent_identity"} or not details["given_name"])),
             "patient_card_clinic_npi": details.get("patient_card_clinic_npi"),

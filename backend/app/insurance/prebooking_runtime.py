@@ -24,7 +24,7 @@ TOOLS = {
     "search_ecw_demographics": "Read only this patient’s imported chart candidates or search Patient by identifier and DOB, then confirm the exact member, payer and active chart-bound policy.",
     "search_ecw_coverage": "Check the configured eCW capability for exact member-ID Coverage search and validate a uniquely matching patient and payer.",
     "search_clinic_identity": "Look up the exact member and birth date in practice-owned historical 271s, indexed RDS demographics, linked card OCR and corroborating eCW policy records.",
-    "read_ecw_policy": "Read the authorized chart's current coverage and policyholder relationship.",
+    "read_ecw_policy": "Read the authorized chart's current coverage and policyholder relationship. After a rejected or inactive check, verify a uniquely matched replacement member ID against the retained identity and Stedi.",
     "read_ecw_history": "Find a dated completed office visit with the exact provider to determine a provisional established-patient scope.",
     "read_ecw_orders": "Resolve provisional electrodiagnostic scope using exact dated orders on the bound eCW chart.",
     "discover_plan_identity": "Find the public plan identifier from the verified current policy, bound card OCR and payer evidence.",

@@ -13,12 +13,16 @@ CATEGORIES = {"primary_office": "7a", "specialist_office": "7d", "diagnostic_off
 
 
 def category(code: str, roles: list, pos: str | None) -> str | None:
-    if pos != "11":
+    if pos not in {"11", "02", "10"}:
         return None
     definition = cpt_rules.service_definition(code)
     if definition["group"] == "visit":
         role = office_role(roles)
+        if pos in {"02", "10"}:
+            return "telehealth_specialist" if role == "specialist" else "telehealth_primary" if role == "primary_care" else None
         return "specialist_office" if role == "specialist" else "primary_office" if role == "primary_care" else None
+    if pos != "11":
+        return None
     if code in cpt_rules.NCS_CODES | cpt_rules.EMG_CODES:
         return "diagnostic_office" if office_role(roles) == "specialist" else None
     if code.isdigit():
@@ -30,6 +34,27 @@ def category(code: str, roles: list, pos: str | None) -> str | None:
         if definition.get("family") == "pelvis_mri":
             return "diagnostic_radiology"
     return None
+
+
+def telehealth_rules(row: dict, deductible_applies, fixed, fixed_percent) -> dict:
+    """CMS B7j specifically identifies additional covered telehealth services."""
+    prefix = "pbp_b7j_"
+    if (row.get(prefix + "bendesc_yn") != "1" or row.get(prefix + "ded_yn") != "2"
+            or row.get(prefix + "maxenr_yn") != "2"):
+        return {}
+    services = set(row.get(prefix + "mc_bendesc_cats", "").split(";"))
+    copay = 0 if row.get(prefix + "copay_yn") == "2" else fixed(row, prefix + "copay_mc_amt_min", prefix + "copay_mc_amt_max")
+    coins = fixed_percent(row, prefix + "coins_yn", prefix + "coins_pct_mc_min", prefix + "coins_pct_mc_max")
+    if copay is None or coins is None:
+        return {}
+    benefit = {"copay_cents": copay, "coinsurance_percent": coins,
+               "deductible_applies": deductible_applies("7j"), "period": "VISIT",
+               "cost_share_sequence": "deductible_first"}
+    for kind, field in (("authorization", "auth_yn"), ("referral", "refer_yn")):
+        if row.get(prefix + field) in {"1", "2"}:
+            benefit[kind + "_required"] = row[prefix + field] == "1"
+    return {name: benefit.copy() for name, category_code in
+            (("telehealth_primary", "7a"), ("telehealth_specialist", "7d")) if category_code in services}
 
 
 def diagnostic_rules(row: dict, deductible_applies, fixed, fixed_percent) -> dict:

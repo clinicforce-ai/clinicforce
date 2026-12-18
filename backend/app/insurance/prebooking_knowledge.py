@@ -1,5 +1,5 @@
 """Versioned payer and gateway guidance shipped with the runtime."""
-VERSION = "2026-12-17.2"
+VERSION = "2026-12-18.1"
 
 # Every linked financial or operational claim has a narrow production rule.
 # These source URLs do not authorize patient disclosure to a public endpoint.
@@ -14,6 +14,7 @@ SOURCES = {
     "cms_qmb": "https://www.cms.gov/medicare/medicaid-coordination/about/qualified-medicare-beneficiary-program",
     "novitas_provider": "https://www.novitas-solutions.com/SupportFiles/webFiles/NovExternal/forms/GI-Request-Part-B.html",
     "bcbstx_provider": "https://www.bcbstx.com/provider/claims/claims-eligibility/ivr",
+    "wellcare_tx_medicare_provider": "https://tag.wellcare.com/-/media/pdfs/texas/provider/tx_care_provider_qrg_2026_r.ashx",
     "aetna_provider": "https://www.aetna.com/health-care-professionals/claims-payment-reimbursement/electronic-transaction-tools.html",
 }
 

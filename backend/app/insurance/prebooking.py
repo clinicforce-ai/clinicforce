@@ -116,10 +116,10 @@ def confirmed_service_category(payload: dict, category: str, service_date: str,
                                *, explicit_date: bool = False) -> bool:
     """Evaluate an office response as the selected visit, not all STC 98 care."""
     office_code = next((str(line["code"]) for line in lines
-        if category == "98" and visit_estimate.clinical_group(line["code"]) == "visit"), None)
+        if category in {"98", "9"} and visit_estimate.clinical_group(line["code"]) == "visit"), None)
     terms = commercial.normalize_stedi_271(payload, category, False,
         service_date=service_date, procedure_code=office_code,
-        office_visit=bool(office_code),
+        office_visit=bool(office_code), office_service_types=["9"] if category == "9" else None,
         place_of_service=((context or {}).get("place_of_service") or "11") if office_code else None,
         provider_specialties=provider.get("roles") or [])
     period = terms.get("coverage_evidence") or {}

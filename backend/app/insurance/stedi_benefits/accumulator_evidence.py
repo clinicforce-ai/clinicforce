@@ -47,3 +47,30 @@ def balance(rows: list[dict]) -> dict:
             "accumulated_cents": accumulated, "remaining_cents": None if conflict else remaining,
             "conflict": conflict, "evidence_ids": ids, "source_id": source,
             "network_scope": "shared_tiers" if rows and all(_network_indicator(row) in SHARED for row in rows) else "tier"}
+
+
+def nonbinding_oop_floor(rows: list[dict]) -> int | None:
+    """A disputed snapshot can be immaterial when every coherent balance is high.
+
+    Require a single calendar-year ceiling and all reported year-to-date
+    amounts to reconcile exactly with the corresponding remaining candidates.
+    Shared-tier balances also have to be explicitly returned.
+    """
+    tier = [row for row in rows if _network_indicator(row) in IN_NETWORK]
+    shared = [row for row in rows if _network_indicator(row) in SHARED]
+
+    def values(group, period):
+        return {_stedi_cents(row.get("benefitAmount")) for row in group
+                if _PERIODS.get(str(row.get("timeQualifierCode") or row.get("timeQualifier") or "").upper()) == period}
+
+    ceiling, spent, remaining = (values(tier, period) for period in ("annual", "accumulated", "remaining"))
+    if len(ceiling) != 1 or not spent or not remaining or None in ceiling | spent | remaining or values(tier, "benefit_year"):
+        return None
+    annual = next(iter(ceiling))
+    if annual <= 0 or {annual - amount for amount in spent} != remaining:
+        return None
+    shared_remaining = values(shared, "remaining")
+    if shared and (not shared_remaining or None in shared_remaining):
+        return None
+    minimum = min(remaining | shared_remaining)
+    return minimum if minimum >= 0 else None

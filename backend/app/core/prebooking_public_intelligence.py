@@ -7,6 +7,7 @@ from psycopg.types.json import Jsonb
 from app.core import patient_store
 
 EXTRACTION_VERSION = 3
+PLAN_EXTRACTION_VERSION = 4
 
 
 def initialize(db) -> None:
@@ -57,7 +58,7 @@ def plan_rules(identifier: str, year: str, payer: str, topic: str) -> dict | Non
             row = db.execute("""SELECT rules FROM prebooking_public_plan_rules
                 WHERE plan_id=%s AND benefit_year=%s AND payer=%s AND topic=%s AND extraction_version=%s
                 AND retrieved_at>=now()-interval '1 day' ORDER BY retrieved_at DESC LIMIT 1""",
-                (identifier, year, payer, topic, EXTRACTION_VERSION)).fetchone()
+                (identifier, year, payer, topic, PLAN_EXTRACTION_VERSION)).fetchone()
             return row["rules"] if row else None
     except (DatabaseError, RuntimeError):
         return None
@@ -72,6 +73,6 @@ def remember_plan(identifier: str, year: str, payer: str, topic: str, result: di
             db.execute("""INSERT INTO prebooking_public_plan_rules
                 (plan_id,benefit_year,payer,topic,extraction_version,source_digest,rules)
                 VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (plan_id,benefit_year,payer,topic,extraction_version,source_digest) DO UPDATE SET retrieved_at=now()""",
-                (identifier, year, payer, topic, EXTRACTION_VERSION, digest, Jsonb(result)))
+                (identifier, year, payer, topic, PLAN_EXTRACTION_VERSION, digest, Jsonb(result)))
     except (DatabaseError, RuntimeError):
         return
