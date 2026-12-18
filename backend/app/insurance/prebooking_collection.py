@@ -53,17 +53,23 @@ def _prospective_collection(practice_id: str, payer_id: str, benefits: dict, com
     missing = {"amount_cents": None, "basis": "needs_review", "reason":
                "ClinicForce did not calculate one patient share for these services or find an applicable fixed office copay in the insurer's reply.",
                "components": None}
-    policy = configured_policy(practice_id, payer_id)
     in_network = network_participation.verified_in_network(benefits)
-    approved_oon = (network_participation.verified_out_of_network(benefits)
-                    and policy.get("allow_supported_oon_advance") is True)
+    out_of_network = network_participation.verified_out_of_network(benefits)
     office_copay_candidate = (network_participation.is_nmct_practice(practice_id)
         and benefits.get("active") is True and identity.patient_benefits_bound(comparison)
-        and (in_network or approved_oon)
+        and (in_network or out_of_network)
         and price.get("mode") == "services" and len(lines) == 1
         and len(price.get("lines") or []) == 1
         and price["lines"][0].get("id") == lines[0]["id"]
         and visit_estimate.clinical_group(lines[0]["code"]) == "visit")
+    if not ready and not office_copay_candidate:
+        return missing
+    try:
+        policy = configured_policy(practice_id, payer_id)
+    except (DatabaseError, RuntimeError):
+        return {**missing, "reason": "The approved clinic collection policy could not be read."}
+    office_copay_candidate = office_copay_candidate and (
+        in_network or policy.get("allow_supported_oon_advance") is True)
     if not ready and not office_copay_candidate:
         return missing
     evidence = {"prebooking": True, "benefits": benefits, "identity": comparison, "price_range": price, "payer": payer_name,

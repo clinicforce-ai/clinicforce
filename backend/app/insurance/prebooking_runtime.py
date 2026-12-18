@@ -93,7 +93,8 @@ class Execution:
         return max(0.0, self.budget_seconds - (monotonic() - self.started))
 
     async def select(self, names: list[str], facts: dict) -> tuple[str | None, str | None]:
-        if self.unavailable or self.attempts >= 13:
+        if self.unavailable:
+            self.unavailable = False  # Allow a later choice after an independent recovery step.
             return None, None
         self.attempts += 1
         message = {"role": "user", "content": [{"text": json.dumps({**self.context, **facts}, sort_keys=True)}]}

@@ -80,7 +80,7 @@ class Recovery:
             start = monotonic()
             try:
                 if execution and self.stage == "financial_evidence":
-                    result = await asyncio.wait_for(available[chosen](), timeout=execution.seconds_left())
+                    result = await asyncio.wait_for(available[chosen](), timeout=min(25, execution.seconds_left()))
                 else:
                     result = await available[chosen]()
             except asyncio.TimeoutError:

@@ -139,6 +139,7 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
             if bound:
                 candidate[line["id"]] = bound
                 attempted_categories.add(category)
+            break  # Recalculate after this scoped inquiry before choosing another line.
         if candidate:
             revised = {**evidence, "_procedure_payloads": candidate}
             result = await price(revised)
@@ -260,12 +261,15 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
         if descriptive_gaps or gaps & _PAYER_GAPS:
             tools["read_payer_knowledge"] = read_payer_knowledge
         protected = current and (current.get("qmb_protected") or current.get("cost_share_protected"))
-        if not uncertain and not protected and "secondary_coverage" in gaps and context:
+        paid_deadline = any(recovery.attempts.get(tool) == "source_deadline"
+            for tool in ("targeted_service_inquiry", "targeted_category_inquiry",
+                         "verify_secondary_benefits", "check_payer_coordination"))
+        if not uncertain and not paid_deadline and not protected and "secondary_coverage" in gaps and context:
             if (payer.get("transactionSupport") or {}).get("coordinationOfBenefits") == "SUPPORTED":
                 tools["check_payer_coordination"] = check_coordination
             tools["verify_secondary_benefits"] = verify_secondary
         execution = prebooking_runtime.current.get()
-        can_submit = (not uncertain and not protected and (not has_raw or "inspect_raw_271" in recovery.attempts)
+        can_submit = (not uncertain and not paid_deadline and not protected and (not has_raw or "inspect_raw_271" in recovery.attempts)
                       and (execution is None or execution.seconds_left() > 4))
         if can_submit and gaps & (_PAYER_GAPS - {"secondary_coverage"}) and context and complete() is None:
             if not stedi_payers.original_medicare_route(payer):
@@ -274,13 +278,13 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
                 known = set(evidence.get("_service_payloads") or {}) | category_attempts | {None, "30"}
                 if any(visit_estimate.service_type(line["code"], {}) not in known for line in lines):
                     tools["targeted_category_inquiry"] = targeted_category
-        if (uncertain or current is None or unresolved - recovered_categories) and os.getenv("PREBOOKING_DIAGNOSTICS_LOG_GROUP"):
+        if (uncertain or paid_deadline or current is None or unresolved - recovered_categories) and os.getenv("PREBOOKING_DIAGNOSTICS_LOG_GROUP"):
             tools["read_transaction_diagnostics"] = inspect_diagnostics
         if current is None:
             tools["retry_financial_calculation"] = retry_calculation
         return tools
 
-    recovery = prebooking_agent.Recovery(max_actions=12, stage="financial_evidence")
+    recovery = prebooking_agent.Recovery(max_actions=max(12, len(lines) * 2 + 8), stage="financial_evidence")
 
     def facts():
         return {
@@ -293,6 +297,8 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
     def revision(name: str) -> str:
         services = evidence.get("_service_payloads") or {}
         procedures = evidence.get("_procedure_payloads") or {}
+        if name == "targeted_service_inquiry":
+            return ",".join(sorted(cpt_attempts))
         if name == "targeted_category_inquiry":
             return ",".join(sorted(category_attempts))
         if name == "inspect_raw_271":

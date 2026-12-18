@@ -160,3 +160,36 @@ def test_conflicting_annual_limit_does_not_block_a_verified_remaining_balance():
     assert operational_blocker(general, {"lines": [{
         "benefits": {**applicable, "oop_remaining_conflict_ids": ["two-remaining-rows"]}}]})
     assert operational_blocker(general, {"lines": [{"benefits": general}]})
+
+
+def test_agent_continues_after_source_timeout_and_recalculates():
+    import asyncio
+    from app.insurance import prebooking_agent, prebooking_runtime
+
+    calls = []
+    recovered = {}
+
+    async def timed_out():
+        calls.append("clinic_source_timeout")
+        raise asyncio.TimeoutError
+
+    async def alternative():
+        calls.append("payer_evidence")
+        recovered.update(amount_cents=1780, basis="office_copay")
+
+    async def run():
+        token = prebooking_runtime.current.set(prebooking_runtime.Execution({}))
+        try:
+            recovery = prebooking_agent.Recovery(stage="financial_evidence", max_actions=3)
+            await recovery.run({"first_source": timed_out, "alternate_source": alternative},
+                {"cause": "missing_copay"}, stop=lambda: "benefits_reconciled" if recovered else None)
+            assert recovery.attempts == {"first_source": "source_deadline", "alternate_source": "no_usable_result"}
+            assert recovery.stop_reason == "benefits_reconciled"
+        finally:
+            prebooking_runtime.current.reset(token)
+    # A deterministic native tool selection response keeps the fixture independent of AWS.
+    from unittest.mock import patch
+    with patch.object(prebooking_runtime.Execution, "select", return_value=(None, None)):
+        asyncio.run(run())
+    assert calls == ["clinic_source_timeout", "payer_evidence"]
+    assert recovered == {"amount_cents": 1780, "basis": "office_copay"}
