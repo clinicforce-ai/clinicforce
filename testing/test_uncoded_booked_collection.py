@@ -74,3 +74,12 @@ def test_uncoded_deferral_does_not_override_other_collection_gates(change):
     change(result)
     guidance = check_in(result)
     assert (guidance.get('collection_rule') or {}).get('reference') != 'NMCT booked visit provisional CPT no-advance rule'
+
+
+def test_uncoded_visit_policy_is_described_in_both_openapi_operations():
+    from app.api.application import app
+
+    paths = app.openapi()['paths']
+    prefix = '/api/doctor/insurance/commercial'
+    for path, method in [('/appointments/previsit', 'post'), ('/cases/{case_id}/previsit', 'get')]:
+        assert 'no selected or priced CPT' in paths[prefix + path][method]['description']
