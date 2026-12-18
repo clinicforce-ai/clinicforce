@@ -150,8 +150,16 @@ def guidance(result: dict, payer: dict, selected: list[dict], service_date: str,
         name, phone = entity or (result.get("payer") or payer.get("displayName"),
                                   payer_phone(payer, payload if use_secondary or result.get("patient_registration") else None))
         source = "Stedi 271 benefits contact" if entity else "Stedi payer directory or bound 271" if phone else None
+        if not phone and not use_secondary and (phone := _phone((payload or {}).get("_prebooking_card_contact"))):
+            source = "Bound current insurance card provider-services contact"
         if not phone:
             phone, source = _provider_directory(payer, result)
+        if not phone and not use_secondary:
+            research = (payload or {}).get("_prebooking_plan_research") or {}
+            if research.get("status") == "rules_recovered" and (phone := _phone(research.get("member_services_phone"))):
+                name = f"{name} member services"
+                source = next((item["url"] for item in research.get("sources", [])
+                               if item.get("url", "").startswith("https://www.cms.gov/")), None)
     services = ", ".join(dict.fromkeys(
         f"{row['code']}" + (f" × {row['units']}" if row.get("units", 1) != 1 else "")
         + (" modifiers " + ", ".join(row["modifiers"]) if row.get("modifiers") else "")

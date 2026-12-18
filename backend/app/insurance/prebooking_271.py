@@ -6,7 +6,7 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 
 from app.insurance import identity
-from app.insurance.stedi_benefits.fields import _network_indicator, _procedure, _stedi_cents, _stedi_entries
+from app.insurance.stedi_benefits.fields import _benefit_notes, _network_indicator, _procedure, _stedi_cents, _stedi_entries
 
 _FINANCIAL = {"A", "B", "C", "D", "G"}
 _COVERAGE = {"1": "ACTIVE_COVERAGE", "6": "INACTIVE"}
@@ -192,7 +192,27 @@ def _scope(row: dict) -> tuple:
     return (row.get("code"), {"IND": "INDIVIDUAL", "FAM": "FAMILY"}.get(level, level),
             {"Y": "IN_NETWORK", "YES": "IN_NETWORK", "N": "OUT_OF_NETWORK",
              "NO": "OUT_OF_NETWORK", "W": "IN_AND_OUT_OF_NETWORK"}.get(tier, tier),
-            _PERIOD.get(period, period), tuple(sorted(row.get("serviceTypeCodes") or [])), _procedure(row))
+            _PERIOD.get(period, period), tuple(sorted(row.get("serviceTypeCodes") or [])), _procedure(row),
+            tuple(sorted(str(pos.get("code")) for pos in row.get("placesOfService") or [] if isinstance(pos, dict))),
+            tuple(sorted({" ".join(note.casefold().split()).rstrip(".")
+                for note in _benefit_notes([row.get("messages"), row.get("additionalInformation")])})))
+
+
+def _atomic_rows(row: dict):
+    """Structured Stedi responses can expand repeated X12 service codes."""
+    services = row.get("serviceTypeCodes") or []
+    if len(services) <= 1:
+        yield row
+    else:
+        for service in services:
+            yield {**row, "serviceTypeCodes": [service]}
+
+
+def _compatible_dates(left: dict, right: dict) -> bool:
+    first, second = left.get("dates") or {}, right.get("dates") or {}
+    if not isinstance(first, dict) or not isinstance(second, dict):
+        return False
+    return all(first[key] == second[key] for key in first.keys() & second.keys())
 
 
 def recover(payload: dict, details: dict, npi: str) -> dict | None:
@@ -201,35 +221,39 @@ def recover(payload: dict, details: dict, npi: str) -> dict | None:
 
     if len(plan_details(payload).get("names") or []) != 1 or payload.get("errors"):
         return None
-    structured = _stedi_entries(payload)
+    structured = _stedi_entries({key: value for key, value in payload.items()
+                                if key not in {"_prebooking_raw_rows", "_prebooking_raw_conflicts"}})
     existing = {}
     for row in structured:
         if row.get("code") in _FINANCIAL:
-            existing.setdefault(_scope(row), []).append(row)
+            for scoped in _atomic_rows(row):
+                existing.setdefault(_scope(scoped), []).append(scoped)
     status_services = {code for row in structured if row.get("code") in {"status", "1", "6"}
                        for code in row.get("serviceTypeCodes") or []}
     rows, conflicts = [], []
-    for row in _raw_rows(payload, details, npi):
+    for row in (scoped for whole in _raw_rows(payload, details, npi) for scoped in _atomic_rows(whole)):
         if row["code"] == "status" and status_services.intersection(row["serviceTypeCodes"]):
             continue
-        matches = existing.get(_scope(row))
+        scope = _scope(row)
+        matches = [match for key, candidates in existing.items()
+                       if key[:-1] == scope[:-1] and (
+                           key[-1] == scope[-1] or not key[-1] or not scope[-1])
+                       for match in candidates if _compatible_dates(row, match)]
         if not matches:
             rows.append(row)
             continue
-        for match in matches:
-            if row.get("placesOfService") != match.get("placesOfService"):
-                continue
-            left = row.get("benefitPercent") if row["code"] == "A" else row.get("benefitAmount")
-            right = (match.get("benefitPercent", match.get("percent")) if row["code"] == "A"
-                     else match.get("benefitAmount"))
-            if left is None or right is None:
-                if right is None and left is not None:
-                    rows.append(row)
-                continue
-            equal = _stedi_cents(left) == _stedi_cents(right) if row["code"] != "A" else _same_percent(left, right)
-            if not equal:
-                conflicts.append({**row, "structured_evidence_path": match["evidence_path"]})
-    if not rows and not conflicts:
+        left = row.get("benefitPercent") if row["code"] == "A" else row.get("benefitAmount")
+        values = [(match, match.get("benefitPercent", match.get("percent"))
+                   if row["code"] == "A" else match.get("benefitAmount")) for match in matches]
+        if any(right is not None and (_same_percent(left, right) if row["code"] == "A"
+               else _stedi_cents(left) == _stedi_cents(right)) for _, right in values):
+            continue
+        if all(right is None for _, right in values):
+            rows.append(row)
+            continue
+        conflicts.extend({**row, "structured_evidence_path": match["evidence_path"]}
+                         for match, right in values if right is not None)
+    if not rows and not conflicts and not payload.get("_prebooking_raw_rows") and not payload.get("_prebooking_raw_conflicts"):
         return None
     return {**payload, "_prebooking_raw_rows": rows, "_prebooking_raw_conflicts": conflicts}
 

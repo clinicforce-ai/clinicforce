@@ -106,3 +106,23 @@ def test_reclaimed_run_reuses_receipts_and_never_repeats_an_uncertain_request(is
         store.finish(resumed, {"collection": {"amount_cents": 0, "basis": "clinic_claim_deferral"}})
         assert store.read(job["id"], "operator", False, "example-clinic")["result"]["collection"]["amount_cents"] == 0
     asyncio.run(run())
+
+
+def test_checkpoint_continues_with_new_lease_and_clears_private_evidence(isolated):
+    actor = {"practice_id": "example-clinic", "id": "operator", "practice_name": "Example"}
+    job, created = store.reserve({"birth_date": "1980-01-01"}, actor, "checkpoint")
+    assert created
+    snapshot = {"phase": "checking_payer_rules", "evidence": {"synthetic": "bound"},
+                "check_ids": ["ec_fixture"], "scopes": [["inspect_raw_271", "digest"]]}
+    assert store.checkpoint(job["id"], job["attempts"], snapshot)
+    assert store.read(job["id"], "operator", False, "example-clinic")["phase"] == "checking_payer_rules"
+    assert store.defer(job, {"recovery_pending": True})
+    resumed = store.claim()
+    assert resumed["id"] == job["id"] and resumed["attempts"] == job["attempts"] + 1
+    assert resumed["checkpoint"] == snapshot
+    assert not store.checkpoint(job["id"], job["attempts"], {"phase": "stale"})
+    store.finish(resumed, {"collection": {"amount_cents": 1390}})
+    with patient_store._connection() as db:
+        completed = db.execute("SELECT checkpoint,inputs,actor,state FROM prebooking_recovery_jobs WHERE id=%s",
+                               (job["id"],)).fetchone()
+    assert completed == {"checkpoint": {}, "inputs": {}, "actor": {}, "state": "complete"}

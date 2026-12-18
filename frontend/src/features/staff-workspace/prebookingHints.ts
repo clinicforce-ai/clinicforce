@@ -9,3 +9,11 @@ export function visitTypeHint(visitType: string): string {
     ? 'Starts at CPT 99204; choose another new-patient level in the service plan if needed.'
     : 'Starts at CPT 99213; the final billed level may differ.'
 }
+
+export const isPrebookingRateReference = (basis?: string | null) =>
+  [
+    'bcbstx_rate_fallback',
+    'prior_contract_reference',
+    'medicare_fee_benchmark',
+    'clinic_cash_schedule_reference',
+  ].includes(basis ?? '')

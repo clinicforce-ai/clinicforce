@@ -143,6 +143,13 @@ def _attach_temporary_blue_cross_rates(result: dict, practice_id: str, inputs: d
                 and row.get('location_id') == location_id
                 and (source.get('prebooking') or row.get('effective_from', '') <= date <= (row.get('effective_to') or '9999-12-31'))]
     networks = [row for row in scoped_networks if row.get('place_of_service') == pos]
+    if source.get("prebooking") and not networks:
+        # Reference-only fallback across locations is limited to one approved
+        # same-practice, same-provider, same-billing-provider and POS network.
+        networks = [row for row in _api.commercial_store.list_networks(practice_id)
+                    if row.get("payer_connection_id") == payers[0]["id"] and row.get("status") == "verified"
+                    and row.get("rendering_npi") == rendering_npi and row.get("billing_npi") == billing_npi
+                    and row.get("place_of_service") == pos]
     if source.get('prebooking') and networks:
         active = [row for row in networks
                   if row.get('effective_from', '') <= date <= (row.get('effective_to') or '9999-12-31')]

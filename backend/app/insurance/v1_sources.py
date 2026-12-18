@@ -103,7 +103,7 @@ def card_fields(pages: list[tuple[int, str]]) -> tuple[dict, dict]:
                 printed = lines[index - 1]
                 if re.fullmatch(r"[A-Z][A-Z'-]+(?:\s+[A-Z])?\s+[A-Z][A-Z'-]+", printed):
                     add('member_name', printed, page, printed)
-            if match := re.fullmatch(r'CMS\s+(H\d{4})[\s-]+(\d{3})', line, re.I):
+            if match := re.fullmatch(r'(?:CMS\s*[:#]?\s*)?([HRS]\d{4})[\s-]*(\d{3})(?:[-\s]\d{3})?', line, re.I):
                 add('cms_plan_id', f'{match[1].upper()}-{match[2]}', page, line)
             if re.search(r"\bPlan Type:.*\bMember ID:.*\bGroup #:", line, re.I):
                 match = re.fullmatch(r"(Medical|Dental|Vision|Pharmacy)\s+([A-Z0-9-]{3,40})\s+([A-Z0-9-]{3,40})", following, re.I)
@@ -257,10 +257,27 @@ def card_fields(pages: list[tuple[int, str]]) -> tuple[dict, dict]:
             for line in lines:
                 for match in re.finditer(pattern, line):
                     add(key, match[1], page, match[0])
+    # CMS contract/PBP identifiers may be printed beside other labels or
+    # without separators. Never reuse the printed member or group number as
+    # a plan identifier. The financial workflow separately binds the card
+    # to the current policy and verifies the public CMS product.
+    if "cms_plan_id" not in fields and "cms_plan_id" not in conflicts:
+        candidates = []
+        excluded = {re.sub(r"[^A-Z0-9]", "", str(fields.get(key) or "").upper())
+                    for key in ("member_id", "group_number")}
+        for page, text in pages:
+            for match in re.finditer(r"\b([HRS]\d{4})[- ]?(\d{3})(?:[- ](\d{3}))?\b", text, re.I):
+                compact = "".join(part or "" for part in match.groups()).upper()
+                if compact not in excluded:
+                    identifier = f"{match[1].upper()}-{match[2]}" + (f"-{match[3]}" if match[3] else "")
+                    candidates.append((identifier, page, match[0]))
+        if len({candidate[0] for candidate in candidates}) == 1:
+            value, page, quote = candidates[0]
+            add("cms_plan_id", value, page, quote)
     return fields, evidence
 
 
-def read_card_fields(contents: list[bytes]) -> tuple[dict, dict, list[int]]:
+def read_card_fields(contents: list[bytes], *, find_plan_id: bool = False) -> tuple[dict, dict, list[int]]:
     """Read card pages and fill fields missed by the primary OCR layout."""
     pages, counts, offset = [], [], 0
     for content in contents:
@@ -272,12 +289,13 @@ def read_card_fields(contents: list[bytes]) -> tuple[dict, dict, list[int]]:
     ambiguous = set()
     has_birth_label = any(re.search(r"\b(?:DOB|Date of Birth|Birth Date)\b", text, re.I) for _, text in pages)
     for mode in ("6", "11"):
-        if all(fields.get(key) for key in ("member_name", "member_id", "group_number", "payer")) and (fields.get("birth_date") or not has_birth_label):
+        if (all(fields.get(key) for key in ("member_name", "member_id", "group_number", "payer"))
+                and (fields.get("birth_date") or not has_birth_label) and not find_plan_id):
             break
         try:
             alternate, offset = [], 0
             for content, count in zip(contents, counts):
-                extracted = read_pages(content, 2, local_ocr_mode=mode)
+                extracted = read_pages(content, 2, local_ocr_mode=mode, **({"high_resolution_card": True} if find_plan_id else {}))
                 if len(extracted) != count:
                     raise golden.OCRServiceError("Card page count changed during OCR")
                 alternate.extend((number + offset, text) for number, text in extracted)

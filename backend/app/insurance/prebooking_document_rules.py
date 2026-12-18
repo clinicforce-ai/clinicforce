@@ -1,0 +1,104 @@
+"""Validate explicit document cost-sharing statements before using them in pricing.
+
+A general brochure or a sentence missing the network, service or deductible
+condition remains evidence for investigation, never a financial input.
+"""
+from __future__ import annotations
+
+import re
+from decimal import Decimal
+from datetime import date, datetime
+
+from app.insurance import commercial, cpt_rules
+from app.insurance.provider_specialty import office_role
+
+
+def _bound(document: dict, product: dict, plan_identifier: str | None, day: str) -> bool:
+    cover = str(document.get("cover") or "")
+    key = commercial._key(cover)
+    if day[:4] not in cover or not document.get("sha256"):
+        return False
+    if plan_identifier:
+        return len(plan_identifier.split("-")) == 3 and commercial._key(plan_identifier) in key
+    # Commercial benefit documents must establish a coverage period; a
+    # publication year alone does not identify the member's benefit period.
+    periods = re.findall(r"(\d{1,2}/\d{1,2}/\d{4})\s*(?:-|–|through|to)\s*(\d{1,2}/\d{1,2}/\d{4})", cover)
+    try:
+        applicable = any(datetime.strptime(first, "%m/%d/%Y").date() <= date.fromisoformat(day)
+                         <= datetime.strptime(last, "%m/%d/%Y").date() for first, last in periods)
+    except ValueError:
+        return False
+    if not applicable:
+        return False
+    names = [name for name in product.get("names") or [] if len(commercial._key(name)) >= 5]
+    identifiers = [str(product.get(field) or "") for field in ("group_number", "plan_number")]
+    # Commercial products can use many employer-specific benefit designs.
+    # Require an exact identifier on the document, as well as the product.
+    return (len(names) == 1 and commercial._key(names[0]) in key
+            and any(identifier and len(identifier) >= 4 and re.search(
+                rf"(?<![A-Za-z0-9]){re.escape(identifier)}(?![A-Za-z0-9])", cover, re.I)
+                for identifier in identifiers))
+
+
+def _explicit_rule(statement: str) -> dict | None:
+    text = " ".join(statement.split())
+    if re.search(r"\b(?:up to|maximum|minimum|except|unless|may|depending|varies|tier|prior to|before deductible|per year|per admission)\b", text, re.I):
+        return None
+    network = re.findall(r"\b(in[- ]network|out[- ]of[- ]network)\b", text, re.I)
+    if len(network) != 1:
+        return None
+    waiver = bool(re.search(r"\b(?:deductible does not apply|deductible waived|not subject to (?:the )?deductible)\b", text, re.I))
+    subject = bool(re.search(r"\b(?:after (?:the )?deductible|subject to (?:the )?deductible)\b", text, re.I)) and not waiver
+    if waiver == subject:
+        return None
+    copays = re.findall(r"\$([\d,.]+)\s+(?:copay|copayment)\b", text, re.I)
+    coins = re.findall(r"\b(\d+(?:\.\d+)?)\s*%\s+coinsurance\b", text, re.I)
+    if (len(copays) + len(coins) != 1 or len(re.findall(r"\$\s*[\d,.]+|\b\d+(?:\.\d+)?\s*%", text)) != 1):
+        return None
+    amount = commercial._stedi_cents(copays[0].replace(",", "")) if copays else 0
+    percent = Decimal(coins[0]) if coins else Decimal(0)
+    if amount is None or not 0 <= percent <= 100:
+        return None
+    period = "VISIT" if re.search(r"\bper visit\b", text, re.I) else "SERVICE" if re.search(r"\bper (?:service|procedure)\b", text, re.I) else ""
+    if amount > 0 and not period:
+        return None
+    return {"network": "in_network" if network[0].lower().startswith("in") else "out_of_network",
+            "copay_cents": amount, "coinsurance_percent": format(percent.normalize(), "f"),
+            "deductible_applies": subject, "cost_share_sequence": "deductible_first", "period": period}
+
+
+def candidates(documents: dict, payload: dict, plan_id: str | None, day: str, lines: list[dict],
+               provider: dict, pos: str | None) -> dict:
+    product = commercial.plan_details(payload)
+    role = office_role(provider.get("roles") or [])
+    rules = {}
+    for handle, document in documents.items():
+        if document.get("status") != "read" or not _bound(document, product, plan_id, day):
+            continue
+        for passage in document.get("passages") or []:
+            # Individual sentences or table rows must establish all relevant
+            # conditions together. Never combine terms from separate rows.
+            for sentence in re.split(r"(?<=[.!?])\s+(?=[A-Z])|\s*\|\s*", passage.get("text") or ""):
+                rule = _explicit_rule(sentence)
+                if not rule:
+                    continue
+                for line in lines:
+                    code = line["code"]
+                    if re.search(rf"\bCPT\s+{re.escape(code)}\b", sentence, re.I):
+                        category = code
+                    elif (pos == "11" and role == "specialist" and cpt_rules.service_definition(code)["group"] == "visit"
+                          and re.search(r"\bspecialist (?:office )?(?:visit|consultation)s?\b", sentence, re.I)):
+                        category = "specialist_office"
+                    elif (pos == "11" and role == "primary_care" and cpt_rules.service_definition(code)["group"] == "visit"
+                          and re.search(r"\bprimary care (?:office )?(?:visit|consultation)s?\b", sentence, re.I)):
+                        category = "primary_office"
+                    else:
+                        continue
+                    if pos != "11" or re.search(r"\b(?:virtual|telehealth|hospital|facility|urgent care)\b", sentence, re.I):
+                        continue
+                    source = {"sha256": document["sha256"], "url": document.get("url"),
+                              "page": passage.get("page"), "document_handle": handle}
+                    key = f"rule_{len(rules)}"
+                    rules[key] = {**rule, "code": code, "category": category, "pos": pos,
+                                  "year": day[:4], "sources": [source]}
+    return rules

@@ -11,6 +11,7 @@ from app.logs.collection_audit import collection_event
 _APPROVED_LINE_BASES = {
     "clinic_contract", "payer_fee_schedule", "aetna_fee_schedule", "prior_contract_reference",
     "bcbstx_rate_fallback", "medicare_fee_schedule", "payer_out_of_network",
+    "medicare_fee_benchmark", "clinic_cash_schedule_reference",
 }
 
 
@@ -67,3 +68,32 @@ def references(result: dict, practice_id: str, day: str, selected: list[dict]) -
                for line in selected if (quote := matches.get(line["id"]))]
     return [*figures, *reference_lines], not unpriced
 
+
+
+def append_estimation_references(selected: list[dict], rates: list[dict], practice_id: str,
+                                 day: str, pos: str | None) -> None:
+    """Fill otherwise unpriced lines with approved, explicitly conditional references."""
+    if not network_participation.is_nmct_practice(practice_id):
+        return
+    for line in selected:
+        if any(rate.get("code") == line["code"]
+               and (rate.get("modifier") or "") == ",".join(line.get("modifiers") or [])
+               and (not rate.get("line_id") or rate["line_id"] == line["id"]) for rate in rates):
+            continue
+        fee = _read_reference("medicare_benchmark", medicare_fees.benchmark,
+                              line["code"], line.get("modifiers") or [], day, pos)
+        if fee:
+            amount, basis, source = fee["allowed_cents"], "medicare_fee_benchmark", fee["source_reference"]
+        else:
+            # A cash package or alternate code cannot establish a per-unit rate.
+            unit = {**line, "units": 1}
+            cash = _read_reference("word_cash_schedule", prebooking_cash.quote, practice_id,
+                                   day, [unit], include_items=True, reference=True)
+            items = (cash or {}).get("items") or []
+            if len(items) != 1 or items[0].get("code") != line["code"] or items[0].get("units") != 1:
+                continue
+            amount, basis, source = items[0]["amount_cents"], "clinic_cash_schedule_reference", cash["source"]
+        if type(amount) is int and amount > 0:
+            rates.append({"id": f"{basis}:{line['id']}", "line_id": line["id"], "code": line["code"],
+                          "units": line["units"], "modifier": ",".join(line.get("modifiers") or []),
+                          "allowed_cents": amount, "basis": basis, "source_reference": source})

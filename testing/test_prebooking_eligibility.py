@@ -935,7 +935,7 @@ def test_aetna_fee_basis_can_complete_unsaved_office_collection(fee_basis, decis
         network_participation.NMCT_PRACTICE_ID, {"stediId": "HPQRS", "displayName": "Aetna"}, "2026-12-04", selected)
     assert completed["collection"]["decision"] == decision
     assert completed["collection"]["amount_cents"] == 1390
-    assert completed["collection"]["estimated_patient_responsibility_cents"] == (1390 if decision == "insured" else None)
+    assert completed["collection"]["estimated_patient_responsibility_cents"] == 1390
 
 
 @pytest.mark.parametrize("authorized,expected", [(True, 3200), (False, 0)])
@@ -1033,7 +1033,6 @@ def test_estimate_route_accepts_planned_95886_and_95911_together():
                  patch.object(staff_prebooking.stedi_payers, "search_payer", AsyncMock(return_value=PAYER)), \
                  patch.object(stedi.Client, "check", AsyncMock(side_effect=[
                      {"outcome": "complete", "payload": response()},
-                     {"outcome": "complete", "payload": response(service="98")},
                      {"outcome": "complete", "payload": response(service="73")},
                  ])) as check, \
                  patch.object(staff_prebooking.provider_specialty, "lookup", AsyncMock(return_value={})), \
@@ -1050,9 +1049,9 @@ def test_estimate_route_accepts_planned_95886_and_95911_together():
                     "selected_services": [{"code": code, "units": 1} for code in chosen]})
                 assert reply.status_code == 200, reply.text
                 assert {line["code"] for line in estimate.call_args.args[-1]} == {
-                    "99204", "95886", "95911"}
+                    "95886", "95911"}
                 assert [call.args[0]["encounter"]["services"][0]["value"]
-                        for call in check.await_args_list] == ["30", "98", "73"]
+                        for call in check.await_args_list] == ["30", "73"]
     asyncio.run(run())
 
 
@@ -1819,12 +1818,12 @@ def test_explicit_emg_codes_remain_selectable_when_ai_omits_nerve_conduction():
     assert cpt_rules.documented_ncs_code("CPT 95911 with needle EMG") == "95911"
     plan = prebooking.plan("EMG planned; CPT codes: 95911 and 95886", "new", {
         "groups": [{"label": "Needle EMG", "codes": [{"code": "95886"}]}], "notes": []})
-    optional = [row["code"] for group in plan["groups"][1:] for row in group["codes"]]
+    optional = [row["code"] for group in plan["groups"] for row in group["codes"]]
     assert "95911" in optional and "95886" in optional
-    assert {row["code"] for group in plan["groups"][1:] for row in group["codes"]
+    assert {row["code"] for group in plan["groups"] for row in group["codes"]
             if row["selected_by_default"]} == {"95911", "95886"}
     without_ai = prebooking.plan("EMG planned; CPT codes: 95911 and 95886", "new", {"groups": []})
-    assert {row["code"] for group in without_ai["groups"][1:] for row in group["codes"]
+    assert {row["code"] for group in without_ai["groups"] for row in group["codes"]
             if row["selected_by_default"]} == {"95911", "95886"}
     assert prebooking.validate_services([{"code": "99204", "units": 1},
                                          {"code": "95911", "units": 1},
@@ -1840,7 +1839,7 @@ def test_plain_planned_emg_codes_start_together_without_ai_nerve_suggestion():
         "groups": [{"label": "Needle EMG", "codes": [{"code": "95886"}]}]})
     selected = {row["code"] for group in plan["groups"] for row in group["codes"]
                 if row["selected_by_default"]}
-    assert selected == {"99204", "95886", "95911"}
+    assert selected == {"95886", "95911"}
     assert prebooking.validate_services([{"code": code, "units": 1} for code in selected],
                                         "new", "95886 & 95911")
 
@@ -2806,6 +2805,15 @@ def test_original_medicare_resolves_retained_identity_before_fresh_pricing(monke
         side_effect=lambda name, *_args, **_kwargs: supplement if name == supplement["displayName"] else payer))
     monkeypatch.setattr(staff_prebooking.prebooking_recovery, "discover", AsyncMock(return_value=None))
     monkeypatch.setattr(staff_prebooking.prebooking_recovery.prebooking_agent, "_choose", lambda *_: "medicare_surname_inquiry")
+    from app.insurance import prebooking_runtime
+    def choose_historical_first(messages, names):
+        selected = names[0]
+        choices = prebooking_runtime._tool_options(messages).get(selected, {})
+        return {"stopReason": "tool_use", "output": {"message": {"content": [{"toolUse": {
+            "toolUseId": "synthetic_choice", "name": selected,
+            "input": {key: values[0] for key, values in choices.items()}}}]}}}
+    monkeypatch.setattr(prebooking_runtime, "_converse", choose_historical_first)
+
     monkeypatch.setattr(stedi_payers, "eligibility_enrolled", AsyncMock(return_value=True))
     monkeypatch.setattr(stedi.Client, "check", AsyncMock(side_effect=cms))
     monkeypatch.setenv("STEDI_EXECUTION_MODE", "commercial_pilot")
@@ -2846,7 +2854,7 @@ def test_original_medicare_resolves_retained_identity_before_fresh_pricing(monke
                 assert result.collection.amount_cents == 0 and result.collection.decision == "protected"
             elif case in {"secondary", "unassigned"}:
                 assert result.collection.amount_cents == 0 and result.collection.decision == "deferred"
-                assert result.collection.estimated_patient_responsibility_cents is None
+                assert result.collection.estimated_patient_responsibility_cents == (4000 if case == "unassigned" else None)
             elif supplement_scenario:
                 residual = 2500 if case == "standard_g" else 0
                 assert result.coordination_status == "secondary_terms_verified"

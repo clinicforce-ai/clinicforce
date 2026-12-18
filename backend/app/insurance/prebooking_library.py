@@ -32,8 +32,9 @@ def cash_document(practice_id: str, day: str, *, reference: bool = False) -> dic
         pages, tables = library_files.structured_content(content, document["filename"])
         compiled = library_pricing.compile_document(document, {"pages": pages, "tables": tables,
                                                             "sha256": document["sha256"]}, [])
-        start = compiled.get("effective_from") or (str(document.get("created_at") or "")[:10] if reference else "")
-        if not start or not reference and start > day:
+        effective = compiled.get("effective_from") or document.get("effective_from")
+        start = effective or str(document.get("created_at") or "")[:10]
+        if not start or not reference and effective and effective > day:
             continue
         if any(issue["status"] == "conflict" for issue in compiled["issues"]):
             return None
@@ -88,3 +89,35 @@ def inspect(practice_id: str, payer: dict, context: dict, payload: dict, lines: 
             and rate.get("place_of_service") == context.get("place_of_service")
             for rate in compiled.get("rates") or [])
     return counts
+
+
+def document_catalog(practice_id: str, payer: dict, payload: dict) -> dict:
+    """Expose only practice-owned insurer/plan documents with server-assigned handles."""
+    names = {commercial._key(name) for name in commercial.plan_details(payload).get("names") or []}
+    aliases = {commercial._key(payer.get(key)) for key in ("displayName", "stediId", "primaryPayerId")}
+    documents = [row for row in staff_store.list_library(practice_id)
+                 if row.get("kind") not in {"era_835", "self_pay"} and row.get("sha256")
+                 and commercial._key(row.get("payer")) in (names | aliases) - {""}]
+    return {f"doc_{index}": {"id": row["id"], "kind": row["kind"],
+            "sha256": row["sha256"], "effective_from": row.get("effective_from"),
+            "effective_to": row.get("effective_to")} for index, row in enumerate(documents[:20])}
+
+
+def search_document(practice_id: str, document: dict, topic: str, section: str = "general") -> dict:
+    """Read verified text and page provenance without exposing any storage keys."""
+    metadata = staff_store.get_library(document["id"], practice_id)
+    if not metadata or metadata.get("sha256") != document["sha256"]:
+        return {"status": "document_changed"}
+    content = object_store.get_object_bytes(metadata["object_key"])
+    if hashlib.sha256(content).hexdigest() != document["sha256"]:
+        return {"status": "checksum_mismatch"}
+    extracted = metadata.get("extraction") or {}
+    if (extracted.get("sha256") == document["sha256"]
+            and extracted.get("version") == library_files.EXTRACTION_VERSION and extracted.get("pages")):
+        pages = extracted["pages"]
+    else:
+        pages, _ = library_files.structured_content(content, metadata["filename"])
+    from app.insurance.prebooking_public_plans import search_pages
+    return {"status": "read", "sha256": document["sha256"], "kind": document["kind"],
+            "passages": search_pages([str(page.get("text") or "") for page in pages], topic, section),
+            "cover": " ".join(str(page.get("text") or "") for page in pages[:3])[:10000]}

@@ -307,8 +307,11 @@ def plan(reason: str, visit_type: str, suggestions: dict, policy: dict | None = 
     ncs = cpt_rules.documented_ncs_code(reason)
     emg = explicit_codes & cpt_rules.EMG_ADD_ONS
     emg = emg if len(emg) == 1 else set()
-    default_codes = {code for code in emg | ({ncs} if ncs in explicit_codes else set())
-                     if cpt_policy.allowed(policy, code)}
+    explicit_procedures = {code for code in explicit_codes if cpt_rules.service_definition(code)["group"] != "visit"
+                           and cpt_policy.allowed(policy, code)}
+    explicit_office = {code for code in explicit_codes if cpt_rules.service_definition(code)["group"] == "visit"
+                       and cpt_policy.allowed(policy, code)}
+    default_codes = explicit_procedures.copy()
     scenario_codes = {row['code']: row['units'] for row in (scenario or {}).get('codes', [])}
     if scenario and scenario['kind'] in {'unknown', 'emg_ncs'}:
         default_codes = set(scenario_codes)
@@ -367,12 +370,24 @@ def plan(reason: str, visit_type: str, suggestions: dict, policy: dict | None = 
                        "reason": "Explicit CPT in the visit reason.", "role": cpt_rules.service_definition(code)["role"],
                        "service_type": "73", "selected_by_default": code in default_codes,
                        "default_units": scenario_codes.get(code, 1)}]})
-    include_office = (not scenario or scenario['kind'] == 'other'
-                      or scenario['kind'] == 'emg_ncs' and scenario.get('separate_office'))
+    if not scenario or scenario["kind"] == "other":
+        other_explicit = explicit_procedures - seen - cpt_rules.NCS_CODES - cpt_rules.EMG_ADD_ONS
+        for code in sorted(other_explicit):
+            groups.append({"label": f"Planned procedure · {code}", "description": "Explicitly requested procedure.",
+                           "selection_mode": "single", "codes": [{"code": code, "label": f"CPT {code}",
+                           "reason": "Explicit CPT in the visit reason.", "role": cpt_rules.service_definition(code)["role"],
+                           "service_type": visit_estimate.service_type(code, {}), "selected_by_default": True,
+                           "default_units": 1}]})
+    separate_office = bool(re.search(r"\b(?:separate|also|plus)\b.{0,35}\b(?:consult\w*|evaluat\w*|office visit)\b", reason, re.I))
+    include_office = bool(explicit_office or separate_office or
+                          (not explicit_procedures and (not scenario or scenario["kind"] == "other"))
+                          or scenario and scenario["kind"] == "emg_ncs" and scenario.get("separate_office"))
     if visit_type in {"new", "established"} and include_office:
         codes = ("99202", "99203", "99204", "99205") if visit_type == "new" else ("99213",)
         codes = tuple(code for code in codes if cpt_policy.allowed(policy, code))
         default_code = (policy.get('estimation_defaults') or {}).get('new_patient' if visit_type == 'new' else 'returning_patient') if policy else ("99204" if visit_type == "new" else "99213")
+        if len(explicit_office) == 1 and next(iter(explicit_office)) in codes:
+            default_code = next(iter(explicit_office))
         label = "new-patient" if visit_type == "new" else "returning-patient"
         if codes:
             groups.insert(0, {"label": "Office visit included in estimate",

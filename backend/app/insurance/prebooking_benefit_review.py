@@ -25,4 +25,7 @@ def completeness(estimate: dict | None) -> dict[str, list[str] | bool]:
                     and terms.get("deductible_applicability") != "DOES_NOT_APPLY"):
                 missing.add("applicable_deductible_annual")
     return {"missing_fields": sorted(missing), "conflicting_accumulators": sorted(conflicts),
-            "collection_supported": (current.get("collection") or {}).get("amount_cents") is not None}
+            "insured_estimate_resolved": type(current.get("patient_min_cents")) is int
+            and current.get("patient_min_cents") == current.get("patient_max_cents"),
+            "collection_supported": (current.get("collection") or {}).get("amount_cents") is not None
+            and (current.get("collection") or {}).get("basis") not in {"clinic_claim_deferral", "clinic_identity_deferral"}}

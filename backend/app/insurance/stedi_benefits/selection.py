@@ -117,8 +117,8 @@ def select_benefit_rows(payload: dict[str, Any], service_type_code: str,
             entries = [_walmart_premier_office_row(row) for row in entries]
         if office_provider_role:
             opposite = 'PCP' if office_provider_role == 'specialist' else 'Specialist'
-            entries = [row for row in entries if row.get('code') not in {'A', 'B'} or not any(
-                re.fullmatch(opposite, note.strip(), re.I)
+            entries = [row for row in entries if row.get('code') not in {'A', 'B', 'C'} or not any(
+                re.fullmatch(r'(?:physician office visit )?' + opposite, note.strip(), re.I)
                 for note in _benefit_notes([row.get('messages'), row.get('additionalInformation')]))]
         named_roles = {
             'nurse practitioners': r'\b(?:nurse practitioner|np|aprn)\b',
@@ -136,6 +136,10 @@ def select_benefit_rows(payload: dict[str, Any], service_type_code: str,
                 if any(re.search(r'\bspecialist\s+' + re.escape(label) + r'\b', clause, re.I)
                        for clause in clauses):
                     return bool(role and not re.search(matching_role, role, re.I))
+            if row.get('code') in {'A', 'B', 'C'} and clauses and all(re.search(
+                    r'\b(?:freestanding rad(?:iology)? c(?:enter|tr)|comp(?:rehensive)? outpt rehab facility|outpatient hospital|ambulatory surgical center|physician office (?:lab|radiology))\b',
+                    clause, re.I) for clause in clauses):
+                return True
             if clauses and all(re.search(r'\b(?:onduo|well360 motion)\b', clause, re.I)
                                for clause in clauses):
                 return True

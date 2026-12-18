@@ -148,16 +148,21 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
              and (not benefits.get("medicare_part_b_secondary") or coordination.get("mode") == "standard_medigap")
              and not any(benefits.get(key) for key in ("source_errors", "coverage_status_conflict",
                                                     "coverage_dates_invalid", "historical_only"))
-             and len(lines) == 1 and lines[0]["units"] == 1
-             and visit_estimate.clinical_group(lines[0]["code"]) == "visit"
-             and len(priced_rows) == 1 and all(
+             and len(priced_rows) == len(lines) and bool(lines) and all(
                  row.get("allowed_basis") == "medicare_fee_schedule"
                  and (row.get("rate_resolution") or {}).get("status") == "RESOLVED"
                  and type(row.get("allowed_cents")) is int and row["allowed_cents"] > 0
                  for row in priced_rows.values()))
     price_ready = contract_ready or out_of_network_ready or medicare_ready
     ready = price_ready and reconciled and price.get("complete") is True
-    allowed_total = sum(row["allowed_cents"] for row in priced_rows.values()) if price_ready else None
+    reference_bases = {"medicare_fee_benchmark", "clinic_cash_schedule_reference"}
+    reference_ready = (verified and network == "in_network" and bool(plan) and benefits.get("active") is True
+                       and identity.patient_benefits_bound(comparison) and priced_lines_complete
+                       and any(row.get("allowed_basis") in reference_bases for row in priced_rows.values())
+                       and all(row.get("allowed_basis") in reference_bases | {"clinic_contract", "payer_fee_schedule",
+                           "aetna_fee_schedule", "bcbstx_rate_fallback", "prior_contract_reference"}
+                               for row in priced_rows.values()) and reconciled and price.get("complete") is True)
+    allowed_total = sum(row["allowed_cents"] for row in priced_rows.values()) if price_ready or reference_ready else None
     protection = review.get("billing_protection") or bound_protection(details, names, comparison, benefits)
     clearance = prebooking_collection.qmb_clearance(payload, benefits, comparison, service_date)
     assignment_evidence = str((context or {}).get("evidence_reference") or "")
@@ -234,7 +239,8 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
                    and type(allowed) is int and allowed >= 0 and row.get("units") == selected["units"]
                    and (row.get("rate_resolution") or {}).get("status") == "RESOLVED"
                    and row.get("allowed_basis") in {"clinic_contract", "payer_fee_schedule",
-                       "aetna_fee_schedule", "payer_out_of_network", "bcbstx_rate_fallback", "prior_contract_reference"})
+                       "aetna_fee_schedule", "payer_out_of_network", "bcbstx_rate_fallback", "prior_contract_reference",
+                       "medicare_fee_benchmark", "clinic_cash_schedule_reference"})
         reconciled_line = (sourced and all(type(amount) is int and amount >= 0 for amount in
                            (patient_amount, plan_amount)) and patient_amount + plan_amount == allowed)
         priced_lines.append({"code": selected["code"], "units": selected["units"],
@@ -260,7 +266,7 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
         blockers.append("ClinicForce has no selected NMCT provider and office location for its contract-rate lookup.")
     if original_medicare:
         if not medicare_ready:
-            blockers.append("The Original Medicare Part B office estimate needs a current CMS benefit, one matching clinic Medicare fee, and no other payer or billing protection conflict.")
+            blockers.append("The Original Medicare Part B estimate needs current applicable CMS benefits, matching Medicare fees, and resolution of any other payer or billing protection conflict.")
     elif not network_participation.is_nmct_practice(practice_id):
         blockers.append("Priced prebooking estimates currently support NMCT contracted plans only.")
     elif network == "out_of_network":
@@ -306,6 +312,12 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
         price = {**price, "patient_min_cents": totals[4], "patient_max_cents": totals[5]}
     amount = collection["amount_cents"]
     gaps = []
+    if (prebooking_cash.public_program_reported(payload, product) and not original_medicare
+            and not clearance and not (protection or {}).get("status")
+            and benefits.get("qmb_status") != "protected" and not cost_share_protected):
+        gaps.append("billing_protection")
+    if benefits.get("has_secondary") or benefits.get("reported_secondary_payer") or details.get("ecw_multiple_policies") and not benefits.get("resolved_secondary"):
+        gaps.append("secondary_coverage")
     if amount is None and operational_blocker:
         if benefits.get("has_secondary") or benefits.get("reported_secondary_payer") or details.get("ecw_multiple_policies"):
             gaps.append("secondary_coverage")
@@ -358,12 +370,12 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
             "network_evidence": network_evidence or None, "plan_name": plan or ("Original Medicare Part B" if part_b_active else "Original Medicare (Part B status unconfirmed)" if original_medicare else None), "plan_type": prebooking.plan_type(payload) if identity.patient_benefits_bound(comparison) else None,
             "benefits": displayed_terms, "lines": priced_lines,
             "allowed_total_cents": allowed_total,
-            "plan_total_cents": totals[2] if ready else None,
-            "patient_min_cents": 0 if direct_zero else price.get("patient_min_cents") if ready else None,
-            "patient_max_cents": 0 if direct_zero else price.get("patient_max_cents") if ready else None,
+            "plan_total_cents": totals[2] if ready or reference_ready else None,
+            "patient_min_cents": 0 if direct_zero else price.get("patient_min_cents") if ready or reference_ready else None,
+            "patient_max_cents": 0 if direct_zero else price.get("patient_max_cents") if ready or reference_ready else None,
             "collection": collection,
             "collection_blocker": operational_blocker,
-            "estimate_status": "conditional" if ready and price.get("conditional") else "priced" if ready else "needs_review",
+            "estimate_status": "conditional" if reference_ready or ready and (price.get("conditional") or original_medicare and not assigned) else "priced" if ready else "needs_review",
             "issues": issues[:20]}
 
 

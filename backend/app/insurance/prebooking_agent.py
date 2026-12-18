@@ -37,13 +37,15 @@ class Recovery:
     model_used: bool = False
     stage: str = "eligibility"
     stop_reason: str = "no_available_tools"
+    last_action: str = ""
 
     def note(self, name: str, outcome: str, start: float) -> None:
         self.attempts[name] = outcome
+        self.last_action = name
         collection_event("prebooking_recovery_attempt", stage=self.stage, source=name, outcome=outcome,
                          duration_ms=round((monotonic() - start) * 1000))
 
-    async def run(self, actions, facts, *, report=None, stop=None, revision=None):
+    async def run(self, actions, facts, *, report=None, stop=None, revision=None, checkpoint=None):
         for _ in range(self.max_actions):
             if stop and (reason := stop()):
                 self.stop_reason = reason
@@ -58,10 +60,11 @@ class Recovery:
             step_ref = None
             execution = prebooking_runtime.current.get()
             if execution:
+                execution.arguments = {}
                 if execution.seconds_left() < 2.5:
                     self.stop_reason = "request_deadline"
                     break
-                if len(names) > 1:
+                if len(names) > 1 or any(snapshot.get("tool_inputs", {}).get(name) for name in names):
                     proposed, step_ref = await execution.select(names, {**snapshot, "attempts": self.attempts.copy()})
                     if proposed in names:
                         chosen = proposed
@@ -76,25 +79,39 @@ class Recovery:
                 self.note("bedrock", "selected_tool" if proposed in names else "deterministic_fallback", start)
                 if proposed in names:
                     chosen = proposed
+            if execution:
+                options = snapshot.get("tool_inputs", {}).get(chosen) or {}
+                if not prebooking_runtime.valid_input(chosen, execution.arguments, {chosen: options}):
+                    execution.arguments = {key: values[0] for key, values in options.items()}
+                collection_event("prebooking_tool_arguments", stage=self.stage, source=chosen,
+                                 outcome="executing", tool_arguments=execution.arguments)
             self.scopes.add(keys[chosen])
             start = monotonic()
             try:
                 if execution and self.stage == "financial_evidence":
-                    result = await asyncio.wait_for(available[chosen](), timeout=min(25, execution.seconds_left()))
+                    result = await asyncio.wait_for(available[chosen](), timeout=min(50 if chosen in {"discover_plan_identity", "research_plan_documents"} else 25, execution.seconds_left()))
                 else:
                     result = await available[chosen]()
             except asyncio.TimeoutError:
                 self.note(chosen, "source_deadline", start)
                 if execution:
                     execution.record(step_ref, "source_deadline")
+                    if checkpoint:
+                        await checkpoint()
                     if execution.seconds_left() < 2.5:
                         self.stop_reason = "request_deadline"
                         break
                 continue
-            except (httpx.HTTPError, DatabaseError, RuntimeError, ValueError, TypeError, KeyError):
+            except (httpx.HTTPError, DatabaseError, RuntimeError, ValueError, TypeError, KeyError, ImportError) as exc:
+                reason = ("database_unavailable" if isinstance(exc, DatabaseError) else
+                          "source_http_error" if isinstance(exc, httpx.HTTPError) else
+                          "integration_error" if isinstance(exc, (RuntimeError, ImportError)) else "invalid_evidence")
                 self.note(chosen, "source_error", start)
+                collection_event("prebooking_evidence_rejected", stage=self.stage, source=chosen, reason_code=reason)
                 if execution:
-                    execution.record(step_ref, "source_error")
+                    execution.record(step_ref, "source_error", {"reason": reason})
+                    if checkpoint:
+                        await checkpoint()
                 continue
             outcome = "matched" if result is not None else "no_usable_result"
             structured = report(chosen, result) if report else {}
@@ -102,6 +119,8 @@ class Recovery:
             if execution:
                 execution.record(step_ref, outcome, structured)
             self.note(chosen, outcome, start)
+            if checkpoint:
+                await checkpoint()
             if result is not None and stop is None:
                 self.stop_reason = "evidence_validated"
                 self._stopped()
