@@ -211,3 +211,27 @@ def test_historical_replay_continues_checkpoint_without_reposting(monkeypatch):
     assert observed == [{}, {"prior": True}]
     assert trace["leases"] == [{"attempt": 1, "stop_reason": "tool_budget_exhausted"}, {"attempt": 2, "stop_reason": "benefits_reconciled"}]
     assert len(trace["retained_inquiry_requests"]) == 1
+
+
+def test_nameless_plan_resumes_only_its_original_financial_checkpoint():
+    # A valid primary coverage response may not identify any plan product.
+    primary = {"id": "ec_original", "subscriber": {"memberId": "EXAMPLE"}, "plans": []}
+    args = ["practice", {"member_id": "EXAMPLE", "birth_date": "1980-01-01"},
+            {"place_of_service": "10"}, {"stediId": "EXAMPLE"}, {"npi": "1234567893"},
+            "2026-12-18", [{"id": "99213:0", "code": "99213", "units": 1}]]
+    binding = prebooking_evidence.checkpoint_binding(*args, primary)
+    primary["_service_payloads"] = {"98": primary}
+    assert prebooking_evidence.checkpoint_binding(*args, primary) == binding
+    saved = {**binding, "evidence": {**primary, "_prebooking_card_contact": "example"},
+             "scopes": [["inspect_raw_271", "original"]]}
+    assert prebooking_evidence.checkpoint_matches(saved, binding, primary)
+    # Changed member, date, setting, rendering context, service, or receipt
+    # cannot inherit the previous execution's completed investigation.
+    for index, replacement in [(0, "other-practice"), (1, {"member_id": "OTHER"}),
+                               (2, {"place_of_service": "11"}), (4, {"npi": "other"}),
+                               (5, "2026-12-19"), (6, [{"code": "99204", "units": 1}])]:
+        changed = list(args)
+        changed[index] = replacement
+        assert not prebooking_evidence.checkpoint_matches(saved, prebooking_evidence.checkpoint_binding(*changed, primary), primary)
+    different = {**primary, "id": "ec_new"}
+    assert not prebooking_evidence.checkpoint_matches(saved, prebooking_evidence.checkpoint_binding(*args, different), different)

@@ -18,7 +18,6 @@ from app.insurance import prebooking_evidence, prebooking_plan_identity, prebook
 from app.insurance.prebooking_document_recovery import DocumentRecovery
 from app.logs.collection_audit import collection_event
 from app.insurance.stedi_benefits.fields import _procedure, _stedi_entries
-from app.insurance.stedi_benefits.linked import same_member_and_medical_plan
 
 _PARSE_ERRORS = (ValueError, TypeError, KeyError, AttributeError, IndexError, ArithmeticError)
 _PAYER_GAPS = {"plan_product", "provider_network", "cost_sharing", "deductible", "out_of_pocket",
@@ -39,8 +38,9 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
 
     execution = prebooking_runtime.current.get()
     saved = execution.checkpoint if execution else {}
+    binding = prebooking_evidence.checkpoint_binding(practice_id, details, context, payer, provider, service_date, lines, payload)
     prior = saved.get("evidence")
-    if isinstance(prior, dict) and same_member_and_medical_plan(payload, prior):
+    if prebooking_evidence.checkpoint_matches(saved, binding, payload):
         payload = prior
         check_ids.extend(receipt for receipt in saved.get("check_ids", []) if receipt not in check_ids)
         uncertain = uncertain or saved.get("uncertain", False)
@@ -429,7 +429,7 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
 
     async def checkpoint():
         if execution:
-            await execution.save_checkpoint({"evidence": evidence, "check_ids": check_ids,
+            await execution.save_checkpoint({"evidence": evidence, "check_ids": check_ids, **binding,
                 "registered": registered, "uncertain": uncertain, "plan_identity": plan_identity,
                 "coordination": coordination, "coordination_checked": coordination_checked, "secondary_contact": secondary_contact,
                 "attempts": recovery.attempts, "scopes": [list(scope) for scope in recovery.scopes],
