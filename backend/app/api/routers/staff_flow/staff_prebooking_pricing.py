@@ -347,6 +347,9 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
                 gaps.append("out_of_pocket")
             if (row.get("rate_resolution") or {}).get("status") in {"RATE_UNAVAILABLE", "RATE_CONFLICT"}:
                 gaps.append("payer_allowance" if network == "out_of_network" else "clinic_rate")
+    if not (ready or reference_ready or direct_zero) and not gaps:
+        gaps.append("service_coverage" if benefits.get("active") is not True
+                    or benefits.get("service_date_matches") is False else "calculation_evidence")
     network_evidence = result.get("network_evidence") or {}
     if verified:
         confirmed_source = benefits.get("network_source")

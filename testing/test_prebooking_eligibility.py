@@ -325,6 +325,18 @@ def test_prebooking_uses_verified_office_copay_when_rate_is_missing():
     assert quote["allowed_total_cents"] is None
     assert quote["patient_max_cents"] is None
 
+    # A retained reference can be present while the calculator has withheld
+    # the entire line with no classified issue (observed in historical replay).
+    line.update(allowed_cents=11156, allowed_basis="bcbstx_rate_fallback", calculation=None,
+                rate_resolution={"status": "RESOLVED"}, issues=[])
+    with patch.object(commercial_estimator, "_attach_previsit_pricing",
+                      side_effect=office_copay_without_rate), \
+         patch.object(staff_prebooking.commercial_store, "list_connections", return_value=[]):
+        unresolved = staff_prebooking._estimate_from_payer(network_participation.NMCT_PRACTICE_ID,
+            details, context, PAYER, PROVIDER, payload, "2026-10-27", selected)
+    assert unresolved["patient_max_cents"] is None
+    assert "calculation_evidence" in unresolved["financial_gaps"]
+
 
 def test_raw_office_271_copay_reaches_arrival_collection_without_a_clinic_rate():
     from testing.synthetic_policy import COPAY_POLICY

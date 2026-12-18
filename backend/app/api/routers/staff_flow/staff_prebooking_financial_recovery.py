@@ -424,7 +424,7 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
                     tools["targeted_category_inquiry"] = targeted_category
         if (uncertain or paid_deadline or current is None or unresolved - recovered_categories or gaps & {"calculation_evidence", "cost_sharing"}) and os.getenv("PREBOOKING_DIAGNOSTICS_LOG_GROUP"):
             tools["read_transaction_diagnostics"] = inspect_diagnostics
-        if current is None:
+        if "calculation_evidence" in gaps:
             tools["retry_financial_calculation"] = retry_calculation
         return tools
 

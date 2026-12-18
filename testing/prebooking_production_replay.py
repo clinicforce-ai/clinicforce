@@ -167,6 +167,14 @@ def replay(case: dict, practice: str, *, baseline: bool = False, agent: bool = F
                                                         day, lines, service, procedures))
     else:
         result = _estimate_from_payer(practice, details, context, payer, provider, payload, day, lines)
+    pricing_evidence = [{"code": row.get("code"), "allowed_cents": row.get("allowed_cents"),
+        "rate_basis": row.get("allowed_basis"), "rate_status": (row.get("rate_resolution") or {}).get("status"),
+        "terms": {key: (row.get("benefits") or {}).get(key) for key in (
+            "active", "coverage_level", "service_date_matches", "deductible_applies",
+            "deductible_remaining_cents", "oop_remaining_cents", "copay_cents", "coinsurance_percent")},
+        "calculation": {key: (row.get("calculation") or {}).get(key) for key in (
+            "patient_cents", "plan_cents", "charged_deductible_cents", "charged_copay_cents", "charged_coinsurance_cents")}}
+        for row in ((result.get("_pricing_scope") or {}).get("priced_rows") or {}).values()]
     result = prebooking_cash.finalize({**result, "payer": payer_name,
         "coverage": prebooking.evaluate(primary, details, day),
         "check_ids": [entry["receipt"] for entry in case.get("receipts", [])]}, practice,
@@ -175,7 +183,8 @@ def replay(case: dict, practice: str, *, baseline: bool = False, agent: bool = F
     amount = (result.get("collection") or {}).get("amount_cents")
     return {"status": "calculated" if type(liability) is int else "unresolved",
             "liability_cents": liability, "collection_cents": amount,
-            "network": result.get("network_status"), "gaps": result.get("financial_gaps"), **trace,
+            "network": result.get("network_status"), "gaps": result.get("financial_gaps"),
+            "pricing_evidence": pricing_evidence, **trace,
             "expected_liability_matches": liability == case["expected_liability_cents"]
                 if "expected_liability_cents" in case else None,
             "expected_collection_matches": amount == case["expected_collection_cents"]
