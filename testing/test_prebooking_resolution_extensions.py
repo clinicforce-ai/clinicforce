@@ -220,6 +220,8 @@ def test_nameless_plan_resumes_only_its_original_financial_checkpoint():
             {"place_of_service": "10"}, {"stediId": "EXAMPLE"}, {"npi": "1234567893"},
             "2026-12-18", [{"id": "99213:0", "code": "99213", "units": 1}]]
     binding = prebooking_evidence.checkpoint_binding(*args, primary)
+    primary["_service_payloads"] = {"98": primary}
+    assert prebooking_evidence.checkpoint_binding(*args, primary) == binding
     saved = {**binding, "evidence": {**primary, "_prebooking_card_contact": "example"},
              "scopes": [["inspect_raw_271", "original"]]}
     assert prebooking_evidence.checkpoint_matches(saved, binding, primary)

@@ -299,7 +299,10 @@ def checkpoint_binding(practice_id: str, details: dict, context: dict | None, pa
              payer.get("stediId"), provider.get("npi"), context, day, lines]
     def digest(value):
         return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()
-    return {"request_scope_digest": digest(scope), "primary_digest": digest(primary)}
+    # Linked reconstruction metadata can reference the same primary object.
+    # Hash only the payer's original response fields, never the linked graph.
+    receipt = {key: value for key, value in primary.items() if not key.startswith("_")}
+    return {"request_scope_digest": digest(scope), "primary_digest": digest(receipt)}
 
 
 def checkpoint_matches(saved: dict, binding: dict, primary: dict) -> bool:
