@@ -294,7 +294,7 @@ async def recover(client, details: dict, trial_details: dict, payer: dict, provi
     failure = failure_kind(response)
     attempted = [prebooking.request_body(details, payer, {"npi": ""})]
 
-    async def confirm_candidate(candidate_details, candidate_payer):
+    async def confirm_candidate(candidate_details, candidate_payer, *, chart_replacement=False):
         candidate_details = prebooking_requirements.normalize_member(candidate_details, candidate_payer)
         if prebooking_requirements.missing(candidate_details, candidate_payer) or (
                 (candidate_payer.get("transactionSupport") or {}).get("eligibilityCheck") == "NOT_SUPPORTED"):
@@ -316,6 +316,9 @@ async def recover(client, details: dict, trial_details: dict, payer: dict, provi
                 return None
             recovered = await run_in_threadpool(prebooking_271.recover, fresh, candidate_details, candidate_provider["npi"])
             if not recovered or prebooking.evaluate(recovered, prebooking.fill_payer_name(recovered, candidate_details), service_date)["status"] != "active_today":
+                returned_member = (fresh.get("subscriber") or {}).get("memberId")
+                if chart_replacement and returned_member and identity.normalized(returned_member) != identity.normalized(candidate_details["member_id"]):
+                    details["_prebooking_payer_identity_conflict"] = True
                 return None
             candidate = {**candidate, "payload": recovered}
         return candidate_details, candidate_payer, candidate_provider, candidate
@@ -349,7 +352,7 @@ async def recover(client, details: dict, trial_details: dict, payer: dict, provi
             return None
         proposed = {**details, **prebooking_identity._projection(current), "member_id": current["member_id"],
                     "ecw_multiple_policies": bool(current.get("multiple")), "deposit_protected": bool(current.get("multiple"))}
-        confirmed = await confirm_candidate(proposed, payer)
+        confirmed = await confirm_candidate(proposed, payer, chart_replacement=True)
         if confirmed:
             confirmed[0]["_recovered_ecw_policy"] = current
         return confirmed

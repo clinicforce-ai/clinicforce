@@ -107,6 +107,8 @@ _QUESTIONS = {
     "dependent_identity": ("Which subscriber does this dependent belong to, and which member identifier should be used?",),
     "visit_date": ("What coverage and benefit period apply on this date?",),
     "payer_route": ("Which plan or benefit administrator handles these services for this policy?",),
+    "payer_identity_conflict": ("Which current member ID belongs to this patient? The electronic responses disagree with the chart member ID or demographics.",
+                                "What active medical product and benefit period apply to the verified patient and provider on this date?"),
     "payer_rejected": ("What is the specific rejection for this member, provider and date, and what corrected identifiers or routing will resolve it?",),
     "incomplete_payer_evidence": ("What active medical coverage and benefit period apply, and why did electronic verification not return them?",),
     "payer_restricted": ("Which provider verification channel can verify this coverage and the planned benefits?",),

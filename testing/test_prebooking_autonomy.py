@@ -424,8 +424,8 @@ def test_retained_identity_survives_multiple_chart_policies(monkeypatch):
     assert result.policy == {"multiple": True}
 
 
-@pytest.mark.parametrize("retained,raw_only,expected", [(True, False, True), (True, True, True), (False, False, False)])
-def test_rejected_member_can_recover_exact_current_chart_policy(monkeypatch, retained, raw_only, expected):
+@pytest.mark.parametrize("retained,raw_only,conflicting,expected", [(True, False, False, True), (True, True, False, True), (False, False, False, False), (True, True, True, False)])
+def test_rejected_member_can_recover_exact_current_chart_policy(monkeypatch, retained, raw_only, conflicting, expected):
     from testing.test_prebooking_financial_agent import PERSON, PAYER, DAY, NPI, payer_response
     from app.insurance import prebooking_identity, prebooking_agent, prebooking_271
 
@@ -445,12 +445,15 @@ def test_rejected_member_can_recover_exact_current_chart_policy(monkeypatch, ret
     fresh = payer_response("30")
     fresh["subscriber"]["memberId"] = policy["member_id"]
     returned = {**fresh, "plans": [], "x12": "synthetic-raw"} if raw_only else fresh
-    monkeypatch.setattr(prebooking_271, "recover", lambda *_: fresh)
+    if conflicting:
+        returned["subscriber"]["memberId"] = PERSON["member_id"]
+    monkeypatch.setattr(prebooking_271, "recover", lambda *_: None if conflicting else fresh)
     check = AsyncMock(return_value=({"npi": NPI}, {"outcome": "complete", "payload": returned}))
     monkeypatch.setattr(prebooking_recovery, "general_check", check)
     monkeypatch.setattr(prebooking_recovery, "discover", AsyncMock(return_value=None))
     monkeypatch.setattr(prebooking_agent, "_choose", lambda *_: "read_ecw_policy")
-    result = asyncio.run(prebooking_recovery.recover(None, PERSON, PERSON, PAYER, {"npi": NPI},
+    entered = dict(PERSON)
+    result = asyncio.run(prebooking_recovery.recover(None, entered, entered, PAYER, {"npi": NPI},
         {"outcome": "complete", "payload": payer_response("30")}, [], practice_id="clinic", rendering_npi=NPI,
         billing_npi=NPI, api_key="synthetic", service_date=DAY, today=DAY, inquiry_date=DAY, origin_ip_chain=None,
         trial_coverage="inactive_today", discovery_used=False, can_read_clinic_identity=False, staff_check=True,
@@ -460,6 +463,9 @@ def test_rejected_member_can_recover_exact_current_chart_policy(monkeypatch, ret
         assert result[0]["member_id"] == policy["member_id"]
         assert result[0]["_recovered_ecw_policy"] == policy
         assert result[0]["ecw_multiple_policies"] is True
+        assert check.await_count == 1
+    elif conflicting:
+        assert entered["_prebooking_payer_identity_conflict"] is True
         assert check.await_count == 1
     else:
         assert chart_read.await_count == 0 and check.await_count == 0

@@ -201,11 +201,12 @@ def test_wellcare_texas_medical_evidence_gap_returns_verified_provider_contact()
 
     payer = {"stediId": "EGASA", "primaryPayerId": "14163", "displayName": "Wellcare Medicare"}
     payload = prebooking_cash.finalize({"coverage": {"status": "needs_review"}, "payer": payer["displayName"],
-        "patient_given_name": "Pat", "patient_family_name": "Example", "recovery_reason": "incomplete_payer_evidence",
+        "patient_given_name": "Pat", "patient_family_name": "Example", "recovery_reason": "payer_identity_conflict",
         "collection": {"amount_cents": None, "reason": "No matched medical evidence."}},
         network_participation.NMCT_PRACTICE_ID, payer, "2026-12-18", [{"code": "95908", "units": 1}])
     assert payload["collection"]["amount_cents"] == 0
     assert payload["collection"]["estimated_patient_responsibility_cents"] is None
     assert payload["payer_call"]["phone"] == "1-855-538-0454"
     assert payload["payer_call"]["source"] == prebooking_knowledge.SOURCES["wellcare_tx_medicare_provider"]
-    assert "active medical coverage" in payload["payer_call"]["questions"][0]
+    assert "current member ID" in payload["payer_call"]["questions"][0]
+    assert "active medical product" in payload["payer_call"]["questions"][1]
