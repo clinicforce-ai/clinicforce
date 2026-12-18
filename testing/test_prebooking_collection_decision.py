@@ -34,7 +34,7 @@ def test_incomplete_prebooking_returns_claim_first_zero(reason, basis):
     [("approved_commercial_deposit", (18800, "refundable_clinic_deposit", "deposit")),
      ("verified_commercial_share", (7900, "anticipated_services", "insured")),
      ("family_remaining_copay", (2500, "office_copay", "partial")),
-     ("medicare_protected", (0, "clinic_claim_deferral", "protected")),
+     ("medicare_protected", (0, "qmb_protection", "protected")),
      ("medicaid_protected", (0, "payer_cost_share_protected", "protected")),
      ("secondary_unresolved", (0, "clinic_claim_deferral", "deferred")),
      ("authorization_unresolved", (0, "clinic_claim_deferral", "deferred")),

@@ -41,6 +41,20 @@ def accept_arrival(candidate: dict | None, rule: str) -> dict | None:
     return candidate
 
 
+def supported_collection(current: dict) -> bool:
+    collection = current.get("collection") or {}
+    amount, basis = collection.get("amount_cents"), collection.get("basis")
+    if type(amount) is not int or amount < 0 or collection.get("decision") == "deferred":
+        return False
+    if basis in {"clinic_claim_deferral", "clinic_identity_deferral", "clinic_price_unavailable_deferral",
+                 "provisional_service_plan", "needs_review"}:
+        return False
+    if basis == "claim_after_service":
+        return (current.get("patient_min_cents") == current.get("patient_max_cents") == 0
+                and not current.get("financial_gaps") and not current.get("collection_blocker"))
+    return True
+
+
 def completeness(estimate: dict | None) -> dict[str, list[str] | bool]:
     current = estimate or {}
     missing = set()
@@ -69,7 +83,4 @@ def completeness(estimate: dict | None) -> dict[str, list[str] | bool]:
             "insured_estimate_resolved": type(current.get("patient_min_cents")) is int
             and current.get("patient_min_cents") == current.get("patient_max_cents")
             and not {"payer_allowance", "diagnosis_applicability"}.intersection(current.get("financial_gaps") or []),
-            "collection_supported": (current.get("collection") or {}).get("amount_cents") is not None
-            and (current.get("collection") or {}).get("decision") != "deferred"
-            and (current.get("collection") or {}).get("basis") not in {"clinic_claim_deferral", "clinic_identity_deferral",
-                "clinic_price_unavailable_deferral", "provisional_service_plan", "needs_review"}}
+            "collection_supported": supported_collection(current)}

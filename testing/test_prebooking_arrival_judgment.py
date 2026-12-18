@@ -194,3 +194,18 @@ def test_invariant_exact_arrival_amount_uses_existing_policy_without_fabricating
         'financial_gaps':['deductible']},network_participation.NMCT_PRACTICE_ID,{'stediId':'EXAMPLE'},'2026-12-18',[service])
     assert finalized['collection']['estimated_patient_responsibility_cents']==10000
     assert '_invariant_share_cents' not in finalized['collection']
+
+
+@pytest.mark.parametrize('proven,expected_basis,decision',[(True,'verified_zero_share','insured'),
+    (False,'claim_after_service','deferred')])
+def test_zero_arrival_decision_requires_verified_zero_evidence(proven, expected_basis, decision):
+    from app.insurance.prebooking_benefit_review import supported_collection
+    estimate={'collection':{'amount_cents':0,'basis':'claim_after_service','reason':'Claim processing.'},
+              'coverage':{'status':'active_today'},'estimate_status':'priced' if proven else 'needs_review',
+              'patient_min_cents':0 if proven else None,'patient_max_cents':0 if proven else None,
+              'financial_gaps':[] if proven else ['cost_sharing']}
+    assert supported_collection(estimate) is proven
+    finalized=prebooking_cash.finalize(estimate,'primary',{'stediId':'EXAMPLE'},'2026-12-18',[])
+    assert finalized['collection']['basis']==expected_basis
+    assert finalized['collection']['decision']==decision
+    assert finalized['collection']['estimated_patient_responsibility_cents']==(0 if proven else None)

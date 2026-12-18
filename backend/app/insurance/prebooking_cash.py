@@ -86,6 +86,12 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
     def finish() -> dict:
         result.pop("_pricing_scope", None)
         basis = collection["basis"]
+        if (basis == "claim_after_service" and collection.get("amount_cents") == 0
+                and result.get("patient_min_cents") == result.get("patient_max_cents") == 0
+                and (result.get("coverage") or {}).get("status") == "active_today"
+                and not result.get("financial_gaps") and not result.get("collection_blocker")):
+            basis = collection["basis"] = "verified_zero_share"
+            collection["reason"] = "Applicable current benefits establish a zero patient share for the selected services. No upfront payment is due."
         deferred = collection["amount_cents"] is None or basis in {"claim_after_service", "provisional_service_plan"}
         if deferred:
             collection["amount_cents"] = 0
@@ -151,7 +157,7 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
         if result.get("patient_max_cents") != 0:
             result.update(patient_min_cents=None, patient_max_cents=None, plan_total_cents=None,
                           lines=[{**line, "patient_cents": None} for line in result.get("lines") or []])
-        collection.update(amount_cents=0, basis="clinic_claim_deferral", components=None,
+        collection.update(amount_cents=0, basis="qmb_protection", components=None,
             reason="The payer reports QMB protection. Medicare cost sharing cannot be collected for the protected services.")
         return finish()
     met_oop = (collection.get("amount_cents") is None

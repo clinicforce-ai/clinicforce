@@ -83,14 +83,14 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
 
     def gaps_now() -> set:
         gaps = set((current or {}).get("financial_gaps") or [])
-        if current is None:
+        if current is None or not gaps and not prebooking_benefit_review.supported_collection(current) and not any((current or {}).get(key) for key in ("qmb_protected", "cost_share_protected")):
             gaps.add("calculation_evidence")
         if unresolved - recovered_categories:
             gaps.add("service_coverage")
         return gaps
 
     def complete() -> dict | None:
-        if current and (current.get("collection") or {}).get("amount_cents") is not None and not (unresolved - recovered_categories):
+        if current and prebooking_benefit_review.supported_collection(current) and not (unresolved - recovered_categories):
             return current
         return None
 

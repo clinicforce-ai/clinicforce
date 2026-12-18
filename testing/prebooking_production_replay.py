@@ -372,6 +372,9 @@ def replay(case: dict, practice: str, *, baseline: bool = False, agent: bool = F
         "calculation": {key: (row.get("calculation") or {}).get(key) for key in (
             "patient_cents", "plan_cents", "charged_deductible_cents", "charged_copay_cents", "charged_coinsurance_cents")}}
         for row in ((result.get("_pricing_scope") or {}).get("priced_rows") or {}).values()]
+    protection_evidence_count = len(((result.get("_pricing_scope") or {}).get("benefits") or {}).get("qmb_evidence_ids") or [])
+    if (payload.get("_prebooking_medicare_protection") or {}).get("status") == "qmb":
+        protection_evidence_count += len(payload["_prebooking_medicare_protection"].get("evidence_ids") or [])
     result = prebooking_cash.finalize({**result, "payer": payer_name,
         "coverage": prebooking.evaluate(primary, details, day),
         "patient_registration": prebooking.registration_details(primary, details),
@@ -386,6 +389,9 @@ def replay(case: dict, practice: str, *, baseline: bool = False, agent: bool = F
                        else "calculated") if type(liability) is int else "unresolved",
             "liability_cents": liability, "collection_cents": amount,
             "estimate_status": result.get("estimate_status"), "collection_basis": (result.get("collection") or {}).get("basis"),
+            "collection_decision": (result.get("collection") or {}).get("decision"),
+            "qmb_protected": result.get("qmb_protected") is True,
+            "protection_evidence_count": protection_evidence_count,
             "network": result.get("network_status"), "gaps": result.get("financial_gaps"), "scope_recovery": scope_recovery,
             "pricing_evidence": pricing_evidence, **archive_trace, **trace,
             "expected_liability_matches": liability == case["expected_liability_cents"]
