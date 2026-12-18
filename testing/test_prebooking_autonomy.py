@@ -424,10 +424,10 @@ def test_retained_identity_survives_multiple_chart_policies(monkeypatch):
     assert result.policy == {"multiple": True}
 
 
-@pytest.mark.parametrize("retained,expected", [(True, True), (False, False)])
-def test_rejected_member_can_recover_exact_current_chart_policy(monkeypatch, retained, expected):
+@pytest.mark.parametrize("retained,raw_only,expected", [(True, False, True), (True, True, True), (False, False, False)])
+def test_rejected_member_can_recover_exact_current_chart_policy(monkeypatch, retained, raw_only, expected):
     from testing.test_prebooking_financial_agent import PERSON, PAYER, DAY, NPI, payer_response
-    from app.insurance import prebooking_identity, prebooking_agent
+    from app.insurance import prebooking_identity, prebooking_agent, prebooking_271
 
     bound = {"given_name": PERSON["given_name"], "family_name": PERSON["family_name"], "relationship": "self",
              "_retained_payer_labels": ["Archived clinic payer label"]}
@@ -444,7 +444,9 @@ def test_rejected_member_can_recover_exact_current_chart_policy(monkeypatch, ret
     monkeypatch.setattr(prebooking_ecw, "replacement_policy", chart_read)
     fresh = payer_response("30")
     fresh["subscriber"]["memberId"] = policy["member_id"]
-    check = AsyncMock(return_value=({"npi": NPI}, {"outcome": "complete", "payload": fresh}))
+    returned = {**fresh, "plans": [], "x12": "synthetic-raw"} if raw_only else fresh
+    monkeypatch.setattr(prebooking_271, "recover", lambda *_: fresh)
+    check = AsyncMock(return_value=({"npi": NPI}, {"outcome": "complete", "payload": returned}))
     monkeypatch.setattr(prebooking_recovery, "general_check", check)
     monkeypatch.setattr(prebooking_recovery, "discover", AsyncMock(return_value=None))
     monkeypatch.setattr(prebooking_agent, "_choose", lambda *_: "read_ecw_policy")

@@ -152,6 +152,10 @@ def guidance(result: dict, payer: dict, selected: list[dict], service_date: str,
         source = "Stedi 271 benefits contact" if entity else "Stedi payer directory or bound 271" if phone else None
         if not phone and not use_secondary and (phone := _phone((payload or {}).get("_prebooking_card_contact"))):
             source = "Bound current insurance card provider-services contact"
+        if (not phone and network_participation.is_nmct_practice(practice_id)
+                and str(payer.get("primaryPayerId") or payer.get("stediId") or "").upper() in {"14163", "EGASA"}
+                and "wellcare" in str(payer.get("displayName") or "").casefold()):
+            phone, source = "1-855-538-0454", prebooking_knowledge.SOURCES["wellcare_tx_medicare_provider"]
         if not phone:
             phone, source = _provider_directory(payer, result)
         if not phone and not use_secondary:

@@ -9,6 +9,7 @@ from time import monotonic
 from typing import Callable
 
 import httpx
+from fastapi.concurrency import run_in_threadpool
 
 from app.insurance import prebooking_runtime, prebooking_transactions
 from app.core import clinic_store
@@ -308,9 +309,15 @@ async def recover(client, details: dict, trial_details: dict, payer: dict, provi
         candidate_provider, candidate = await general_check(client, candidate_details,
             candidate_payer, rendering_npi, billing_npi, api_key, inquiry_date, check_ids)
         fresh = payload_of(candidate)
-        if candidate.get("outcome") != "complete" or prebooking.evaluate(
-                fresh, prebooking.fill_payer_name(fresh, candidate_details), service_date)["status"] != "active_today":
+        if candidate.get("outcome") != "complete":
             return None
+        if prebooking.evaluate(fresh, prebooking.fill_payer_name(fresh, candidate_details), service_date)["status"] != "active_today":
+            if not (fresh.get("x12") and candidate_provider.get("npi")):
+                return None
+            recovered = await run_in_threadpool(prebooking_271.recover, fresh, candidate_details, candidate_provider["npi"])
+            if not recovered or prebooking.evaluate(recovered, prebooking.fill_payer_name(recovered, candidate_details), service_date)["status"] != "active_today":
+                return None
+            candidate = {**candidate, "payload": recovered}
         return candidate_details, candidate_payer, candidate_provider, candidate
 
     async def recover_identity():
