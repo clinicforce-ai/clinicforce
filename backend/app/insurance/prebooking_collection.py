@@ -152,13 +152,11 @@ def qmb_clearance(payload: dict, benefits: dict, comparison: dict, service_date:
             or benefits.get("service_date_matches") is False or not identity.patient_benefits_bound(comparison)
             or not comparison.get("binding")):
         return None
-    for row in _stedi_entries(payload):
-        if not _dates_apply(row.get("dates") or {}, service_date):
-            continue
-        if any(re.fullmatch(r"(?:QMB STATUS[: ]+NOT QMB|NOT (?:A )?QUALIFIED MEDICARE BENEFICIARY)[.]?",
-                            str(note).strip(), re.I) for note in row.get("messages") or []):
-            return {"status": "not_qmb", "identity_binding": comparison["binding"],
-                    "reference": row["evidence_path"], "verified_at": datetime.now(timezone.utc).isoformat()}
+    from app.insurance.stedi_benefits.qmb import explicit_clearance_ids
+    references = explicit_clearance_ids(payload, service_date)
+    if references:
+        return {"status": "not_qmb", "identity_binding": comparison["binding"],
+                "reference": references[0], "verified_at": datetime.now(timezone.utc).isoformat()}
     return None
 
 

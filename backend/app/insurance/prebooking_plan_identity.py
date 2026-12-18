@@ -79,7 +79,9 @@ def _visible_plan(contents: list[bytes], details: dict, payer: dict) -> dict:
                     if isinstance(value, str) and len(identity.normalized(value)) >= 4}
     verified = []
     phones = []
-    for mode in ("6", "11"):
+    for mode in ("6", "11", "3"):
+        if len(verified) == 2:
+            break
         try:
             pages = [page for content in contents for page in v1_sources.read_pages(
                 content, 2, local_ocr_mode=mode, high_resolution_card=True)]
@@ -100,11 +102,15 @@ def _visible_plan(contents: list[bytes], details: dict, payer: dict) -> dict:
                    "plan_identifier_ambiguous" if len(possible) != 1 else "matched")
         collection_event("prebooking_card_plan_ocr", stage="financial_evidence", outcome=outcome,
                          count=len(possible))
-        if outcome == "matched":
-            verified.append(next(iter(possible)))
+        if member_match and name_match and payer_match and dob_match and possible:
+            verified.append(possible)
             phones.append(fields.get("provider_service_phone"))
-    if len(verified) == 2 and verified[0] == verified[1]:
-        return {"status": "matched", "cms_plan_id": verified[0], "source": "ecw_card_visible",
+    # Both independently patient-bound OCR layouts must contain the same
+    # unique identifier. A spurious additional OCR candidate does not erase
+    # the corroborated printed plan identifier.
+    agreed = verified[0] & verified[1] if len(verified) == 2 else set()
+    if len(agreed) == 1:
+        return {"status": "matched", "cms_plan_id": next(iter(agreed)), "source": "ecw_card_visible",
                 "provider_phone": phones[0] if len(phones) == 2 and phones[0] and phones[0] == phones[1] else None}
     return {"status": "card_visible_plan_unverified"}
 

@@ -184,7 +184,7 @@ def price_lines(codes: list[dict], rates: list[dict], benefits: dict, rules: dic
             raw_benefits['review_reasons'] = [reason for reason in raw_benefits.get('review_reasons', []) if 'identity' not in reason]
         direct = any(commercial._procedure(row) == code['code'] and row.get('code') in {'A', 'B'}
                      for row in commercial._stedi_entries(line_payload or {}))
-        if medical_line:
+        if medical_line and not direct:
             raw_benefits['authorization_signal'] = 'unknown'
         if (rules.get('original_medicare') and clinical_role == 'consultation'
                 and code['code'] in {'99202', '99203', '99204', '99205',

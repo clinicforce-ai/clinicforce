@@ -48,6 +48,10 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
         if part_b_secondary := reported_medicare_part_b_secondary(payload, service_date):
             benefits["medicare_part_b_secondary"] = part_b_secondary
             benefits["has_secondary"] = True
+    hets_protection = payload.get("_prebooking_medicare_protection") or {}
+    if (hets_protection.get("service_date") == service_date and hets_protection.get("evidence_ids")
+            and identity.patient_benefits_bound(comparison) and hets_protection.get("status") == "qmb"):
+        benefits["qmb_status"] = "protected"
     coordination = payload.get("_verified_coordination") or {}
     if coordination.get("mode") == "verified_qmb_protection" and coordination.get("evidence_ids"):
         benefits["qmb_status"] = "protected"
@@ -169,6 +173,11 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
     allowed_total = sum(row["allowed_cents"] for row in priced_rows.values()) if price_ready or reference_ready else None
     protection = review.get("billing_protection") or bound_protection(details, names, comparison, benefits)
     clearance = prebooking_collection.qmb_clearance(payload, benefits, comparison, service_date)
+    if (not clearance and hets_protection.get("status") == "not_qmb" and hets_protection.get("service_date") == service_date
+            and hets_protection.get("evidence_ids") and hets_protection.get("reference") and identity.patient_benefits_bound(comparison)
+            and benefits.get("qmb_status") != "protected"):
+        clearance = {"status": "not_qmb", "reference": hets_protection["reference"], "identity_binding": comparison["binding"],
+                     "service_date": service_date, "source": "CMS HETS"}
     assignment_evidence = str((context or {}).get("evidence_reference") or "")
     assigned = (medicare_ready and (context or {}).get("place_of_service") == "11"
                 and assignment_evidence.upper().startswith("CMS-460:")

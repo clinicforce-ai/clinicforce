@@ -214,3 +214,87 @@ def residual_cents(calculation: dict, coordination: dict) -> int:
     percent = Decimal(coordination["percent"])
     secondary = int((Decimal(primary) * percent / 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
     return primary - secondary
+
+
+def medicare_member_identifier(payload: dict, details: dict) -> str | None:
+    """Use only a Medicare identifier returned for this exact primary patient."""
+    from app.insurance.prebooking_requirements import _MBI
+    from app.insurance.prebooking_cash import public_program_reported
+
+    sources = [payload, *(payload.get("_service_payloads") or {}).values(),
+               *(payload.get("_procedure_payloads") or {}).values()]
+    if isinstance(payload.get("_prebooking_protection_payload"), dict):
+        sources.append(payload["_prebooking_protection_payload"])
+    identifiers = set()
+    for source in sources:
+        if (not prebooking.matches_identity(source, details) or commercial.eligibility_errors(source)
+                or not public_program_reported(source, commercial.plan_details(source))):
+            continue
+        person = source.get("dependent") or source.get("subscriber") or {}
+        evidence = [person.get("additionalInformation") or {}]
+        evidence.extend(row.get("additionalInformation") or {} for row in _stedi_entries(source)
+                        if row.get("code") == "R")
+        for item in evidence:
+            if not isinstance(item, dict):
+                continue
+            member = re.sub(r"[ -]", "", str(item.get("mbi") or "")).upper()
+            if _MBI.fullmatch(member):
+                identifiers.add(member)
+    return next(iter(identifiers)) if len(identifiers) == 1 else None
+
+
+async def verify_medicare_protection(client, payload: dict, details: dict, context: dict,
+                                     day: str, inquiry_date: str | None, ids: list[str]) -> dict | None:
+    """Use HETS entitlement and dated QMB enrollment as a protection check.
+
+    A Medicare Advantage payer's member-bound MBI can establish the beneficiary
+    for this inquiry. The response is never used as the MA plan's allowance or
+    cost sharing, and a failed/incomplete HETS check cannot clear protection.
+    """
+    from app.insurance import identity, prebooking_271
+    from app.insurance.stedi_benefits.qmb import current_ids, reported
+    from app.logs.collection_audit import collection_event
+
+    member = medicare_member_identifier(payload, details)
+    settings = getattr(client, "settings", None)
+    if not member or not settings or not settings.api_key or not context.get("billing_npi"):
+        return None
+    route = await stedi_payers.search_payer("", ["CMS"], settings.api_key, transport=client.transport)
+    if not stedi_payers.original_medicare_route(route):
+        return None
+    scope = {**details, "member_id": member, "relationship": "self"}
+    provider, reply = await prebooking_recovery.general_check(client, scope, route, context.get("rendering_npi"),
+        context.get("billing_npi"), settings.api_key, inquiry_date, ids)
+    source = prebooking_recovery.payload_of(reply)
+    if (reply.get("outcome") != "complete" or not prebooking_requirements.same_payer(source, route)
+            or not provider.get("npi") or (source.get("provider") or {}).get("npi") != provider["npi"]
+            or not prebooking.matches_identity(source, scope) or commercial.eligibility_errors(source)
+            or prebooking_recovery.warning_actions(source)):
+        return {"status": "unconfirmed"}
+    source = prebooking_271.recover(source, scope, provider["npi"]) or source
+    qmb = current_ids(source, day)
+    check_id = source.get("id")
+    if not isinstance(check_id, str) or not re.fullmatch(r"ec_[A-Za-z0-9-]{1,80}", check_id):
+        return {"status": "unconfirmed"}
+    if qmb:
+        collection_event("prebooking_medicare_protection", stage="financial_evidence", source="CMS HETS", outcome="qmb", count=len(qmb))
+        return {"status": "qmb", "service_date": day, "reference": check_id, "evidence_ids": qmb}
+    # HETS specifies QMB enrollment periods when they apply. For a valid,
+    # patient/provider-bound general medical response with active Part B and
+    # no reported QMB history, absence is an authoritative current indication.
+    # Historical or malformed QMB rows require further verification.
+    raw, _, _ = prebooking_271._segments(source.get("x12"))
+    has_qmb_raw = any(row[:1] == ["EB"] and len(row) > 4 and row[4] == "QM" for row in raw)
+    raw_identity = prebooking_271.medicare_subscriber_identity(source, scope)
+    terms = commercial.normalize_stedi_271(source, "30", False, service_date=day)
+    if (not raw_identity or prebooking_271.raw_provider_npis(source) != {provider["npi"]}
+            or any(identity.normalized(raw_identity.get(key)) != identity.normalized(scope.get(key))
+                   for key in ("given_name", "family_name"))
+            or has_qmb_raw or any(reported(row) for row in _stedi_entries(source))
+            or not stedi_payers.active_part_b_271(source, day)
+            or terms.get("service_date_matches") is False or terms.get("coverage_dates_invalid")
+            or inquiry_date and terms.get("service_date_matches") is not True):
+        return {"status": "unconfirmed"}
+    collection_event("prebooking_medicare_protection", stage="financial_evidence", source="CMS HETS", outcome="not_qmb", count=1)
+    return {"status": "not_qmb", "service_date": day, "reference": check_id,
+            "evidence_ids": ["HETS:active_part_b:no_qmb_period"]}

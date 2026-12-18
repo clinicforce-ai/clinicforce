@@ -71,6 +71,40 @@ def contexts(practice_id: str) -> list[dict]:
     return choices
 
 
+def selected_context(contexts: list[dict], context_id: str | None, service_date: str,
+                     remote_pos: str | None) -> dict | None:
+    """Resolve the provider identity separately from an explicitly planned remote POS."""
+    valid = [row for row in contexts if isinstance(row, dict) and row.get("status") == "verified"
+             and (not row.get("effective_from") or str(row["effective_from"]) <= service_date)
+             and (not row.get("effective_to") or service_date <= str(row["effective_to"]))]
+    def distinct(rows):
+        return {(row.get("rendering_npi"), row.get("billing_npi"), row.get("tin"),
+                 row.get("location_id"), row.get("place_of_service")): row for row in rows}
+    candidates = [row for row in valid if not remote_pos or row.get("place_of_service") == remote_pos]
+    selected = next((row for row in candidates if row.get("id") == context_id), None)
+    if selected is not None:
+        return selected
+    if not context_id and len(distinct(candidates)) == 1:
+        return next(iter(distinct(candidates).values()))
+    if remote_pos not in {"02", "10"}:
+        return None
+    # A verified clinic office supplies the billing/rendering identity for a
+    # remote appointment. It supplies no remote contract or participation.
+    offices = [row for row in valid if row.get("place_of_service") == "11"
+               and all(row.get(key) for key in ("rendering_npi", "billing_npi", "tin", "location_id"))]
+    office = next((row for row in offices if row.get("id") == context_id), None)
+    if not context_id and not candidates and len(distinct(offices)) == 1:
+        office = next(iter(distinct(offices).values()))
+    if office is None:
+        return None
+    matching = [row for row in candidates if all(row.get(key) == office.get(key)
+                for key in ("rendering_npi", "billing_npi", "tin", "location_id"))]
+    if len(distinct(matching)) == 1:
+        return next(iter(distinct(matching).values()))
+    return {**{key: office.get(key) for key in ("id", "rendering_npi", "billing_npi", "tin", "location_id", "organization_name")},
+            "place_of_service": remote_pos, "status": "verified", "provider_context_source": "verified_office_identity"}
+
+
 async def _initial_visit(details: dict, practice_id: str, planning_source: str | None, planner, clinic_today):
     planning_provisional = prebooking.provisional_scope(details['reason'], planning_source)
     try:

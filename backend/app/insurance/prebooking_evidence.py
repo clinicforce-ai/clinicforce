@@ -6,7 +6,7 @@ import json
 
 from app.insurance.stedi_benefits.fields import _stedi_entries, _procedure
 from app.insurance.stedi_benefits.linked import same_member_and_medical_plan
-from app.insurance.prebooking_271 import _scope, _atomic_rows
+from app.insurance.prebooking_271 import _scope, _atomic_rows, _compatible_dates
 
 ESTIMATION_REFERENCE_BASES = {"bcbstx_rate_fallback", "prior_contract_reference", "medicare_fee_benchmark",
                               "clinic_cash_schedule_reference", "tic_published_reference"}
@@ -26,11 +26,49 @@ def signature(payload: dict) -> str:
     return hashlib.sha256(json.dumps(data).encode()).hexdigest()
 
 
+def inquiry_categories(line: dict) -> set[str]:
+    """Use the existing clinical catalogue's authorized eligibility STCs."""
+    from app.insurance import cpt_rules
+    service = cpt_rules.service_definition(line["code"])
+    return {category for category in (service.get("service_type"), *(service.get("eligibility_service_types") or ()))
+            if category and category != "30"}
+
+
+def merge_category_evidence(existing: dict | None, fresh: dict, category: str, *, recover_cost_sharing: bool = True) -> dict:
+    """Retain genuinely new rows from a verified same-plan service response.
+
+    Callers validate member, payer, provider, date, and applicable service scope.
+    Equal scoped values are duplicates; differing values remain available to the
+    deterministic selector as conflicting evidence.
+    """
+    if not existing:
+        return fresh
+    if not same_member_and_medical_plan(existing, fresh):
+        return existing
+    def key(row):
+        return (_scope(row), row.get("benefitAmount"), row.get("benefitPercent", row.get("percent")),
+                json.dumps(row.get("dates") or {}, sort_keys=True), row.get("status"),
+                json.dumps(row.get("quantity"), sort_keys=True), row.get("authOrCertIndicator"))
+    present = {key(row) for row in _stedi_entries(existing)}
+    linked = list(existing.get("_prebooking_linked_rows") or [])
+    receipt_scope = signature(fresh)[:16]
+    for row in _stedi_entries(fresh):
+        if _procedure(row) or category not in (row.get("serviceTypeCodes") or []):
+            continue
+        if row.get("code") in {"A", "B"} and not recover_cost_sharing and not any(
+                _scope(row) == _scope(prior) for prior in _stedi_entries(existing)):
+            continue
+        if key(row) not in present:
+            linked.append({**row, "evidence_path": f"inquiry:{receipt_scope}:{row['evidence_path']}"})
+            present.add(key(row))
+    return {**existing, "_prebooking_linked_rows": linked}
+
+
 def with_general_accumulators(primary: dict, selected: dict) -> dict:
     if primary is selected or not same_member_and_medical_plan(primary, selected):
         return selected
     existing = _stedi_entries(selected)
-    linked = []
+    linked = list(selected.get("_prebooking_linked_rows") or [])
     for row in _stedi_entries(primary):
         if (row.get("code") not in {"C", "G"} or _procedure(row)
                 or "30" not in (row.get("serviceTypeCodes") or [])):
@@ -38,7 +76,7 @@ def with_general_accumulators(primary: dict, selected: dict) -> dict:
         # Preserve a general balance even if the targeted response has only
         # a service-level balance. Do not duplicate identical general rows.
         if any(_scope(row) == _scope(other) and row.get("benefitAmount") == other.get("benefitAmount")
-               and row.get("dates") == other.get("dates") for other in existing):
+               and _compatible_dates(row, other) for other in existing):
             continue
         linked.append({**row, "evidence_path": "primary:" + row["evidence_path"]})
     return {**selected, "_prebooking_linked_rows": linked}
@@ -173,3 +211,83 @@ def progress_phase(tool: str) -> str:
     if tool in {"check_payer_coordination", "verify_secondary_benefits"}:
         return "checking_secondary_coverage"
     return "recovering_eligibility"
+
+
+def bind_cpt(reply: dict, primary: dict, details: dict, payer: dict,
+              npi: str, day: str, line: dict, pos: str) -> dict | None:
+    from app.insurance import commercial, prebooking, prebooking_271, prebooking_recovery, prebooking_requirements, visit_estimate, prebooking_bootstrap
+
+    fresh = prebooking_recovery.payload_of(reply)
+    if (reply.get("outcome") != "complete"
+            or not prebooking_requirements.same_payer(fresh, payer)
+            or (fresh.get("provider") or {}).get("npi") != npi
+            or not prebooking.matches_identity(fresh, details)
+            or not same_member_and_medical_plan(primary, fresh)
+            or prebooking_recovery.warning_actions(fresh)
+            or prebooking.evaluate(fresh, details, day)["status"] != "active_today"):
+        return None
+    fresh = prebooking_271.recover(fresh, details, npi) or fresh
+    code = line["code"]
+    if line.get("modifiers"):
+        return None  # The Stedi JSON procedure inquiry does not accept modifiers.
+    pos_rows = [row for row in _stedi_entries(fresh)
+                if _procedure(row) == code and row.get("code") in {"1", "status", "A", "B", "C", "D", "G", "I"}
+                and (not row.get("placesOfService") or any(
+                    place.get("code") == pos for place in row["placesOfService"] if isinstance(place, dict)))]
+    if not pos_rows:
+        return None
+    terms = commercial.normalize_stedi_271(fresh, visit_estimate.service_type(code, {}) or "30",
+        False, service_date=day, procedure_code=code, place_of_service=pos, provider_npi=npi)
+    if (terms.get("active") is not True or (terms.get("service_date_matches") is not True and
+                (terms.get("service_date_matches") is False or day != prebooking_bootstrap.today()))
+            or any(terms.get(key) for key in ("coverage_status_conflict", "coverage_dates_invalid", "source_errors"))):
+        return None
+    category = visit_estimate.service_type(code, {})
+    if category:
+        scoped = (primary.get("_service_payloads") or {}).get(category) or primary
+        # An exact CPT status response may omit all financial terms. Keep the
+        # independently matched category's terms; a specific CPT financial row
+        # replaces them only for the corresponding financial scope.
+        fresh = merge_category_evidence(fresh, scoped, category,
+            recover_cost_sharing=not any(row.get("code") in {"A", "B"} for row in pos_rows))
+    return {**fresh, "_service_payloads": {"30": primary}}
+
+
+def bound_service_reply(primary: dict, fresh: dict, details: dict, payer: dict, npi: str) -> bool:
+    from app.insurance import prebooking, prebooking_requirements, prebooking_recovery
+    return (prebooking.matches_identity(fresh, details) and same_member_and_medical_plan(primary, fresh)
+            and prebooking_requirements.same_payer(fresh, payer) and (fresh.get("provider") or {}).get("npi") == npi
+            and not prebooking_recovery.warning_actions(fresh))
+
+
+async def recover_dated_scope(client, details: dict, payer: dict, provider: dict, payload: dict,
+                              day: str, lines: list[dict], context: dict | None, ids: list[str]) -> dict | None:
+    """Investigate a future-date general response that omitted usable visit dates."""
+    from app.insurance import commercial, prebooking, prebooking_agent, prebooking_recovery, prebooking_runtime, stedi_payers
+    if (stedi_payers.original_medicare_route(payer) or commercial.eligibility_errors(payload)
+            or not bound_service_reply(payload, payload, details, payer, provider["npi"])):
+        return None
+    categories = sorted({category for line in lines for category in inquiry_categories(line)})
+    attempted: set[str] = set()
+    execution = prebooking_runtime.current.get()
+
+    def pending():
+        return [category for category in categories if category not in attempted]
+
+    async def check():
+        selected = (execution.arguments.get("category") if execution else None) or pending()[0]
+        attempted.add(selected)
+        reply = await prebooking_recovery.check(client, details, payer, provider, day, ids, selected)
+        fresh = prebooking_recovery.payload_of(reply)
+        if prebooking_recovery.failure_kind(reply) == "uncertain_submission":
+            attempted.update(categories)
+        if (reply.get("outcome") == "complete" and bound_service_reply(payload, fresh, details, payer, provider["npi"])
+                and prebooking.evaluate(fresh, details, day)["status"] == "active_today"
+                and prebooking.confirmed_service_category(fresh, selected, day, lines, provider, context, explicit_date=True)):
+            return {**reply, "payload": {**fresh, "_service_payloads": {selected: fresh}}}
+        return None
+
+    return await prebooking_agent.Recovery(max_actions=len(categories), stage="eligibility").run(
+        lambda: {"targeted_category_inquiry": check} if pending() else {},
+        lambda: {"cause": "visit_date", "tool_inputs": {"targeted_category_inquiry": {"category": pending()}}},
+        revision=lambda _: ",".join(pending()))
