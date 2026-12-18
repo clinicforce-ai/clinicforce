@@ -125,7 +125,13 @@ async def discover(practice: str, details: dict, payer: dict, day: str, *, confi
     def decision():
         if (local and local.outcome == "conflict") or "identity_conflict" in classifications.values():
             return "identity_conflict"
-        verified = [item for item in ((local.details if local else None), indexed, ecw, live, card) if item]
+        registered = [item for item in (indexed, ecw, live) if item]
+        if local and local.details and local.retained_payer_identity:
+            # The exact payer-bound person's registration may mislabel the subscriber.
+            # Preserve true identity conflicts and validate the payer relationship with the new 271.
+            registered = [item for item in registered
+                          if not prebooking_identity.registration_role_difference(local.details, item)]
+        verified = [item for item in ((local.details if local else None), *registered, card) if item]
         if len({prebooking_identity._person_key(item) for item in verified}) > 1:
             return "identity_conflict"
         card_checked = not confirmed_card or "read_card_evidence" in classifications
@@ -151,6 +157,13 @@ async def discover(practice: str, details: dict, payer: dict, day: str, *, confi
         report=lambda name, _: {**summary(), "outcome": classifications.get(name, "source_unavailable")})
     if decision() == "identity_conflict":
         return prebooking_identity.Resolution("conflict")
+    if local and local.details and local.retained_payer_identity:
+        registered = local.policy or indexed or ecw or live
+        recovered = local.details
+        if (registered and prebooking_identity._person_key(registered) == prebooking_identity._person_key(recovered)
+                and not recovered.get("subscriber_birth_date") and registered.get("subscriber_birth_date")):
+            recovered = {**recovered, "subscriber_birth_date": registered["subscriber_birth_date"]}
+        return prebooking_identity.Resolution("matched", recovered, registered, local.dependencies, True)
     if local and local.details and (local.policy or not (indexed or ecw or live)):
         return local
     if indexed:

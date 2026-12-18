@@ -25,6 +25,7 @@ class Resolution:
     details: dict | None = None
     policy: dict | None = None
     dependencies: tuple[str, ...] = ()
+    retained_payer_identity: bool = False
 
 
 def _scope(practice_id: str) -> list[str]:
@@ -44,6 +45,12 @@ def _person_key(details: dict) -> tuple[str, ...]:
     return tuple(map(identity.normalized, (first, last, "dependent" if dependent else "self",
         details.get("subscriber_given_name") if dependent else first,
         details.get("subscriber_family_name") if dependent else last)))
+
+
+def registration_role_difference(payer_identity: dict, registration: dict) -> bool:
+    """A bound chart can misclassify the subscriber relationship of the same patient."""
+    payer_key, chart_key = _person_key(payer_identity), _person_key(registration)
+    return payer_key[:2] == chart_key[:2] and payer_key[2] != chart_key[2]
 
 
 def _historical_candidate(row: dict, details: dict, payer: dict) -> tuple[dict | None, str]:
@@ -177,6 +184,7 @@ async def resolve(practice_id: str, details: dict, payer: dict, service_date: st
         if before_suffix and after_suffix and identity.normalized(before_suffix) != identity.normalized(after_suffix):
             conflicts.add(key)
         canonical[key] = {**previous, **{field: value for field, value in item.items() if value}}
+    retained_key = next(iter(canonical)) if len(canonical) == 1 and not conflicts else None
     demographics = {(identity.normalized(row["given_name"]), identity.normalized(row["family_name"])): row
                     for row in [*(intakes or []), *canonical.values()]}
     # An intake is a search hint. An exact chart, active member policy, and payer corroborate it.
@@ -192,6 +200,9 @@ async def resolve(practice_id: str, details: dict, payer: dict, service_date: st
         _event("ecw_policy", "matched" if verified else "missing", start, len(verified))
     for policy in verified:
         key = _person_key(policy)
+        if retained_key and registration_role_difference(canonical[retained_key], policy):
+            _event("ecw_policy", "payer_relationship_preferred", start, reason="registration_relationship_differs")
+            continue
         if key in canonical:
             historical_dob, ecw_dob = canonical[key].get("subscriber_birth_date"), policy.get("subscriber_birth_date")
             if historical_dob and ecw_dob and historical_dob != ecw_dob:
@@ -207,13 +218,14 @@ async def resolve(practice_id: str, details: dict, payer: dict, service_date: st
         _event("identity_resolution", "unavailable" if unavailable else "missing", start, reason=reason)
         return Resolution("unavailable" if unavailable else "missing")
     key, enriched = next(iter(canonical.items()))
-    policy = next((row for row in verified if _person_key(row) == key), None)
+    policy = next((row for row in verified if _person_key(row) == key or
+                   retained_key == key and registration_role_difference(enriched, row)), None)
     if not policy and (policies_by_person.get(key[:2]) or {}).get("multiple"):
         policy = {"multiple": True}
-    if policy and not enriched.get("subscriber_birth_date"):
+    if policy and _person_key(policy) == key and not enriched.get("subscriber_birth_date"):
         enriched = {**enriched, "subscriber_birth_date": policy.get("subscriber_birth_date")}
     _event("identity_resolution", "matched", start, 1)
-    return Resolution("matched", _projection(enriched), policy)
+    return Resolution("matched", _projection(enriched), policy, retained_payer_identity=retained_key == key)
 
 
 def _projection(details: dict) -> dict:
