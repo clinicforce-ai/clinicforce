@@ -9,7 +9,8 @@ def apply_missing_commercial_rates(selected: list[dict], rates: list[dict], rule
                                    issues: list[str], benefits: dict, source: dict,
                                    inputs: dict, practice_id: str, payer_name: str,
                                    medicare_plan: bool) -> list[str]:
-    if (not selected or medicare_plan or benefits.get('network_status') != 'in_network'
+    if (not selected or medicare_plan and (not source.get('prebooking') or benefits.get('original_medicare'))
+            or benefits.get('network_status') != 'in_network'
             or source.get('payer_plan_bound') is not True or rules['provider_npi_conflict']):
         return issues
     missing = [line for line in selected if not any(

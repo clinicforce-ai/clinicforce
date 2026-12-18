@@ -401,7 +401,7 @@ def _attach_previsit_pricing(result: dict, practice_id: str, inputs: dict, sourc
             return
         draft = [row for row in payer_connections if row.get('stedi_payer_id') == payer_id
                  and row.get('status') == 'draft']
-        if aetna_fees.is_aetna_payer(payer_name):
+        if aetna_fees.is_aetna_payer(payer_name) or (source.get("prebooking") and source.get("payer_plan_bound") and _api.network_participation.verified_in_network(benefits)):
             result['price_range'], issues = _api._previsit_range(
                 practice_id, inputs, source, payer_id, result['codes'], benefits,
                 payload=payload, review=review, payer_route_id=payer_id, payer_name=payer_name)

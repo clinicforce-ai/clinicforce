@@ -178,3 +178,21 @@ def test_exact_plan_rules_and_shared_deductible_reconcile_multiple_lines(include
     assert result["patient_min_cents"] == result["patient_max_cents"] == expected
     assert sum(line["calculation"]["charged_deductible_cents"] for line in result["lines"]) == 30499
     assert sum(line["calculation"]["charged_copay_cents"] for line in result["lines"]) == (4000 if include_office else 0)
+
+
+def test_medicare_advantage_missing_rate_can_use_approved_benchmark(monkeypatch):
+    from app.api.routers.commercial_flow import commercial_previsit_rate_fallback as fallback
+    from app.insurance import prebooking_reference_pricing as refs
+
+    monkeypatch.setattr(fallback, "_attach_temporary_blue_cross_rates", lambda *_: None)
+    monkeypatch.setattr(refs.network_participation, "is_nmct_practice", lambda *_: True)
+    monkeypatch.setattr(refs.medicare_fees, "benchmark", lambda *_: {
+        "allowed_cents": 12345, "source_reference": "Approved synthetic Medicare benchmark"})
+    selected = [{"id": "99204:0", "code": "99204", "units": 1, "modifiers": []}]
+    rates = []
+    fallback.apply_missing_commercial_rates(selected, rates, {"provider_npi_conflict": False}, [],
+        {"network_status": "in_network", "original_medicare": False},
+        {"prebooking": True, "payer_plan_bound": True},
+        {"service_date": "2026-12-17", "place_of_service": "11"}, "example", "Example MA", True)
+    assert rates[0]["allowed_cents"] == 12345
+    assert rates[0]["basis"] == "medicare_fee_benchmark"
