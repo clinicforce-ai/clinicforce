@@ -194,6 +194,11 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
                                          price, lines, result.get("network_evidence"), ready, payer_name=payer["displayName"],
                                          billing_protection=clearance or protection,
                                          medicare_assignment=assigned, review=review)
+    from app.insurance import prebooking_aetna_snapshot
+    snapshot_advance = (prebooking_aetna_snapshot.advance(practice_id, payer, payload, benefits, comparison,
+        price, lines, context, details, review, service_date) if collection.get("amount_cents") is None else None)
+    if snapshot_advance:
+        collection = snapshot_advance
     operational_blocker = (prebooking_collection.operational_blocker(benefits, price, collection)
                            or prebooking_collection.contract_blocker(result, benefits, comparison,
                                practice_id, context or {}, details, service_date))
@@ -404,7 +409,14 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
                 gaps.append("payer_allowance" if network == "out_of_network" else "clinic_rate")
     if verified and network == "out_of_network" and any(row.get("allowed_basis") in reference_bases for row in priced_rows.values()):
         gaps.append("payer_allowance")  # Reference math cannot establish the actual OON allowance.
-    if not (ready or reference_ready or direct_zero) and not gaps:
+    snapshot_accepted = (snapshot_advance is not None and collection is snapshot_advance
+                         and type(amount) is int and amount >= 0 and collection.get("basis") == "refundable_reference_advance"
+                         and not operational_blocker and not unresolved_protection and not cost_share_protected)
+    if snapshot_accepted:
+        # This dated clinic advance already proved its governing cap. Neither
+        # the separate general OOP bucket nor a missing exact fee controls it.
+        gaps = [gap for gap in gaps if gap not in {"out_of_pocket", "clinic_rate", "service_coverage"}]
+    if not (ready or reference_ready or direct_zero or snapshot_accepted) and not gaps:
         gaps.append("service_coverage" if benefits.get("active") is not True
                     or benefits.get("service_date_matches") is False else "calculation_evidence")
     network_evidence = result.get("network_evidence") or {}
@@ -436,7 +448,7 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
             "patient_max_cents": 0 if direct_zero else price.get("patient_max_cents") if ready or reference_ready else None,
             "collection": collection,
             "collection_blocker": operational_blocker,
-            "estimate_status": "conditional" if reference_ready or ready and (price.get("conditional") or "diagnosis_applicability" in gaps or original_medicare and not assigned) else "priced" if ready else "needs_review",
+            "estimate_status": "conditional" if snapshot_accepted or reference_ready or ready and (price.get("conditional") or "diagnosis_applicability" in gaps or original_medicare and not assigned) else "priced" if ready else "needs_review",
             "issues": issues[:20]}
     if collection.get("amount_cents") is None:
         apply_independent_office_component(estimate, practice_id, details, context, payer, provider,

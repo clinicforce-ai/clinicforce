@@ -208,6 +208,11 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
         collection.update(amount_cents=None, basis="clinic_price_unavailable_deferral", components=None,
             reason="The clinic’s approved self-pay schedule does not price every planned service.")
         return finish()
+    from app.insurance.prebooking_benefit_review import unresolved_zero_component
+    if unresolved_zero_component(result):
+        collection.update(amount_cents=None, basis="clinic_claim_deferral", components=None,
+            reason="The payer reports no collectible fixed copay, but the remaining insured share is unresolved.")
+        return finish()
     if collection["amount_cents"] is None:
         blocker = result.get("collection_blocker")
         reference = []

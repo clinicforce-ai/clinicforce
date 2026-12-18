@@ -330,7 +330,9 @@ def replay(case: dict, practice: str, *, baseline: bool = False, agent: bool = F
             npi = next(iter(candidates))
             primary = {**primary, "provider": {**(primary.get("provider") or {}), "npi": npi}}
             scope_recovery = "raw_provider_verified"
-    if "saved_case" in case and (not npi or agent):
+    from app.insurance import prebooking_aetna_snapshot
+    snapshot_scope = "saved_case" in case and prebooking_aetna_snapshot.needs_retained_request(practice, payer_name, selected, pos, primary, day)
+    if "saved_case" in case and (not npi or agent or snapshot_scope):
         original_ask = original_ask or original_request(practice, primary)
         if original_ask:
             if not any(asked == original_ask and response.get("x12") == primary.get("x12") for asked, response in receipts):
@@ -388,6 +390,10 @@ def replay(case: dict, practice: str, *, baseline: bool = False, agent: bool = F
     lines = [{"code": row["code"], "id": f"{row['code']}:{index}", "units": row["units"],
               "modifiers": row.get("modifiers") or []} for index, row in enumerate(selected)]
     payer = {"stediId": primary["payerId"], "displayName": payer_name}
+    if snapshot_scope and original_ask:
+        details["_prebooking_aetna_office_scope"] = True
+        aliases = asyncio.run(canonical_routes([(original_ask, primary)], payer, stedi_financial.credentials(practice), RetainedTransport([])))
+        payload = prebooking_aetna_snapshot.bind_retained_request(payload, original_ask, details, payer, npi, day, aliases)
     provider = {"npi": npi, "roles": (source.get("rendering_provider") or {}).get("roles") or case.get("specialties", [])}
     trace = {}
     if agent:
@@ -408,7 +414,7 @@ def replay(case: dict, practice: str, *, baseline: bool = False, agent: bool = F
     if (payload.get("_prebooking_medicare_protection") or {}).get("status") == "qmb":
         protection_evidence_count += len(payload["_prebooking_medicare_protection"].get("evidence_ids") or [])
     result = prebooking_cash.finalize({**result, "payer": payer_name,
-        "coverage": prebooking.evaluate(primary, details, day),
+        "coverage": prebooking.evaluate(payload if snapshot_scope else primary, details, day),
         "patient_registration": prebooking.registration_details(primary, details),
         "check_ids": [entry["receipt"] for entry in case.get("receipts", [])]}, practice,
         {"stediId": primary["payerId"], "displayName": payer_name}, day, lines, payload)

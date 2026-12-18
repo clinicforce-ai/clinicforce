@@ -52,10 +52,19 @@ def accept_arrival(candidate: dict | None, rule: str) -> dict | None:
     return candidate
 
 
+def unresolved_zero_component(current: dict) -> bool:
+    """A zero copay alone does not establish an overall collection decision."""
+    collection = current.get("collection") or {}
+    low, high = current.get("patient_min_cents"), current.get("patient_max_cents")
+    return (collection.get("amount_cents") == 0
+            and collection.get("basis") in {"office_copay", "independent_component", "diagnostic_day_copay", "covered_oon_share"}
+            and (type(low) is not int or low != high or current.get("estimate_status") == "needs_review"))
+
+
 def supported_collection(current: dict) -> bool:
     collection = current.get("collection") or {}
     amount, basis = collection.get("amount_cents"), collection.get("basis")
-    if type(amount) is not int or amount < 0 or collection.get("decision") == "deferred":
+    if type(amount) is not int or amount < 0 or collection.get("decision") == "deferred" or unresolved_zero_component(current):
         return False
     if basis in {"clinic_claim_deferral", "clinic_identity_deferral", "clinic_price_unavailable_deferral",
                  "provisional_service_plan", "needs_review"}:

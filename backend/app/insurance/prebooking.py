@@ -82,8 +82,9 @@ def explicit_service_benefits(payload: dict, category: str, service_date: str,
         return False
     rows = [row for row in _stedi_entries(payload)
             if category in {str(code) for code in row.get("serviceTypeCodes") or []}]
-    if not any(row.get("code") == "status" and str(row.get("status") or "").upper()
-               in {"ACTIVE", "ACTIVE_COVERAGE"} for row in rows):
+    office_active = any(row.get("code") == "status" and str(row.get("status") or "").upper()
+                        in {"ACTIVE", "ACTIVE_COVERAGE"} for row in rows)
+    if not office_active and not payload.get("_prebooking_aetna_office_request_date"):
         return False
     if not any(row.get("code") in {"A", "B"} for row in rows):
         return False
@@ -104,7 +105,10 @@ def explicit_service_benefits(payload: dict, category: str, service_date: str,
     specialist_rows = len(selected) == len(selected_rows) == 2 and all(
         any("SPECIALIST" in str(note).upper() and "TELE" not in str(note).upper()
             for note in row.get("messages") or []) for row in selected_rows)
-    return (terms.get("active") is True and terms.get("service_date_matches") is not False
+    from app.insurance import prebooking_aetna_snapshot
+    snapshot = prebooking_aetna_snapshot.valid(payload, terms, service_date)
+    return (terms.get("active") is True and (office_active or snapshot)
+            and (terms.get("service_date_matches") is not False or snapshot)
             and not terms.get("coverage_dates_invalid") and not terms.get("coverage_status_conflict")
             and not terms.get("oop_remaining_conflict_ids") and not terms.get("oop_annual_conflict_ids")
             and not terms.get("source_errors") and type(terms.get("copay_cents")) is int
@@ -131,8 +135,10 @@ def confirmed_service_category(payload: dict, category: str, service_date: str,
     period_covers_date = bool(period.get("start") and period["start"] <= service_date
                               and (period.get("end") and service_date <= period["end"]
                                    or not period.get("end") and service_date[:4] == today()[:4]))
-    return (terms.get("active") is True and terms.get("service_date_matches") is not False
-            and (not explicit_date or terms.get("service_date_matches") is True or period_covers_date))
+    from app.insurance import prebooking_aetna_snapshot
+    snapshot = category in {"30", "98"} and prebooking_aetna_snapshot.valid(payload, terms, service_date)
+    return (terms.get("active") is True and (terms.get("service_date_matches") is not False or snapshot)
+            and (not explicit_date or terms.get("service_date_matches") is True or period_covers_date or snapshot))
 
 
 def _person_matches(returned: dict, first: str, last: str, birth_date: str | None) -> bool:
@@ -301,6 +307,10 @@ def evaluate(payload: dict, details: dict, service_date: str) -> dict:
         return result
     coverage = benefits.get("coverage_evidence") or {}
     result.update(coverage_start=coverage.get("start"), coverage_end=coverage.get("end"))
+    from app.insurance import prebooking_aetna_snapshot
+    if prebooking_aetna_snapshot.valid(payload, benefits, service_date):
+        returned = benefits["returned_service_dates"]["start"]
+        return {**result, "status": "active_today", "message": f"Aetna's {returned} benefits are a prior-date snapshot. The plan's reported effective period includes the requested visit; the clinic office copay advance remains provisional."}
     if (benefits.get("coverage_dates_invalid") or benefits.get("coverage_status_conflict")
             or benefits.get("service_date_matches") is False or benefits.get("source_errors")):
         return result
