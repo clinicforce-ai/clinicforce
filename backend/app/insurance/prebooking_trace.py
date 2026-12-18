@@ -21,6 +21,11 @@ def calculation(result):
                 outcome='invariant' if outcome_range.get('invariant') else 'range', basis=outcome_range.get('rate_basis'),
                 evidence_paths=paths, tool_arguments={'line': row.get('id')},
                 financial_values={key: outcome_range.get(key) for key in ('minimum_cents', 'maximum_cents')}, **context)
+        if office_floor := row.get('arrival_office_scope_floor'):
+            collection_event('prebooking_office_scope_range', stage='financial_evidence', source='calculator',
+                outcome='invariant' if office_floor['minimum_cents'] == office_floor['maximum_cents'] else 'range',
+                evidence_paths=office_floor['benefit_evidence_ids'], tool_arguments={'line': row.get('id')},
+                financial_values={key: office_floor[key] for key in ('minimum_cents', 'maximum_cents')}, **context)
         for key, reason in [('diagnosis_unverified_ids', 'diagnosis_applicability'), ('diagnosis_rejected_ids', 'diagnosis_mismatch'),
                             ('oop_remaining_conflict_ids', 'oop_balance_conflict'), ('excluded_service_evidence_ids', 'service_scope_mismatch')]:
             if paths := terms.get(key):

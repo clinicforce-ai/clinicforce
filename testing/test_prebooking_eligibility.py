@@ -1367,7 +1367,8 @@ def test_medicare_qmb_protection_overrides_a_positive_unverified_collection():
         {"stediId": "CMS", "displayName": "Original Medicare"}, "2026-11-18",
         [{"id": "office", "code": "99204", "units": 1}])
     assert answer["collection"]["amount_cents"] == 0
-    assert answer["collection"]["basis"] == "clinic_claim_deferral"
+    assert answer["collection"]["basis"] == "qmb_protection"
+    assert answer["collection"]["decision"] == "protected"
 
 
 def test_prebooking_active_out_of_network_emg_defers_without_procedure_price():
@@ -2092,7 +2093,8 @@ def test_estimate_route_requests_benefits_for_selected_rendering_clinician():
                  ])) as check, \
                  patch.object(staff_prebooking.provider_specialty, "lookup", AsyncMock(return_value={
                      "npi": context["rendering_npi"], "roles": ["Neurology"]})) as specialty, \
-                 patch.object(staff_prebooking, "_estimate_from_payer", return_value={"issues": [], "lines": []}) as estimate, \
+                 patch.object(staff_prebooking, "_estimate_from_payer", return_value={"issues": [], "lines": [],
+                     "collection": {"amount_cents": 1000, "basis": "anticipated_services", "reason": "Synthetic verified estimate"}}) as estimate, \
                  patch.dict(os.environ, {"STEDI_EXECUTION_MODE": "commercial_pilot", "STEDI_LIVE_ELIGIBILITY_ENABLED": "true"}):
                 reply = await client.post("/api/staff/prebooking-estimate/check", json={**PERSON,
                     "reason": "Office consultation", "visit_type": "established",

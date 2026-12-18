@@ -14,6 +14,9 @@ from app.insurance.collection.requirements import _cleared_with_source
 from app.insurance.stedi_benefits.fields import _stedi_entries, _dates_apply, _procedure
 from app.insurance.stedi_benefits.status import dated_rows
 
+POTENTIAL_OOP_ZERO_BLOCKER = ("The payer reports a potentially controlling exhausted out-of-pocket limit. "
+                              "Confirm which individual or family limit governs before collecting.")
+
 
 def _terms(benefits: dict) -> dict:
     values = {key: benefits.get(key) for key in ("copay_cents", "coinsurance_percent",
@@ -200,12 +203,44 @@ def _prospective_collection(practice_id: str, payer_id: str, benefits: dict, com
                    and type(collected) is int and collected == max(0, covered_share - (summary.get("payments_verified_cents") or 0)))
     amount = (collected if not summary.get("integrity_error")
               and (summary.get("complete") or independent_copay or independent_diagnostic or oon_advance) else None)
+    # A separately proven set of ordinary office cost shares can support a
+    # fixed advance without resolving every specialty-vs-encounter priority.
+    proof = (price["lines"][0].get("arrival_office_scope_floor") if office_copay_candidate
+             and in_network and not price.get("conditional") and not price.get("service_issues") else None)
+    if (amount is None and proof and not summary.get("integrity_error")
+            and policy.get("mode") != "defer_to_claim"
+            and (policy.get("mode") in {"collect_supported_advance", "collect_verified_copay"}
+                 or benefits.get("network_source") == "clinic_library_contract")
+            and not (billing_protection or {}).get("status") == "qmb"
+            and not any(benefits.get(key) for key in ("has_secondary", "reported_secondary_payer",
+                "resolved_secondary", "source_errors", "coverage_status_conflict", "coverage_dates_invalid"))
+            and benefits.get("qmb_status") != "protected"):
+        floor, ceiling = proof["minimum_cents"], proof["maximum_cents"]
+        paid = summary.get("payments_verified_cents") or 0
+        if type(paid) is int and paid >= 0:
+            if floor == ceiling == 0:
+                return {"amount_cents": 0, "basis": "invariant_service_share", "components": None,
+                        "_invariant_share_cents": 0,
+                        "reason": "Every applicable office benefit reports zero copay, deductible and coinsurance."}
+            if floor > 0:
+                return {"amount_cents": max(0, floor - paid), "basis": "office_copay", "components": None,
+                        "reason": "The smallest independently supported office copay is collected once. "
+                                  "Reconcile any difference between the reported office and specialty terms after claim processing."}
     components = summary.get("components") or {}
     complete_components = ((summary.get("complete") or oon_advance) and len(components) == 5
                            and all(type(value) is int for value in components.values()))
     basis = guidance.get("basis") or "needs_review"
     reason = guidance.get("reason") or missing["reason"]
-    if (type(amount) is int and amount > 0 and basis in {"patient_obligations", "anticipated_services"}
+    office_terms = (price["lines"][0].get("benefits") or {}) if office_copay_candidate else {}
+    if (type(amount) is int and amount > 0 and basis == "office_copay" and in_network
+            and not ready and policy.get("mode") == "collect_supported_advance"
+            and office_terms.get("oop_remaining_cents") is None and not office_terms.get("separate_copay_limit")
+            and not office_terms.get("oop_remaining_conflict_ids") and not office_terms.get("oop_annual_conflict_ids")):
+        basis = "refundable_reference_advance"
+        reason = ("Collect the reported fixed office copay as a refundable advance under the approved clinic policy. "
+                  "The applicable out-of-pocket balance is unverified. Apply the advance to the processed claim and refund any excess.")
+        complete_components = False
+    elif (type(amount) is int and amount > 0 and basis in {"patient_obligations", "anticipated_services"}
             and any(row.get("allowed_basis") == "prior_contract_reference" for row in price.get("lines") or [])):
         basis = "refundable_reference_advance"
         reason = "Collect the calculated share as a refundable advance. An approved fee reference was used. Reconcile the advance after claim processing."
@@ -222,11 +257,38 @@ def operational_blocker(benefits: dict, price: dict, collection: dict | None = N
     from app.insurance.prebooking_evidence import nonbinding_oop_conflict
     rows = price.get("lines") or []
     amount = (collection or {}).get("amount_cents")
+    for index, terms in enumerate(scoped_terms):
+        if terms.get("separate_copay_limit"):
+            continue
+        line_share = ((rows[index].get("calculation") or {}).get("patient_cents") if rows else None)
+        if (type(amount) is int and amount > 0 and terms.get("oop_remaining_cents") == 0
+                and (len(scoped_terms) == 1 or type(line_share) is int and line_share > 0)):
+            return "The payer reports an exhausted applicable out-of-pocket limit. Positive collection is not supported."
+        if (type(terms.get("oop_remaining_cents")) is int and
+                terms.get("oop_balance_scope") not in {"family_rule_unverified", "conflict", "family_fallback"}):
+            continue
+        levels = (((terms.get("accumulator_evidence") or {}).get("oop") or {})
+                  .get(terms.get("network_status")) or {})
+        if any(row.get("remaining_cents") == 0 or 0 in (row.get("remaining_candidates_cents") or [])
+               for row in levels.values()):
+            return POTENTIAL_OOP_ZERO_BLOCKER
     fixed = len(rows) == 1 and (collection or {}).get("basis") == "office_copay" and type(amount) is int
     invariant = (collection or {}).get("basis") == "invariant_service_share"
     if invariant:
         from app.insurance.prebooking_invariants import invariant_single_service
         invariant = bool(invariant_single_service(price))
+    office_scope = (rows[0].get("arrival_office_scope_floor") if len(rows) == 1 else None)
+    if (office_scope and type(amount) is int and type(office_scope.get("minimum_cents")) is int
+            and 0 <= amount <= office_scope["minimum_cents"]
+            and (collection or {}).get("basis") in {"office_copay", "invariant_service_share"}):
+        invariant = True
+    # A full-fee deposit cannot override an applicable unresolved visit or
+    # dollar limit. Known nonbinding limits have their own evidence proof.
+    if amount is None and any(set(terms.get("unresolved_limit_ids") or []) -
+            set((terms.get("oop_nonbinding_floor") or {}).get("nonbinding_limit_ids") or [])
+            for terms in scoped_terms):
+        return ("The payer reports an unresolved benefit limit for the planned service. "
+                "Confirm whether the service is covered and which remaining limit applies before collecting.")
     total = sum(row.get("allowed_cents") or 0 for row in rows)
     for index, terms in enumerate(scoped_terms):
         if invariant:
@@ -304,6 +366,58 @@ def contract_blocker(result: dict, benefits: dict, comparison: dict, practice_id
 
 
 
+def _covered_office_zero(payload: dict, selected: dict, terms: dict, day: str, pos: str) -> bool:
+    """Use the payer's active office-service scope with a proven individual medical cap."""
+    from app.insurance.stedi_benefits.fields import _benefit_notes, _network_indicator
+    from app.insurance.stedi_benefits.selection import select_benefit_rows
+
+    code = selected.get("code")
+    category = terms.get("resolved_service_type")
+    if (pos != "11" or code not in {str(value) for value in (*range(99202, 99206), *range(99212, 99216))}
+            or selected.get("units") != 1 or category not in {"98", "BY"}
+            or terms.get("network_status") != "in_network" or terms.get("service_date_matches") is False
+            or terms.get("source_errors") or terms.get("coverage_status_conflict")
+            or terms.get("coverage_dates_invalid") or terms.get("historical_only")
+            or terms.get("diagnosis_unverified_ids") or terms.get("unresolved_limit_ids")
+            or any(terms.get(key) == "required" for key in ("authorization_signal", "referral_signal"))
+            or payload.get("_prebooking_raw_conflicts") or payload.get("_prebooking_card_financial_conflict")):
+        return False
+    individual = (((terms.get("accumulator_evidence") or {}).get("oop") or {}).get("in_network") or {}).get("individual") or {}
+    annual, remaining = individual.get("annual_cents"), individual.get("remaining_cents")
+    if (type(annual) is not int or annual <= 0 or remaining != 0 or individual.get("conflict")
+            or individual.get("network_scope") != "tier" or not individual.get("annual_source_id")
+            or not individual.get("source_id") or individual.get("accumulated_cents") not in {None, annual}):
+        return False
+    chosen = select_benefit_rows(payload, category, True, procedure_code=code, office_visit=True,
+        service_date=day, selected_ids=None, office_service_types=[category, "98", "BY", "96"],
+        place_of_service=pos, visit_context={}, provider_npi=(payload.get("provider") or {}).get("npi"))
+    rows, invalid = dated_rows(payload, chosen.entries, day)
+    if invalid or chosen.network_conflict or chosen.diagnosis_unverified_ids:
+        return False
+    applicable = [row for row in rows if _procedure(row) == code or category in (row.get("serviceTypeCodes") or [])]
+    # A general active medical enrollment is insufficient. The same reply
+    # must report active covered office benefits in the actual provider tier.
+    statuses = [row for row in applicable if not _procedure(row) and row.get("code") in {"1", "status"}
+        and (row["code"] == "1" or str(row.get("status") or "").upper() in {"ACTIVE_COVERAGE", "ACTIVE"})
+        and _network_indicator(row) in {"IN_NETWORK", "Y", "YES"}
+        and str(row.get("authOrCertIndicator") or row.get("priorAuthIndicator") or "").upper()
+            in {"", "N", "NO", "NOT_REQUIRED"}]
+    if not statuses or any(row.get("code") in {"I", "6", "7", "8", "Y"}
+            or row.get("code") == "status" and str(row.get("status") or "").upper()
+                in {"INACTIVE", "INACTIVE_COVERAGE", "NON_COVERED", "PENDING"} for row in applicable):
+        return False
+    if any(re.search(r"\b(?:referral|authorization) (?:is )?required\b", note, re.I)
+        and not re.search(r"\b(?:no referral|required only for|not required)\b", note, re.I)
+        for row in applicable for note in _benefit_notes([row.get("messages"), row.get("additionalInformation")])):
+        return False
+    cap_ids = set(individual.get("evidence_ids") or [])
+    cap_rows = [row for row in rows if row.get("evidence_path") in cap_ids]
+    return bool(cap_rows and len(cap_rows) == len(cap_ids)
+        and all(row.get("code") == "G" and "30" in (row.get("serviceTypeCodes") or [])
+                for row in cap_rows)
+        and {row.get("plan_index") for row in cap_rows} == {row.get("plan_index") for row in statuses})
+
+
 def covered_zero_without_allowance(payload: dict, price: dict, lines: list[dict], day: str, pos: str | None) -> bool:
     """An exhausted applicable OOP balance makes a covered line rate-independent."""
     procedure_payloads = payload.get("_procedure_payloads") or {}
@@ -324,7 +438,13 @@ def covered_zero_without_allowance(payload: dict, price: dict, lines: list[dict]
             return False
         if not any(row.get("code") == "1" or row.get("code") == "status"
                    and str(row.get("status") or "").upper() in {"ACTIVE_COVERAGE", "ACTIVE"} for row in exact):
-            return False
+            if reply and any(_procedure(row) == selected["code"] and (
+                    row.get("code") in {"I", "F", "6", "7", "8", "Y"} or row.get("code") == "status" and
+                    str(row.get("status") or "").upper() in {"INACTIVE", "INACTIVE_COVERAGE", "NON_COVERED", "PENDING"})
+                    for row in rows):
+                return False
+            if not _covered_office_zero(payload, selected, terms, day, pos):
+                return False
     return True
 
 

@@ -196,6 +196,34 @@ def test_invariant_exact_arrival_amount_uses_existing_policy_without_fabricating
     assert '_invariant_share_cents' not in finalized['collection']
 
 
+@pytest.mark.parametrize('oop,policy,expected_basis', [
+    (None, ADVANCE_POLICY, 'refundable_reference_advance'),
+    (50000, ADVANCE_POLICY, 'office_copay'),
+])
+def test_policy_office_advance_with_missing_ordinary_oop_is_refundable(monkeypatch, oop, policy, expected_basis):
+    comparison = {'status': 'matched', 'binding': 'synthetic', 'match_version': 2}
+    benefits = {'active': True, 'network_status': 'in_network', 'network_source': 'clinic_library_contract'}
+    service = {'id': 'office', 'code': '99203', 'units': 1}
+    line = {**service, 'allowed_cents': 10117, 'allowed_basis': 'bcbstx_rate_fallback',
+            'benefits': {'active': True, 'copay_cents': 6000, 'oop_remaining_cents': oop,
+                         'coinsurance_percent': '0', 'deductible_applies': False}}
+    price = {'mode': 'services', 'lines': [line], 'complete': False}
+    monkeypatch.setattr(prebooking_collection, 'configured_policy', lambda *_: policy)
+    monkeypatch.setattr(prebooking_collection.collection_guidance, 'build', lambda *_: {
+        'basis': 'office_copay', 'reason': 'Applicable fixed office amount.'})
+    monkeypatch.setattr(prebooking_collection.encounter_summary, 'build', lambda *_: {
+        'collect_today_cents': 6000, 'complete': False})
+    result = prebooking_collection._prospective_collection(network_participation.NMCT_PRACTICE_ID,
+        'EXAMPLE', benefits, comparison, price, [service], {'source': 'clinic_library_contract'}, False)
+    assert result['amount_cents'] == 6000 and result['basis'] == expected_basis
+    if oop is None:
+        final = prebooking_cash.finalize({'coverage': {'status': 'active_today'}, 'collection': result,
+             'financial_gaps': ['out_of_pocket']}, network_participation.NMCT_PRACTICE_ID,
+             {'stediId': 'EXAMPLE'}, '2026-12-18', [service])
+        assert final['collection']['decision'] == 'deposit'
+        assert final['collection']['estimated_patient_responsibility_cents'] is None
+
+
 @pytest.mark.parametrize('proven,expected_basis,decision',[(True,'verified_zero_share','insured'),
     (False,'claim_after_service','deferred')])
 def test_zero_arrival_decision_requires_verified_zero_evidence(proven, expected_basis, decision):

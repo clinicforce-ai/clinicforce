@@ -165,7 +165,9 @@ def apply(terms: dict, payload: dict, stc: str, code: str, day: str, rules: dict
         elif (kind == "oop" and tier == "in_network" and ind == 0
               and type(individual.get("annual_cents")) is int and individual["annual_cents"] > 0
               and terms.get("oop_id") == ind_id and terms.get("oop_remaining_cents") == 0
-              and terms.get("oop_annual_cents") == individual["annual_cents"]
+              and (terms.get("oop_annual_cents") == individual["annual_cents"]
+                   or _exact_office_individual_limit(scoped.get("individual", []), entries,
+                        payload, code, category, rules.get("place_of_service")))
               and not terms.get("separate_copay_limit") and not terms.get("individual_oop_limit_not_applicable")
               and not terms.get("oop_remaining_conflict_ids") and not terms.get("oop_annual_conflict_ids")
               and all(oop_plan_association(row, payload) == "medical" for row in scoped.get("individual", []))):
@@ -175,6 +177,8 @@ def apply(terms: dict, payload: dict, stc: str, code: str, day: str, rules: dict
             # the family's remaining balance. Retain the family evidence; do
             # not infer how an aggregate family deductible works.
             remaining, source = ind, ind_id
+            terms["oop_annual_cents"] = individual["annual_cents"]
+            terms["oop_annual_id"] = individual.get("annual_source_id")
             mode = "individual_limit_met"
         else:
             # Explicit individual remaining evidence stays usable in the
@@ -210,6 +214,44 @@ def apply(terms: dict, payload: dict, stc: str, code: str, day: str, rules: dict
     terms["requires_review"] = bool(terms["review_reasons"])
 
 
+
+
+def _exact_office_individual_limit(scoped: list[dict], entries: list[dict], payload: dict,
+                                   code: str, category: str, pos: str | None) -> bool:
+    """A named medical plan may return its individual ceiling under office scope."""
+    if (pos != "11" or category not in {"98", "BY"} or not scoped
+            or code not in {str(value) for value in (*range(99202, 99206), *range(99212, 99216))}):
+        return False
+    plans = {row.get("plan_index") for row in scoped}
+    if len(plans) != 1 or None in plans:
+        return False
+    # The annual and remaining rows are from the very same selected office
+    # category, plan, actual tier and setting. They do not stand in for a
+    # missing plan-wide annual value or a different family's accumulator.
+    if any(row.get("code") != "G" or set(row.get("serviceTypeCodes") or []) != {category}
+            or _procedure(row) or _network_indicator(row) not in IN_NETWORK
+            or row.get("diagnosis") or row.get("quantity")
+            or row.get("placesOfService") and {str(place.get("code")) for place in row["placesOfService"] if isinstance(place, dict)} != {pos}
+            for row in scoped):
+        return False
+    for row in scoped:
+        labels = [label.strip() for note in _benefit_notes([row.get("messages"), row.get("additionalInformation")])
+                  for label in note.split(";") if label.strip()]
+        office = [label for label in labels if re.fullmatch(
+            r"(?:OFFICE VISIT|PHYSICIAN OFFICE VISIT|SPECIALIST(?: OFFICE VISIT)?|PHY VISIT - SPECIALIST)"
+            r"(?:\s*-\s*PROFESSIONAL)?", label, re.I)]
+        # A shared office/diagnostic professional limit includes the office
+        # when both categories are explicitly named. A diagnostic-only limit
+        # cannot cap an office service even if the STC is 98.
+        other = [label for label in labels if label not in office]
+        if other and not (office and all(re.fullmatch(
+                r"DIAGNOSTIC MEDICAL PROCEDURE\s*-\s*PROFESSIONAL", label, re.I) for label in other)):
+            return False
+    active_medical = {row.get("plan_index") for row in entries
+            if "30" in (row.get("serviceTypeCodes") or []) and row.get("code") in {"1", "status"}
+            and (row["code"] == "1" or str(row.get("status") or "").upper() in {"ACTIVE_COVERAGE", "ACTIVE"})
+            and oop_plan_association(row, payload) == "medical"}
+    return active_medical == plans
 
 def apply_calculation_rules(terms: dict, rules: dict, issues: list[str]) -> None:
     sequence = terms.get("cost_share_sequence")

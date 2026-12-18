@@ -27,6 +27,7 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
                   client, check_ids: list[str], unresolved: set, provisional: bool,
                   uncertain: bool, inquiry_date: str | None = None, ecw_policy: dict | None = None, portal: bool = False) -> tuple[dict | None, dict, set]:
     async def price(evidence: dict) -> dict | None:
+        prebooking_ecw.update_policy_multiplicity(details, registered)
         prebooking_progress.publish("calculating_collection")
         try:
             calculated = await run_in_threadpool(calculate, practice_id, details, context, payer,
@@ -52,7 +53,6 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
         execution.transaction_states.update(saved.get("transaction_states") or {})
     if saved.get("verified_diagnoses_by_code"):
         details["verified_diagnoses_by_code"] = saved["verified_diagnoses_by_code"]
-    prebooking_ecw.update_policy_multiplicity(details, registered)
     current, evidence = await prebooking_runtime.required("calculate_collection", lambda: price(payload)), payload
     coordination, secondary_contact = saved.get("coordination") or {}, saved.get("secondary_contact")
     if provisional:
@@ -220,22 +220,24 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
         return complete()
 
     diagnostics: dict = saved.get("diagnostics") or {}
-
     async def check_coordination():
-        nonlocal coordination_checked
+        nonlocal coordination_checked, current, evidence
         if coordination_checked:
             return None
         if found := await prebooking_coordination.check(client, evidence, details, payer, context or {}, service_date):
             coordination.update(found)
             diagnostics["coordination_status"] = found["status"]
+            if found["status"] in {"primacy_conflict", "primacy_reported", "primacy_unmapped"}:
+                evidence = {**evidence, "_prebooking_medicare_order_reported": True}
+                current = await price(evidence) or current
         coordination_checked = True
         return None
-
     async def verify_secondary():
         prebooking_progress.publish("checking_secondary_coverage")
         nonlocal current, evidence, registered, secondary_contact
         if not registered and not portal:
             registered = await prebooking_ecw.policy(practice_id, details, service_date) or {}
+            current = await price(evidence) or current
         if not coordination and (payer.get("transactionSupport") or {}).get("coordinationOfBenefits") == "SUPPORTED":
             await check_coordination()
         try:
@@ -258,7 +260,6 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
             current, evidence = result, candidate
             return complete()
         return None
-
     async def verify_medicare_protection():
         nonlocal evidence, current
         found = await prebooking_secondary.verify_medicare_protection(client, evidence, details, context or {}, service_date, inquiry_date, check_ids)
@@ -310,8 +311,7 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
             found = await prebooking_plan_identity.from_card(practice_id, details, payer, service_date, registered)
         if policy := found.pop("policy", None):
             registered = policy
-            if prebooking_ecw.update_policy_multiplicity(details, policy):
-                current = await price(evidence) or current
+            current = await price(evidence) or current
         if found.get("provider_phone"):
             evidence = {**evidence, "_prebooking_card_contact": found["provider_phone"]}
         updated, profile_conflict = prebooking_plan_identity.reconcile_profile_and_card(evidence, found, diagnostics)
@@ -355,8 +355,7 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
         diagnostics["coverage_policy"] = "matched" if found else "no_bound_policy"
         if found:
             registered = found
-            if prebooking_ecw.update_policy_multiplicity(details, registered):
-                current = await price(evidence) or current
+            current = await price(evidence) or current
         return complete()
 
     def unresolved_lines():
@@ -380,6 +379,7 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
         nonlocal registered, current
         if not registered:
             registered = await prebooking_ecw.corroborate(practice_id, details, payer, service_date) or {}
+            current = await price(evidence) or current
         found = await prebooking_clinical_evidence.order_diagnoses(registered, details, lines, service_date)
         diagnostics["clinical_orders"] = "diagnosis_bound" if found else "no_applicable_order_diagnosis"
         if found:

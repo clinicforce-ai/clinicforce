@@ -256,6 +256,21 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
     if direct_zero:
         collection.update(amount_cents=0, basis="out_of_pocket_limit",
             reason="The payer confirmed these services are covered and the applicable in-network out-of-pocket balance is exhausted.")
+    medicare_advance = False
+    if (part_b_active and context and network_participation.is_nmct_practice(practice_id)
+            and not cost_share_protected and collection.get("amount_cents") is None
+            and operational_blocker == "The payer reports another policy that can affect the patient balance."):
+        from app.insurance.collection.medicare_verified_office import prospective_quote
+        try:
+            policy = prebooking_collection.configured_policy(practice_id, payer["stediId"])
+            advance = prospective_quote(details, context, payer, provider, payload, service_date, lines,
+                benefits, comparison, price, review, protection, policy)
+        except (DatabaseError, RuntimeError):
+            advance = None
+        if advance and not prebooking_collection.contract_blocker(result, benefits, comparison,
+                practice_id, context, details, service_date):
+            collection, operational_blocker, medicare_advance = advance, None, True
+            allowed_total = sum(row["allowed_cents"] for row in priced_rows.values())
     if operational_blocker:
         collection = _unresolved_collection()
     collection_gap = collection["reason"] if collection["amount_cents"] is None else ""
@@ -279,10 +294,10 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
         priced_lines.append({"code": selected["code"], "units": selected["units"],
                              "role": visit_estimate.clinical_group(selected["code"]),
                              "service_type": visit_estimate.service_type(selected["code"], {}),
-                             "allowed_cents": allowed if price_ready or sourced else None,
-                             "patient_cents": patient_amount if ready or reconciled_line else None,
-                             "rate_source": row.get("rate_source") if price_ready or sourced else None,
-                             "rate_basis": row.get("allowed_basis") if price_ready or sourced else None,
+                             "allowed_cents": allowed if price_ready or sourced or medicare_advance else None,
+                             "patient_cents": patient_amount if (ready or reconciled_line) and not medicare_advance else None,
+                             "rate_source": row.get("rate_source") if price_ready or sourced or medicare_advance else None,
+                             "rate_basis": row.get("allowed_basis") if price_ready or sourced or medicare_advance else None,
                              "benefits": _terms(row.get("benefits") or {}),
                              "issues": row.get("issues") or [], "conditions": row.get("conditions") or []})
     blockers = []
@@ -352,6 +367,10 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
         gaps.append("secondary_coverage")
     if any((row.get("benefits") or {}).get("diagnosis_unverified_ids") for row in priced_rows.values()):
         gaps.append("diagnosis_applicability")
+    if amount is None and any(set((row.get("benefits") or {}).get("unresolved_limit_ids") or []) -
+            set(((row.get("benefits") or {}).get("oop_nonbinding_floor") or {}).get("nonbinding_limit_ids") or [])
+            for row in priced_rows.values()):
+        gaps.append("service_coverage")
     if amount is None and operational_blocker:
         if benefits.get("has_secondary") or benefits.get("reported_secondary_payer") or details.get("ecw_multiple_policies"):
             gaps.append("secondary_coverage")
@@ -359,9 +378,11 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
             gaps.append("out_of_pocket")
         elif "authorization" in operational_blocker or "referral" in operational_blocker:
             gaps.append("payer_requirements")
+        elif "benefit limit" in operational_blocker:
+            gaps.append("service_coverage")
         elif "QMB" in operational_blocker:
             gaps.append("billing_protection")
-    if amount is None or not ready and not reference_ready:
+    if not direct_zero and (amount is None or not ready and not reference_ready):
         if not operational_blocker and ready and ("no approved policy" in collection_gap or "after the claim" in collection_gap):
             gaps.append("clinic_collection_policy")
         if not operational_blocker and ready and "Explanation of Estimate" in collection_gap:
@@ -434,7 +455,8 @@ def apply_independent_office_component(estimate: dict, practice_id: str, details
             or (estimate.get("collection") or {}).get("amount_cents") is not None
             or "98" in (unresolved or set()) or provisional or estimate.get("deposit_protected") or details.get("collection_blocker")
             or estimate.get("qmb_protected") or estimate.get("cost_share_protected")
-            or estimate.get("collection_blocker") not in (None, "ClinicForce could not establish coverage for every planned service.")
+            or estimate.get("collection_blocker") not in (None, "ClinicForce could not establish coverage for every planned service.",
+                prebooking_collection.POTENTIAL_OOP_ZERO_BLOCKER)
             or set(estimate.get("financial_gaps") or []) & {"billing_protection", "secondary_coverage", "provider_network", "network_tier"}):
         return
     scoped = estimate.get("_pricing_scope") or {}

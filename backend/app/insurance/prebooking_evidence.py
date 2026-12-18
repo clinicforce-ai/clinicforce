@@ -307,6 +307,7 @@ def pricing_facts(result: dict | None) -> list[dict]:
                       "allowed_cents": line.get("allowed_cents"), "patient_cents": line.get("patient_cents"),
                       "rate_basis": line.get("rate_basis"), "issues": line.get("issues") or [],
                       "arrival_cost_share_range": matched.get("arrival_cost_share_range"),
+                      "arrival_office_scope_floor": matched.get("arrival_office_scope_floor"),
                       "terms": {key: terms.get(key) for key in (
                           "copay_cents", "coinsurance_percent", "deductible_annual_cents",
                           "deductible_remaining_cents", "deductible_applicability", "oop_annual_cents",

@@ -440,6 +440,10 @@ def price_lines(codes: list[dict], rates: list[dict], benefits: dict, rules: dic
             outcome_range = prebooking_invariants.collection_outcomes(applied, {**line, 'rate_id': rate.get('id')}, line_rules)
             if outcome_range is not None:
                 line['arrival_cost_share_range'] = outcome_range
+        if rules.get('prospective_accumulators') and not alternatives and len(codes) == 1 and line_payload is not None:
+            if office_floor := prebooking_invariants.office_scope_floor(applied, {**line, 'rate_id': rate.get('id')},
+                    line_payload, service_date, line_rules):
+                line['arrival_office_scope_floor'] = office_floor
         lines.append(line)
         prior_unresolved = prior_unresolved or line['calculation'] is None
     service_issues = [] if alternatives else cpt_rules.service_selection_issues([line['code'] for line in lines])

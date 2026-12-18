@@ -178,6 +178,86 @@ def test_verified_medicare_office_collects_primary_share_before_blue_cross():
     assert encounter_summary.build(tampered)['collect_today_cents'] is None
 
 
+@pytest.mark.parametrize(('override', 'amount'), [
+    ('complete', 2392), ('verified_payment', 1392), ('wrong_order', None), ('extra_policy', None),
+    ('different_chart', None), ('wrong_day', None), ('wrong_provider', None), ('wrong_identity', None),
+    ('different_service', None), ('different_secondary', None), ('qmb', None), ('raw_msp', None),
+    ('part_d', 2392), ('medical_other_payer', None), ('matching_secondary', 2392),
+    ('card_conflict', None), ('deferral_policy', None), ('copay_only_policy', None),
+    ('payer_order_conflict', None), ('secondary_payment', None), ('expired_fee', None),
+    ('unresolved_limit', None), ('no_collection', None),
+])
+def test_prospective_verified_medicare_office_uses_same_bounded_advance(override, amount):
+    from app.insurance.collection.medicare_verified_office import prospective_quote
+
+    day, npi, member = '2026-12-02', '1234567893', '1AA2DD3CC45'
+    details = {'given_name': 'Pat', 'family_name': 'Example', 'member_id': member,
+               'birth_date': '1980-01-01', 'relationship': 'self'}
+    first = {'member_id': member, 'insurer_text': 'Medicare of Texas', 'order': 1,
+             'source': {'coverage_id': 'synthetic-primary', '_patient_id': 'synthetic-chart'}}
+    second = {'member_id': 'EXAMPLE-SECONDARY', 'insurer_text': 'Blue Cross Blue Shield Texas', 'order': 2,
+              'source': {'coverage_id': 'synthetic-secondary', '_patient_id': 'synthetic-chart'}}
+    details['_prebooking_ecw_policy'] = {**first, 'multiple': True, 'service_date': day, 'active_count': 2,
+                                         'other_policies': [second]}
+    policy = details['_prebooking_ecw_policy']
+    context = {'rendering_npi': npi, 'billing_npi': npi, 'place_of_service': '11'}
+    payer = {'stediId': 'CMS', 'displayName': 'National Centers for Medicare & Medicaid Services'}
+    provider = {'npi': npi}
+    raw = ('ST*271*0001~HL*1**20*1~NM1*PR*2*CMS*****PI*CMS~'
+           f'HL*2*1*21*1~NM1*1P*2*EXAMPLE CLINIC*****XX*{npi}~'
+           f'HL*3*2*22*0~NM1*IL*1*EXAMPLE*PAT****MI*{member}~DMG*D8*19800101~'
+           'EB*1*IND*30*MB~EB*C*IND*30*MB**29*0~EB*A*IND*30*MB****.2~SE*11*0001~')
+    payload = {'id': 'ec_synthetic-medical', 'payerId': 'CMS', 'payer': {'identification': 'CMS'},
+               'provider': provider.copy(), 'x12': raw, 'subscriber': {
+                   'memberId': member, 'dateOfBirth': details['birth_date'],
+                   'name': {'person': {'firstName': 'Pat', 'lastName': 'Example'}}},
+               'plans': [{'benefits': {'statuses': [{'insuranceType': 'MEDICARE_PART_B',
+                   'status': 'ACTIVE_COVERAGE', 'service': {'system': 'STC', 'value': '30'}}]}}]}
+    comparison = {'status': 'matched', 'binding': 'synthetic-current', 'match_version': 2}
+    terms = {'active': True, 'deductible_remaining_cents': 0, 'coinsurance_percent': '20.0'}
+    benefits = {**terms, 'original_medicare': True, 'has_secondary': True, 'qmb_status': 'unknown'}
+    line = {'id': 'office', 'code': '99203', 'units': 1}
+    priced = {**line, 'allowed_cents': 11960, 'unit_allowed_cents': 11960,
+              'allowed_basis': 'medicare_fee_schedule', 'rate_effective_from': '2026-11-13',
+              'rate_resolution': {'status': 'RESOLVED'}, 'benefits': terms}
+    price = {'mode': 'services', 'lines': [priced]}
+    review, protection, clinic_policy = {}, {}, {}
+    if override == 'verified_payment': review['payments'] = {'reference': 'synthetic', 'amount_cents': 1000}
+    if override == 'wrong_order': second['order'] = 1
+    if override == 'extra_policy': policy['active_count'] = 3
+    if override == 'different_chart': second['source']['_patient_id'] = 'different-chart'
+    if override == 'wrong_day': policy['service_date'] = '2026-12-01'
+    if override == 'wrong_provider': payload['provider']['npi'] = '1234567894'
+    if override == 'wrong_identity': payload['subscriber']['memberId'] = '1AB2DD3CC45'
+    if override == 'different_service': priced['code'] = '99204'
+    if override == 'different_secondary': second['insurer_text'] = 'Example Commercial'
+    if override == 'qmb': protection['status'] = 'qmb'
+    if override == 'raw_msp': payload['x12'] = raw.replace('SE*11*0001~', 'EB*R*IND*30*MB~SE*12*0001~')
+    if override == 'part_d':
+        payload['x12'] = raw.replace('SE*11*0001~', 'EB*R**88*OT~SE*12*0001~')
+        payload['plans'][0]['benefits']['otherOrAdditionalPayer'] = [{
+            'insuranceType': 'PRESCRIPTION_DRUG_COVERAGE', 'service': {'system': 'STC', 'value': '88'}}]
+    if override in {'medical_other_payer', 'matching_secondary'}:
+        role = 'PRIMARY_PAYER' if override == 'medical_other_payer' else 'SECONDARY_PAYER'
+        payload['plans'][0]['benefits']['otherOrAdditionalPayer'] = [{
+            'service': {'system': 'STC', 'value': '30'}, 'relatedEntities': [{
+                'type': role, 'name': {'organization': second['insurer_text']}}]}]
+    if override == 'card_conflict': payload['_prebooking_card_financial_conflict'] = True
+    if override == 'deferral_policy': clinic_policy['mode'] = 'defer_to_claim'
+    if override == 'copay_only_policy': clinic_policy['mode'] = 'collect_verified_copay'
+    if override == 'payer_order_conflict': payload['_prebooking_medicare_order_reported'] = True
+    if override == 'secondary_payment': payload['_verified_coordination'] = {'mode': 'verified_secondary_percentage'}
+    if override == 'expired_fee': priced['rate_effective_to'] = '2026-11-30'
+    if override == 'unresolved_limit': terms['unresolved_limit_ids'] = ['benefit-limit']
+    if override == 'no_collection': review['billing_note'] = {'kind': 'no_collection'}
+    decision = prospective_quote(details, context, payer, provider, payload, day, [line], benefits,
+                                 comparison, price, review, protection, clinic_policy)
+    assert (decision or {}).get('amount_cents') == amount
+    if amount is not None:
+        assert decision['basis'] == 'medicare_verified_office_advance'
+        assert 'refund' in decision['reason'].lower()
+
+
 def test_cms_271_networkless_part_b_terms_reach_saved_benefits():
     from app.api.routers import commercial_estimator as api
 

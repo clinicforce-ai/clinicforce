@@ -159,3 +159,278 @@ def test_financial_judgment_keeps_repeated_cpt_line_evidence_distinct():
     assert first['terms']['copay_id'] == 'first-copay'
     assert first['arrival_cost_share_range']['minimum_cents'] == 6000
     assert second['terms']['copay_id'] == 'second-copay'
+
+
+def _office_scope_evidence(copays=(25, 40)):
+    def row(stc, **fields):
+        return {'service': {'system': 'STC', 'value': stc}, 'coverageLevel': 'INDIVIDUAL',
+                'network': {'indicator': 'IN_NETWORK'}, **fields}
+
+    categories = ('BY', '96')
+    payload = {'plans': [{'name': 'Example PPO', 'benefits': {
+        'statuses': [row('30', status='ACTIVE_COVERAGE')],
+        'coPayment': [row(stc, amount=str(amount), timePeriod='VISIT',
+                          **({'messages': ['SPECIALIST']} if stc == '96' else {}))
+                      for stc, amount in zip(categories, copays)],
+        'coInsurance': [row(stc, percent='0', timePeriod='VISIT',
+                            **({'messages': ['SPECIALIST']} if stc == '96' else {}))
+                        for stc in categories],
+        'deductible': [row('30', amount='500', timePeriod='REMAINING'),
+                       row('30', amount='998.90', timePeriod='REMAINING', coverageLevel='FAMILY'),
+                       *[row(stc, amount='0', timePeriod=period, coverageLevel=level,
+                              **({'messages': ['SPECIALIST']} if stc == '96' else {}))
+                         for stc in categories for level in ('INDIVIDUAL', 'FAMILY')
+                         for period in ('CALENDAR_YEAR', 'REMAINING')]],
+        'outOfPocket': [row('30', amount=amount, timePeriod=period, coverageLevel=level)
+                        for level, amount, period in (
+                            ('INDIVIDUAL', '1500', 'CALENDAR_YEAR'), ('INDIVIDUAL', '227.53', 'YEAR_TO_DATE'),
+                            ('INDIVIDUAL', '1272.47', 'REMAINING'), ('FAMILY', '3000', 'CALENDAR_YEAR'),
+                            ('FAMILY', '622.09', 'YEAR_TO_DATE'), ('FAMILY', '2377.91', 'REMAINING'))],
+    }}]}
+    rules = {'prospective_accumulators': True, 'place_of_service': '11', 'provider_specialties': ['Neurology'],
+             'cost_share': 'payer_returned', 'office_service_types': ['BQ', '98', 'BY', '1']}
+    terms = {'active': True, 'network_status': 'in_network'}
+    line = {'code': '99203', 'id': 'office', 'units': 1, 'allowed_cents': 10036,
+            'allowed_basis': 'payer_fee_schedule', 'rate_id': 'synthetic-office-allowance'}
+    return payload, rules, terms, line
+
+
+@pytest.mark.parametrize('copays,expected', [((25, 40), (2500, 4000)), ((0, 0), (0, 0)), ((0, 40), None)])
+def test_office_scope_floor_preserves_distinct_service_alternatives(copays, expected):
+    from app.insurance.prebooking_invariants import office_scope_floor
+
+    payload, rules, terms, line = _office_scope_evidence(copays)
+    proof = office_scope_floor(terms, line, payload, '2026-12-17', rules)
+    if expected is None:
+        assert proof is None
+    else:
+        assert (proof['minimum_cents'], proof['maximum_cents']) == expected
+        assert proof['service_categories'] == ['96', 'BY']
+        assert 'plans[0].benefits.coPayment[0]' in proof['benefit_evidence_ids']
+        assert 'plans[0].benefits.coPayment[1]' in proof['benefit_evidence_ids']
+        if expected[1] > 0:
+            assert 'plans[0].benefits.outOfPocket[2]' in proof['benefit_evidence_ids']
+            assert 'plans[0].benefits.outOfPocket[5]' in proof['benefit_evidence_ids']
+
+
+@pytest.mark.parametrize('blocker', ['unknown_auth', 'conditional', 'low_family_oop', 'raw_conflict',
+                                    'unknown_deductible', 'low_allowed', 'other_plan', 'other_service',
+                                    'excluded_service', 'modifier', 'limit'])
+def test_office_scope_floor_never_erases_material_conditions(blocker):
+    from app.insurance.prebooking_invariants import office_scope_floor
+
+    payload, rules, terms, line = _office_scope_evidence()
+    benefits = payload['plans'][0]['benefits']
+    if blocker == 'unknown_auth':
+        benefits['coPayment'][1]['priorAuthIndicator'] = 'U'
+    elif blocker == 'conditional':
+        benefits['coPayment'][1]['messages'] = ['SPECIALIST ONLY AFTER FIRST VISIT']
+    elif blocker == 'low_family_oop':
+        benefits['outOfPocket'][4]['amount'] = '2995'
+        benefits['outOfPocket'][5]['amount'] = '5'
+    elif blocker == 'raw_conflict':
+        payload['_prebooking_raw_conflicts'] = [{'evidence_path': 'x12:EB:1'}]
+    elif blocker == 'unknown_deductible':
+        del benefits['deductible'][-2:]
+    elif blocker == 'low_allowed':
+        line['allowed_cents'] = 2000
+    elif blocker == 'other_plan':
+        payload['plans'].append({'name': 'Other medical plan', 'benefits': {'statuses': [
+            {'service': {'system': 'STC', 'value': '30'}, 'status': 'ACTIVE_COVERAGE'}]}})
+    elif blocker == 'other_service':
+        benefits['coPayment'].append({**benefits['coPayment'][0], 'service': {'system': 'STC', 'value': '98'}, 'amount': '0'})
+    elif blocker == 'excluded_service':
+        benefits['exclusions'] = [{'service': {'system': 'STC', 'value': 'BY'}, 'messages': ['NOT COVERED']}]
+    elif blocker == 'modifier':
+        line['modifiers'] = ['25']
+    else:
+        benefits['limitations'] = [{**benefits['coPayment'][0], 'messages': ['MAXIMUM VISITS']}]
+    assert office_scope_floor(terms, line, payload, '2026-12-17', rules) is None
+
+
+def test_fixed_scope_proof_is_independent_of_missing_contract_allowance():
+    from app.insurance.prebooking_invariants import office_scope_floor
+
+    payload, rules, terms, line = _office_scope_evidence()
+    line.update(allowed_cents=None, allowed_basis=None)
+    assert office_scope_floor(terms, line, payload, '2026-12-17', rules)['minimum_cents'] == 2500
+
+
+def test_office_scope_family_deductible_met_proves_zero_without_annual_individual_limit():
+    """Ordinal 112: shared zero copays, exact zero coinsurance, met household deductible."""
+    from app.insurance.prebooking_invariants import office_scope_floor
+
+    payload, rules, terms, line = _office_scope_evidence((0, 0))
+    benefits = payload['plans'][0]['benefits']
+    for row in benefits['coPayment']:
+        row['network']['indicator'] = 'IN_AND_OUT_OF_NETWORK'
+    family = {'service': {'system': 'STC', 'value': '30'}, 'coverageLevel': 'FAMILY'}
+    benefits['deductible'] = [
+        {**family, 'network': {'indicator': 'IN_AND_OUT_OF_NETWORK'}, 'amount': '5000', 'timePeriod': 'CALENDAR_YEAR'},
+        {**family, 'network': {'indicator': 'IN_NETWORK'}, 'amount': '5000', 'timePeriod': 'YEAR_TO_DATE'},
+        {**family, 'network': {'indicator': 'IN_NETWORK'}, 'amount': '0', 'timePeriod': 'REMAINING'}]
+    benefits['outOfPocket'] = [row for row in benefits['outOfPocket'] if row['coverageLevel'] == 'FAMILY']
+    proof = office_scope_floor(terms, line, payload, '2026-12-17', rules)
+    assert proof['minimum_cents'] == proof['maximum_cents'] == 0
+    assert 'plans[0].benefits.deductible[2]' in proof['benefit_evidence_ids']
+    benefits['deductible'][1]['amount'] = '4990'
+    benefits['deductible'][2]['amount'] = '10'
+    assert office_scope_floor(terms, line, payload, '2026-12-17', rules) is None
+
+
+def test_office_scope_zero_annual_service_deductibles_do_not_require_remaining_values():
+    """Ordinal 116: scoped annual zero deductible under both candidate services."""
+    from app.insurance.prebooking_invariants import office_scope_floor
+
+    payload, rules, terms, line = _office_scope_evidence((20, 45))
+    benefits = payload['plans'][0]['benefits']
+    benefits['deductible'] = [row for row in benefits['deductible']
+                             if row['service']['value'] == '30' or row['timePeriod'] != 'REMAINING']
+    proof = office_scope_floor(terms, line, payload, '2026-12-17', rules)
+    assert (proof['minimum_cents'], proof['maximum_cents']) == (2000, 4500)
+    assert 'plans[0].benefits.deductible[3]' in proof['benefit_evidence_ids']
+
+
+@pytest.mark.parametrize('copays,expected,basis', [((25, 40), 2500, 'office_copay'),
+    ((0, 0), 0, 'invariant_service_share')])
+def test_prospective_collection_uses_proven_service_floor_instead_of_fee_deposit(monkeypatch, copays, expected, basis):
+    from app.insurance import network_participation, prebooking_collection
+    from app.insurance.prebooking_invariants import office_scope_floor
+
+    payload, rules, terms, line = _office_scope_evidence(copays)
+    proof = office_scope_floor(terms, line, payload, '2026-12-17', rules)
+    price = {'mode': 'services', 'complete': False, 'lines': [
+        {**line, 'benefits': terms, 'arrival_office_scope_floor': proof}]}
+    top = {**terms, 'network_source': 'clinic_library_contract'}
+    comparison = {'status': 'matched', 'binding': 'synthetic-binding', 'match_version': 2}
+    monkeypatch.setattr(prebooking_collection, 'configured_policy', lambda *_: {})
+    monkeypatch.setattr(prebooking_collection.collection_guidance, 'build', lambda *_: {'basis': 'needs_review'})
+    monkeypatch.setattr(prebooking_collection.encounter_summary, 'build', lambda *_: {'complete': False})
+    selected = [{'code': '99203', 'id': 'office', 'units': 1}]
+    collection = prebooking_collection._prospective_collection(network_participation.NMCT_PRACTICE_ID,
+        'EXAMPLE', top, comparison, price, selected, None, False)
+    assert collection['amount_cents'] == expected
+    assert collection['basis'] == basis
+    if expected == 0:
+        assert collection['_invariant_share_cents'] == 0
+    assert prebooking_collection._prospective_collection(network_participation.NMCT_PRACTICE_ID,
+        'EXAMPLE', {**top, 'has_secondary': True}, comparison, price, selected, None, False)['amount_cents'] is None
+
+
+def test_unresolved_applicable_service_limit_blocks_refundable_deposit_but_not_proven_nonbinding_limit():
+    from app.insurance import prebooking_collection
+
+    terms = {'unresolved_limit_ids': ['plans[0].benefits.limitations[6]'], 'active': True}
+    price = {'lines': [{'benefits': terms}]}
+    assert 'unresolved benefit limit' in prebooking_collection.operational_blocker({}, price, {'amount_cents': None})
+    terms['oop_nonbinding_floor'] = {'nonbinding_limit_ids': ['plans[0].benefits.limitations[6]']}
+    assert prebooking_collection.operational_blocker({}, price, {'amount_cents': None}) is None
+
+
+@pytest.mark.parametrize('blocker,expected', [(None, True), ('no_active_office', False),
+    ('wrong_network', False), ('no_annual_ceiling', False), ('adverse_office', False),
+    ('unknown_limit', False), ('other_plan', False), ('explicit_auth', False), ('not_office', False)])
+def test_exhausted_individual_oop_with_exact_active_office_category(blocker, expected):
+    from app.insurance import prebooking_collection
+
+    payload, _rules, _terms, _line = _office_scope_evidence()
+    benefits = payload['plans'][0]['benefits']
+    benefits['statuses'].append({'service': {'system': 'STC', 'value': 'BY'},
+        'status': 'ACTIVE_COVERAGE', 'coverageLevel': 'INDIVIDUAL', 'network': {'indicator': 'IN_NETWORK'}})
+    benefits['outOfPocket'][1]['amount'] = '1500'
+    benefits['outOfPocket'][2]['amount'] = '0'
+    ids = [f'plans[0].benefits.outOfPocket[{index}]' for index in range(3)]
+    terms = {'active': True, 'network_status': 'in_network', 'resolved_service_type': 'BY',
+        'oop_remaining_cents': 0, 'oop_id': ids[2], 'oop_balance_scope': 'individual_limit_met',
+        'accumulator_evidence': {'oop': {'in_network': {'individual': {
+            'annual_cents': 150000, 'accumulated_cents': 150000, 'remaining_cents': 0, 'conflict': False,
+            'annual_source_id': ids[0], 'source_id': ids[2], 'network_scope': 'tier', 'evidence_ids': ids}}}}}
+    selected = {'id': 'office', 'code': '99213', 'units': 1}
+    if blocker == 'no_active_office':
+        benefits['statuses'].pop()
+    elif blocker == 'wrong_network':
+        benefits['statuses'][-1]['network']['indicator'] = 'OUT_OF_NETWORK'
+    elif blocker == 'no_annual_ceiling':
+        terms['accumulator_evidence']['oop']['in_network']['individual']['annual_cents'] = None
+    elif blocker == 'adverse_office':
+        benefits['statuses'].append({**benefits['statuses'][-1], 'status': 'INACTIVE'})
+        terms['coverage_status_conflict'] = True
+    elif blocker == 'unknown_limit':
+        terms['unresolved_limit_ids'] = ['plans[0].benefits.limitations[0]']
+    elif blocker == 'other_plan':
+        payload['plans'].append({'name': 'Other PPO', 'benefits': {'statuses': [benefits['statuses'].pop()]}})
+    elif blocker == 'explicit_auth':
+        benefits['statuses'][-1]['priorAuthIndicator'] = 'REQUIRED'
+    elif blocker == 'not_office':
+        selected['code'] = '95911'
+    price = {'lines': [{'id': 'office', 'benefits': terms}]}
+    assert prebooking_collection.covered_zero_without_allowance(payload, price, [selected], '2026-12-17', '11') == expected
+
+
+def test_limit_payer_call_asks_about_base_coverage_and_additional_allowance():
+    from app.insurance import prebooking_payer_call
+
+    result = {'payer': 'UnitedHealthcare', 'collection': {'amount_cents': 0, 'decision': 'deferred'},
+              'financial_gaps': ['service_coverage'],
+              'collection_blocker': 'The payer reports an unresolved benefit limit for the planned service.'}
+    call = prebooking_payer_call.guidance(result, {'stediId': '87726', 'displayName': 'UnitedHealthcare'},
+        [{'code': '99203', 'units': 1}], '2026-12-17', pos='11')
+    assert call['phone'] == '1-877-842-3210'
+    assert 'base covered service' in call['questions'][1]
+    assert 'no extra allowance' in call['questions'][1]
+    assert '99203' in call['script'] and 'POS 11' in call['script']
+
+
+@pytest.mark.parametrize('mode,separate,expected', [(None, False, 0), ('aggregate', False, 185409), (None, True, None)])
+def test_exact_office_individual_oop_maximum_does_not_need_general_annual_limit(mode, separate, expected):
+    """Ordinal 152: exact office IND ceiling exhausted while family has positive balance."""
+    from app.insurance.stedi_benefits import accumulators
+
+    def row(stc, **fields):
+        return {'service': {'system': 'STC', 'value': stc}, 'coverageLevel': 'INDIVIDUAL',
+                'network': {'indicator': 'IN_NETWORK'}, **fields}
+
+    benefits = {'statuses': [row('30', status='ACTIVE_COVERAGE')],
+                'coPayment': [row('98', amount='40', timePeriod='VISIT', messages=['OFFICE VISIT'])],
+                'outOfPocket': [
+                    row('98', coverageLevel=level, amount=amount, timePeriod=period,
+                        placesOfService=[{'code': '11'}],
+                        messages=['Diagnostic Medical Procedure - Professional; Office Visit - Professional'])
+                    for level, amount, period in (
+                        ('INDIVIDUAL', '2500', 'CALENDAR_YEAR'), ('INDIVIDUAL', '0', 'REMAINING'),
+                        ('FAMILY', '5000', 'CALENDAR_YEAR'), ('FAMILY', '1854.09', 'REMAINING'))]}
+    payer = {'plans': [{'name': 'Example PPO', 'benefits': benefits}]}
+    terms = commercial.normalize_stedi_271(payer, '98', True, procedure_code='99214',
+        service_date='2026-12-17', place_of_service='11', provider_specialties=['Neurology'])
+    terms.update(network_status='in_network', separate_copay_limit=separate)
+    rules = {'place_of_service': '11', 'provider_specialties': ['Neurology'], 'office_service_types': ['98']}
+    if mode:
+        rules['oop_family_rule'] = mode
+    accumulators.apply(terms, payer, '98', '99214', '2026-12-17', rules)
+    assert terms['oop_remaining_cents'] == expected
+    if expected == 0:
+        assert terms['oop_balance_scope'] == 'individual_limit_met'
+        assert terms['oop_annual_cents'] == 250000
+        assert terms['oop_annual_id'] == 'plans[0].benefits.outOfPocket[0]'
+
+
+@pytest.mark.parametrize('amount', [None, 4000])
+def test_potentially_controlling_exhausted_oop_blocks_positive_copay_or_deposit(amount):
+    from app.insurance import prebooking_collection
+
+    terms = {'network_status': 'in_network', 'oop_balance_scope': 'family_rule_unverified',
+             'accumulator_evidence': {'oop': {'in_network': {
+                 'individual': {'remaining_cents': 0}, 'family': {'remaining_cents': 185409}}}}}
+    price = {'lines': [{'benefits': terms}]}
+    assert prebooking_collection.operational_blocker({}, price, {'amount_cents': amount}) == prebooking_collection.POTENTIAL_OOP_ZERO_BLOCKER
+    terms['separate_copay_limit'] = True
+    assert prebooking_collection.operational_blocker({}, price, {'amount_cents': amount}) is None
+
+
+def test_one_exhausted_service_does_not_suppress_independently_calculated_other_service():
+    from app.insurance import prebooking_collection
+
+    zero = {'benefits': {'oop_remaining_cents': 0}, 'calculation': {'patient_cents': 0}}
+    positive = {'benefits': {'oop_remaining_cents': 10000}, 'calculation': {'patient_cents': 2500}}
+    assert prebooking_collection.operational_blocker({}, {'lines': [zero, positive]},
+                                                      {'amount_cents': 2500}) is None

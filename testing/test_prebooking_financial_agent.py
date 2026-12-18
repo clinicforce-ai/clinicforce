@@ -392,6 +392,14 @@ def test_verified_payment_requires_the_same_evidence_bound_appointment(monkeypat
     args = (OFFICE, "60054", DAY, [line], "bound-patient", "bound-plan")
     assert prebooking_saved_financials.review(PRACTICE, {**PERSON, "appointment_id": "matched"}, *args)["payments"]["amount_cents"] == 1250
     assert not prebooking_saved_financials.review(PRACTICE, {**PERSON, "appointment_id": "different"}, *args).get("payments")
+    saved["visit"]["result"].update(billing_note={"kind": "no_collection"}, card_check={"status": "conflict"},
+                                     coordination={"status": "primacy_conflict"})
+    exact = prebooking_saved_financials.review(PRACTICE, {**PERSON, "appointment_id": "matched"}, *args)
+    unrelated = prebooking_saved_financials.review(PRACTICE, {**PERSON, "appointment_id": "different"}, *args)
+    assert exact["billing_note"] == {"kind": "no_collection"}
+    assert exact["card_check"] == {"status": "conflict"}
+    assert exact["coordination"] == {"status": "primacy_conflict"}
+    assert not {"billing_note", "card_check", "coordination"} & unrelated.keys()
 
 
 def test_self_pay_uses_verified_final_word_table_when_rds_schedule_is_missing(monkeypatch):

@@ -352,3 +352,32 @@ def test_retained_general_remote_rows_avoid_a_redundant_category_inquiry():
     assert prebooking_evidence.returned_remote_category(result) == {"9"}
     result["_pricing_scope"]["priced_rows"]["line"]["benefits"]["copay_cents"] = None
     assert prebooking_evidence.returned_remote_category(result) == set()
+
+
+@pytest.mark.parametrize("problem", [None, "different_member", "expired", "reversed", "missing_chart", "third_policy"])
+def test_retained_order_does_not_discard_secondary_or_invent_chart_fields(problem):
+    from testing.prebooking_production_replay import retained_ordered_policy
+
+    source = {"_patient_id": "synthetic-chart", "coverage_id": "primary", "active_coverages": 2,
+              "coverage_records": [
+                  {"id": "primary", "status": "active", "order": 1, "member_id": "SYNTHETIC-A", "payer": ["Medicare"]},
+                  {"id": "secondary", "status": "active", "order": 2, "member_id": "SYNTHETIC-B", "payer": ["Blue Cross"]}]}
+    details = {"member_id": "SYNTHETIC-A"}
+    if problem == "different_member":
+        details["member_id"] = "OTHER"
+    elif problem == "expired":
+        source["coverage_records"][1]["period"] = {"end": "2026-12-01"}
+    elif problem == "reversed":
+        source["coverage_records"][0]["order"] = 2
+    elif problem == "missing_chart":
+        source.pop("_patient_id")
+    elif problem == "third_policy":
+        source["active_coverages"] = 3
+    result = retained_ordered_policy(source, details, "2026-12-17")
+    if problem:
+        assert result is None
+    else:
+        assert result["service_date"] == "2026-12-17" and result["active_count"] == 2
+        assert result["source"]["_patient_id"] == result["other_policies"][0]["source"]["_patient_id"]
+        assert result["other_policies"][0]["order"] == 2
+        assert "subscriber_given_name" not in result["other_policies"][0]

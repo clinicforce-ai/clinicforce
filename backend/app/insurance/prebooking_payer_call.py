@@ -118,7 +118,7 @@ _QUESTIONS = {
     "plan_product": ("What is the exact medical product, group, and network name?",),
     "provider_network": ("Is this rendering provider participating at this location, and in which benefit tier?",),
     "service_coverage": ("Are the planned codes covered at this place of service, with these modifiers and units?",),
-    "cost_sharing": ("What copay and coinsurance apply to each service? Do they apply together, in which order, and once per visit or per service?",),
+    "cost_sharing": ("Which benefit tier applies to this provider and location, and what copay and coinsurance apply to each service? Do they apply together, in which order, and once per visit or per service?",),
     "deductible": ("Does the deductible apply to each service? What balances remain, and which individual or family accumulator controls?",),
     "out_of_pocket": ("Which out-of-pocket cap applies to each charge, what remains, and are the individual and family thresholds embedded?",),
     "payer_allowance": ("What is the applicable out-of-network allowance per CPT, modifier, POS and unit, and may the provider balance bill?",),
@@ -142,6 +142,10 @@ def guidance(result: dict, payer: dict, selected: list[dict], service_date: str,
     if not missing:
         return None
     questions = [question for key in missing for question in _QUESTIONS[key]]
+    if "service_coverage" in missing and "benefit limit" in str(result.get("collection_blocker") or "").casefold():
+        questions.append("For each planned CPT, does the reported benefit dollar or visit limit restrict the base covered service, "
+                         "or only an additional allowance? If the limit is zero, does that mean no base coverage or no extra allowance? "
+                         "Confirm the remaining applicable limit and resulting patient cost sharing.")
     use_secondary = secondary and missing == ["secondary_coverage"] and result.get("coordination_status") in {
         "secondary_verified", "secondary_terms_verified", "secondary_eligibility_unconfirmed", "secondary_member_unconfirmed"}
     if use_secondary:

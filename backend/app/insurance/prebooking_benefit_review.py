@@ -17,7 +17,18 @@ def arrival_candidate(estimate: dict | None, gaps: set[str]) -> dict | None:
     cents, basis = collection.get('amount_cents'), collection.get('basis')
     scope = result.get('_pricing_scope') or {}
     benefits = scope.get('benefits') or {}
-    if (type(cents) is not int or cents <= 0 or not gaps
+    rows = list((scope.get('priced_rows') or {}).values())
+    office_floor = rows[0].get('arrival_office_scope_floor') if len(rows) == 1 else None
+    floor_verified = bool(office_floor and basis in {'office_copay', 'invariant_service_share'}
+                          and type(cents) is int and type(office_floor.get('minimum_cents')) is int
+                          and type(office_floor.get('maximum_cents')) is int
+                          and 0 <= cents <= office_floor['minimum_cents'])
+    zero_verified = bool(floor_verified and basis == 'invariant_service_share'
+                         and office_floor['minimum_cents'] == office_floor['maximum_cents'] == cents == 0)
+    permitted_gaps = {'deductible', 'clinic_rate', 'payer_allowance'}
+    if floor_verified:
+        permitted_gaps |= {'out_of_pocket', 'cost_sharing'}
+    if (type(cents) is not int or cents <= 0 and not zero_verified or not gaps
             or result.get('collection_blocker') or result.get('qmb_protected') or result.get('cost_share_protected')
             or benefits.get('active') is not True or benefits.get('service_date_matches') is False
             or not identity.patient_benefits_bound(scope.get('comparison') or {})
@@ -25,11 +36,11 @@ def arrival_candidate(estimate: dict | None, gaps: set[str]) -> dict | None:
             or collection.get('decision') in {'deferred', 'deposit', 'protected', 'self_pay'}
             or any(benefits.get(key) for key in ('has_secondary', 'reported_secondary_payer', 'source_errors',
                          'coverage_dates_invalid', 'coverage_status_conflict', 'historical_only'))
-            or not gaps <= {'deductible', 'clinic_rate', 'payer_allowance'}
+            or not gaps <= permitted_gaps
             or basis not in {'office_copay', 'diagnostic_day_copay', 'invariant_service_share'}):
         return None
     return {'rule': 'rule_1', 'basis': basis, 'amount_cents': cents,
-            'remaining_liability_gaps': sorted(gaps), 'insurance_liability_resolved': False}
+            'remaining_liability_gaps': sorted(gaps), 'insurance_liability_resolved': zero_verified}
 
 
 def accept_arrival(candidate: dict | None, rule: str) -> dict | None:

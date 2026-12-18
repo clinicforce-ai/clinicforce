@@ -216,6 +216,29 @@ async def run_agent(practice, details, context, payer, provider, payload, day, l
         logger.removeHandler(handler)
 
 
+def retained_ordered_policy(source: dict, details: dict, day: str) -> dict | None:
+    """Retain only exact date-scoped order evidence from the saved chart."""
+    from app.insurance.ecw.ecw_fields import _period_contains
+    if source.get("active_coverages") != 2 or not source.get("_patient_id"):
+        return None
+    policies = []
+    for row in source.get("coverage_records") or []:
+        if row.get("status") != "active" or not _period_contains(row, day):
+            continue
+        names = {str(name).strip() for name in row.get("payer") or [] if str(name).strip()}
+        if len(names) != 1 or not row.get("member_id") or not row.get("id") or str(row.get("order")) not in {"1", "2"}:
+            return None
+        policies.append({"member_id": row["member_id"], "insurer_text": names.pop(), "order": int(row["order"]),
+                         "source": {"coverage_id": row["id"], "_patient_id": source["_patient_id"]}})
+    policies.sort(key=lambda row: row["order"])
+    if (len(policies) != 2 or [row["order"] for row in policies] != [1, 2]
+            or policies[0]["source"]["coverage_id"] != source.get("coverage_id")
+            or policies[0]["source"] == policies[1]["source"]
+            or identity.normalized(policies[0]["member_id"]) != identity.normalized(details.get("member_id"))):
+        return None
+    return {**policies[0], "multiple": True, "active_count": 2, "service_date": day, "other_policies": policies[1:]}
+
+
 def replay(case: dict, practice: str, *, baseline: bool = False, agent: bool = False, live_scope=None) -> dict:
     receipts = []
     original_ask = None
@@ -297,6 +320,8 @@ def replay(case: dict, practice: str, *, baseline: bool = False, agent: bool = F
         active_count = source.get("active_coverages")
         if type(active_count) is int and active_count > 1:
             details["ecw_multiple_policies"] = details["deposit_protected"] = True
+            if ordered := retained_ordered_policy(source, details, day):
+                details["_prebooking_ecw_policy"] = ordered
     npi = (primary.get("provider") or {}).get("npi")
     scope_recovery = "exact_configured_context"
     if "saved_case" in case and not npi:

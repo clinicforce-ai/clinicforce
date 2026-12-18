@@ -97,7 +97,7 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
             collection["amount_cents"] = 0
         collection["decision"] = ("protected" if qmb or payer_protected else
                                   "self_pay" if basis == "clinic_self_pay" else
-                                  "deposit" if basis in {"refundable_clinic_deposit", "refundable_reference_advance"} else
+                                  "deposit" if basis in {"refundable_clinic_deposit", "refundable_reference_advance", "medicare_verified_office_advance"} else
                                   "partial" if basis == "covered_oon_share" or basis in {"office_copay", "independent_component", "diagnostic_day_copay"}
                                       and result.get("patient_max_cents") is None else
                                   "deferred" if deferred else "insured")
