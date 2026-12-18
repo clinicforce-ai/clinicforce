@@ -8,7 +8,9 @@ import {
 const PATIENTS_PER_REQUEST = 8
 
 export function useEcwCoverageStatuses(patients: ClinicalPatient[], enabled: boolean) {
-  const [statuses, setStatuses] = useState<Record<string, EcwCoverageStatus>>({})
+  const [statuses, setStatuses] = useState<
+    Record<string, { coverage: EcwCoverageStatus; selfPayDeclared: boolean | null }>
+  >({})
   const patientIds = JSON.stringify(
     enabled
       ? patients.flatMap((patient) =>
@@ -28,7 +30,15 @@ export function useEcwCoverageStatuses(patients: ClinicalPatient[], enabled: boo
         if (!active) return
         setStatuses((current) => ({
           ...current,
-          ...Object.fromEntries(batch.map((id) => [id, result?.statuses[id] ?? 'unavailable'])),
+          ...Object.fromEntries(
+            batch.map((id) => [
+              id,
+              {
+                coverage: result?.statuses[id] ?? 'unavailable',
+                selfPayDeclared: result?.self_pay_declared?.[id] ?? null,
+              },
+            ]),
+          ),
         }))
       }
     }

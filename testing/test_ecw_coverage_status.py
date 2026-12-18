@@ -63,5 +63,8 @@ def test_patient_coverage_route_uses_confirmed_clinic_ids_only(monkeypatch):
             patient_ids=['patient-a', 'same-chart', 'patient-a', 'unknown-link']),
         Request({'type': 'http'})))
     read.assert_awaited_once_with('clinic-a', {'ecw-a'})
-    assert json.loads(response.body) == {'statuses': {'patient-a': 'empty', 'same-chart': 'empty'}}
+    assert json.loads(response.body) == {
+        'statuses': {'patient-a': 'empty', 'same-chart': 'empty'},
+        'self_pay_declared': {'patient-a': None, 'same-chart': None},
+    }
     assert response.headers['cache-control'] == 'no-store'

@@ -63,7 +63,8 @@ export default function ClinicalPatientDateGroup({
                 </small>
                 {patient.ecw_linked &&
                   patient.clinic_patient_id &&
-                  coverageStatuses[patient.clinic_patient_id] === 'empty' && (
+                  coverageStatuses[patient.clinic_patient_id]?.coverage === 'empty' &&
+                  coverageStatuses[patient.clinic_patient_id]?.selfPayDeclared === false && (
                     <span className="staff-status staff-status-attention clinical-coverage-warning">
                       <TriangleAlert size={14} aria-hidden="true" />
                       <span>No insurance on file in eCW. Confirm self-pay.</span>
@@ -71,7 +72,7 @@ export default function ClinicalPatientDateGroup({
                   )}
                 {patient.ecw_linked &&
                   patient.clinic_patient_id &&
-                  coverageStatuses[patient.clinic_patient_id] === 'unavailable' && (
+                  coverageStatuses[patient.clinic_patient_id]?.coverage === 'unavailable' && (
                     <small>Could not check eCW coverage.</small>
                   )}
               </span>
