@@ -13,6 +13,7 @@ import PrebookingOutcome from './PrebookingOutcome'
 import PrebookingAmount from './PrebookingAmount'
 import { checkEstimate } from './prebookingCheck'
 import { usePrebookingEcwLookup } from './usePrebookingEcwLookup'
+import { usePrebookingRecovery } from './usePrebookingRecovery'
 import type { StaffIntake } from '../../services/api/staff-contracts'
 import {
   getPrebookingContexts,
@@ -79,6 +80,7 @@ export default function StaffPrebookingScreen({
     )
     setResult(estimate)
   }, [])
+  usePrebookingRecovery(result?.recovery_job_id, false, showResult)
   useEffect(() => {
     getPrebookingContexts()
       .then(({ contexts: choices }) => {

@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from app.insurance import practice_prices, prebooking_library
-from app.insurance import insurance_product, network_participation, prebooking_payer_call, stedi_payers
+from app.insurance import insurance_product, network_participation, prebooking_collection, prebooking_payer_call, stedi_payers
 from app.logs.collection_audit import collection_event
+from psycopg import Error as DatabaseError
 
 
 _OFFICE_CODES = {str(code) for code in (*range(99202, 99206), *range(99212, 99216))}
@@ -25,18 +26,18 @@ def public_program_reported(payload: dict, product: dict) -> bool:
 
 
 def quote(practice_id: str, service_date: str, selected: list[dict], *,
-          include_items: bool = False) -> dict | None:
+          include_items: bool = False, reference: bool = False) -> dict | None:
     """Use only an active, complete, unambiguous clinic cash schedule."""
     if not selected:
         return None
-    config = practice_prices.current(practice_id, service_date)
-    if config is None and network_participation.is_nmct_practice(practice_id):
+    config = prebooking_library.cash_document(practice_id, service_date, reference=True) if reference else practice_prices.current(practice_id, service_date)
+    if not reference and config is None and network_participation.is_nmct_practice(practice_id):
         alias = (network_participation.NMCT_REGISTERED_PRACTICE_ID
                  if practice_id == network_participation.NMCT_PRACTICE_ID
                  else network_participation.NMCT_PRACTICE_ID)
         config = practice_prices.current(alias, service_date)
     active_schedule = bool(config)
-    if include_items and not config:
+    if not reference and include_items and not config:
         config = prebooking_library.cash_document(practice_id, service_date)
     if not config:
         return None
@@ -45,7 +46,7 @@ def quote(practice_id: str, service_date: str, selected: list[dict], *,
                    "modifiers": line.get("modifiers") or []} for line in selected]}}
     practice_prices.apply(result, config)
     cash = result.get("cash_quote") or {}
-    if include_items and cash.get("complete") is not True and active_schedule:
+    if not reference and include_items and cash.get("complete") is not True and active_schedule:
         document = prebooking_library.cash_document(practice_id, service_date)
         if document:
             existing = {(row.get("code"), row.get("modifier", "")) for row in config["rows"]}
@@ -73,7 +74,7 @@ def quote(practice_id: str, service_date: str, selected: list[dict], *,
 
 def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
              selected: list[dict], payload: dict | None = None) -> dict:
-    """Finalize a supported amount or keep collection on hold."""
+    """Resolve what may be collected independently of estimated insured liability."""
     result = dict(result)
     secondary = result.pop("_secondary_contact", None)
     recovery = result.pop("_financial_recovery", {})
@@ -83,12 +84,14 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
     result["collection"] = collection
 
     def finish() -> dict:
+        result.pop("_pricing_scope", None)
         basis = collection["basis"]
         deferred = collection["amount_cents"] is None or basis in {"claim_after_service", "provisional_service_plan"}
         if deferred:
-            collection["amount_cents"] = None
+            collection["amount_cents"] = 0
         collection["decision"] = ("protected" if qmb or payer_protected else
                                   "self_pay" if basis == "clinic_self_pay" else
+                                  "deposit" if basis in {"refundable_clinic_deposit", "refundable_reference_advance"} else
                                   "partial" if basis == "covered_oon_share" or basis in {"office_copay", "independent_component"}
                                       and result.get("patient_max_cents") is None else
                                   "deferred" if deferred else "insured")
@@ -104,14 +107,17 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
                 and (result.get("estimate_status") == "priced" or basis == "out_of_pocket_limit")
                 and type(high) is int and low == high else None)
         result.setdefault("financial_gaps", [])
+        needs_reconciliation = collection["decision"] in {"deferred", "deposit"}
         result["payer_call"] = (prebooking_payer_call.guidance(result, payer, selected, service_date, payload,
             practice_id=practice_id, secondary=secondary, pos=pos)
-            if collection["decision"] == "deferred" and not recovery.get("uncertain_submission") else None)
+            if needs_reconciliation and not recovery.get("uncertain_submission") else None)
         result["next_steps"] = (prebooking_payer_call.next_steps(result, result["payer_call"],
-            uncertain=bool(recovery.get("uncertain_submission"))) if collection["decision"] == "deferred" else [])
+            uncertain=bool(recovery.get("uncertain_submission"))) if needs_reconciliation else [])
+        if deferred:
+            collection["reason"] = f"Collect $0 upfront. {str(collection['reason']).rstrip('.')}. Reconcile after claim processing."
         collection_event("prebooking_collection_decided", practice_id=practice_id, stage="prebooking",
                          outcome=collection["decision"], basis=basis,
-                         reason_code=result.get("recovery_reason"), count=len(result.get("check_ids") or []))
+                         reason_code=result.get("recovery_reason"), amount_cents=collection["amount_cents"], count=len(result.get("check_ids") or []))
         return result
 
     if type(collection.get("amount_cents")) is not int or not 0 <= collection["amount_cents"] <= 100_000_000:
@@ -163,21 +169,24 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
         result['estimate_status'] = 'conditional' if result.get('patient_max_cents') is not None else 'needs_review'
         result["patient_question"] = "What testing is listed on your order, including the number of nerve conduction studies if shown?"
         return finish()
-    if payment_preference != "self_pay" and "patient_given_name" in result and not (result.get("patient_given_name") and result.get("patient_family_name")):
-        collection.update(amount_cents=None, basis="clinic_identity_deferral", components=None,
+    identity_problem = result.get("recovery_reason") in {"patient_identity", "identity_not_found", "identity_conflict", "identity_source_unavailable"}
+    unnamed = "patient_given_name" in result and not (result.get("patient_given_name") and result.get("patient_family_name"))
+    if payment_preference != "self_pay" and (identity_problem or unnamed):
+        collection.update(amount_cents=None, basis="clinic_identity_deferral" if identity_problem else "clinic_claim_deferral", components=None,
             reason=(result.get("coverage") or {}).get("message") or
             "ClinicForce could not match one patient and policy from the available records.")
         return finish()
     if payment_preference == "self_pay" and not (protected or result.get("collection_blocker")):
         try:
-            reference = quote(practice_id, service_date, selected, include_items=True)
+            reference = (quote(practice_id, service_date, selected, include_items=True)
+                         or quote(practice_id, service_date, selected, include_items=True, reference=True))
         except Exception:
             reference = None
         if reference:
             result["self_pay_items"] = reference.pop("items")
             result["cash_reference"] = reference
             collection.update(amount_cents=reference["amount_cents"], basis="clinic_self_pay",
-                components=None, reason="The patient chose self-pay. ClinicForce used the clinic’s active cash price for all planned services.")
+                components=None, reason="The patient chose self-pay. ClinicForce used the clinic’s approved cash schedule for all planned services.")
             return finish()
         result["recovery_reason"] = "clinic_cash_price"
         collection.update(amount_cents=None, basis="clinic_price_unavailable_deferral", components=None,
@@ -185,7 +194,49 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
         return finish()
     if collection["amount_cents"] is None:
         blocker = result.get("collection_blocker")
-        collection.update(basis="needs_review", components=None,
-            reason=blocker or unresolved_reason or "The payer or clinic has not supplied the evidence needed to set the collection amount.")
+        reference = []
+        complete = False
+        if selected and (result.get("_pricing_scope") or result.get("place_of_service")):
+            try:
+                from app.insurance import prebooking_reference_pricing
+                reference, complete = prebooking_reference_pricing.references(result, practice_id, service_date, selected)
+            except (RuntimeError, ValueError, KeyError, TypeError, OSError, DatabaseError):
+                pass
+        if reference:
+            result["pricing_reference_lines"] = reference
+        if (complete and reference and all(line["amount_cents"] > 0 for line in reference)
+                and sum(line["amount_cents"] for line in reference) <= 100_000_000
+                and not (protected or payer_protected or met_oop or blocker)
+                and _deposit_permitted(result, practice_id, payer, recovery, selected)):
+            result["deposit_lines"] = reference
+            collection.update(amount_cents=sum(line["amount_cents"] for line in reference),
+                basis="refundable_clinic_deposit", components=None,
+                reason="Collect a refundable clinic deposit. Apply it to the processed claim and refund any excess.")
+        else:
+            collection.update(basis="clinic_claim_deferral", components=None,
+                reason=blocker or unresolved_reason or "The applicable patient share remains unverified.")
     collection.setdefault("basis", "insured_benefits")
     return finish()
+
+
+def _deposit_permitted(result: dict, practice_id: str, payer: dict, recovery: dict, selected: list[dict]) -> bool:
+    """Use the approved clinic policy only when collection protections are resolved."""
+    if (not selected or recovery.get("uncertain_submission") or result.get("recovery_pending")
+            or "cigna" in str(payer.get("displayName") or "").casefold()
+            or result.get("place_of_service") not in {"11", "02", "10"}
+            or result.get("recovery_reason") == "uncertain_submission"
+            or (result.get("coverage") or {}).get("status") != "active_today"
+            or result.get("network_status") != "in_network"
+            or not result.get("patient_registration")
+            or not result.get("network_evidence")
+            or result.get("financial_gaps") and set(result["financial_gaps"]) & {
+                "billing_protection", "network_tier", "provider_network", "secondary_coverage",
+                "service_coverage", "payer_requirements", "payer_cost_estimator", "clinic_collection_policy", "referral", "authorization"}
+            or any(row.get("conditions") for row in result.get("lines") or [])
+            or not network_participation.is_nmct_practice(practice_id)):
+        return False
+    try:
+        policy = prebooking_collection.configured_policy(practice_id, payer.get("stediId") or "")
+    except (DatabaseError, RuntimeError, ValueError, TypeError):
+        return False
+    return policy.get("mode") not in {"defer_to_claim", "collect_verified_copay"}

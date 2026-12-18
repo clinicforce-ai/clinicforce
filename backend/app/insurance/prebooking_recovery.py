@@ -10,6 +10,7 @@ from typing import Callable
 
 import httpx
 
+from app.insurance import prebooking_runtime, prebooking_transactions
 from app.core import clinic_store
 from app.logs.collection_audit import collection_event
 from app.insurance import (commercial, identity, prebooking, prebooking_271, prebooking_agent,
@@ -92,7 +93,8 @@ def _retryable(reply: dict) -> bool:
 async def check(client, details: dict, payer: dict, provider: dict, inquiry_date: str | None,
                 ids: list[str], category: str = "30", *, retry: bool = False,
                 medicare_surname_only: bool = False,
-                procedure: dict | None = None, pos: str | None = None) -> dict:
+                procedure: dict | None = None, pos: str | None = None,
+                after_credential_refresh: bool = False) -> dict:
     if prebooking_requirements.missing(details, payer):
         return {"outcome": "preflight_blocked", "message": "This payer requires additional patient or subscriber details."}
     body = prebooking.request_body(details, payer, provider, service_type=category, service_date=inquiry_date)
@@ -107,7 +109,8 @@ async def check(client, details: dict, payer: dict, provider: dict, inquiry_date
     for attempt in range(2 if retry else 1):
         start = monotonic()
         try:
-            reply = await client.check(body)
+            reply = await prebooking_transactions.recorded("eligibility", body, lambda: client.check(body),
+                retry_number=attempt + 2 if after_credential_refresh else attempt)
         except (httpx.HTTPError, ValueError, TypeError):
             reply = {"outcome": "unavailable"}
         track_check(ids, reply)
@@ -194,6 +197,22 @@ def normalize_member(details: dict) -> dict:
     member = details.get("member_id") or ""
     corrected = re.fullmatch(r"\(80840\)\s*:?\s*([A-Za-z0-9][A-Za-z0-9-]{1,79})", member)
     return {**details, "member_id": corrected[1]} if corrected else details
+
+
+def unsupported(payer: dict) -> bool:
+    return (payer.get("transactionSupport") or {}).get("eligibilityCheck") == "NOT_SUPPORTED"
+
+
+async def try_unsupported_route(details, payer, npi, api_key, today, day, *, allow_discovery, discovery_used):
+    if (allow_discovery and not discovery_used and clinic_store.valid_npi(str(npi or ""))
+            and details.get("given_name") and details.get("family_name")):
+        discovery_used = True
+        alternate = await prebooking_runtime.required("insurance_discovery", lambda:
+            discover(details, npi, api_key, day, payer))
+        if alternate and not unsupported(alternate[1]) and prebooking_requirements.date_supported(alternate[1], today, day):
+            matched, route = alternate
+            return prebooking_requirements.normalize_member(matched, route), route, discovery_used
+    return details, payer, discovery_used
 
 
 def failure_kind(reply: dict) -> str:

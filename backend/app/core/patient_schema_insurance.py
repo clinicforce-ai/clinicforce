@@ -70,6 +70,8 @@ def initialize_insurance(cursor) -> None:
     initialize_prebooking_identity(cursor)
     from app.core.ecw_identity_index import initialize as initialize_ecw_identity_index
     initialize_ecw_identity_index(cursor)
+    from app.core.prebooking_recovery_store import initialize as initialize_prebooking_recovery
+    initialize_prebooking_recovery(cursor)
     cursor.execute("""CREATE TABLE IF NOT EXISTS insurance_case_events (
         id BIGSERIAL PRIMARY KEY, case_id TEXT NOT NULL, stage TEXT NOT NULL, created_at TEXT NOT NULL
     )""")

@@ -29,7 +29,7 @@ def category(payer_name: str, plan_names: list[str] | None) -> str | None:
 
 def matching_rates(category_name: str, service_date: str, lines: list[dict], *,
                    place_of_service: str, provider_npi: str, patient_binding: str,
-                   product_binding: str) -> list[dict]:
+                   product_binding: str, reference: bool = False) -> list[dict]:
     """Select the latest dated row for each unmodified code and bind it to this visit."""
     try:
         day = date.fromisoformat(service_date)
@@ -43,16 +43,22 @@ def matching_rates(category_name: str, service_date: str, lines: list[dict], *,
     if not requested:
         return []
     with _connection() as db:
-        rows = db.execute('''SELECT DISTINCT ON (code) code,allowed_cents,source_reference,effective_from
-            FROM aetna_fee_schedule WHERE category=%s AND code=ANY(%s) AND effective_from<=%s
-            ORDER BY code,effective_from DESC''',
-            (category_name, list(requested), day)).fetchall()
+        if reference:
+            rows = db.execute('''SELECT DISTINCT ON (code) code,allowed_cents,source_reference,effective_from
+                FROM aetna_fee_schedule WHERE category=%s AND code=ANY(%s)
+                ORDER BY code,(effective_from<=%s) DESC,effective_from DESC''',
+                (category_name, list(requested), day)).fetchall()
+        else:
+            rows = db.execute('''SELECT DISTINCT ON (code) code,allowed_cents,source_reference,effective_from
+                FROM aetna_fee_schedule WHERE category=%s AND code=ANY(%s) AND effective_from<=%s
+                ORDER BY code,effective_from DESC''',
+                (category_name, list(requested), day)).fetchall()
     found = {row['code']: row for row in rows}
     return [{
         'id': f"aetna:{category_name}:{found[line['code']]['effective_from']}:{line['code']}",
         'code': line['code'], 'modifier': '', 'line_id': line['id'],
         'allowed_cents': found[line['code']]['allowed_cents'],
-        'basis': 'aetna_fee_schedule', 'source_reference': found[line['code']]['source_reference'],
+        'basis': 'prior_contract_reference' if str(found[line['code']]['effective_from']) > day.isoformat() else 'aetna_fee_schedule', 'source_reference': found[line['code']]['source_reference'],
         'effective_from': str(found[line['code']]['effective_from']),
         'service_date': service_date, 'place_of_service': place_of_service,
         'provider_npi': provider_npi, 'patient_binding': patient_binding,
@@ -80,7 +86,8 @@ def visit_rates(payer_name: str, medical_names: list[str], source: dict,
         place_of_service=str(rules.get('place_of_service') or ''),
         provider_npi=str(rules.get('provider_npi') or ''),
         patient_binding=str(rules.get('patient_binding') or ''),
-        product_binding=str(rules.get('product_binding') or ''))
+        product_binding=str(rules.get('product_binding') or ''),
+        **({'reference': True} if source.get('prebooking') else {}))
     issues = [] if len(rates) == len(selected) else [
         'The Aetna fee schedule has no applicable unmodified rate for every selected CPT and visit.']
     return plan_category, rates, issues

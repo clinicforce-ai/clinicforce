@@ -105,7 +105,7 @@ def schedule_for_result(result: dict) -> tuple[str, str] | None:
 
 def matching_rates(payer: str, plan_category: str, service_date: str, lines: list[dict], *,
                    place_of_service: str, provider_npi: str, patient_binding: str,
-                   product_binding: str) -> list[dict]:
+                   product_binding: str, reference: bool = False) -> list[dict]:
     try:
         day = date.fromisoformat(service_date)
     except (TypeError, ValueError):
@@ -119,14 +119,14 @@ def matching_rates(payer: str, plan_category: str, service_date: str, lines: lis
     with _connection() as db:
         rows = db.execute('''SELECT DISTINCT ON (code) code, allowed_cents, source_reference, effective_from
             FROM payer_fee_schedule WHERE payer_key=%s AND category=%s AND code=ANY(%s)
-            AND effective_from<=%s ORDER BY code, effective_from DESC''',
-            (payer, plan_category, list(requested), day)).fetchall()
+            AND (%s OR effective_from<=%s) ORDER BY code, (effective_from<=%s) DESC, effective_from DESC''',
+            (payer, plan_category, list(requested), reference, day, day)).fetchall()
     found = {row['code']: row for row in rows
              if place_of_service == '11' or not row['source_reference'].startswith('BCBSTX ')}
     return [{
         'id': f"{payer}:{plan_category}:{found[line['code']]['effective_from']}:{line['code']}",
         'line_id': line['id'], 'code': line['code'], 'modifier': '', 'units': line['units'],
-        'allowed_cents': found[line['code']]['allowed_cents'], 'basis': 'payer_fee_schedule',
+        'allowed_cents': found[line['code']]['allowed_cents'], 'basis': 'prior_contract_reference' if str(found[line['code']]['effective_from']) > day.isoformat() else 'payer_fee_schedule',
         'source_reference': found[line['code']]['source_reference'],
         'effective_from': str(found[line['code']]['effective_from']),
         'service_date': service_date, 'place_of_service': place_of_service,
@@ -146,6 +146,7 @@ def visit_rates(schedule: tuple[str, str], source: dict, benefits: dict,
         place_of_service=str(rules.get('place_of_service') or ''),
         provider_npi=str(rules.get('provider_npi') or ''),
         patient_binding=str(rules.get('patient_binding') or ''),
-        product_binding=str(rules.get('product_binding') or ''))
+        product_binding=str(rules.get('product_binding') or ''),
+        **({'reference': True} if source.get('prebooking') else {}))
     return rates, ([] if len(rates) == len(selected) else
                    ['The approved payer fee schedule has no unmodified rate for every selected CPT and visit.'])

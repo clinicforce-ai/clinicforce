@@ -1,0 +1,195 @@
+"""Check that pre-booking gives an upfront instruction independently of insured liability."""
+
+import pytest
+
+from app.insurance import prebooking_cash
+
+
+@pytest.mark.parametrize("reason,basis", [
+    ("identity_not_found", "clinic_identity_deferral"),
+    ("identity_conflict", "clinic_identity_deferral"),
+    ("identity_source_unavailable", "clinic_identity_deferral"),
+    ("provider_configuration", "clinic_claim_deferral"),
+    ("provider_access", "clinic_claim_deferral"),
+    ("payer_route", "clinic_claim_deferral"),
+    ("payer_unsupported", "clinic_claim_deferral"),
+    ("payer_rejected", "clinic_claim_deferral"),
+    ("uncertain_submission", "clinic_claim_deferral"),
+    ("visit_date", "clinic_claim_deferral"),
+])
+def test_incomplete_prebooking_returns_claim_first_zero(reason, basis):
+    payload = prebooking_cash.finalize({"coverage": {"status": "needs_review"},
+        "patient_given_name": "", "patient_family_name": "", "recovery_reason": reason,
+        "collection": {"amount_cents": None, "reason": "Evidence is incomplete."}},
+        "primary", {"stediId": "JDNSN", "displayName": "Medicare"}, "2026-12-17", [])
+    assert payload["collection"]["amount_cents"] == 0
+    assert payload["collection"]["basis"] == basis
+    assert payload["collection"]["decision"] == "deferred"
+    assert payload["collection"]["estimated_patient_responsibility_cents"] is None
+    assert payload["eligibility_verification"] == "unverified"
+
+
+@pytest.mark.parametrize("scenario,expected",
+    [("approved_commercial_deposit", (18800, "refundable_clinic_deposit", "deposit")),
+     ("verified_commercial_share", (7900, "anticipated_services", "insured")),
+     ("family_remaining_copay", (2500, "office_copay", "partial")),
+     ("medicare_protected", (0, "clinic_claim_deferral", "protected")),
+     ("medicaid_protected", (0, "payer_cost_share_protected", "protected")),
+     ("secondary_unresolved", (0, "clinic_claim_deferral", "deferred")),
+     ("authorization_unresolved", (0, "clinic_claim_deferral", "deferred")),
+     ("out_of_network_without_allowance", (0, "clinic_claim_deferral", "deferred")),
+     ("commercial_missing_rate_and_reference", (0, "clinic_claim_deferral", "deferred")),
+     ("uncertain_background_execution", (0, "clinic_claim_deferral", "deferred"))])
+def test_patient_bound_collection_policy_uses_independent_evidence(monkeypatch, scenario, expected):
+    from app.insurance import prebooking_reference_pricing
+
+    calls = []
+    number = None
+    basis = "needs_review"
+    scoped = {"network_status": "in_network", "network_evidence": {"source": "payer_participation_message"},
+              "patient_registration": {"member_id": "FIXTURE"}, "patient_given_name": "Pat",
+              "patient_family_name": "Fixture", "financial_gaps": ["cost_sharing"],
+              "coverage": {"status": "active_today"}, "place_of_service": "11"}
+    if scenario == "verified_commercial_share":
+        number, basis = 7900, "anticipated_services"
+        scoped.update(estimate_status="priced", patient_min_cents=7900, patient_max_cents=7900)
+    elif scenario == "family_remaining_copay":
+        number, basis = 2500, "office_copay"
+    elif scenario == "medicare_protected":
+        scoped["qmb_protected"] = True
+    elif scenario == "medicaid_protected":
+        scoped["cost_share_protected"] = True
+    elif scenario == "secondary_unresolved":
+        scoped["financial_gaps"] = ["secondary_coverage"]
+    elif scenario == "authorization_unresolved":
+        scoped["collection_blocker"] = "Prior authorization still applies."
+    elif scenario == "out_of_network_without_allowance":
+        scoped["network_status"] = "out_of_network"
+    elif scenario == "uncertain_background_execution":
+        scoped["_financial_recovery"] = {"uncertain_submission": True}
+
+    def references(result, practice_id, date, lines):
+        calls.append(("price_references", lines[0]["code"], date))
+        if scenario == "commercial_missing_rate_and_reference":
+            return [], False
+        return [{"code": "99204", "units": 1, "amount_cents": 18800,
+                 "basis": "bcbstx_rate_fallback", "source": "Approved synthetic reference"}], True
+
+    monkeypatch.setattr(prebooking_cash.prebooking_collection, "configured_policy",
+                        lambda *_: {"mode": "collect_supported_advance"})
+    monkeypatch.setattr(prebooking_reference_pricing, "references", references)
+    answer = prebooking_cash.finalize({**scoped, "collection": {"amount_cents": number,
+        "basis": basis, "reason": "Bound benefit or identified evidence gap."}},
+        "primary", {"stediId": "60054", "displayName": "Aetna"}, "2026-12-17",
+        [{"id": "office", "code": "99204", "units": 1}])
+    assert tuple(answer["collection"][field] for field in ("amount_cents", "basis", "decision")) == expected
+    assert answer["collection"]["estimated_patient_responsibility_cents"] == (7900 if scenario == "verified_commercial_share" else None)
+    if number is None and scenario not in {"medicare_protected", "medicaid_protected"}:
+        assert calls == [("price_references", "99204", "2026-12-17")]
+    else:
+        assert calls == []
+    if scenario == "approved_commercial_deposit":
+        assert answer["deposit_lines"][0]["basis"] == "bcbstx_rate_fallback"
+
+
+def test_reference_hierarchy_keeps_scoped_rates_and_modifiers(monkeypatch):
+    from app.api.routers.commercial_flow import commercial_previsit_rate_reference as blue
+    from app.insurance import prebooking_reference_pricing as pricing
+
+    actions = []
+    selected = [{"id": name, "code": code, "units": units, "modifiers": modifiers}
+                for name, code, units, modifiers in [
+                    ("contract", "99204", 1, []), ("blue", "95907", 2, []),
+                    ("medicare", "93880", 1, []), ("word", "95886", 3, ["26"])]]
+
+    def blue_reference(result, *_):
+        actions.append("bcbstx")
+        assert [line["id"] for line in result["codes"]] == ["blue", "medicare", "word"]
+        result["temporary_rate_reference"] = {"reference_place_of_service": "11", "lines": [
+            {"id": "blue", "units": 2, "unit_reference_cents": 11000, "source_reference": "library:bcbs"}]}
+
+    def medicare_fee(code, modifiers, day, pos):
+        actions.append(("medicare", code, tuple(modifiers)))
+        assert pos == "11" and day == "2026-12-17"
+        return {"allowed_cents": 10000, "source_reference": "Approved CMS reference"} if code == "93880" else None
+
+    def cash_quote(practice, date, lines, **scope):
+        actions.append("word")
+        assert [line["id"] for line in lines] == ["word"] and scope == {"include_items": True, "reference": True}
+        return {"source": "Clinic Word prices", "items": [{"code": "95886", "units": 3, "amount_cents": 6000}]}
+
+    monkeypatch.setattr(blue, "_attach_temporary_blue_cross_rates", blue_reference)
+    monkeypatch.setattr(pricing.medicare_fees, "benchmark", medicare_fee)
+    monkeypatch.setattr(pricing.prebooking_cash, "quote", cash_quote)
+    quotes, complete = pricing.references({"payer": "Aetna", "place_of_service": "11", "_pricing_scope": {
+        "inputs": {"place_of_service": "11"}, "source": {}, "priced_rows": {"contract": {
+            "allowed_basis": "prior_contract_reference", "allowed_cents": 13895,
+            "rate_resolution": {"status": "RESOLVED"}, "rate_source": "Approved fee revision"}}}},
+        "primary", "2026-12-17", selected)
+    assert complete and sum(row["amount_cents"] for row in quotes) == 51895
+    assert [row["basis"] for row in quotes] == [
+        "prior_contract_reference", "bcbstx_rate_fallback", "medicare_fee_benchmark", "clinic_cash_schedule"]
+    assert actions == ["bcbstx", ("medicare", "93880", ()), ("medicare", "95886", ("26",)), "word"]
+
+
+def test_agent_revisits_read_tool_after_new_evidence_without_repeating_same_revision():
+    import asyncio
+    from app.insurance import prebooking_agent
+
+    recovery = prebooking_agent.Recovery(max_actions=5)
+    actions = []
+
+    async def raw():
+        actions.append("raw")
+    async def coverage():
+        actions.append("new_coverage")
+    async def run():
+        await recovery.run(lambda: {"read_raw": raw, "get_coverage": coverage},
+            {"gap": "accumulator"}, revision=lambda tool: str("new_coverage" in actions) if tool == "read_raw" else "")
+    asyncio.run(run())
+    assert actions == ["raw", "new_coverage", "raw"]
+    assert recovery.stop_reason == "no_available_tools"
+
+
+def test_conflicting_annual_limit_does_not_block_a_verified_remaining_balance():
+    from app.insurance.prebooking_collection import operational_blocker
+
+    general = {"oop_annual_conflict_ids": ["two-annual-rows"]}
+    applicable = {"oop_annual_conflict_ids": ["two-annual-rows"], "oop_remaining_cents": 8500}
+    assert operational_blocker(general, {"lines": [{"benefits": applicable}]}) is None
+    assert operational_blocker(general, {"lines": [{
+        "benefits": {**applicable, "oop_remaining_conflict_ids": ["two-remaining-rows"]}}]})
+    assert operational_blocker(general, {"lines": [{"benefits": general}]})
+
+
+def test_agent_continues_after_source_timeout_and_recalculates():
+    import asyncio
+    from app.insurance import prebooking_agent, prebooking_runtime
+
+    calls = []
+    recovered = {}
+
+    async def timed_out():
+        calls.append("clinic_source_timeout")
+        raise asyncio.TimeoutError
+
+    async def alternative():
+        calls.append("payer_evidence")
+        recovered.update(amount_cents=1780, basis="office_copay")
+
+    async def run():
+        token = prebooking_runtime.current.set(prebooking_runtime.Execution({}))
+        try:
+            recovery = prebooking_agent.Recovery(stage="financial_evidence", max_actions=3)
+            await recovery.run({"first_source": timed_out, "alternate_source": alternative},
+                {"cause": "missing_copay"}, stop=lambda: "benefits_reconciled" if recovered else None)
+            assert recovery.attempts == {"first_source": "source_deadline", "alternate_source": "no_usable_result"}
+            assert recovery.stop_reason == "benefits_reconciled"
+        finally:
+            prebooking_runtime.current.reset(token)
+    # A deterministic native tool selection response keeps the fixture independent of AWS.
+    from unittest.mock import patch
+    with patch.object(prebooking_runtime.Execution, "select", return_value=(None, None)):
+        asyncio.run(run())
+    assert calls == ["clinic_source_timeout", "payer_evidence"]
+    assert recovered == {"amount_cents": 1780, "basis": "office_copay"}

@@ -131,20 +131,23 @@ export default function StaffPrebookingResult({
     result.collection.decision === 'protected'
       ? 'Billing protection applies'
       : result.collection.decision === 'deferred'
-        ? 'Upfront collection deferred'
+        ? 'Claim-first collection'
         : result.collection.decision === 'partial'
           ? 'Partial collection'
           : result.collection.decision === 'self_pay'
             ? 'Self-pay estimate'
             : result.collection.amount_cents == null
               ? 'Collection amount not calculated'
-              : result.collection.basis === 'refundable_clinic_deposit'
+              : result.collection.decision === 'deposit'
                 ? 'Refundable clinic deposit'
                 : priced
                   ? result.estimate_status === 'conditional'
                     ? 'Conditional estimate'
                     : 'Estimate ready'
                   : 'Arrival amount ready'
+  const isReference = (basis?: string | null) =>
+    basis === 'bcbstx_rate_fallback' || basis === 'prior_contract_reference'
+  const chosenReferences = result.deposit_lines ?? result.pricing_reference_lines ?? []
   const networkSource =
     result.network_status === 'unknown'
       ? null
@@ -327,27 +330,23 @@ export default function StaffPrebookingResult({
             <strong>What to say:</strong> “{result.payer_call.script}”
           </p>
           <p className="staff-small staff-muted">
-            Keep collection on hold until the payer confirms these details.
+            Use the payer’s response to reconcile the patient balance.
           </p>
         </section>
       )}
-      {result.collection.basis === 'refundable_clinic_deposit' &&
-        (result.deposit_lines?.length ?? 0) > 0 && (
-          <div className="prebooking-cost-card" role="note">
-            <span>Clinic deposit references for planned services</span>
-            <ul>
-              {result.deposit_lines?.map((line) => (
-                <li key={line.code}>
-                  CPT {line.code} × {line.units}: {money(line.amount_cents)} · {line.source}
-                  {line.basis !== 'clinic_cash_schedule' ? ' (fee benchmark)' : ''}
-                </li>
-              ))}
-            </ul>
-            <small>
-              These references set a refundable advance, not the insurer’s allowed amounts.
-            </small>
-          </div>
-        )}
+      {chosenReferences.length > 0 && (
+        <div className="prebooking-cost-card" role="note">
+          <span>Approved pricing references</span>
+          <ul>
+            {chosenReferences.map((line, index) => (
+              <li key={`${line.code}-${index}`}>
+                CPT {line.code} × {line.units}: {money(line.amount_cents)} · {line.source}
+              </li>
+            ))}
+          </ul>
+          <small>These rates are references for planning or a refundable deposit.</small>
+        </div>
+      )}
       {result.cash_reference && result.collection.basis !== 'refundable_clinic_deposit' && (
         <div className="prebooking-cost-card" role="note">
           <span>Clinic direct-pay price reference</span>
@@ -360,7 +359,7 @@ export default function StaffPrebookingResult({
       {(result.next_steps?.length ?? 0) > 0 && (
         <section className="prebooking-review" aria-label="Steps to calculate collection">
           <h3>
-            {result.collection.basis === 'refundable_clinic_deposit'
+            {result.collection.decision === 'deposit'
               ? 'What remains unverified for insurance'
               : 'What is needed to calculate the amount'}
           </h3>
@@ -382,8 +381,8 @@ export default function StaffPrebookingResult({
             <small>
               {result.network_status === 'out_of_network'
                 ? 'Payer allowance for selected services'
-                : result.lines.some((line) => line.rate_basis === 'bcbstx_rate_fallback')
-                  ? 'Allowed cost estimate includes a BCBS Texas reference rate'
+                : result.lines.some((line) => isReference(line.rate_basis))
+                  ? 'Estimated cost includes approved fee references'
                   : 'Allowed cost for selected services'}
             </small>
           </div>
@@ -445,9 +444,7 @@ export default function StaffPrebookingResult({
                   </span>
                 </div>
                 <div>
-                  <span>
-                    {line.rate_basis === 'bcbstx_rate_fallback' ? 'Reference fee' : 'Allowed cost'}
-                  </span>
+                  <span>{isReference(line.rate_basis) ? 'Reference fee' : 'Allowed cost'}</span>
                   <strong>{money(line.allowed_cents)}</strong>
                 </div>
                 <div>
@@ -456,7 +453,7 @@ export default function StaffPrebookingResult({
                 </div>
                 <small className="prebooking-rate-source">
                   {line.rate_source
-                    ? `${line.rate_basis === 'bcbstx_rate_fallback' ? 'BCBSTX estimation reference' : 'Rate source'}: ${line.rate_source}`
+                    ? `${isReference(line.rate_basis) ? 'Estimation reference' : 'Rate source'}: ${line.rate_source}`
                     : 'No matched contract rate'}
                 </small>
                 {(line.issues.length > 0 || line.conditions.length > 0) && (

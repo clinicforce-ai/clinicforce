@@ -378,23 +378,23 @@ def retire_rates(practice_id: str, version_id: str) -> dict:
     return dict(row)
 
 
-def matching_rates(practice_id: str, profile: dict, network: dict, service_date: str, lines: list[dict] | None) -> list[dict]:
+def matching_rates(practice_id: str, profile: dict, network: dict, service_date: str, lines: list[dict] | None, *, reference: bool = False) -> list[dict]:
     """Match selected lines, or list the same scoped contract for a previsit catalog."""
     codes = [str(line.get("code") or "").upper() for line in lines] if lines is not None else None
     rate_plan = profile.get('rate_plan_matcher', profile.get('plan_matcher', ''))
     exact_product = bool(profile.get('require_exact_rate_plan'))
     with _connection() as db:
-        rows = db.execute("""SELECT l.*, v.source_reference, v.activated_at,
+        rows = db.execute("""SELECT l.*, v.source_reference, v.activated_at, v.effective_from,
           (CASE WHEN l.provider_npi=%s THEN 1 ELSE 0 END + CASE WHEN l.tin=%s THEN 1 ELSE 0 END + CASE WHEN lower(l.plan_matcher)=lower(%s) THEN 1 ELSE 0 END) AS match_rank
           FROM commercial_rate_lines l JOIN commercial_rate_versions v ON v.id=l.version_id
           WHERE v.practice_id=%s AND v.payer_connection_id=%s AND v.status='active' AND (%s::text[] IS NULL OR l.code = ANY(%s))
-          AND v.effective_from<=%s AND (v.effective_to IS NULL OR v.effective_to>=%s)
+          AND (%s OR (v.effective_from<=%s AND (v.effective_to IS NULL OR v.effective_to>=%s)))
           AND l.network_name=%s AND l.place_of_service=%s
           AND l.unit_rule='per_unit' AND (l.provider_npi='' OR l.provider_npi=%s) AND (l.tin='' OR l.tin=%s)
           AND (l.plan_matcher='' OR lower(l.plan_matcher)=lower(%s)) AND (NOT %s OR l.plan_matcher<>'')
-          ORDER BY l.code, match_rank DESC, l.id DESC""", (network["rendering_npi"], network["tin"], rate_plan,
-                                                               practice_id, profile["payer_connection_id"], codes, codes, service_date, service_date, network["network_name"], network["place_of_service"],
-                                                               network["rendering_npi"], network["tin"], rate_plan, exact_product)).fetchall()
+          ORDER BY l.code, match_rank DESC, CASE WHEN %s THEN v.effective_from END DESC, l.id DESC""", (network["rendering_npi"], network["tin"], rate_plan,
+                                                               practice_id, profile["payer_connection_id"], codes, codes, reference, service_date, service_date, network["network_name"], network["place_of_service"],
+                                                               network["rendering_npi"], network["tin"], rate_plan, exact_product, reference)).fetchall()
     requested = {(str(line.get("code") or "").upper(), ",".join(line.get("modifiers") or [])) for line in lines or []}
     selected: dict[tuple[str, str], dict] = {}
     for row in rows:
@@ -402,7 +402,8 @@ def matching_rates(practice_id: str, profile: dict, network: dict, service_date:
         key = (value['code'], value.get('modifier') or '')
         if lines is not None and key not in requested:
             continue
-        if key in selected and value['match_rank'] == selected[key]['match_rank']:
+        if (key in selected and value['match_rank'] == selected[key]['match_rank']
+                and (not reference or value['effective_from'] == selected[key]['effective_from'])):
             if all(value.get(field) == selected[key].get(field) for field in ('allowed_cents', 'cash_cents', 'unit_rule')):
                 selected[key].setdefault('equivalent_sources', [selected[key]['source_reference']]).append(value['source_reference'])
                 continue

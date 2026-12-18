@@ -53,24 +53,33 @@ def _prospective_collection(practice_id: str, payer_id: str, benefits: dict, com
     missing = {"amount_cents": None, "basis": "needs_review", "reason":
                "ClinicForce did not calculate one patient share for these services or find an applicable fixed office copay in the insurer's reply.",
                "components": None}
+    in_network = network_participation.verified_in_network(benefits)
+    out_of_network = network_participation.verified_out_of_network(benefits)
     office_copay_candidate = (network_participation.is_nmct_practice(practice_id)
         and benefits.get("active") is True and identity.patient_benefits_bound(comparison)
-        and network_participation.verified_in_network(benefits)
+        and (in_network or out_of_network)
         and price.get("mode") == "services" and len(lines) == 1
         and len(price.get("lines") or []) == 1
         and price["lines"][0].get("id") == lines[0]["id"]
         and visit_estimate.clinical_group(lines[0]["code"]) == "visit")
     if not ready and not office_copay_candidate:
         return missing
-    policy = configured_policy(practice_id, payer_id)
-    evidence = {"benefits": benefits, "identity": comparison, "price_range": price, "payer": payer_name,
+    try:
+        policy = configured_policy(practice_id, payer_id)
+    except (DatabaseError, RuntimeError):
+        return {**missing, "reason": "The approved clinic collection policy could not be read."}
+    office_copay_candidate = office_copay_candidate and (
+        in_network or policy.get("allow_supported_oon_advance") is True)
+    if not ready and not office_copay_candidate:
+        return missing
+    evidence = {"prebooking": True, "benefits": benefits, "identity": comparison, "price_range": price, "payer": payer_name,
                 "codes": lines, "selected_ids": [row["id"] for row in lines],
                 "network_evidence": network_evidence, "payment_mode": "insurance",
                 "billing_protection": billing_protection or {},
                 "prebooking_medicare_assignment": medicare_assignment,
                 "service_selection_status": "confirmed",
                 "plan_details": {"stedi": benefits.get("plan_details") or {}},
-                "nmct_fixed_office_copay_advance_enabled": office_copay_candidate,
+                "nmct_fixed_office_copay_advance_enabled": office_copay_candidate and in_network,
                 "collection_policy": policy}
     try:
         guidance = collection_guidance.build(evidence, review)
@@ -89,8 +98,13 @@ def _prospective_collection(practice_id: str, payer_id: str, benefits: dict, com
     components = summary.get("components") or {}
     complete_components = ((summary.get("complete") or oon_advance) and len(components) == 5
                            and all(type(value) is int for value in components.values()))
-    return {"amount_cents": amount, "basis": guidance.get("basis") or "needs_review",
-            "reason": guidance.get("reason") or missing["reason"],
+    basis = guidance.get("basis") or "needs_review"
+    reason = guidance.get("reason") or missing["reason"]
+    if (type(amount) is int and amount > 0 and basis in {"patient_obligations", "anticipated_services"}
+            and any(row.get("allowed_basis") == "prior_contract_reference" for row in price.get("lines") or [])):
+        basis = "refundable_reference_advance"
+        reason = "Collect the calculated share as a refundable advance. An approved fee reference was used. Reconcile the advance after claim processing."
+    return {"amount_cents": amount, "basis": basis, "reason": reason,
             "components": components if complete_components else None}
 
 
@@ -99,8 +113,10 @@ def operational_blocker(benefits: dict, price: dict) -> str | None:
         return "The payer reports another policy that can affect the patient balance."
     if any(benefits.get(key) for key in ("source_errors", "coverage_dates_invalid", "coverage_status_conflict")):
         return "The payer’s coverage evidence for this visit is incomplete or conflicting."
-    if any(terms.get(key) for terms in [benefits, *(row.get("benefits") or {} for row in price.get("lines") or [])]
-           for key in ("oop_remaining_conflict_ids", "oop_annual_conflict_ids")):
+    scoped_terms = [row.get("benefits") or benefits for row in price.get("lines") or []] or [benefits]
+    if any(terms.get("oop_remaining_conflict_ids") or
+           (terms.get("oop_annual_conflict_ids") and type(terms.get("oop_remaining_cents")) is not int)
+           for terms in scoped_terms):
         return "The payer returned conflicting out-of-pocket balances for the planned services."
     for kind in ("authorization", "referral"):
         rows = [row.get("benefits") or {} for row in price.get("lines") or []]

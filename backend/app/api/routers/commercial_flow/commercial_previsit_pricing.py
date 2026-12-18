@@ -2,7 +2,7 @@
 from __future__ import annotations
 from app.api.routers import commercial_estimator as _api
 from app.api.routers.commercial_flow.commercial_previsit_catalog import requirement_candidates as _requirement_candidates
-from app.api.routers.commercial_flow.commercial_previsit_rate_reference import _attach_temporary_uhc_rates, _attach_temporary_blue_cross_rates, attach_prudent_buyer_office_reference, attach_blue_cross_reference_if_unpriced, prudent_buyer_office_reference
+from app.api.routers.commercial_flow.commercial_previsit_rate_reference import _attach_temporary_uhc_rates, _attach_temporary_blue_cross_rates, attach_prudent_buyer_office_reference, attach_blue_cross_reference_if_unpriced, prudent_buyer_office_reference, contract_reference_only, scoped_contract_rates
 from app.api.routers.commercial_flow.commercial_previsit_network_guard import apply_admin_nonparticipation, apply_nmct_cigna_administrator_attestation, apply_nmct_product_attestation, apply_nmct_library_contract, apply_nmct_contract_absence, scoped_admin_nonparticipation, record_confirmed_out_of_network, resolve_unlinked_blue_route, bluecard_pricing_route
 from app.api.routers.commercial_flow.commercial_previsit_service_scope import reviewed_service_types as _reviewed_service_types, office_service_types as _office_service_types
 from app.api.routers.commercial_flow.commercial_previsit_context import ecw_case_data as _ecw_case_data
@@ -119,6 +119,8 @@ def _previsit_range(practice_id: str, inputs: dict, source: dict, payer_id: str,
     is_aetna = aetna_fees.is_aetna_payer(payer_name)
     schedule = payer_fees.schedule_for_service(payer_name, medical_names,
                                                 str(inputs.get('service_date') or ''))
+    if schedule is None and source.get("prebooking"):
+        schedule = payer_fees.schedule_for(payer_name, medical_names)
     rate_payer_name = payer_name
     if schedule == ('uhc', 'commercial'):
         if insurance_product.is_medicare_advantage([payer_name]):
@@ -166,17 +168,14 @@ def _previsit_range(practice_id: str, inputs: dict, source: dict, payer_id: str,
             _, network, profile = _api._previsit_practice_path(practice_id, {**inputs, "payer_id": payer_id}, source)
             if network.get("plan_matcher") and not source.get("plan"):
                 raise _api.commercial.CommercialError("Clinic pricing: eCW did not return the contract plan identifier.")
-            contract = _api._network_contract_evidence(practice_id, network, profile, inputs['service_date'])
-            if not contract.get('document_id') and not group_contract_support.pricing_agreement_matches(source.get('_prebooking_contract_evidence'), network, inputs):
-                raise _api.commercial.CommercialError(
-                    'The Clinical Library has no contract linked to this exact payer product and provider.')
+            reference_only = contract_reference_only(practice_id, inputs, source, network, profile, benefits)
             if (fep_product and 'fep' in str(network.get('network_name') or '').casefold()
                     and 'preferred' in str(network.get('network_name') or '').casefold()
                     and _api.network_participation.verified_in_network(benefits)):
                 rules['fep_preferred_verified'] = True
             if not inputs.get("place_of_service"):
                 raise _api.commercial.CommercialError("Map the appointment location to its place of service.")
-            rates = _api.commercial_store.matching_rates(practice_id, profile, network, inputs["service_date"], selected)
+            rates = scoped_contract_rates(practice_id, inputs, source, network, profile, selected, reference_only)
             rules = {**rules, **profile['rules']}
             if source.get('prebooking') and _api.network_participation.verified_in_network(benefits):
                 tier = _api.re.search(r'\btier ([1-9])\b', str(network.get('network_name') or ''), _api.re.I)
@@ -210,7 +209,8 @@ def _previsit_range(practice_id: str, inputs: dict, source: dict, payer_id: str,
     rules.update(aetna_payer_verified=str(payer_route_id or payer_id).upper() == 'HPQRS', nmct_visit_copay=_api.network_participation.is_nmct_practice(practice_id))
     rules['prospective_accumulators'] = source.get('prebooking') is True and not rules.get('original_medicare')
     priced = _api.visit_estimate.price_lines(selected, rates, benefits, rules, payload=payload, service_date=inputs.get('service_date', ''), reviews=review.get('lines'), alternatives=alternatives)
-    annotate_missing_rate_prompts(priced, rate_payer_name, medicare_plan)
+    if not source.get('prebooking'):
+        annotate_missing_rate_prompts(priced, rate_payer_name, medicare_plan)
     if telehealth_pos_unresolved:
         priced['service_issues'] = [*(priced.get('service_issues') or []), 'Confirm the patient telehealth location and obtain benefits for that place of service before collection.']
     if options:
@@ -357,7 +357,10 @@ def _attach_previsit_pricing(result: dict, practice_id: str, inputs: dict, sourc
     if benefits.get('original_medicare') is True: return price_original_medicare(result, practice_id, inputs, source, payer_id, benefits, payload, review, payer_name)
     schedule_products = (['UnitedHealthcare Choice Plus'] if umr_choice_plus else
         (payer_fees.fee_schedule_products(payer_name, benefits.get('plan_details')) or source.get('payer_plan_names')))
-    if schedule := payer_fees.schedule_for_service(payer_name, schedule_products, service_date):
+    schedule = payer_fees.schedule_for_service(payer_name, schedule_products, service_date)
+    if schedule is None and source.get("prebooking"):
+        schedule = payer_fees.schedule_for(payer_name, schedule_products)
+    if schedule:
         if nmct_contract and not exclusion and (source.get('payer_plan_bound') is True or
                 schedule == ('uhc', 'commercial') and unconfirmed_date_fee_reference(
                     benefits, result['codes'], inputs.get('place_of_service'))):

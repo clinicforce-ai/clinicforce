@@ -315,7 +315,7 @@ class PrebookingCollectionComponents(Model):
 class PrebookingCollection(Model):
     """Automatic insured share or separately labeled clinic collection policy."""
 
-    amount_cents: int | None = Field(ge=0, description="Supported amount in cents. Null means collection is on hold. Zero denotes an evidence-backed zero or a billing protection.")
+    amount_cents: int = Field(ge=0, description="Upfront collection in cents. Zero can be a claim-first policy, a billing protection, or a supported zero cost share.")
     estimated_patient_responsibility_cents: int | None = Field(default=None, ge=0,
         description="Complete supported patient estimate in cents. Null when patient responsibility is undetermined, even if the upfront collection decision is $0.")
     basis: str = Field(description="Insured calculation, refundable clinic deposit, billing protection, or explicit clinic deferral basis")
@@ -343,7 +343,9 @@ class PrebookingDepositLine(Model):
     code: str
     units: int
     amount_cents: int = Field(ge=0)
-    basis: Literal["clinic_cash_schedule", "medicare_fee_benchmark", "payer_fee_benchmark"]
+    basis: Literal["clinic_cash_schedule", "medicare_fee_benchmark", "payer_fee_benchmark", "bcbstx_rate_fallback",
+                   "prior_contract_reference", "clinic_contract", "payer_fee_schedule", "aetna_fee_schedule",
+                   "medicare_fee_schedule", "payer_out_of_network"]
     source: str
 
 
@@ -368,6 +370,8 @@ class PrebookingEstimateResponse(Model):
     coverage: PrebookingEstimateCoverage
     eligibility_verification: Literal["verified_active", "verified_inactive", "rejected", "unverified"] = Field(
         default="unverified", description="Whether a bound insurer response verified coverage for the requested date.")
+    recovery_job_id: str | None = Field(default=None, description="Private staff or patient recovery handle for an estimate that continues in the background.")
+    recovery_pending: bool = Field(default=False, description="The current collection decision is provisional while background recovery continues.")
     offer_patient_card: bool = Field(default=False,
         description="Offer the signed-in patient pre-booking card upload when clinic sources cannot resolve identity.")
     card_recovery: PrebookingCardRecovery | None = Field(default=None, description="One-use Original Medicare card capture linked to this estimate. ClinicForce resumes after matching trusted card evidence.")
@@ -411,6 +415,7 @@ class PrebookingEstimateResponse(Model):
     financial_gaps: list[str] = Field(default_factory=list, description="Classified outstanding financial facts after electronic recovery.")
     payer_call: PrebookingPayerCall | None = Field(default=None, description="Verified payer contact and exact missing evidence when a payer inquiry is needed after electronic recovery.")
     cash_reference: PrebookingCashReference | None = Field(default=None, description="Exact dated clinic cash price supporting a separately labeled refundable deposit when insured liability is unknown")
+    pricing_reference_lines: list[PrebookingDepositLine] = Field(default_factory=list, description="Scoped planning references for selected CPTs when an insured share is incomplete.")
     deposit_lines: list[PrebookingDepositLine] = Field(default_factory=list, description="Clinic cash or dated fee references used only to set a refundable deposit, never an insurer allowed amount")
     stedi_eligibility_support: Literal["NOT_SUPPORTED"] | None = Field(default=None, description="Stedi directory confirms this payer has no live eligibility route; no patient 270 was submitted")
     estimate_status: Literal["priced", "conditional", "needs_review"]

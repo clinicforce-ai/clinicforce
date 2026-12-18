@@ -9,6 +9,8 @@ from time import monotonic
 from typing import Awaitable, Callable
 
 from fastapi.concurrency import run_in_threadpool
+import httpx
+from psycopg import Error as DatabaseError
 
 from app.insurance import prebooking_runtime
 from app.logs.collection_audit import collection_event
@@ -30,6 +32,7 @@ class Recovery:
     """The current check owns the state and the exact allowed tool arguments."""
 
     attempts: dict[str, str] = field(default_factory=dict)
+    scopes: set[tuple[str, str]] = field(default_factory=set)
     max_actions: int = 3
     model_used: bool = False
     stage: str = "eligibility"
@@ -40,13 +43,14 @@ class Recovery:
         collection_event("prebooking_recovery_attempt", stage=self.stage, source=name, outcome=outcome,
                          duration_ms=round((monotonic() - start) * 1000))
 
-    async def run(self, actions, facts, *, report=None, stop=None):
+    async def run(self, actions, facts, *, report=None, stop=None, revision=None):
         for _ in range(self.max_actions):
             if stop and (reason := stop()):
                 self.stop_reason = reason
                 break
             available = actions() if callable(actions) else actions
-            names = [name for name in available if name not in self.attempts]
+            keys = {name: (name, revision(name) if revision else "") for name in available}
+            names = [name for name in available if keys[name] not in self.scopes]
             if not names:
                 break
             snapshot = facts() if callable(facts) else facts
@@ -72,18 +76,26 @@ class Recovery:
                 self.note("bedrock", "selected_tool" if proposed in names else "deterministic_fallback", start)
                 if proposed in names:
                     chosen = proposed
+            self.scopes.add(keys[chosen])
             start = monotonic()
             try:
                 if execution and self.stage == "financial_evidence":
-                    result = await asyncio.wait_for(available[chosen](), timeout=execution.seconds_left())
+                    result = await asyncio.wait_for(available[chosen](), timeout=min(25, execution.seconds_left()))
                 else:
                     result = await available[chosen]()
             except asyncio.TimeoutError:
                 self.note(chosen, "source_deadline", start)
-                self.stop_reason = "request_deadline"
                 if execution:
                     execution.record(step_ref, "source_deadline")
-                break
+                    if execution.seconds_left() < 2.5:
+                        self.stop_reason = "request_deadline"
+                        break
+                continue
+            except (httpx.HTTPError, DatabaseError, RuntimeError, ValueError, TypeError, KeyError):
+                self.note(chosen, "source_error", start)
+                if execution:
+                    execution.record(step_ref, "source_error")
+                continue
             outcome = "matched" if result is not None else "no_usable_result"
             structured = report(chosen, result) if report else {}
             outcome = structured.get("outcome", outcome)
@@ -101,4 +113,4 @@ class Recovery:
 
     def _stopped(self) -> None:
         collection_event("prebooking_recovery_stopped", stage=self.stage, source="agent",
-                         reason_code=self.stop_reason, count=len(self.attempts))
+                         reason_code=self.stop_reason, count=len(self.scopes))

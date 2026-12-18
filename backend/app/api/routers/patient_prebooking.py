@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date
+from uuid import UUID
 
 import json
 from typing import Literal
@@ -18,7 +19,7 @@ from app.api.routers.staff import NO_STORE, check_origin
 from app.api.routers.staff_flow import prebooking_progress
 from app.api.routers.staff_flow.staff_prebooking import estimate_prebooking, origin_ip_chain
 from app.api.schemas.prebooking import PrebookingEstimateRequest, PrebookingPlanRequest
-from app.core import clinic_store, staff_store
+from app.core import clinic_store, prebooking_recovery_store, staff_store
 from app.insurance import identity, prebooking, v1_sources
 from app.insurance.patient_card_extraction import _pages
 from app.insurance.prebooking_bootstrap import plan
@@ -41,7 +42,10 @@ class PatientPrebookingContact(BaseModel):
 
 class PatientPrebookingResult(BaseModel):
     clinic: str
-    amount_cents: int | None = Field(ge=0, description="Supportable upfront collection amount in cents, or null when collection is on hold.")
+    amount_cents: int = Field(ge=0, description="Nonnegative upfront collection amount in cents.")
+    basis: str = Field(description="Calculation or clinic collection policy supporting the upfront amount.")
+    recovery_job_id: str | None = None
+    recovery_pending: bool = False
     estimated_patient_responsibility_cents: int | None = Field(default=None, ge=0,
         description="Complete supported patient estimate. Null when responsibility is undetermined.")
     eligibility_verification: Literal["verified_active", "verified_inactive", "rejected", "unverified"] = "unverified"
@@ -113,11 +117,25 @@ async def patient_prebooking(value: PatientPrebookingRequest, request: Request):
     return await prebooking_progress.response(request, lambda: _check(value, profile, clinic, chain))
 
 
+@router.get("/api/patient/prebooking/recovery/{job_id}",
+            description="Read the signed-in patient's own estimate after background recovery.")
+async def get_patient_recovery(job_id: UUID, request: Request):
+    profile = await _profile(request)
+    if not profile:
+        raise HTTPException(401, "Sign in to see your estimate.")
+    record = await run_in_threadpool(prebooking_recovery_store.read, str(job_id), profile.patient_id, True)
+    if not record:
+        raise HTTPException(404, "Pre-booking recovery not found.")
+    result = record["result"]
+    return JSONResponse({"state": record["state"], "result": _patient_view(result, result.get("clinic_name", "Clinic"))
+                         if result else None}, headers=NO_STORE)
+
+
 async def _check(value: PatientPrebookingRequest, profile, clinic: dict, chain: str | None) -> JSONResponse:
     def deferred(question: str, kind: str) -> JSONResponse:
-        return JSONResponse({"clinic": clinic["name"], "amount_cents": None, "decision": "deferred",
+        return JSONResponse({"clinic": clinic["name"], "amount_cents": 0, "decision": "deferred", "basis": "clinic_claim_deferral",
                              "estimated_patient_responsibility_cents": None, "eligibility_verification": "unverified",
-                             "message": "Patient responsibility will depend on the visit details and applicable coverage.",
+                             "message": "Collect $0 upfront. The clinic will reconcile any balance after claim processing.",
                              "question": question, "question_kind": kind}, headers=NO_STORE)
 
     prebooking_progress.publish("searching_records")
@@ -146,7 +164,10 @@ async def _check(value: PatientPrebookingRequest, profile, clinic: dict, chain: 
     response = await estimate_prebooking(scenario, {"practice_id": clinic["id"], "practice_name": clinic["name"],
                                                     "id": profile.patient_id, "patient_self_service": True,
                                                     "origin_ip_chain": chain})
-    result = json.loads(response.body)
+    return JSONResponse(_patient_view(json.loads(response.body), clinic["name"]), headers=NO_STORE)
+
+
+def _patient_view(result: dict, clinic_name: str) -> dict:
     collection = result["collection"]
     messages = {
         "insured": "ClinicForce calculated your upfront amount from the applicable insurance benefits.",
@@ -156,16 +177,18 @@ async def _check(value: PatientPrebookingRequest, profile, clinic: dict, chain: 
         "protected": ("The payer reports Medicaid protection for your medical cost sharing."
                       if result.get("cost_share_protected") else
                       "The payer reports QMB protection for Medicare cost sharing on covered services."),
-        "deferred": "The clinic needs more information before it can set an amount to collect.",
+        "deferred": collection.get("reason") or "Collect $0 upfront. Reconcile after claim processing.",
     }
     call = result.get("payer_call")
     contact = {key: call.get(key) for key in ("name", "phone", "questions")} if call else None
-    return JSONResponse({"clinic": clinic["name"], "amount_cents": collection["amount_cents"],
+    return {"clinic": clinic_name, "amount_cents": collection.get("amount_cents") or 0,
+                         "recovery_job_id": result.get("recovery_job_id"),
+                         "recovery_pending": result.get("recovery_pending", False),
                          "payer_contact": contact,
                          "estimated_patient_responsibility_cents": collection.get("estimated_patient_responsibility_cents"),
                          "eligibility_verification": result.get("eligibility_verification", "unverified"),
-                         "decision": collection["decision"], "message": messages[collection["decision"]],
+                         "decision": collection["decision"], "basis": collection.get("basis") or collection["decision"], "message": messages[collection["decision"]],
                          "question": result.get("patient_question"),
                          "question_kind": ("visit" if result.get("planning_provisional") or
                                             result.get("recovery_reason") == "visit_setting" else "card")
-                         if result.get("patient_question") else None}, headers=NO_STORE)
+                         if result.get("patient_question") else None}

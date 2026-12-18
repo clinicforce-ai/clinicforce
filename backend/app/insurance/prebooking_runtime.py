@@ -34,6 +34,7 @@ TOOLS = {
     "check_payer_coordination": "Read Stedi coordination of benefits for a bound policy whenever the gateway supports this payer and date.",
     "insurance_discovery": "Locate a unique replacement policy or dependent relationship using validated demographics.",
     "inspect_raw_271": "Check attached raw X12 for omitted financial rows. Prefer this before more payer traffic.",
+    "targeted_category_inquiry": "Request a supported missing service category and verify payer, patient, plan, provider, and visit date.",
     "targeted_service_inquiry": "Request exact planned CPT and place-of-service benefits from Stedi.",
     "calculate_collection": "Match network, dated RDS rates, plan rules and protections and run the shared integer-cent calculator.",
     "retry_financial_calculation": "Reread applicable clinic rates and network rules and retry the deterministic calculation.",
@@ -84,12 +85,16 @@ class Execution:
     unavailable: bool = False
     attempts: int = 0
     started: float = field(default_factory=monotonic)
+    budget_seconds: float = 42
+    job_id: str | None = None
+    transaction_receipts: dict[str, dict | None] = field(default_factory=dict)
 
     def seconds_left(self) -> float:
-        return max(0.0, 42 - (monotonic() - self.started))
+        return max(0.0, self.budget_seconds - (monotonic() - self.started))
 
     async def select(self, names: list[str], facts: dict) -> tuple[str | None, str | None]:
-        if self.unavailable or self.attempts >= 13:
+        if self.unavailable:
+            self.unavailable = False  # Allow a later choice after an independent recovery step.
             return None, None
         self.attempts += 1
         message = {"role": "user", "content": [{"text": json.dumps({**self.context, **facts}, sort_keys=True)}]}
