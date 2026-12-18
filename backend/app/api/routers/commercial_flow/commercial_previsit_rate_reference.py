@@ -141,8 +141,13 @@ def _attach_temporary_blue_cross_rates(result: dict, practice_id: str, inputs: d
                 if row.get('payer_connection_id') == payers[0]['id'] and row.get('status') == 'verified'
                 and row.get('rendering_npi') == rendering_npi and row.get('billing_npi') == billing_npi
                 and row.get('location_id') == location_id
-                and row.get('effective_from', '') <= date <= (row.get('effective_to') or '9999-12-31')]
+                and (source.get('prebooking') or row.get('effective_from', '') <= date <= (row.get('effective_to') or '9999-12-31'))]
     networks = [row for row in scoped_networks if row.get('place_of_service') == pos]
+    if source.get('prebooking') and networks:
+        active = [row for row in networks
+                  if row.get('effective_from', '') <= date <= (row.get('effective_to') or '9999-12-31')]
+        latest = max(row.get('effective_from') or '' for row in networks)
+        networks = active or [row for row in networks if (row.get('effective_from') or '') == latest]
     reference_pos = pos
     if not networks and payer_name == 'Cigna' and pos == '10':
         # shortcut: office fee is a disclosed telehealth deposit reference until a POS 10 fee source exists.
@@ -157,6 +162,12 @@ def _attach_temporary_blue_cross_rates(result: dict, practice_id: str, inputs: d
         return
     try:
         rates = _api.commercial_store.matching_rates(practice_id, profiles[0], networks[0], date, codes)
+        if source.get('prebooking'):
+            present = {(row['code'], row.get('modifier') or '') for row in rates}
+            missing = [line for line in codes if (line['code'], ','.join(line.get('modifiers') or [])) not in present]
+            if missing:
+                rates += _api.commercial_store.matching_rates(practice_id, profiles[0], networks[0], date,
+                                                              missing, reference=True)
     except _api.commercial.CommercialError:
         return
     try:
@@ -277,3 +288,31 @@ def _attach_uhc_dsnp_office_reference(result: dict, inputs: dict) -> None:
                    'source_reference': BCBSTX_2026_OTHER_CODES_SOURCE}],
         'message': ('Published BCBSTX 2026 maximum allowable for one office visit, used only as a '
                     'UHC D-SNP planning reference. It is not a UHC contracted allowance or permission to collect.')}
+
+
+def contract_reference_only(practice_id, inputs, source, network, profile, benefits) -> bool:
+    from app.insurance import group_contract_support
+
+    contract = _api._network_contract_evidence(practice_id, network, profile, inputs["service_date"])
+    if contract.get("document_id") or group_contract_support.pricing_agreement_matches(
+            source.get("_prebooking_contract_evidence"), network, inputs):
+        return False
+    if (source.get("prebooking") and source.get("payer_plan_bound")
+            and _api.network_participation.verified_in_network(benefits)):
+        return True
+    raise _api.commercial.CommercialError(
+        "The Clinical Library has no contract linked to this exact payer product and provider.")
+
+
+def scoped_contract_rates(practice_id, inputs, source, network, profile, selected, reference_only) -> list[dict]:
+    day = inputs["service_date"]
+    rates = _api.commercial_store.matching_rates(practice_id, profile, network, day, selected)
+    if reference_only:
+        rates = [{**row, "basis": "prior_contract_reference"} for row in rates]
+    if source.get("prebooking"):
+        present = {(row["code"], row.get("modifier") or "") for row in rates}
+        missing = [line for line in selected if (line["code"], ",".join(line.get("modifiers") or [])) not in present]
+        if missing:
+            prior = _api.commercial_store.matching_rates(practice_id, profile, network, day, missing, reference=True)
+            rates += [{**row, "basis": "prior_contract_reference"} for row in prior]
+    return rates

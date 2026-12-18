@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import httpx
 
-from app.insurance import identity, stedi_discovery, stedi_payers
+from app.insurance import identity, prebooking_transactions, stedi_discovery, stedi_payers
 
 
 async def lookup(details: dict, provider_npi: str, api_key: str,
@@ -21,12 +21,16 @@ async def lookup(details: dict, provider_npi: str, api_key: str,
     url = stedi_discovery.URL
     if details.get("discovery_id"):
         url += "/" + details["discovery_id"]
-    async with httpx.AsyncClient(timeout=httpx.Timeout(30, connect=5), transport=transport) as client:
-        response = (await client.get(url, headers={"Authorization": api_key})
-                    if details.get("discovery_id") else
-                    await client.post(url, headers={"Authorization": api_key}, json=request))
-        response.raise_for_status()
-        payload = response.json()
+    async def fetch():
+        async with httpx.AsyncClient(timeout=httpx.Timeout(30, connect=5), transport=transport) as client:
+            response = (await client.get(url, headers={"Authorization": api_key})
+                        if details.get("discovery_id") else
+                        await client.post(url, headers={"Authorization": api_key}, json=request))
+            response.raise_for_status()
+            return response.json()
+
+    payload = await fetch() if details.get("discovery_id") else await prebooking_transactions.recorded(
+        "discovery", request, fetch)
     if not isinstance(payload, dict):
         raise ValueError("Invalid Stedi discovery response")
     discovery_id = payload.get("discoveryId") or details.get("discovery_id")

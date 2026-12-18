@@ -1,0 +1,121 @@
+"""Run an interactive pre-booking check through its durable background deadline."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import os
+
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import JSONResponse
+from psycopg import Error as DatabaseError
+
+from app.api.routers.staff_flow import prebooking_progress
+from app.api.schemas.prebooking import PrebookingEstimateRequest
+from app.core import prebooking_recovery_store as store
+from app.insurance import prebooking_bootstrap, prebooking_unavailable
+from app.logs.collection_audit import collection_event, request_id
+
+INTERACTIVE_SECONDS = 20
+_tasks: set[asyncio.Task] = set()
+
+
+def enabled() -> bool:
+    return bool(os.getenv("ECS_CONTAINER_METADATA_URI_V4"))
+
+
+async def fallback(value: PrebookingEstimateRequest, actor: dict, *, pending: str | None = None) -> dict:
+    day = value.service_date.isoformat() if value.service_date else prebooking_bootstrap.today()
+    message = ("ClinicForce is continuing this estimate in the background." if pending else
+               "Review any existing payer transaction before retrying this check.")
+    reason = "recovery_in_progress" if pending else "uncertain_submission"
+    result = await run_in_threadpool(prebooking_unavailable.result, actor["practice_id"],
+        {**value.model_dump(mode="json"), "collection_blocker": message, "offer_patient_card": False},
+        {"stediId": value.payer_id, "displayName": value.insurer_text or value.payer_id or "No insurer entered"},
+        day, [row.model_dump() for row in value.selected_services], message, None, False, reason)
+    if pending:
+        result["recovery_job_id"] = pending
+        result["recovery_pending"] = True
+        result["collection"]["basis"] = "recovery_in_progress"
+    return result
+
+
+async def _execute(job: dict, *, reclaimed: bool = False) -> JSONResponse:
+    from app.api.routers.staff_flow.staff_prebooking import execute_prebooking
+
+    actor = job["actor"]
+    trace = request_id.set(actor.get("audit_request_id") or request_id.get())
+    value = PrebookingEstimateRequest.model_validate(job["inputs"])
+    try:
+        verified_actor = await run_in_threadpool(store.authorized_actor, actor) if reclaimed else actor
+        if not verified_actor or job["attempts"] > 2:
+            body = await fallback(value, actor)
+        else:
+            if verified_actor.get("role") != "admin" and value.billing_protection:
+                value = value.model_copy(update={"billing_protection": None})
+            result = await execute_prebooking(value, verified_actor, job_id=job["id"])
+            body = json.loads(result.body)
+    except Exception:
+        collection_event("prebooking_job_stopped", stage="prebooking", reason_code="source_failure")
+        body = await fallback(value, actor)
+    finally:
+        request_id.reset(trace)
+    if actor.get("patient_self_service"):
+        body["clinic_name"] = actor["practice_name"]
+    await run_in_threadpool(store.finish, job, body)
+    if link_id := actor.get("prebooking_resume_link"):
+        from app.core import prebooking_card_resume_store
+        await run_in_threadpool(prebooking_card_resume_store.finish,
+            {"id": link_id, "practice_id": actor["practice_id"]}, "checking", "complete", body)
+    body.pop("clinic_name", None)
+    return JSONResponse(body, headers={"Cache-Control": "no-store"})
+
+
+async def start(value: PrebookingEstimateRequest, actor: dict) -> JSONResponse:
+    # Freeze the original implicit service date and keep the patient/clinic authorization.
+    inputs = value.model_dump(mode="json")
+    inputs["service_date"] = inputs["service_date"] or prebooking_bootstrap.today()
+    fingerprint = hashlib.sha256(json.dumps(
+        [inputs, actor.get("prebooking_verified_card"), actor.get("prebooking_resume_link")],
+        sort_keys=True).encode()).hexdigest()
+    try:
+        job, created = await run_in_threadpool(store.reserve, inputs, {**actor, "audit_request_id": request_id.get()}, fingerprint)
+    except (DatabaseError, RuntimeError):
+        body = await fallback(value, actor)
+        body["collection"]["reason"] = "Collect $0 upfront. ClinicForce could not safely persist eligibility recovery."
+        return JSONResponse(body, headers={"Cache-Control": "no-store"})
+    if created:
+        async def run():
+            return await prebooking_progress.join(("durable", job["id"]), lambda: _execute(job))
+
+        task = asyncio.create_task(run())
+        _tasks.add(task)
+        task.add_done_callback(_finished)
+        try:
+            limit = 150 if actor.get("prebooking_verified_card") else INTERACTIVE_SECONDS
+            return await asyncio.wait_for(asyncio.shield(task), limit)
+        except (asyncio.TimeoutError, DatabaseError):
+            pass
+    return JSONResponse(await fallback(value, actor, pending=job["id"]), headers={"Cache-Control": "no-store"})
+
+
+def _finished(task: asyncio.Task) -> None:
+    _tasks.discard(task)
+    if not task.cancelled():
+        task.exception()  # A failed write leaves the durable lease available for recovery.
+
+
+async def resume_loop() -> None:
+    await asyncio.sleep(20)
+    ticks = 0
+    while True:
+        try:
+            if ticks % 120 == 0:
+                await run_in_threadpool(store.expire)
+            if job := await run_in_threadpool(store.claim):
+                await _execute(job, reclaimed=True)
+        except Exception:
+            collection_event("prebooking_job_stopped", stage="prebooking", reason_code="queue_unavailable")
+        ticks += 1
+        await asyncio.sleep(15)

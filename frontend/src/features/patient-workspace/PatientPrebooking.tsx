@@ -8,11 +8,13 @@ import {
   type PrebookingPhase,
 } from '../../services/api/prebooking-eligibility'
 import PrebookingAmount from '../staff-workspace/PrebookingAmount'
+import { usePrebookingRecovery } from '../staff-workspace/usePrebookingRecovery'
 import '../staff-workspace/StaffWorkspace.css'
 
 type Decision = {
+  recovery_job_id?: string | null
   clinic: string
-  amount_cents: number | null
+  amount_cents: number
   decision: CollectionDecision
   estimated_patient_responsibility_cents?: number | null
   eligibility_verification?: EligibilityVerification
@@ -33,6 +35,7 @@ export default function PatientPrebooking({ clinicNpi }: { clinicNpi: string }) 
   const [reason, setReason] = useState('')
   const [answer, setAnswer] = useState('')
   const [result, setResult] = useState<Decision | null>(null)
+  usePrebookingRecovery(result?.recovery_job_id, true, setResult)
   const [error, setError] = useState('')
   const [signIn, setSignIn] = useState(false)
 

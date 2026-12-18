@@ -63,7 +63,7 @@ def _prospective_collection(practice_id: str, payer_id: str, benefits: dict, com
     if not ready and not office_copay_candidate:
         return missing
     policy = configured_policy(practice_id, payer_id)
-    evidence = {"benefits": benefits, "identity": comparison, "price_range": price, "payer": payer_name,
+    evidence = {"prebooking": True, "benefits": benefits, "identity": comparison, "price_range": price, "payer": payer_name,
                 "codes": lines, "selected_ids": [row["id"] for row in lines],
                 "network_evidence": network_evidence, "payment_mode": "insurance",
                 "billing_protection": billing_protection or {},
@@ -89,8 +89,13 @@ def _prospective_collection(practice_id: str, payer_id: str, benefits: dict, com
     components = summary.get("components") or {}
     complete_components = ((summary.get("complete") or oon_advance) and len(components) == 5
                            and all(type(value) is int for value in components.values()))
-    return {"amount_cents": amount, "basis": guidance.get("basis") or "needs_review",
-            "reason": guidance.get("reason") or missing["reason"],
+    basis = guidance.get("basis") or "needs_review"
+    reason = guidance.get("reason") or missing["reason"]
+    if (type(amount) is int and amount > 0 and basis in {"patient_obligations", "anticipated_services"}
+            and any(row.get("allowed_basis") == "prior_contract_reference" for row in price.get("lines") or [])):
+        basis = "refundable_reference_advance"
+        reason = "Collect the calculated share as a refundable advance. An approved fee reference was used. Reconcile the advance after claim processing."
+    return {"amount_cents": amount, "basis": basis, "reason": reason,
             "components": components if complete_components else None}
 
 

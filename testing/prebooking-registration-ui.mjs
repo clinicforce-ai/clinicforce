@@ -17,7 +17,7 @@ const result = {
   network_status: 'in_network', network_evidence: { reason: 'Synthetic contract.' }, original_medicare: false,
   plan_name: 'Example PPO', plan_type: 'PPO', benefits: null, lines: [],
   allowed_total_cents: null, plan_total_cents: null, patient_min_cents: null, patient_max_cents: null,
-  collection: { amount_cents: null, basis: 'needs_review', reason: 'Synthetic benefits incomplete.', components: null },
+  collection: { amount_cents: 0, basis: 'needs_review', reason: 'Synthetic benefits incomplete.', components: null },
   estimate_status: 'needs_review', issues: [], next_steps: [],
 }
 

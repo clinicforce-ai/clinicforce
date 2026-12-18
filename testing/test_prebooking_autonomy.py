@@ -96,7 +96,7 @@ def test_payer_policy_overrides_cash_reference_for_insurance(monkeypatch):
     decision = prebooking_cash.finalize({"collection": {"amount_cents": None}},
         "clinic", {"stediId": "EXAMPLE", "displayName": "Example Health"}, "2027-01-15",
         [{"code": "99213", "units": 1}])
-    assert decision["collection"]["amount_cents"] is None
+    assert decision["collection"]["amount_cents"] == 0
     cash_lookup.assert_not_called()
 
 

@@ -14,6 +14,8 @@ let verifiedZero = false
 let plans = 0
 let multipleContexts = false
 let newOfficeCode = '99204'
+let recoveredResult
+let recoveryPolls = 0
 
 await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
   const url = new URL(route.request().url())
@@ -25,7 +27,7 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
       ['clinic_npi', 'insurer', 'member_id', 'reason', 'visit_type'])
     body = inquiry.reason.includes('Five NCS studies')
       ? { clinic: 'Example Clinic', amount_cents: 3000, decision: 'partial', message: 'ClinicForce priced the office visit.' }
-      : { clinic: 'Example Clinic', amount_cents: null, decision: 'deferred', message: 'Collection is on hold until the planned testing is confirmed.', question: 'How many nerve conduction studies are listed on your order?' }
+      : { clinic: 'Example Clinic', amount_cents: 0, decision: 'deferred', message: 'Collect $0 upfront until the planned testing is confirmed.', question: 'How many nerve conduction studies are listed on your order?' }
   } else if (url.pathname === '/api/staff/session') {
     body = { staff: { id: 'staff', practice_id: 'primary', practice_name: 'Example Clinic', display_name: 'Clinician', role: 'admin' } }
   } else if (url.pathname === '/api/staff/patients/dashboard') {
@@ -54,6 +56,9 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
     ] : [{ label: 'Office visit included in estimate', description: 'Starting visit scenario.', selection_mode: 'single', codes: ['99202', '99203', '99204', '99205'].map((code) => ({ code, label: 'Office visit', reason: 'Office visit planning baseline; the billed level can differ.', role: 'consultation', service_type: '98', selected_by_default: code === '99204', default_units: 1 })) }],
       notes: isEmg ? [] : ['No separate test is established.'], message: isEmg ? 'Provisional EMG/NCS plan.' : 'Starting estimate.',
       planning: isEmg ? { kind: 'emg_ncs', source: 'bedrock_provisional', question: 'Do you know the study count?', assumptions: ['Provisional testing scope.'] } : { kind: 'other', source: 'reason', question: '', assumptions: [] } }
+  } else if (url.pathname === '/api/staff/prebooking-estimate/recovery/synthetic-job') {
+    recoveryPolls++
+    body = recoveryPolls === 1 ? { state: 'running', result: null } : { state: 'complete', result: recoveredResult }
   } else if (url.pathname === '/api/staff/prebooking-estimate/check') {
     checks++
     const inquiry = route.request().postDataJSON()
@@ -79,7 +84,7 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
       patient_given_name: 'Pat', patient_family_name: 'Example', patient_birth_date: '1980-01-01', patient_address: null,
       network_status: 'unknown', network_evidence: null, plan_name: null, plan_type: null, benefits: null, lines: [],
       allowed_total_cents: null, plan_total_cents: null, patient_min_cents: null, patient_max_cents: null,
-      collection: { amount_cents: null, decision: 'deferred', basis: 'needs_review', reason: 'The administrator has no electronic eligibility route.', components: null },
+      collection: { amount_cents: 0, decision: 'deferred', basis: 'needs_review', reason: 'The administrator has no electronic eligibility route.', components: null },
       stedi_eligibility_support: 'NOT_SUPPORTED', estimate_status: 'needs_review', issues: [],
       next_steps: [{ why: 'Insurance benefit unverified.', action: 'Configure a Stedi route.', value_to_check: 'Insured patient share.' }],
     } : copayOnly ? { coverage: { status: 'active_today', message: 'Synthetic active coverage.', coverage_start: null, coverage_end: null },
@@ -108,7 +113,7 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
           rate_source: 'Synthetic signed rate', benefits: { copay_cents: 2500 }, issues: [], conditions: [] }],
       allowed_total_cents: isEmg ? 30000 : 10000, plan_total_cents: partial ? null : isEmg ? 22500 : 7500,
       patient_min_cents: partial ? null : isEmg ? 7500 : 2500, patient_max_cents: partial ? null : isEmg ? 7500 : 2500,
-      collection: { amount_cents: isEmg ? null : partial ? null : 2500, basis: isEmg ? 'provisional_service_plan' : partial ? 'needs_review' : 'anticipated_services', reason: isEmg ? 'Do not collect from a provisional scope.' : partial ? 'The amount to collect has not been calculated.' : 'Synthetic approved advance.', components: null },
+      collection: { amount_cents: isEmg || partial ? 0 : 2500, basis: isEmg ? 'provisional_service_plan' : partial ? 'needs_review' : 'anticipated_services', reason: isEmg ? 'Do not collect from a provisional scope.' : partial ? 'The amount to collect has not been calculated.' : 'Synthetic approved advance.', components: null },
       planning_provisional: isEmg,
       estimate_status: partial ? 'needs_review' : 'priced', issues: partial ? ['The insurer did not return enough applicable benefit terms to calculate the patient share.', 'Confirm the remaining individual deductible that applies to this visit.'] : [],
       next_steps: partial ? [{ why: 'The office benefit is incomplete.', action: 'Review the Stedi office rows.', value_to_check: 'Remaining individual deductible and out-of-pocket balance.' }] : [] }
@@ -123,9 +128,16 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
       offer_patient_card: true, patient_card_clinic_npi: '1234567893',
       eligibility_verification: 'rejected',
       payer_call: { name: 'Example Health', phone: '800-555-0130', script: 'Please tell me the office benefits and provide a call reference number.' },
-      collection: { amount_cents: null, basis: 'clinic_claim_deferral', decision: 'deferred', reason: unexplained ? 'The amount to collect has not been calculated. Likely explanation (AI inference): the payer could not match the submitted policy.' : 'The amount to collect has not been calculated.', components: null },
+      collection: { amount_cents: 0, basis: 'clinic_claim_deferral', decision: 'deferred', reason: unexplained ? 'The amount to collect has not been calculated. Likely explanation (AI inference): the payer could not match the submitted policy.' : 'The amount to collect has not been calculated.', components: null },
       estimate_status: 'needs_review', issues: [unexplained ? 'Likely explanation (AI inference): the payer could not match the submitted policy.' : 'The insurer rejected the birth date.'],
       next_steps: [{ why: 'Coverage is not confirmed.', action: 'Check the exact member details in Stedi.', value_to_check: 'Active coverage for the planned office visit.' }] }
+    if (inquiry.member_id === 'SYNTHETIC-BACKGROUND') {
+      recoveredResult = { ...body, collection: { ...body.collection, amount_cents: 1390, decision: 'insured',
+        basis: 'anticipated_services', reason: 'Recovered in-network coinsurance.' } }
+      body = { ...body, recovery_job_id: 'synthetic-job', recovery_pending: true,
+        collection: { amount_cents: 0, decision: 'deferred', basis: 'recovery_in_progress',
+          reason: 'ClinicForce is continuing this estimate in the background.' } }
+    }
     if (protectedVisit || verifiedZero) {
       body.collection = { ...body.collection, amount_cents: 0,
         decision: protectedVisit ? 'protected' : 'insured',
@@ -161,9 +173,8 @@ try {
   assert.match(await page.locator('.prebooking-status-row').innerText(), /rejected the birth date/)
   assert.match(await page.locator('.prebooking-status-row').innerText(), /Cannot check member network/)
   assert.match(await page.locator('.prebooking-unavailable').innerText(), /Total insured visit cost not calculated/)
-  const deferred = page.getByText('Pre-booking collection', { exact: true }).locator('..')
-  assert.match(await deferred.innerText(), /Collection on hold/)
-  assert.equal(await page.getByText('Amount to pay at the visit', { exact: true }).count(), 0)
+  const deferred = page.getByText('Amount to pay at the visit', { exact: true }).locator('..')
+  assert.match(await deferred.innerText(), /\$0\.00/)
   assert.equal(await page.getByRole('link', { name: 'Open secure patient card upload' }).getAttribute('href'),
     '/?prebooking=1234567893')
   assert.equal(await page.getByRole('link', { name: '800-555-0130' }).getAttribute('href'), 'tel:800-555-0130')
@@ -209,7 +220,7 @@ try {
   assert.match(await page.locator('.prebooking-cost-grid').innerText(), /\$100\.00/)
   assert.match(await page.locator('.prebooking-cost-grid').innerText(), /Not calculated/)
   assert.match(await page.locator('.prebooking-unavailable').innerText(), /Estimated patient share not calculated/)
-  assert.match(await page.getByText('Amount to pay at the visit').locator('..').innerText(), /Collection on hold/)
+  assert.match(await page.getByText('Amount to pay at the visit').locator('..').innerText(), /\$0\.00/)
   assert.equal(await page.locator('.prebooking-share').count(), 0)
   assert.match(await page.locator('.prebooking-service-row').innerText(), /Synthetic signed rate/)
   assert.match(await page.locator('.prebooking-benefit-section').innerText(), /No confirmed amount for this visit/)
@@ -231,7 +242,7 @@ try {
   assert.equal(plans, 2)
   assert.equal(checks, 6)
   assert.equal(await page.locator('.prebooking-baseline').count(), 0)
-  assert.match(await page.getByText('Amount to pay at the visit').locator('..').innerText(), /Collection on hold/)
+  assert.match(await page.getByText('Amount to pay at the visit').locator('..').innerText(), /\$0\.00/)
   assert.match(await page.locator('.nerve-study-ruler').innerText(), /95907/)
   await page.getByLabel('Number of nerve conduction studies').fill('5')
   await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
@@ -266,9 +277,9 @@ try {
   await page.getByLabel('Insurance company').fill('SBMA')
   await page.getByRole('option', { name: /Example Administrator.*Stedi eligibility unavailable/ }).click()
   await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
-  await page.getByText('Upfront collection deferred', { exact: true }).waitFor()
-  assert.match(await page.getByRole('status').filter({ hasText: 'Pre-booking collection' }).innerText(), /Collection on hold/)
-  assert.match(await page.getByRole('status').filter({ hasText: 'Pre-booking collection' }).innerText(), /no electronic eligibility route/)
+  await page.getByText('Claim-first collection', { exact: true }).waitFor()
+  assert.match(await page.getByRole('status').filter({ hasText: 'Amount to pay at the visit' }).innerText(), /\$0\.00/)
+  assert.match(await page.getByRole('status').filter({ hasText: 'Amount to pay at the visit' }).innerText(), /no electronic eligibility route/)
   multipleContexts = false
   await page.reload()
   await page.getByRole('button', { name: 'Check before booking' }).click()
@@ -300,13 +311,22 @@ try {
   await protectedCard.getByText('$0.00', { exact: true }).waitFor()
   assert.match(await protectedCard.innerText(), /QMB protection/)
   protectedVisit = false
+  await page.getByLabel('Member ID').fill('SYNTHETIC-BACKGROUND')
+  const beforeRecovery = checks
+  await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
+  const recoveryCard = page.getByText('Amount to pay at the visit', { exact: true }).locator('..')
+  await recoveryCard.getByText('$0.00', { exact: true }).waitFor()
+  await recoveryCard.getByText('ClinicForce is continuing this estimate in the background.').waitFor()
+  await recoveryCard.getByText('$13.90', { exact: true }).waitFor()
+  assert.equal(checks, beforeRecovery + 1)
+  assert.equal(recoveryPolls, 2)
   await page.goto(new URL('/?prebooking=1234567893', page.url()).href)
   assert.equal(await page.getByLabel(/policyholder|expected visit date|how will you pay/i).count(), 0)
   await page.getByLabel('Insurance company').fill('Example Health')
   await page.getByLabel('Member ID').fill('SYNTHETIC-PATIENT')
   await page.getByLabel('What kind of visit or test are you planning?').fill('EMG planned')
   await page.getByRole('button', { name: 'Get estimate' }).click()
-  await page.getByText('Collection is on hold until the planned testing is confirmed.').waitFor()
+  await page.getByText('Collect $0 upfront until the planned testing is confirmed.').waitFor()
   await page.getByLabel(/How many nerve conduction studies/).fill('Five NCS studies are on the order.')
   await page.getByRole('button', { name: 'Update estimate' }).click()
   const patientAmount = page.getByText('Amount to pay at the visit').locator('..')

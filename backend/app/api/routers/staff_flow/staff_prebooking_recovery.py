@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+from uuid import UUID
 
 import httpx
 from fastapi import HTTPException, Request
@@ -12,7 +13,7 @@ from fastapi.responses import JSONResponse
 
 from app.api.routers import staff as _staff
 from app.api.schemas.prebooking import PrebookingRecoveryRequest, PrebookingRecoveryResponse
-from app.core import clinic_store
+from app.core import clinic_store, prebooking_recovery_store
 from app.insurance import commercial, prebooking, prebooking_requirements, stedi, stedi_financial, stedi_payers
 from app.insurance.prebooking_bootstrap import today
 
@@ -88,3 +89,13 @@ async def prebooking_recovery_check(value: PrebookingRecoveryRequest, request: R
         return JSONResponse({'status': 'unavailable', 'message': 'The inquiry may have reached Stedi. Check Stedi activity before another attempt.'}, headers=_staff.NO_STORE)
     payload = response.get('payload') if isinstance(response.get('payload'), dict) else {}
     return JSONResponse(recovery_result(payload, details, response.get('outcome', '')), headers=_staff.NO_STORE)
+
+
+@_staff.router.get("/prebooking-estimate/recovery/{job_id}", description="Read a pending or completed estimate as the staff member who started recovery. Polling never submits a payer inquiry.")
+async def get_prebooking_recovery(job_id: UUID, request: Request):
+    actor = await _staff.require_staff(request)
+    record = await run_in_threadpool(prebooking_recovery_store.read, str(job_id),
+                                     actor["id"], False, actor["practice_id"])
+    if not record:
+        raise HTTPException(404, "Pre-booking recovery not found.")
+    return JSONResponse(record, headers=_staff.NO_STORE)

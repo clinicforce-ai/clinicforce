@@ -131,14 +131,14 @@ export default function StaffPrebookingResult({
     result.collection.decision === 'protected'
       ? 'Billing protection applies'
       : result.collection.decision === 'deferred'
-        ? 'Upfront collection deferred'
+        ? 'Claim-first collection'
         : result.collection.decision === 'partial'
           ? 'Partial collection'
           : result.collection.decision === 'self_pay'
             ? 'Self-pay estimate'
             : result.collection.amount_cents == null
               ? 'Collection amount not calculated'
-              : result.collection.basis === 'refundable_clinic_deposit'
+              : result.collection.decision === 'deposit'
                 ? 'Refundable clinic deposit'
                 : priced
                   ? result.estimate_status === 'conditional'
@@ -331,22 +331,34 @@ export default function StaffPrebookingResult({
           </p>
         </section>
       )}
-      {result.collection.basis === 'refundable_clinic_deposit' &&
-        (result.deposit_lines?.length ?? 0) > 0 && (
-          <div className="prebooking-cost-card" role="note">
-            <span>Clinic deposit references for planned services</span>
+      {result.collection.decision === 'deposit' && (result.deposit_lines?.length ?? 0) > 0 && (
+        <div className="prebooking-cost-card" role="note">
+          <span>Clinic deposit references for planned services</span>
+          <ul>
+            {result.deposit_lines?.map((line) => (
+              <li key={line.code}>
+                CPT {line.code} × {line.units}: {money(line.amount_cents)} · {line.source}
+                {line.basis !== 'clinic_cash_schedule' ? ' (fee benchmark)' : ''}
+              </li>
+            ))}
+          </ul>
+          <small>
+            These references set a refundable advance, not the insurer’s allowed amounts.
+          </small>
+        </div>
+      )}
+      {result.collection.decision !== 'deposit' &&
+        Boolean(result.pricing_reference_lines?.length) && (
+          <section className="prebooking-service-benefits">
+            <h3>Approved pricing references</h3>
             <ul>
-              {result.deposit_lines?.map((line) => (
-                <li key={line.code}>
-                  CPT {line.code} × {line.units}: {money(line.amount_cents)} · {line.source}
-                  {line.basis !== 'clinic_cash_schedule' ? ' (fee benchmark)' : ''}
+              {result.pricing_reference_lines?.map((line, index) => (
+                <li key={`${line.code}-${index}`}>
+                  {line.code} × {line.units} · {money(line.amount_cents)} · {line.source}
                 </li>
               ))}
             </ul>
-            <small>
-              These references set a refundable advance, not the insurer’s allowed amounts.
-            </small>
-          </div>
+          </section>
         )}
       {result.cash_reference && result.collection.basis !== 'refundable_clinic_deposit' && (
         <div className="prebooking-cost-card" role="note">
@@ -360,7 +372,7 @@ export default function StaffPrebookingResult({
       {(result.next_steps?.length ?? 0) > 0 && (
         <section className="prebooking-review" aria-label="Steps to calculate collection">
           <h3>
-            {result.collection.basis === 'refundable_clinic_deposit'
+            {result.collection.decision === 'deposit'
               ? 'What remains unverified for insurance'
               : 'What is needed to calculate the amount'}
           </h3>

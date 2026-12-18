@@ -90,11 +90,14 @@ async def resume(row: dict) -> None:
     token = collection_audit.request_id.set(str(uuid4()))
     try:
         actor = {"id": row["staff_id"], "practice_id": row["practice_id"], "practice_name": row["practice_name"],
-                 "role": row["role"], "origin_ip_chain": job.get("origin_ip_chain"), "prebooking_verified_card": card}
+                 "role": row["role"], "origin_ip_chain": job.get("origin_ip_chain"), "prebooking_verified_card": card,
+                 "prebooking_resume_link": row["id"]}
         if actor["role"] != "admin" and request.get("billing_protection"):
             request = {**request, "billing_protection": None}
         answer = await estimate_prebooking(PrebookingEstimateRequest.model_validate(request), actor)
-        await run_in_threadpool(store.finish, row, "checking", "complete", json.loads(answer.body))
+        result = json.loads(answer.body)
+        if not result.get("recovery_pending"):
+            await run_in_threadpool(store.finish, row, "checking", "complete", result)
         collection_audit.collection_event("prebooking_card_resume", stage="eligibility", outcome="complete")
     except Exception:
         await run_in_threadpool(store.finish, row, "checking", "review_submission")

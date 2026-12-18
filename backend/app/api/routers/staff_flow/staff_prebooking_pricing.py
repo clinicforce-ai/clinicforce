@@ -100,7 +100,7 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
     clinic_rates = len(priced_rows) == len(lines) and all(
         (row := priced_rows.get(selected["id"]))
         and row.get("units") == selected["units"]
-        and row.get("allowed_basis") in {"clinic_contract", "payer_fee_schedule", "aetna_fee_schedule", "bcbstx_rate_fallback"}
+        and row.get("allowed_basis") in {"clinic_contract", "payer_fee_schedule", "aetna_fee_schedule", "bcbstx_rate_fallback", "prior_contract_reference"}
         and (row.get("rate_resolution") or {}).get("status") == "RESOLVED"
         for selected in lines)
     totals = (price.get("allowed_min_cents"), price.get("allowed_max_cents"),
@@ -234,7 +234,7 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
                    and type(allowed) is int and allowed >= 0 and row.get("units") == selected["units"]
                    and (row.get("rate_resolution") or {}).get("status") == "RESOLVED"
                    and row.get("allowed_basis") in {"clinic_contract", "payer_fee_schedule",
-                       "aetna_fee_schedule", "payer_out_of_network", "bcbstx_rate_fallback"})
+                       "aetna_fee_schedule", "payer_out_of_network", "bcbstx_rate_fallback", "prior_contract_reference"})
         reconciled_line = (sourced and all(type(amount) is int and amount >= 0 for amount in
                            (patient_amount, plan_amount)) and patient_amount + plan_amount == allowed)
         priced_lines.append({"code": selected["code"], "units": selected["units"],
@@ -347,7 +347,8 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
                 network_evidence["reason"] = "The payer confirmed the provider's participation status for this plan."
     secondary_evidence = ({key: coordination.get(key) for key in ("mode", "check_id", "evidence_ids", "rule_source")}
                           if benefits.get("resolved_secondary") else None)
-    return {"financial_gaps": list(dict.fromkeys(gaps)), "place_of_service": (context or {}).get("place_of_service"),
+    return {"_pricing_scope": {"inputs": inputs, "source": source, "priced_rows": priced_rows},
+            "financial_gaps": list(dict.fromkeys(gaps)), "place_of_service": (context or {}).get("place_of_service"),
             "network_status": network if verified else "unknown",
             "secondary_evidence": secondary_evidence,
             "original_medicare": original_medicare,

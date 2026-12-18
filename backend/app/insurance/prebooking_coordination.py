@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import httpx
 
-from app.insurance import commercial, identity, prebooking, stedi_cob
+from app.insurance import commercial, identity, prebooking, prebooking_transactions, stedi_cob
 
 
 def _identity(payload: dict, details: dict, payer: dict) -> dict:
@@ -25,11 +25,15 @@ async def check(client, payload: dict, details: dict, payer: dict, context: dict
     if not body or not settings or not settings.api_key:
         return None
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(6, connect=2), transport=client.transport) as transport:
-            response = await transport.post(stedi_cob.URL, headers={"Authorization": settings.api_key}, json=body)
-        if response.is_error:
+        async def submit():
+            async with httpx.AsyncClient(timeout=httpx.Timeout(6, connect=2), transport=client.transport) as transport:
+                response = await transport.post(stedi_cob.URL, headers={"Authorization": settings.api_key}, json=body)
+                return {} if response.is_error else response.json()
+
+        payload = await prebooking_transactions.recorded("coordination", body, submit)
+        if not payload or payload.get("outcome") == "unavailable":
             return None
-        result = stedi_cob.response_summary(response.json())
+        result = stedi_cob.response_summary(payload)
     except (httpx.HTTPError, ValueError, TypeError):
         return None
     # A lack of overlap in Stedi's supported network cannot negate the

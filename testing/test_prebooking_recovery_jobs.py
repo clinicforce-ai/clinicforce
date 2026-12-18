@@ -1,0 +1,108 @@
+"""Exercise authenticated durable checkout recovery with an isolated PostgreSQL schema."""
+
+import asyncio
+import os
+from uuid import uuid4
+
+import psycopg
+import pytest
+from fastapi.responses import JSONResponse
+from psycopg import sql
+from psycopg.conninfo import make_conninfo
+
+from app.api.routers.staff_flow import staff_prebooking
+from app.api.schemas.prebooking import PrebookingEstimateRequest
+from app.api.services import prebooking_jobs
+from app.core import patient_store, prebooking_recovery_store as store
+from app.insurance import prebooking_runtime, prebooking_transactions
+
+
+@pytest.fixture
+def isolated(monkeypatch):
+    url = os.getenv("STAFF_TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("A disposable PostgreSQL database is required")
+    schema = "recovery_job_" + uuid4().hex
+    with psycopg.connect(url, autocommit=True) as db:
+        db.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+    monkeypatch.setattr(patient_store, "DATABASE_URL", make_conninfo(url, options=f"-csearch_path={schema}"))
+    monkeypatch.setattr(patient_store, "_schema_initialized", False)
+    try:
+        yield
+    finally:
+        with psycopg.connect(url, autocommit=True) as db:
+            db.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
+
+
+def test_interactive_deadline_returns_numeric_policy_while_same_run_continues(monkeypatch, isolated):
+    monkeypatch.setattr(prebooking_jobs, "INTERACTIVE_SECONDS", 0.01)
+    calls = []
+    actor = {"practice_id": "example-clinic", "id": "operator", "practice_name": "Example"}
+    value = PrebookingEstimateRequest(birth_date="1980-01-01", insurer_text="Aetna", payer_id="60054")
+
+    async def run():
+        release = asyncio.Event()
+
+        async def calculate(request, staff, *, job_id):
+            calls.append((job_id, request.insurer_text))
+            await release.wait()
+            return JSONResponse({"collection": {"amount_cents": 1390, "basis": "anticipated_services", "decision": "insured"}})
+
+        monkeypatch.setattr(staff_prebooking, "execute_prebooking", calculate)
+        import json
+        first = json.loads((await prebooking_jobs.start(value, actor)).body)
+        second = json.loads((await prebooking_jobs.start(value, actor)).body)
+        job_id = first["recovery_job_id"]
+        assert second["recovery_job_id"] == job_id
+        assert first["collection"]["amount_cents"] == 0
+        assert first["collection"]["basis"] == "recovery_in_progress"
+        assert first["collection"]["estimated_patient_responsibility_cents"] is None
+        assert store.read(job_id, "outside", False, "example-clinic") is None
+        assert store.read(job_id, "operator", False, "other") is None
+        release.set()
+        await asyncio.gather(*list(prebooking_jobs._tasks))
+        assert store.read(job_id, "operator", False, "example-clinic")["result"]["collection"] == {
+            "amount_cents": 1390, "basis": "anticipated_services", "decision": "insured"}
+        assert calls == [(job_id, "Aetna")]
+    asyncio.run(run())
+
+
+def test_reclaimed_run_reuses_receipts_and_never_repeats_an_uncertain_request(isolated):
+    actor = {"practice_id": "example-clinic", "id": "operator", "practice_name": "Example"}
+    job, new = store.reserve({"birth_date": "1980-01-01"}, actor, "claim-test")
+    assert new
+    inquiries = []
+
+    async def submit():
+        inquiries.append("accepted")
+        return {"outcome": "complete", "check_id": "ec_fixture"}
+
+    async def interrupted():
+        inquiries.append("interrupted")
+        raise asyncio.CancelledError
+
+    async def run():
+        token = prebooking_runtime.current.set(prebooking_runtime.Execution({}, job_id=job["id"]))
+        try:
+            await prebooking_transactions.recorded("eligibility", {"category": "30"}, submit)
+            with pytest.raises(asyncio.CancelledError):
+                await prebooking_transactions.recorded("eligibility", {"category": "98"}, interrupted)
+        finally:
+            prebooking_runtime.current.reset(token)
+        with patient_store._connection() as db:
+            db.execute("UPDATE prebooking_recovery_jobs SET lease_until = now() WHERE id = %s", (job["id"],))
+        resumed = store.claim()
+        assert resumed["attempts"] == 2 and resumed["id"] == job["id"]
+        token = prebooking_runtime.current.set(prebooking_runtime.Execution({}, job_id=resumed["id"]))
+        try:
+            check = await prebooking_transactions.recorded("eligibility", {"category": "30"}, submit)
+            uncertain = await prebooking_transactions.recorded("eligibility", {"category": "98"}, submit)
+            different = await prebooking_transactions.recorded("eligibility", {"category": "73"}, submit)
+        finally:
+            prebooking_runtime.current.reset(token)
+        assert check["check_id"] == different["check_id"] == "ec_fixture"
+        assert uncertain["outcome"] == "unavailable"
+        assert inquiries == ["accepted", "interrupted", "accepted"]
+        store.finish(resumed, {"collection": {"amount_cents": 0, "basis": "clinic_claim_deferral"}})
+        assert store.read(job["id"], "operator", False, "example-clinic")["result"]["collection"]["amount_cents"] == 0
+    asyncio.run(run())

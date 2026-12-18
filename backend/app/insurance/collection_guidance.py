@@ -289,7 +289,7 @@ def build(result: dict, review: dict | None = None) -> dict:
         verified_out_of_network(benefits) and policy_mode == 'defer_to_claim'
         and policy.get('allow_supported_oon_advance') is True) or medicare_office_share is not None
     calculated_in_network_advance = contract_advance_applies(
-        benefits, price, lines, guidance['basis'], policy_approved, published_copay)
+        benefits, price, lines, guidance['basis'], policy_approved, published_copay, prebooking=result.get('prebooking') is True)
     common_aetna_copay = common_aetna_office_copay(result, benefits, price, lines, guidance['basis'], policy_approved)
     if (amount is not None and amount > 0 and guidance['basis'] != 'ecw_billing_note'
             and not (oon_advance and (policy_allows_advance or calculated_in_network_advance or common_aetna_copay))):

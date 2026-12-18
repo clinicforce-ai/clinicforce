@@ -20,7 +20,7 @@ export default function PrebookingAmount({
   responsibility,
   eligibility,
 }: {
-  amount: number | null
+  amount: number
   message: string
   decision?: CollectionDecision
   responsibility?: number | null
@@ -33,10 +33,7 @@ export default function PrebookingAmount({
       ? 'Refundable deposit'
       : decision === 'protected'
         ? 'Collectible for protected services'
-        : deferred
-          ? 'Pre-booking collection'
-          : 'Amount to pay at the visit'
-  const value = deferred ? null : amount
+        : 'Amount to pay at the visit'
 
   useEffect(() => {
     card.current?.focus()
@@ -50,7 +47,11 @@ export default function PrebookingAmount({
       role="status"
     >
       <span>{label}</span>
-      <strong>{value === null ? 'Collection on hold' : currency.format(value / 100)}</strong>
+      <strong>
+        {Number.isFinite(amount)
+          ? currency.format(amount / 100)
+          : 'Check did not return a collection decision'}
+      </strong>
       {deferred && responsibility != null && (
         <small>Estimated patient share {currency.format(responsibility / 100)}</small>
       )}

@@ -128,7 +128,8 @@ def guidance(result: dict, payer: dict, selected: list[dict], service_date: str,
              payload: dict | None = None, *, practice_id: str = "",
              secondary: dict | None = None, pos: str | None = None) -> dict | None:
     collection = result.get("collection") or {}
-    if (collection.get("amount_cents") is not None or result.get("planning_provisional")
+    if (collection.get("amount_cents") is not None and collection.get("decision") not in {"deferred", "deposit"}
+            or result.get("planning_provisional")
             or result.get("patient_question") or result.get("offer_patient_card")):
         return None
     missing = [key for key in dict.fromkeys([result.get("recovery_reason"),

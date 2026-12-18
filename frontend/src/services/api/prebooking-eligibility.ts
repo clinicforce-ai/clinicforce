@@ -158,6 +158,8 @@ export function prebookingCheck<T>(
 }
 
 export type PrebookingEstimate = {
+  recovery_job_id?: string | null
+  recovery_pending?: boolean
   eligibility_verification?: EligibilityVerification
   offer_patient_card?: boolean
   card_recovery?: { link_id: string; url: string } | null
@@ -216,7 +218,7 @@ export type PrebookingEstimate = {
   patient_min_cents: number | null
   patient_max_cents: number | null
   collection: {
-    amount_cents: number | null
+    amount_cents: number
     decision?: CollectionDecision
     estimated_patient_responsibility_cents?: number | null
     secondary_share_cents?: number | null
@@ -252,9 +254,10 @@ export type PrebookingEstimate = {
     code: string
     units: number
     amount_cents: number
-    basis: 'clinic_cash_schedule' | 'medicare_fee_benchmark' | 'payer_fee_benchmark'
+    basis: string
     source: string
   }>
+  pricing_reference_lines?: PrebookingEstimate['deposit_lines']
   stedi_eligibility_support?: 'NOT_SUPPORTED' | null
   estimate_status: 'priced' | 'conditional' | 'needs_review'
   planning_provisional?: boolean
@@ -315,3 +318,8 @@ export const getPrebookingCardRecovery = (linkId: string) =>
       | 'expired'
     result: PrebookingEstimate | null
   }>(`/api/staff/prebooking/card-recovery/${encodeURIComponent(linkId)}`)
+
+export const getPrebookingRecovery = <T>(jobId: string, portal: boolean) =>
+  request<{ state: 'running' | 'complete'; result: T | null }>(
+    `/api/${portal ? 'patient/prebooking' : 'staff/prebooking-estimate'}/recovery/${encodeURIComponent(jobId)}`,
+  )
