@@ -18,7 +18,8 @@ from app.insurance.stedi_benefits.status import dated_rows
 def _terms(benefits: dict) -> dict:
     values = {key: benefits.get(key) for key in ("copay_cents", "coinsurance_percent",
               "deductible_annual_cents", "deductible_remaining_cents", "oop_annual_cents",
-              "oop_remaining_cents", "deductible_applicability", "authorization_signal",
+              "oop_remaining_cents", "copay_remaining_cents", "copay_family_remaining_cents", "separate_copay_limit",
+              "deductible_applicability", "authorization_signal",
               "referral_signal", "resolved_service_type", "accumulator_evidence", "oop_balance_scope", "deductible_balance_scope")}
     if benefits.get("oop_balance_scope") == "aggregate":
         values["oop_scope"] = "family"
@@ -65,7 +66,7 @@ def _prospective_collection(practice_id: str, payer_id: str, benefits: dict, com
     if not ready and not office_copay_candidate:
         return missing
     if office_copay_candidate:
-        from app.insurance.prebooking_evidence import nonbinding_family_bound
+        from app.insurance.prebooking_evidence import nonbinding_family_bound, nonbinding_oop_conflict
         row = price["lines"][0]
         terms = row.get("benefits") or {}
         copay = terms.get("copay_cents")
@@ -78,6 +79,29 @@ def _prospective_collection(practice_id: str, payer_id: str, benefits: dict, com
                        "Confirm whether the family or individual out-of-pocket maximum controls this service.",
                        "Confirm whether the family or individual out-of-pocket limit controls this service."}]}
             price = {**price, "lines": [row]}
+        if type(copay) is int and copay > 0:
+            floor, immaterial = nonbinding_oop_conflict(terms, copay)
+            if floor is not None:
+                row = {**row, "benefits": {**terms, "oop_remaining_cents": floor,
+                           "review_reasons": [reason for reason in terms.get("review_reasons") or [] if reason not in immaterial]},
+                       "issues": [issue for issue in row.get("issues") or [] if issue not in immaterial]}
+                price = {**price, "lines": [row]}
+    # The selected-service calculator proved that a separate copay bucket
+    # controls these charges. Keep the general medical limit in the returned
+    # payer facts, but prevent it from triggering a zero-collection override.
+    priced_rows = price.get("lines") or []
+    if priced_rows and all(type((row.get("calculation") or {}).get("separate_copay_calculation_balance")) is int
+                           for row in priced_rows):
+        benefits = {**benefits, "oop_remaining_cents": None, "separate_copay_limit": True}
+        projected = []
+        for row in priced_rows:
+            terms = row.get("benefits") or {}
+            irrelevant = {"Confirm the remaining individual out-of-pocket maximum.",
+                          "Confirm whether the family or individual out of pocket controls this service.",
+                          "Confirm which family out of pocket rule applies to this service."}
+            projected.append({**row, "benefits": {**terms,
+                "review_reasons": [reason for reason in terms.get("review_reasons") or [] if reason not in irrelevant]}})
+        price = {**price, "lines": projected}
     try:
         policy = configured_policy(practice_id, payer_id)
     except (DatabaseError, RuntimeError):
@@ -124,16 +148,24 @@ def _prospective_collection(practice_id: str, payer_id: str, benefits: dict, com
             "components": components if complete_components else None}
 
 
-def operational_blocker(benefits: dict, price: dict) -> str | None:
+def operational_blocker(benefits: dict, price: dict, collection: dict | None = None) -> str | None:
     if benefits.get("has_secondary") or benefits.get("reported_secondary_payer"):
         return "The payer reports another policy that can affect the patient balance."
     if any(benefits.get(key) for key in ("source_errors", "coverage_dates_invalid", "coverage_status_conflict")):
         return "The payer’s coverage evidence for this visit is incomplete or conflicting."
     scoped_terms = [row.get("benefits") or benefits for row in price.get("lines") or []] or [benefits]
-    if any(terms.get("oop_remaining_conflict_ids") or
-           (terms.get("oop_annual_conflict_ids") and type(terms.get("oop_remaining_cents")) is not int)
-           for terms in scoped_terms):
-        return "The payer returned conflicting out-of-pocket balances for the planned services."
+    from app.insurance.prebooking_evidence import nonbinding_oop_conflict
+    rows = price.get("lines") or []
+    amount = (collection or {}).get("amount_cents")
+    fixed = len(rows) == 1 and (collection or {}).get("basis") == "office_copay" and type(amount) is int
+    total = sum(row.get("allowed_cents") or 0 for row in rows)
+    for terms in scoped_terms:
+        if not (terms.get("oop_remaining_conflict_ids") or
+                terms.get("oop_annual_conflict_ids") and type(terms.get("oop_remaining_cents")) is not int):
+            continue
+        maximum = terms.get("copay_cents") if fixed else total if price.get("complete") else None
+        if type(maximum) is not int or nonbinding_oop_conflict(terms, maximum)[0] is None:
+            return "The payer returned conflicting out-of-pocket balances for the planned services."
     for kind in ("authorization", "referral"):
         rows = [row.get("benefits") or {} for row in price.get("lines") or []]
         if not rows:

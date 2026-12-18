@@ -174,10 +174,11 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
     protection = review.get("billing_protection") or bound_protection(details, names, comparison, benefits)
     clearance = prebooking_collection.qmb_clearance(payload, benefits, comparison, service_date)
     if (not clearance and hets_protection.get("status") == "not_qmb" and hets_protection.get("service_date") == service_date
-            and hets_protection.get("evidence_ids") and hets_protection.get("reference") and identity.patient_benefits_bound(comparison)
+            and hets_protection.get("evidence_ids") and hets_protection.get("reference") and hets_protection.get("verified_at")
+            and identity.patient_benefits_bound(comparison)
             and benefits.get("qmb_status") != "protected"):
         clearance = {"status": "not_qmb", "reference": hets_protection["reference"], "identity_binding": comparison["binding"],
-                     "service_date": service_date, "source": "CMS HETS"}
+                     "service_date": service_date, "source": "CMS HETS", "verified_at": hets_protection["verified_at"]}
     assignment_evidence = str((context or {}).get("evidence_reference") or "")
     assigned = (medicare_ready and (context or {}).get("place_of_service") == "11"
                 and assignment_evidence.upper().startswith("CMS-460:")
@@ -186,7 +187,7 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
                                          price, lines, result.get("network_evidence"), ready, payer_name=payer["displayName"],
                                          billing_protection=clearance or protection,
                                          medicare_assignment=assigned, review=review)
-    operational_blocker = (prebooking_collection.operational_blocker(benefits, price)
+    operational_blocker = (prebooking_collection.operational_blocker(benefits, price, collection)
                            or prebooking_collection.contract_blocker(result, benefits, comparison,
                                practice_id, context or {}, details, service_date))
     if (original_medicare and details.get("ecw_multiple_policies") and not benefits.get("resolved_secondary")

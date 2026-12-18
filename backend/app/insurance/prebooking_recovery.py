@@ -14,7 +14,7 @@ from app.insurance import prebooking_runtime, prebooking_transactions
 from app.core import clinic_store
 from app.logs.collection_audit import collection_event
 from app.insurance import (commercial, identity, prebooking, prebooking_271, prebooking_agent,
-                           prebooking_card_evidence, prebooking_diagnostics, prebooking_discovery, prebooking_identity, prebooking_knowledge,
+                           prebooking_card_evidence, prebooking_diagnostics, prebooking_discovery, prebooking_ecw, prebooking_identity, prebooking_knowledge,
                            prebooking_requirements, stedi_payers)
 
 
@@ -320,6 +320,29 @@ async def recover(client, details: dict, trial_details: dict, payer: dict, provi
         corrected = {**details, **resolved.details}
         return await confirm_candidate(corrected, payer)
 
+    async def recover_chart_policy():
+        # A current chart ID may differ from the one on the earlier payer
+        # record. Establish the old member's identity independently before
+        # allowing a demographic lookup without the obsolete member filter.
+        resolved = await prebooking_identity.resolve(practice_id, details, payer, service_date)
+        if not resolved.retained_payer_identity or not resolved.details:
+            return None
+        bound = resolved.details
+        if any(details.get(field) and identity.normalized(details[field]) != identity.normalized(bound.get(field))
+               for field in ("given_name", "family_name")):
+            return None
+        current = await prebooking_ecw.replacement_policy(practice_id, {**details, **bound}, payer, service_date)
+        if (not current or not current.get("member_id") or not current.get("source")
+                or not prebooking_ecw.matches_payer(current.get("insurer_text") or "", payer)
+                or identity.normalized(current["member_id"]) == identity.normalized(details["member_id"])):
+            return None
+        proposed = {**details, **prebooking_identity._projection(current), "member_id": current["member_id"],
+                    "ecw_multiple_policies": bool(current.get("multiple")), "deposit_protected": bool(current.get("multiple"))}
+        confirmed = await confirm_candidate(proposed, payer)
+        if confirmed:
+            confirmed[0]["_recovered_ecw_policy"] = current
+        return confirmed
+
     async def medicare_surname_inquiry():
         reply = await check(client, details, payer, provider, inquiry_date,
                             check_ids, medicare_surname_only=True)
@@ -359,6 +382,10 @@ async def recover(client, details: dict, trial_details: dict, payer: dict, provi
         actions["search_clinic_identity"] = recover_identity
     if can_search and can_correct and failure in {"patient_identity", "dependent_identity"}:
         actions["read_card_evidence"] = read_card_evidence
+    if (can_search and details.get("member_id") and (trial_coverage == "inactive_today"
+            or can_correct and failure in {"patient_identity", "dependent_identity", "payer_route"}
+            or response.get("outcome") == "complete" and not codes(payload))):
+        actions["read_ecw_policy"] = recover_chart_policy
     if (can_search and not discovery_used and trial_details.get("given_name") and trial_details.get("family_name")
             and (trial_coverage == "inactive_today" or
                  can_correct and failure in {"patient_identity", "dependent_identity", "payer_route"} or

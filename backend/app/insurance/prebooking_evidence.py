@@ -3,8 +3,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 
-from app.insurance.stedi_benefits.fields import _stedi_entries, _procedure
+from app.insurance.stedi_benefits.fields import _stedi_entries, _procedure, _benefit_notes
 from app.insurance.stedi_benefits.linked import same_member_and_medical_plan
 from app.insurance.prebooking_271 import _scope, _atomic_rows, _compatible_dates
 
@@ -26,12 +27,73 @@ def signature(payload: dict) -> str:
     return hashlib.sha256(json.dumps(data).encode()).hexdigest()
 
 
-def inquiry_categories(line: dict) -> set[str]:
+def inquiry_categories(line: dict, pos: str | None = None) -> set[str]:
     """Use the existing clinical catalogue's authorized eligibility STCs."""
     from app.insurance import cpt_rules
     service = cpt_rules.service_definition(line["code"])
-    return {category for category in (service.get("service_type"), *(service.get("eligibility_service_types") or ()))
-            if category and category != "30"}
+    categories = {category for category in (service.get("service_type"), *(service.get("eligibility_service_types") or ()))
+                  if category and category != "30"}
+    if service["family"] in {"nerve_conduction", "needle_emg", "standalone_emg"}:
+        categories.add("98")  # Stedi maps neurological procedures 95700–96020 to STC 98.
+    if pos in {"02", "10"} and service["group"] == "visit":
+        categories.add("9")
+    return categories
+
+
+def remote_benefit_row(row: dict, pos: str) -> bool:
+    positions = {str(value.get("code")) for value in row.get("placesOfService") or [] if isinstance(value, dict)}
+    explicit_remote = any(re.search(r"\b(?:virtual visits?|telemedicine|telehealth|e-?visit)\b", note, re.I)
+                          for note in _benefit_notes([row.get("messages"), row.get("additionalInformation")]))
+    return (pos in {"02", "10"} and (not positions or pos in positions)
+            and (explicit_remote or bool(_procedure(row) and pos in positions)))
+
+
+def remote_payload(payload: dict, procedure_payload: dict | None, code: str, pos: str | None) -> dict | None:
+    """Select a returned remote category with explicit financial scope."""
+    if pos not in {"02", "10"} or not code.startswith("992"):
+        return None
+    if procedure_payload and any(_procedure(row) == code and row.get("code") in {"A", "B"}
+                                 and remote_benefit_row(row, pos) for row in _stedi_entries(procedure_payload)):
+        return None
+    services = payload.get("_service_payloads") or {}
+    for candidate in (services.get("9"), procedure_payload, payload, *services.values()):
+        if candidate and (candidate is payload or same_member_and_medical_plan(payload, candidate)) and any(
+                row.get("code") in {"A", "B"} and "9" in (row.get("serviceTypeCodes") or [])
+                and remote_benefit_row(row, pos) for row in _stedi_entries(candidate)):
+            return candidate
+    return None
+
+
+def returned_remote_category(result: dict | None) -> set[str]:
+    """Avoid asking again for remote cost shares already present in bound replies."""
+    rows = ((result or {}).get("_pricing_scope") or {}).get("priced_rows") or {}
+    remote = [row.get("benefits") or {} for row in rows.values() if str(row.get("code") or "").startswith("992")]
+    if remote and all(terms.get("resolved_service_type") == "9" and terms.get("copay_cents") is not None
+                      and terms.get("coinsurance_percent") is not None and not terms.get("source_errors")
+                      and not any("conditional" in reason.lower() or "copay or coinsurance" in reason.lower()
+                                  for reason in terms.get("review_reasons") or []) for terms in remote):
+        return {"9"}
+    return set()
+
+
+def diagnostic_payload(primary: dict, current: dict, code: str) -> dict | None:
+    """Use neurological STC 98 only for explicit diagnostic procedure benefits."""
+    from app.insurance import cpt_rules
+    if cpt_rules.service_definition(code)["family"] not in {"nerve_conduction", "needle_emg", "standalone_emg"}:
+        return None
+    def diagnostic(row):
+        return any(re.search(r"\b(?:nerve conduction|electrodiagnostic|diagnostic medical procedure|EMG|NCS)\b", note, re.I)
+                   for note in _benefit_notes([row.get("messages"), row.get("additionalInformation")]))
+    financial = [row for row in _stedi_entries(current) if row.get("code") in {"A", "B"}]
+    if any(_procedure(row) == code or diagnostic(row) or "73" in (row.get("serviceTypeCodes") or [])
+           and not _benefit_notes([row.get("messages"), row.get("additionalInformation")]) for row in financial):
+        return None
+    candidate = (primary.get("_service_payloads") or {}).get("98")
+    if candidate and same_member_and_medical_plan(primary, candidate) and any(
+            row.get("code") in {"A", "B"} and "98" in (row.get("serviceTypeCodes") or [])
+            and diagnostic(row) for row in _stedi_entries(candidate)):
+        return candidate
+    return None
 
 
 def merge_category_evidence(existing: dict | None, fresh: dict, category: str, *, recover_cost_sharing: bool = True) -> dict:
@@ -127,6 +189,45 @@ def nonbinding_family_bound(terms: dict, kind: str, maximum_charge: int) -> int 
     return lower if lower >= maximum_charge else None
 
 
+def nonbinding_oop_conflict(terms: dict, maximum_charge: int) -> tuple[int | None, list[str]]:
+    proof = terms.get("oop_nonbinding_floor") or {}
+    floor = proof.get("cents")
+    if (terms.get("network_status") != "in_network" or terms.get("oop_balance_scope") != "conflict"
+            or terms.get("separate_copay_limit") or type(floor) is not int
+            or not proof.get("evidence_ids") or floor < maximum_charge):
+        return None, []
+    issues = [reason for reason in terms.get("review_reasons") or []
+              if reason.startswith(("The payer returned conflicting remaining individual out-of-pocket",
+                                    "The payer returned a conflicting annual individual out-of-pocket"))
+              or reason in {"Conflicting applicable out of pocket accumulator evidence.",
+                            "Confirm the remaining individual out-of-pocket maximum."}]
+    if proof.get("nonbinding_limit_ids"):
+        issues.append("Review the payer's benefit limits before estimating patient cost.")
+    return floor, issues
+
+
+def separate_copay_bound(terms: dict, encounter_upper: int) -> int | None:
+    """Resolve a pure copay using the payer's separate copay accumulator.
+
+    Keep the general cost-sharing balance unchanged. If distinct household
+    limits could govern, both must permit the complete prospective charge.
+    """
+    individual = terms.get("copay_remaining_cents")
+    family = terms.get("copay_family_remaining_cents")
+    if (terms.get("network_status") != "in_network" or not terms.get("separate_copay_limit")
+            or terms.get("deductible_applies") is not False or str(terms.get("coinsurance_percent")) not in {"0", "0.0", "0.00"}
+            or type(terms.get("copay_cents")) is not int or type(individual) is not int or not terms.get("copay_limit_ids")):
+        return None
+    household = (((terms.get("accumulator_evidence") or {}).get("oop") or {}).get("in_network") or {}).get("family")
+    if not household and not terms.get("copay_family_limit_ids"):
+        return individual
+    if type(family) is not int:
+        return None
+    if individual == family or min(individual, family) >= encounter_upper:
+        return min(individual, family)
+    return None
+
+
 def invariant_calculation_inputs(terms: dict, allowed: int | None, selected: list[dict], rates: list[dict]) -> tuple[dict, list[str]]:
     if type(allowed) is not int or not selected or any(type(row.get("units")) is not int or row["units"] < 1 for row in selected):
         return {}, []
@@ -139,6 +240,12 @@ def invariant_calculation_inputs(terms: dict, allowed: int | None, selected: lis
         return {}, []
     upper = sum(maxima)
     values, issues = {}, []
+    copay_cap = separate_copay_bound(terms, upper)
+    if copay_cap is not None and (len(selected) == 1 or copay_cap >= upper):
+        return {"oop_remaining_cents": copay_cap, "separate_copay_limit": False}, [
+            "Confirm the remaining individual out-of-pocket maximum.",
+            "Confirm whether the family or individual out of pocket controls this service.",
+            "Confirm which family out of pocket rule applies to this service."]
     for kind, name in (("oop", "out of pocket"), ("deductible", "deductible")):
         if kind == "deductible" and (terms.get("deductible_applies") is not True or terms.get("cost_share_sequence") != "deductible_first"):
             continue
@@ -146,6 +253,10 @@ def invariant_calculation_inputs(terms: dict, allowed: int | None, selected: lis
         if bound is not None:
             values[f"{kind}_remaining_cents"] = bound
             issues.append(f"Confirm whether the family or individual {name} controls this service.")
+    floor, ignored = nonbinding_oop_conflict(terms, upper)
+    if floor is not None:
+        values["oop_remaining_cents"] = floor
+        issues.extend(ignored)
     return values, issues
 
 
@@ -267,7 +378,7 @@ async def recover_dated_scope(client, details: dict, payer: dict, provider: dict
     if (stedi_payers.original_medicare_route(payer) or commercial.eligibility_errors(payload)
             or not bound_service_reply(payload, payload, details, payer, provider["npi"])):
         return None
-    categories = sorted({category for line in lines for category in inquiry_categories(line)})
+    categories = sorted({category for line in lines for category in inquiry_categories(line, (context or {}).get("place_of_service"))})
     attempted: set[str] = set()
     execution = prebooking_runtime.current.get()
 

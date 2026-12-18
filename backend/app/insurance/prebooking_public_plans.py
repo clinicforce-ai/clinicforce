@@ -301,7 +301,10 @@ def _research(identifier: str, year: str, payer: str, topic: str, directory_reco
         if copay is not None and coins is not None and (copay == 0 or coins == "0"):
             rules[key] = {"copay_cents": copay, "coinsurance_percent": coins,
                           "deductible_applies": deductible_applies(category), "period": "VISIT",
-                          "cost_share_sequence": "deductible_first"}
+                          "cost_share_sequence": "deductible_first",
+                          **({"referral_required": office[prefix+"refer_yn"] == "1"} if office.get(prefix+"refer_yn") in {"1", "2"} else {}),
+                          **({"authorization_required": False} if office.get(prefix+"auth_yn") == "2" else {})}
+    rules.update(prebooking_pbp.telehealth_rules(office, deductible_applies, _fixed, _fixed_percent))
     if topic in {"diagnostic", "all"}:
         rules.update(prebooking_pbp.diagnostic_rules(diagnostic, deductible_applies, _fixed, _fixed_percent))
         fixed_copay = (0 if diagnostic.get("pbp_b8a_copay_yn") == "2" else

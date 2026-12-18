@@ -115,7 +115,7 @@ def _previsit_range(practice_id: str, inputs: dict, source: dict, payer_id: str,
     product_family = 'original_medicare' if benefits.get('original_medicare') else insurance_product.classify(medical_names, payer_id=payer_id)
     medicare_plan = product_family == 'original_medicare' or product_family.startswith('medicare_advantage_')
     rules.update(original_medicare=product_family == 'original_medicare',
-                 cost_share='payer_returned' if product_family == 'original_medicare' else rules.get('cost_share'))
+                 cost_share='payer_returned' if product_family == 'original_medicare' or source.get('prebooking') and not rules.get('cost_share') else rules.get('cost_share'))
     is_aetna = aetna_fees.is_aetna_payer(payer_name)
     schedule = payer_fees.schedule_for_service(payer_name, medical_names,
                                                 str(inputs.get('service_date') or ''))
@@ -138,7 +138,7 @@ def _previsit_range(practice_id: str, inputs: dict, source: dict, payer_id: str,
     rules['product_binding'] = _api.payer_allowance.product_binding(benefits.get('plan_details'))
     if benefits.get('network_status') == 'out_of_network':
         rules['cost_share'] = 'payer_returned'
-        if not medicare_plan and review.get('selected_ids') and _api.network_participation.verified_out_of_network(benefits):
+        if (not medicare_plan or source.get('prebooking') and not rules['original_medicare']) and review.get('selected_ids') and _api.network_participation.verified_out_of_network(benefits):
             rates = _api.payer_allowance.quoted_rates(review, selected, payer_id=payer_route_id or payer_id,
                 service_date=str(inputs.get('service_date') or ''),
                 provider_npi=str(rules.get('provider_npi') or ''),
@@ -151,7 +151,7 @@ def _previsit_range(practice_id: str, inputs: dict, source: dict, payer_id: str,
                     place_of_service=str(rules.get('place_of_service') or ''),
                     patient_binding=rules['patient_binding'], product_binding=rules['product_binding'])
                 rates = _api.payer_allowance.reconcile_quotes(rates, electronic)
-        if not medicare_plan and len(rates) != len(selected):
+        if (not medicare_plan or source.get('prebooking') and not rules['original_medicare']) and len(rates) != len(selected):
             issues.append('Obtain the payer out-of-network allowed amount for each selected CPT; clinic contract and cash prices cannot replace it.')
     elif is_aetna:
         rules['cost_share'] = 'payer_returned'
@@ -163,7 +163,7 @@ def _previsit_range(practice_id: str, inputs: dict, source: dict, payer_id: str,
         rules['cost_share'] = 'payer_returned'
         rates, schedule_issues = payer_fees.visit_rates(schedule, source, benefits, inputs, selected, rules)
         issues.extend(schedule_issues)
-    elif not medicare_plan:
+    elif not medicare_plan or source.get('prebooking') and not rules['original_medicare']:
         try:
             _, network, profile = _api._previsit_practice_path(practice_id, {**inputs, "payer_id": payer_id}, source)
             if network.get("plan_matcher") and not source.get("plan"):
@@ -184,7 +184,7 @@ def _previsit_range(practice_id: str, inputs: dict, source: dict, payer_id: str,
                                               'verified_network_tier': int(tier.group(1))}
         except (_api.HTTPException, _api.commercial.CommercialError) as exc:
             issues.append(str(exc.detail) if isinstance(exc, _api.HTTPException) else str(exc))
-    if medicare_plan and not is_aetna and not schedule_payer:
+    if medicare_plan and not is_aetna and not schedule_payer and (not source.get('prebooking') or rules['original_medicare']):
         rates = []
         priced_services = [] if source.get('prebooking') and rules.get('place_of_service') not in {'11', '10'} else selected
         for line in priced_services:

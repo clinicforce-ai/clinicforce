@@ -254,6 +254,9 @@ class PrebookingEstimateTerms(Model):
     deductible_remaining_cents: int | None
     oop_annual_cents: int | None
     oop_remaining_cents: int | None
+    copay_remaining_cents: int | None = Field(default=None, description="Remaining separately reported individual copay maximum.")
+    copay_family_remaining_cents: int | None = Field(default=None, description="Remaining separately reported family copay maximum.")
+    separate_copay_limit: bool | None = Field(default=None, description="Payer reports a distinct copay accumulator.")
     oop_scope: Literal["family"] | None = Field(default=None, description="Family annual limit and remaining balance apply to the selected service.")
     oop_balance_scope: str | None = Field(default=None, description="Scope of the current OOP accumulator, including unresolved family applicability.")
     deductible_balance_scope: str | None = Field(default=None, description="Scope of the current deductible accumulator.")

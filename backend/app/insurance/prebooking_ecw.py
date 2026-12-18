@@ -71,7 +71,7 @@ def _source_unavailable(source: str, reason: str) -> None:
                      outcome="unavailable", reason_code=reason)
 
 
-async def _policy(patient_id: str, details: dict, service_date: str) -> dict | None:
+async def _policy(patient_id: str, details: dict, service_date: str, payer: dict | None = None) -> dict | None:
     client_id, issuer = ecw_backend.settings()
     reference = f"Patient/{patient_id}"
     async with httpx.AsyncClient(timeout=5, follow_redirects=False) as client:
@@ -82,7 +82,7 @@ async def _policy(patient_id: str, details: dict, service_date: str) -> dict | N
                 or identity.normalized(first) != identity.normalized(details["given_name"])
                 or identity.normalized(last) != identity.normalized(details["family_name"])):
             return None
-        return await _coverage(client, issuer, token, patient, details, service_date)
+        return await _coverage(client, issuer, token, patient, details, service_date, payer)
 
 
 async def corroborate(practice_id: str, details: dict, payer: dict, service_date: str) -> dict | None:
@@ -92,11 +92,55 @@ async def corroborate(practice_id: str, details: dict, payer: dict, service_date
     if not ecw_backend.configured():
         _source_unavailable("ecw_policy", "ecw_not_configured")
         return None
+    policy = None
     try:
-        return await asyncio.wait_for(_demographic_policy(details, payer, service_date), 6)
+        policy = await asyncio.wait_for(_demographic_policy(details, payer, service_date), 6)
+        if policy and policy.get("member_id"):
+            return policy
     except (asyncio.TimeoutError, httpx.HTTPError, ecw_backend.EcwBackendError, ValueError, TypeError) as exc:
         _source_unavailable("ecw_policy", "ecw_deadline" if isinstance(exc, asyncio.TimeoutError) else "ecw_source_unavailable")
+    if details.get("member_id"):
+        return await _bound_chart_policy(practice_id, details, details, payer, service_date) or policy
+    return policy
+
+
+async def _bound_chart_policy(practice_id: str, locator: dict, details: dict, payer: dict, day: str) -> dict | None:
+    from app.core import prebooking_identity_store
+    from app.insurance.prebooking_identity import _scope
+    try:
+        charts = locator.get("_retained_chart_ids") or await run_in_threadpool(
+            prebooking_identity_store.chart_candidates, _scope(practice_id), locator["member_id"], locator["birth_date"], 5)
+        if len(charts) > 4:
+            _source_unavailable("bound_chart_policy", "clinic_chart_lookup_limited")
+            return {"multiple": True}
+        results = await asyncio.wait_for(asyncio.gather(*(_policy(chart, details, day, payer) for chart in charts)), 15)
+        matches = [result for result in results if result and result.get("member_id")]
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            return {"multiple": True}
+    except (DatabaseError, asyncio.TimeoutError, httpx.HTTPError, ecw_backend.EcwBackendError, ValueError, TypeError):
+        _source_unavailable("bound_chart_policy", "ecw_source_unavailable")
+    return None
+
+
+async def replacement_policy(practice_id: str, details: dict, payer: dict, day: str) -> dict | None:
+    """Locate a current policy after the old member's retained identity is verified."""
+    if not network_participation.is_nmct_practice(practice_id) or not ecw_backend.configured():
         return None
+    candidate = {**details, "member_id": ""}
+    return await _bound_chart_policy(practice_id, details, candidate, payer, day) or await corroborate(practice_id, candidate, payer, day)
+
+
+def update_policy_multiplicity(details: dict, policy: dict) -> bool:
+    """Refresh the chart's coordination flag only with current bound coverage."""
+    previous = bool(details.get("ecw_multiple_policies"))
+    if policy.get("multiple") or policy.get("other_policies"):
+        details["ecw_multiple_policies"] = True
+    elif (policy.get("source") and policy.get("multiple") is False and policy.get("member_id")
+          and identity.normalized(policy["member_id"]) == identity.normalized(details.get("member_id"))):
+        details["ecw_multiple_policies"] = False
+    return previous != bool(details.get("ecw_multiple_policies"))
 
 
 async def _demographic_policy(details: dict, payer: dict, service_date: str) -> dict | None:
@@ -139,6 +183,17 @@ async def _coverage(client, issuer, token, patient, details, service_date, payer
         answer = await _coverage_record(client, issuer, token, patient, details, row, payer)
         if answer:
             exact.append((row, answer))
+    if len(exact) > 1:
+        # eCW may list the same self-subscriber policy twice with different
+        # registration order or references. Coalesce only fully agreeing
+        # policy fields and a uniquely identified primary chart record.
+        primary = [item for item in exact if item[0].get("order") == 1]
+        if len(primary) == 1 and all(_duplicate_coverage(primary[0], item, patient) for item in exact):
+            duplicates = [row for row, _ in exact if row is not primary[0][0]]
+            active = [row for row in active if row not in duplicates]
+            exact = primary
+            collection_event("prebooking_recovery_attempt", stage="identity", source="ecw_policy",
+                             outcome="duplicate_registration_reconciled", count=len(duplicates))
     if len(exact) != 1:
         return {"multiple": True} if len(active) > 1 else None
     coverage, answer = exact[0]
@@ -155,6 +210,27 @@ async def _coverage(client, issuer, token, patient, details, service_date, payer
         if others:
             answer["other_policies"] = others
     return answer
+
+
+def _duplicate_coverage(left: tuple, right: tuple, patient: dict) -> bool:
+    left_row, first = left
+    right_row, second = right
+    if left_row is right_row:
+        return True
+    if any(left_row.get(key) != right_row.get(key) for key in ("payor", "period", "type", "class", "relationship")):
+        return False
+    if (first.get("relationship") != "self" or second.get("relationship") != "self"
+            or not first.get("member_id") or not first.get("insurer_text")
+            or any(identity.normalized(first.get(key)) != identity.normalized(second.get(key))
+                   for key in ("member_id", "insurer_text", "subscriber_given_name", "subscriber_family_name"))):
+        return False
+    first_name, last_name = map(identity.normalized, _name(patient))
+    if (not first_name or not last_name or not patient.get("birthDate")
+            or identity.normalized(first.get("subscriber_given_name")) != first_name
+            or identity.normalized(first.get("subscriber_family_name")) != last_name):
+        return False
+    dates = {record.get("subscriber_birth_date") for record in (first, second) if record.get("subscriber_birth_date")}
+    return dates == {patient["birthDate"]}
 
 
 async def _coverage_record(client, issuer, token, patient, details, coverage, payer=None) -> dict | None:
@@ -176,9 +252,10 @@ async def _coverage_record(client, issuer, token, patient, details, coverage, pa
     member_id = coverage_member_id(coverage)
     if not (relation and member_id and first and last) or payer and not matches_payer(payer_name or "", payer):
         return None
-    plan_classes = [{"type": _coding(item.get("type") or {}, "coverage-class"),
-                     "value": item.get("value"), "name": item.get("name")}
-                    for item in coverage.get("class") or [] if isinstance(item, dict)]
+    plan_classes = [{"type": str(coding.get("code")).casefold(), "value": item.get("value"), "name": item.get("name")}
+                    for item in coverage.get("class") or [] if isinstance(item, dict)
+                    for coding in (item.get("type") or {}).get("coding") or []
+                    if isinstance(coding, dict) and coding.get("code")]
     answer = {"member_id": member_id, "insurer_text": payer_name,
               "plan_classes": plan_classes,
               "given_name": details["given_name"], "family_name": details["family_name"],

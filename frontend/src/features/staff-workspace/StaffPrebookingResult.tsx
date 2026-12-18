@@ -67,6 +67,20 @@ function BenefitTerms({ terms }: { terms: PrebookingTerms }) {
         </dt>
         <dd>{benefitMoney(terms.oop_remaining_cents)}</dd>
       </div>
+      {terms.separate_copay_limit && (
+        <>
+          <div>
+            <dt>Individual copay limit remaining</dt>
+            <dd>{benefitMoney(terms.copay_remaining_cents)}</dd>
+          </div>
+          {terms.copay_family_remaining_cents != null && (
+            <div>
+              <dt>Family copay limit remaining</dt>
+              <dd>{benefitMoney(terms.copay_family_remaining_cents)}</dd>
+            </div>
+          )}
+        </>
+      )}
     </dl>
   )
 }

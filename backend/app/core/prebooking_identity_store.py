@@ -7,10 +7,13 @@ from psycopg.types.json import Jsonb
 from app.core import patient_store
 
 MAX_CANDIDATES = 12
-_CASE_PAIRS = (
+_LEGACY_CASE_PAIRS = (
     ("previsit_context,inputs,coverage,member_id", "previsit_context,inputs,coverage,patient_birth_date"),
     ("previsit_context,result,insurance_details,member_id", "previsit_context,result,insurance_details,subscriber_birth_date"),
     ("intake,fields,member_id", "intake,fields,birth_date"),
+)
+_CASE_PAIRS = (*_LEGACY_CASE_PAIRS,
+    ("previsit_context,result,insurance_details,member_id", "previsit_context,result,insurance_details,patient_birth_date"),
 )
 
 
@@ -72,16 +75,17 @@ def historical_responses(practices: list[str], member: str, dob: str) -> list[di
     # expressions can choose a practice-wide scan of large legacy workflows.
     queries = [f"""SELECT practice_id, id FROM insurance_cases
                      WHERE practice_id = ANY(%s) AND expires_at IS NULL AND {_RAW_CASE}
-                       AND {number} = %s AND {birth} = %s"""
+                       AND {number} = %s AND {birth} IN (%s, %s)"""
                for number, birth in (_case_pair(*paths) for paths in _CASE_PAIRS)]
     with patient_store._connection() as db:
         db.execute("SET LOCAL statement_timeout = '2500ms'")
         projection = """SELECT matches.practice_id, matches.id,
                    c.workflow_json::jsonb->>'previsit_raw_object_key' AS object_key,
-                   c.workflow_json::jsonb->>'previsit_raw_sha256' AS digest
+                   c.workflow_json::jsonb->>'previsit_raw_sha256' AS digest,
+                   c.workflow_json::jsonb #>> '{previsit_context,source,_patient_id}' AS chart
               FROM matches JOIN insurance_cases c USING (practice_id, id)"""
         rows = db.execute(f"""WITH matches AS ({" UNION ".join(queries)} LIMIT %s) {projection}""",
-            (*((practices, member, dob) * len(queries)), MAX_CANDIDATES + 1)).fetchall()
+            (*((practices, member, dob, dob.replace("-", "")) * len(queries)), MAX_CANDIDATES + 1)).fetchall()
         if rows:
             return rows
         # Older cases can omit DOB from their saved metadata. The exact member
@@ -89,7 +93,7 @@ def historical_responses(practices: list[str], member: str, dob: str) -> list[di
         queries = [f"""SELECT practice_id, id FROM insurance_cases
                      WHERE practice_id = ANY(%s) AND expires_at IS NULL AND {_RAW_CASE}
                        AND {number} = %s AND NULLIF({birth}, '') IS NULL"""
-                   for number, birth in (_case_pair(*paths) for paths in _CASE_PAIRS)]
+                   for number, birth in (_case_pair(*paths) for paths in _LEGACY_CASE_PAIRS)]
         return db.execute(f"""WITH matches AS ({" UNION ".join(queries)} LIMIT %s) {projection}""",
             (*((practices, member) * len(queries)), MAX_CANDIDATES + 1)).fetchall()
 
@@ -98,19 +102,19 @@ def historical_responses(practices: list[str], member: str, dob: str) -> list[di
 def chart_candidates(practices: list[str], member_id: str, birth_date: str, limit: int) -> list[str]:
     """Find addresses for narrow live reads from confirmed patients and saved eCW visits."""
     from app.insurance.identity import normalized
-    member, birth = _case_pair(*_CASE_PAIRS[0])
-    scope = (practices, normalized(member_id), birth_date)
+    scope = (practices, normalized(member_id), birth_date, birth_date.replace("-", ""))
+    queries = [f"""SELECT workflow_json::jsonb #>> '{{previsit_context,source,_patient_id}}' AS chart
+                FROM insurance_cases WHERE practice_id = ANY(%s) AND expires_at IS NULL
+                AND {_RAW_CASE} AND {member} = %s AND {birth} IN (%s, %s)"""
+               for member, birth in (_case_pair(*paths) for paths in _CASE_PAIRS)]
     with patient_store._connection() as db:
         db.execute("SET LOCAL statement_timeout = '1500ms'")
         rows = db.execute(f"""SELECT DISTINCT chart FROM (
             SELECT ecw_patient_id AS chart FROM staff_patients WHERE practice_id = ANY(%s)
                 AND birth_date = %s AND identity_status = 'confirmed' AND ecw_patient_id IS NOT NULL
-            UNION ALL
-            SELECT workflow_json::jsonb #>> '{{previsit_context,source,_patient_id}}' AS chart
-                FROM insurance_cases WHERE practice_id = ANY(%s) AND expires_at IS NULL
-                AND {_RAW_CASE} AND {member} = %s AND {birth} = %s
+            UNION ALL {" UNION ALL ".join(queries)}
             ) AS candidates WHERE chart IS NOT NULL AND chart <> '' ORDER BY chart LIMIT %s""",
-            (practices, birth_date, *scope, limit)).fetchall()
+            (practices, birth_date, *(scope * len(queries)), limit)).fetchall()
     return [row["chart"] for row in rows]
 
 

@@ -117,7 +117,7 @@ def select_benefit_rows(payload: dict[str, Any], service_type_code: str,
             entries = [_walmart_premier_office_row(row) for row in entries]
         if office_provider_role:
             opposite = 'PCP' if office_provider_role == 'specialist' else 'Specialist'
-            entries = [row for row in entries if row.get('code') not in {'A', 'B', 'C'} or not any(
+            entries = [row for row in entries if row.get('code') not in {'A', 'B', 'C', 'F'} or not any(
                 re.fullmatch(r'(?:physician office visit )?' + opposite, note.strip(), re.I)
                 for note in _benefit_notes([row.get('messages'), row.get('additionalInformation')]))]
         named_roles = {
@@ -136,7 +136,7 @@ def select_benefit_rows(payload: dict[str, Any], service_type_code: str,
                 if any(re.search(r'\bspecialist\s+' + re.escape(label) + r'\b', clause, re.I)
                        for clause in clauses):
                     return bool(role and not re.search(matching_role, role, re.I))
-            if row.get('code') in {'A', 'B', 'C'} and clauses and all(re.search(
+            if row.get('code') in {'A', 'B', 'C', 'F'} and clauses and all(re.search(
                     r'\b(?:freestanding rad(?:iology)? c(?:enter|tr)|comp(?:rehensive)? outpt rehab facility|outpatient hospital|ambulatory surgical center|physician office (?:lab|radiology))\b',
                     clause, re.I) for clause in clauses):
                 return True
@@ -275,11 +275,21 @@ def select_benefit_rows(payload: dict[str, Any], service_type_code: str,
                           and '98' in (row.get('serviceTypeCodes') or [])]
                 explicit = [row for row in scoped if row.get('placesOfService') and any(
                     re.search(role_pattern, note, re.I) for note in _benefit_notes([row.get('messages'), row.get('additionalInformation')]))]
+                named = [row for row in scoped if len(_benefit_notes([row.get('messages'), row.get('additionalInformation')])) == 1 and any(re.fullmatch(
+                    r'(?:physician office visit )?(?:specialist(?: visit(?: or evaluation)?)?|primary care(?: visit)?|PCP)',
+                    note.strip(), re.I) and re.search(role_pattern, note, re.I)
+                    for note in _benefit_notes([row.get('messages'), row.get('additionalInformation')]))]
                 matching_tiers = {_network_indicator(row) for row in explicit}
-                entries = [row for row in entries if row not in scoped or row in explicit
-                           or _network_indicator(row) not in matching_tiers
-                           or not any(re.search(unrelated_pattern, note, re.I) for note in
-                                      _benefit_notes([row.get('messages'), row.get('additionalInformation')]))]
+                def scoped_schedule(row):
+                    return (_network_indicator(row), row.get('plan_index'), row.get('coverageLevelCode') or row.get('coverageLevel'),
+                            row.get('timeQualifierCode') or row.get('timeQualifier'), row.get('placesOfService'),
+                            row.get('dates'), row.get('benefitsDateInformation'))
+                named_scopes = [scoped_schedule(row) for row in named]
+                entries = [row for row in entries if row not in scoped or row in explicit or row in named or not (
+                    _network_indicator(row) in matching_tiers and any(re.search(unrelated_pattern, note, re.I) for note in
+                        _benefit_notes([row.get('messages'), row.get('additionalInformation')]))
+                    or not _benefit_notes([row.get('messages'), row.get('additionalInformation')]) and
+                    scoped_schedule(row) in named_scopes)]
     def relevant_service(row: dict) -> bool:
         procedure = _procedure(row)
         if procedure:

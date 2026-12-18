@@ -260,11 +260,16 @@ def test_retained_policy_query_is_scoped_and_recent_identities_expire(monkeypatc
                            "inputs": {"coverage": {"member_id": "ABC-123", "patient_birth_date": "1980-01-01"}},
                            "result": {"insurance_details": {"member_id": "ABC123", "subscriber_birth_date": "1980-01-01"}}},
                        "intake": {"fields": {"member_id": "ABC123", "birth_date": "1980-01-01"}}}
+                if clinic == "clinic_b":
+                    raw["previsit_context"]["inputs"] = {"coverage": {"member_id": "previous-member", "patient_birth_date": "1980-01-01"}}
+                    raw["previsit_context"]["result"]["insurance_details"]["subscriber_birth_date"] = "19800101"
+                    raw.pop("intake")
                 db.execute("""INSERT INTO insurance_cases (id, practice_id, share_manifest_id,
                     evidence_manifest_id, workflow_json, created_at)
                     VALUES (%s, %s, 'synthetic', 'synthetic', %s, '2026-11-23')""",
                     (clinic, clinic, json.dumps(raw)))
         assert [row["id"] for row in store.historical_responses(["clinic_a"], "abc123", "1980-01-01")] == ["clinic_a"]
+        assert [row["id"] for row in store.historical_responses(["clinic_b"], "abc123", "1980-01-01")] == ["clinic_b"]
         assert not store.historical_responses(["clinic_a"], "abc123", "1980-01-02")
         assert not store.historical_responses(["clinic_c"], "abc123", "1980-01-01")
         payer = {"stediId": "SYNTHETIC"}
@@ -398,3 +403,96 @@ def test_retained_payer_relationship_reconciles_exact_chart(monkeypatch, chart_n
         assert "dateOfBirth" not in body["subscriber"]
         payer_reply = {"subscriber": {**body["subscriber"], "memberId": details["member_id"]}, "dependent": body["dependent"]}
         assert prebooking.matches_identity(payer_reply, request_details)
+
+
+def test_retained_identity_survives_multiple_chart_policies(monkeypatch):
+    from app.insurance import prebooking_identity, prebooking_identity_recovery
+
+    person = {"given_name": "Pat", "family_name": "Example", "relationship": "self"}
+    details = {"member_id": "FIXTURE123", "birth_date": "1980-01-01", "given_name": "", "family_name": ""}
+    monkeypatch.setattr(prebooking_identity, "_history", lambda *_: ([person], False))
+    monkeypatch.setattr(prebooking_identity, "_recent", lambda *_: [])
+    monkeypatch.setattr(prebooking_identity, "_intake_names", lambda *_: [])
+    monkeypatch.setattr(prebooking_ecw, "corroborate", AsyncMock(return_value={"multiple": True}))
+    monkeypatch.setattr(prebooking_identity_recovery.prebooking_ecw_index, "secret_key", lambda: None)
+    monkeypatch.setattr(prebooking_identity_recovery.ecw_backend, "configured", lambda: False)
+    monkeypatch.setattr(prebooking_identity_recovery, "exact_ecw_policy", AsyncMock(return_value=(None, "unavailable")))
+    monkeypatch.setattr(prebooking_identity_recovery.prebooking_card_evidence, "recover", AsyncMock(return_value=None))
+    monkeypatch.setattr(prebooking_identity_recovery.prebooking_agent, "_choose", lambda *_: "search_clinic_identity")
+    result = asyncio.run(prebooking_identity_recovery.discover("clinic", details, {"stediId": "EXAMPLE"}, "2026-12-17"))
+    assert result.details == person and result.retained_payer_identity
+    assert result.policy == {"multiple": True}
+
+
+@pytest.mark.parametrize("retained,expected", [(True, True), (False, False)])
+def test_rejected_member_can_recover_exact_current_chart_policy(monkeypatch, retained, expected):
+    from testing.test_prebooking_financial_agent import PERSON, PAYER, DAY, NPI, payer_response
+    from app.insurance import prebooking_identity, prebooking_agent
+
+    bound = {"given_name": PERSON["given_name"], "family_name": PERSON["family_name"], "relationship": "self"}
+    monkeypatch.setattr(prebooking_identity, "resolve", AsyncMock(return_value=prebooking_identity.Resolution(
+        "matched", bound, retained_payer_identity=retained)))
+    policy = {**bound, "member_id": "CURRENT-MEMBER", "insurer_text": PAYER["displayName"],
+              "source": {"_patient_id": "verified-chart"}, "multiple": True}
+    async def chart(_, details, payer, date):
+        assert details["member_id"] == PERSON["member_id"] and details["birth_date"] == PERSON["birth_date"]
+        assert details["given_name"] == PERSON["given_name"] and payer == PAYER and date == DAY
+        return policy
+    chart_read = AsyncMock(side_effect=chart)
+    monkeypatch.setattr(prebooking_ecw, "replacement_policy", chart_read)
+    fresh = payer_response("30")
+    fresh["subscriber"]["memberId"] = policy["member_id"]
+    check = AsyncMock(return_value=({"npi": NPI}, {"outcome": "complete", "payload": fresh}))
+    monkeypatch.setattr(prebooking_recovery, "general_check", check)
+    monkeypatch.setattr(prebooking_recovery, "discover", AsyncMock(return_value=None))
+    monkeypatch.setattr(prebooking_agent, "_choose", lambda *_: "read_ecw_policy")
+    result = asyncio.run(prebooking_recovery.recover(None, PERSON, PERSON, PAYER, {"npi": NPI},
+        {"outcome": "complete", "payload": payer_response("30")}, [], practice_id="clinic", rendering_npi=NPI,
+        billing_npi=NPI, api_key="synthetic", service_date=DAY, today=DAY, inquiry_date=DAY, origin_ip_chain=None,
+        trial_coverage="inactive_today", discovery_used=False, can_read_clinic_identity=False, staff_check=True,
+        on_start=lambda: None))
+    assert bool(result) is expected
+    if expected:
+        assert result[0]["member_id"] == policy["member_id"]
+        assert result[0]["_recovered_ecw_policy"] == policy
+        assert result[0]["ecw_multiple_policies"] is True
+        assert check.await_count == 1
+    else:
+        assert chart_read.await_count == 0 and check.await_count == 0
+
+
+@pytest.mark.parametrize("second_birth, expected", [(None, False), ("1980-01-01", False), ("1980-01-02", True)])
+def test_duplicate_self_policy_records_preserve_genuine_subscriber_conflicts(monkeypatch, second_birth, expected):
+    patient = {"id": "bound-chart", "birthDate": "1980-01-01", "name": [{"given": ["Pat"], "family": "Example"}]}
+    coverage = {"beneficiary": {"reference": "Patient/bound-chart"}, "status": "active",
+                "subscriberId": "SYNTHETIC", "class": [{"type": {"coding": [{"code": "plan"}]}, "value": "EXAMPLE"}],
+                "relationship": {"coding": [{"code": "self"}]}}
+    first = {**coverage, "id": "record-one", "order": 1}
+    second = {**coverage, "id": "record-two", "order": 2}
+    details = {"given_name": "Pat", "family_name": "Example", "birth_date": patient["birthDate"], "member_id": "SYNTHETIC"}
+    result = {**details, "relationship": "self", "subscriber_given_name": "Pat", "subscriber_family_name": "Example",
+              "insurer_text": "Example Payer"}
+    monkeypatch.setattr(prebooking_ecw.ecw_backend, "_search", AsyncMock(return_value=[first, second]))
+    async def record(_client, _issuer, _token, _patient, _details, row, _payer=None):
+        return {**result, "subscriber_birth_date": patient["birthDate"] if row is first else second_birth,
+                "order": row["order"]}
+    monkeypatch.setattr(prebooking_ecw, "_coverage_record", record)
+    recovered = asyncio.run(prebooking_ecw._coverage(None, "", "", patient, details, "2026-12-17", {"displayName": "Example Payer"}))
+    assert recovered["multiple"] is expected
+    if not expected:
+        assert recovered["member_id"] == details["member_id"] and recovered["order"] == 1
+        assert not recovered.get("other_policies")
+
+
+def test_ecw_coverage_class_preserves_public_plan_identifier(monkeypatch):
+    from app.insurance import prebooking_plan_identity
+    patient = {"id": "bound-chart", "resourceType": "Patient", "birthDate": "1980-01-01",
+               "name": [{"given": ["Pat"], "family": "Example"}]}
+    coverage = {"id": "bound-policy", "subscriber": {"reference": "Patient/bound-chart"},
+                "beneficiary": {"reference": "Patient/bound-chart"}, "subscriberId": "SYNTHETIC",
+                "relationship": {"coding": [{"code": "self"}]}, "payor": [{"display": "Example Payer"}],
+                "class": [{"type": {"coding": [{"code": "plan"}]}, "value": "H9999-001"}]}
+    details = {"given_name": "Pat", "family_name": "Example", "birth_date": patient["birthDate"]}
+    recovered = asyncio.run(prebooking_ecw._coverage_record(None, "", "", patient, details, coverage))
+    assert recovered["plan_classes"][0]["type"] == "plan"
+    assert prebooking_plan_identity.from_coverage(recovered)["cms_plan_id"] == "H9999-001"

@@ -235,3 +235,120 @@ def test_nameless_plan_resumes_only_its_original_financial_checkpoint():
         assert not prebooking_evidence.checkpoint_matches(saved, prebooking_evidence.checkpoint_binding(*changed, primary), primary)
     different = {**primary, "id": "ec_new"}
     assert not prebooking_evidence.checkpoint_matches(saved, prebooking_evidence.checkpoint_binding(*args, different), different)
+
+
+@pytest.mark.parametrize("individual,family,expected", [
+    (488000, 995710, 2500), (500, 500, 500), (500, 995710, None),
+    (488000, None, None), (0, 995710, None),
+])
+def test_separate_pure_copay_does_not_use_exhausted_general_limit(individual, family, expected):
+    from app.insurance import commercial
+    terms = {"active": True, "coverage_level": "individual", "network_status": "in_network", "separate_copay_limit": True,
+             "copay_limit_ids": ["copay-individual"], "copay_family_limit_ids": ["copay-family"],
+             "copay_remaining_cents": individual, "copay_family_remaining_cents": family,
+             "copay_cents": 2500, "coinsurance_percent": "0", "deductible_applies": False,
+             "deductible_remaining_cents": 6135, "oop_remaining_cents": 0,
+             "accumulator_evidence": {"oop": {"in_network": {"family": {"remaining_cents": 145337}}}}}
+    lines = [{"code": "99214", "units": 1}]
+    rates = [{"code": "99214", "allowed_cents": 15000}]
+    bounds, _ = prebooking_evidence.invariant_calculation_inputs(terms, 15000, lines, rates)
+    if expected is None:
+        assert bounds == {}
+    else:
+        assert bounds["separate_copay_limit"] is False
+        estimate = commercial.estimate([{**lines[0], "allowed_cents": 15000}],
+            {**terms, **bounds}, {"cost_share": "payer_returned"})
+        assert estimate["patient_cents"] == expected
+        assert estimate["plan_cents"] == 15000 - expected
+    assert terms["oop_remaining_cents"] == 0
+
+
+@pytest.mark.parametrize("spent,remaining,shared,expected", [
+    ([0, 105631], [680000, 574369], [1190000, 1077149], 574369),
+    ([0, 680000], [680000, 0], [1190000], 0),
+    ([0, 105631], [680000, 570000], [1190000], None),
+    ([0, 105631], [680000, 574369], [0], 0),
+])
+def test_disputed_oop_snapshot_bound_preserves_all_candidates(spent, remaining, shared, expected):
+    from app.insurance.stedi_benefits.accumulator_evidence import nonbinding_oop_floor
+    rows = [{"inPlanNetworkIndicatorCode": tier, "timeQualifierCode": period,
+             "benefitAmount": str(amount / 100)}
+            for tier, period, amounts in [("Y", "23", [680000]), ("Y", "24", spent),
+                                          ("Y", "29", remaining), ("W", "29", shared)]
+            for amount in amounts]
+    assert nonbinding_oop_floor(rows) == expected
+
+
+@pytest.mark.parametrize("pos,expected", [("11", False), ("10", True), ("02", True)])
+def test_virtual_visit_adds_recommended_stedi_category(pos, expected):
+    assert ("9" in prebooking_evidence.inquiry_categories({"code": "99213"}, pos)) == expected
+    assert "9" not in prebooking_evidence.inquiry_categories({"code": "95886"}, pos)
+
+
+def test_combined_network_ceiling_is_distinct_from_in_network_ceiling():
+    from app.insurance.stedi_benefits.accumulators import _reconcile_individual_oop
+    from app.insurance.stedi_benefits.accumulator_evidence import balance
+
+    rows = [{"code": "G", "evidence_path": f"row:{index}", "plan_index": 0,
+             "coverageLevelCode": "IND", "serviceTypeCodes": ["30"],
+             "inPlanNetworkIndicatorCode": tier, "timeQualifierCode": period,
+             "benefitAmount": str(amount / 100), "messages": ["COMBINED"] if tier == "W" else []}
+            for index, (tier, period, amount) in enumerate([
+                ("Y", "23", 670000), ("Y", "24", 31261), ("Y", "29", 638739),
+                ("W", "23", 1010000), ("W", "24", 31261), ("W", "29", 978739)])]
+    individual = balance(rows[:3])
+    terms = {"network_status": "in_network", "oop_annual_cents": None,
+             "oop_annual_conflict_ids": ["row:0", "row:3"],
+             "review_reasons": ["The payer returned a conflicting annual individual out-of-pocket maximum."]}
+    _reconcile_individual_oop(terms, individual, rows[:3], rows)
+    assert terms["oop_annual_cents"] == 670000
+    assert terms["oop_annual_conflict_ids"] == []
+    assert terms["reconciled_oop_annual_conflict_ids"] == ["row:0", "row:3"]
+    assert individual["remaining_cents"] == 638739
+    assert balance(rows[3:])["remaining_cents"] == 978739
+
+
+def test_telehealth_pbp_waives_deductible_and_returns_zero_cost_share():
+    source = {"pbp_b7j_" + key: value for key, value in {
+        "bendesc_yn": "1", "ded_yn": "2", "maxenr_yn": "2", "mc_bendesc_cats": "4b;7a;7d;",
+        "copay_yn": "1", "copay_mc_amt_min": "0.00", "copay_mc_amt_max": "0.00",
+        "coins_yn": "2", "auth_yn": "2", "refer_yn": "2"}.items()}
+    rules = prebooking_pbp.telehealth_rules(source, lambda _: False, prebooking_public_plans._fixed,
+                                           prebooking_public_plans._fixed_percent)
+    assert rules["telehealth_specialist"] == {"copay_cents": 0, "coinsurance_percent": "0",
+        "deductible_applies": False, "period": "VISIT", "cost_share_sequence": "deductible_first",
+        "authorization_required": False, "referral_required": False}
+    terms = {"active": True, "coverage_level": "individual", "network_status": "in_network",
+             "copay_cents": 0, "coinsurance_percent": "0", "deductible_applies": False}
+    result = commercial.estimate([{"code": "99213", "units": 1, "allowed_cents": 9633}], terms,
+                                 {"cost_share": "coinsurance"})
+    assert result["patient_cents"] == 0 and result["plan_cents"] == 9633
+
+
+def test_neurological_category_inquiry_requires_explicit_diagnostic_terms():
+    from testing.test_prebooking_financial_agent import payer_response
+    primary = payer_response("30")
+    source = payer_response("98")
+    terms = source["plans"][0]["benefits"]
+    terms["coPayment"] = [{"service": {"system": "STC", "value": "98"},
+                           "benefitAmount": "25", "messages": ["Specialist Office Visit"]}]
+    primary["_service_payloads"] = {"98": source}
+    assert prebooking_evidence.inquiry_categories({"code": "95886"}) == {"73", "98"}
+    assert prebooking_evidence.diagnostic_payload(primary, primary, "95886") is None
+    terms["coPayment"][0]["messages"] = ["Diagnostic Medical Procedure"]
+    assert prebooking_evidence.diagnostic_payload(primary, primary, "95886") is source
+
+
+def test_retained_general_remote_rows_avoid_a_redundant_category_inquiry():
+    from testing.test_prebooking_financial_agent import payer_response
+
+    primary = payer_response("30")
+    primary["plans"][0]["benefits"]["coPayment"] = [
+        {"service": {"system": "STC", "value": "9"}, "benefitAmount": "0", "messages": ["Virtual telemedicine visit"]}]
+    assert prebooking_evidence.remote_payload(primary, None, "99213", "10") is primary
+    assert prebooking_evidence.remote_payload(primary, None, "99213", "11") is None
+    result = {"_pricing_scope": {"priced_rows": {"line": {"code": "99213", "benefits": {
+        "resolved_service_type": "9", "copay_cents": 0, "coinsurance_percent": "0"}}}}}
+    assert prebooking_evidence.returned_remote_category(result) == {"9"}
+    result["_pricing_scope"]["priced_rows"]["line"]["benefits"]["copay_cents"] = None
+    assert prebooking_evidence.returned_remote_category(result) == set()

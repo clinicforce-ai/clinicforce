@@ -103,7 +103,7 @@ def _history(practices: list[str], details: dict, payer: dict) -> tuple[list[dic
                reason=status if status in {"object_access_denied", "object_not_found", "invalid_digest",
                                             "object_scope_mismatch", "source_unavailable"} else None)
         if found:
-            candidates.append(found)
+            candidates.append({**found, "_retained_chart_id": row["chart"]} if row.get("chart") else found)
         unavailable |= status in {"source_unavailable", "object_access_denied", "object_not_found", "invalid_digest"}
     if unavailable and not candidates:
         raise RuntimeError("The matching protected eligibility evidence could not be read.")
@@ -185,6 +185,11 @@ async def resolve(practice_id: str, details: dict, payer: dict, service_date: st
             conflicts.add(key)
         canonical[key] = {**previous, **{field: value for field, value in item.items() if value}}
     retained_key = next(iter(canonical)) if len(canonical) == 1 and not conflicts else None
+    if retained_key:
+        chart_ids = sorted({row["_retained_chart_id"] for row in historical
+                            if row.get("_retained_chart_id") and _person_key(row) == retained_key})
+        if chart_ids:
+            canonical[retained_key]["_retained_chart_ids"] = chart_ids
     demographics = {(identity.normalized(row["given_name"]), identity.normalized(row["family_name"])): row
                     for row in [*(intakes or []), *canonical.values()]}
     # An intake is a search hint. An exact chart, active member policy, and payer corroborate it.
@@ -222,10 +227,11 @@ async def resolve(practice_id: str, details: dict, payer: dict, service_date: st
                    retained_key == key and registration_role_difference(enriched, row)), None)
     if not policy and (policies_by_person.get(key[:2]) or {}).get("multiple"):
         policy = {"multiple": True}
-    if policy and _person_key(policy) == key and not enriched.get("subscriber_birth_date"):
+    if policy and policy.get("given_name") and policy.get("family_name") and _person_key(policy) == key and not enriched.get("subscriber_birth_date"):
         enriched = {**enriched, "subscriber_birth_date": policy.get("subscriber_birth_date")}
     _event("identity_resolution", "matched", start, 1)
-    return Resolution("matched", _projection(enriched), policy, retained_payer_identity=retained_key == key)
+    return Resolution("matched", {**_projection(enriched), **({"_retained_chart_ids": enriched["_retained_chart_ids"]}
+        if retained_key == key and enriched.get("_retained_chart_ids") else {})}, policy, retained_payer_identity=retained_key == key)
 
 
 def _projection(details: dict) -> dict:

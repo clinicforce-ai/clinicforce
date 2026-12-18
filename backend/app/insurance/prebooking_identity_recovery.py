@@ -160,7 +160,7 @@ async def discover(practice: str, details: dict, payer: dict, day: str, *, confi
     if local and local.details and local.retained_payer_identity:
         registered = local.policy or indexed or ecw or live
         recovered = local.details
-        if (registered and prebooking_identity._person_key(registered) == prebooking_identity._person_key(recovered)
+        if (registered and registered.get("given_name") and registered.get("family_name") and prebooking_identity._person_key(registered) == prebooking_identity._person_key(recovered)
                 and not recovered.get("subscriber_birth_date") and registered.get("subscriber_birth_date")):
             recovered = {**recovered, "subscriber_birth_date": registered["subscriber_birth_date"]}
         return prebooking_identity.Resolution("matched", recovered, registered, local.dependencies, True)

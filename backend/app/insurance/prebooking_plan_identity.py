@@ -33,7 +33,7 @@ def from_payer(payload: dict) -> dict:
 
 def from_coverage(policy: dict) -> dict:
     identifiers = {identifier for row in policy.get("plan_classes") or []
-                   if row.get("type") and "plan" in row["type"]
+                   if row.get("type") == "plan" or isinstance(row.get("type"), list) and "plan" in row["type"]
                    for value in (row.get("name"), row.get("value"))
                    if (identifier := cms_plan_id(value))}
     return {**reconcile_identifiers(identifiers), "source": "ecw_coverage"}
@@ -115,14 +115,14 @@ def _visible_plan(contents: list[bytes], details: dict, payer: dict) -> dict:
     return {"status": "card_visible_plan_unverified"}
 
 
-async def from_card(practice_id: str, details: dict, payer: dict, service_date: str) -> dict:
+async def from_card(practice_id: str, details: dict, payer: dict, service_date: str, registered: dict | None = None) -> dict:
     """Read alternate exact-chart card sources when the first lacks the plan."""
     from app.api.routers.commercial_flow import commercial_previsit_card_hints
     from app.insurance import ecw_backend
 
     found = {"status": "card_not_found"}
     if network_participation.is_nmct_practice(practice_id):
-        policy = await prebooking_ecw._demographic_policy(details, None, service_date)
+        policy = registered if (registered and registered.get("source") and identity.normalized(registered.get("member_id")) == identity.normalized(details["member_id"])) else await prebooking_ecw._demographic_policy(details, None, service_date)
         chart = ((policy or {}).get("source") or {}).get("_patient_id")
         if chart and identity.normalized((policy or {}).get("member_id")) == identity.normalized(details["member_id"]):
             cards = commercial_previsit_card_hints._latest_ecw_card_set(

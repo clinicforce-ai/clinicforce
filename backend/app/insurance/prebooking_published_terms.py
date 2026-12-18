@@ -16,6 +16,10 @@ def apply(terms: dict, payload: dict, research: dict, code: str, day: str, rules
         return
     category = prebooking_pbp.category(code, rules.get("provider_specialties") or [], rules.get("place_of_service"))
     tier = terms.get("network_status")
+    if category in {"telehealth_primary", "telehealth_specialist"} and terms.get("resolved_service_type") != "9":
+        # Additional telehealth benefits require member-bound remote evidence,
+        # not merely a general office benefit or a provider's network label.
+        return
     rule = (research.get("oon_rules" if tier == "out_of_network" else "rules") or {}).get(category)
     if (research.get("status") != "rules_recovered" or research.get("year") != day[:4]
             or tier not in {"in_network", "out_of_network"}):
@@ -58,7 +62,8 @@ def apply(terms: dict, payload: dict, research: dict, code: str, day: str, rules
                  copay_period=rule["period"], deductible_applies=rule["deductible_applies"],
                  deductible_applicability=("DOES_NOT_APPLY" if not rule["deductible_applies"]
                                            else "ALREADY_MET" if terms.get("deductible_remaining_cents") == 0 else "APPLIES"),
-                 copay_id=f"public_plan:{category}", cost_share=("cumulative" if rule["copay_cents"] and Decimal(rule["coinsurance_percent"])
+                 copay_id=(terms.get("copay_id") if terms.get("copay_cents") == rule["copay_cents"] and terms.get("copay_id")
+                           else f"public_plan:{category}"), cost_share=("cumulative" if rule["copay_cents"] and Decimal(rule["coinsurance_percent"])
                      else "coinsurance" if Decimal(rule["coinsurance_percent"]) else "copay"),
                  cost_share_sequence=rule.get("cost_share_sequence") or "deductible_first",
                  prospective_public_plan_rule={"category": category, "sources": sources})
@@ -69,8 +74,16 @@ def apply(terms: dict, payload: dict, research: dict, code: str, day: str, rules
     if not rule["deductible_applies"]:
         resolved.add("Confirm the remaining individual deductible that applies to this visit.")
     terms["review_reasons"] = [reason for reason in terms.get("review_reasons", []) if reason not in resolved]
-    if rule.get("authorization_required"):
-        terms["review_reasons"].append("The official plan requires authorization for this service.")
-    if rule.get("referral_required"):
-        terms["review_reasons"].append("The official plan requires a referral for this service.")
+    for kind in ("authorization", "referral"):
+        required = rule.get(kind + "_required")
+        if required is True:
+            terms["review_reasons"].append(f"The official plan requires {'a referral' if kind == 'referral' else 'authorization'} for this service.")
+        elif required is False and terms.get(kind + "_signal") in {None, "unknown", "not_required"}:
+            terms[kind + "_signal"] = "not_required"
+            terms[kind + "_basis"] = {"source": "official_plan", "evidence": sources}
+            requirement = (terms.get("requirements") or {}).get(kind)
+            if requirement is not None:
+                requirement.update(required="not_required", status="not_applicable", cleared=True)
+            terms["review_reasons"] = [reason for reason in terms["review_reasons"]
+                                        if not (kind in reason.lower() and reason.startswith("Confirm"))]
     terms["requires_review"] = bool(terms["review_reasons"])

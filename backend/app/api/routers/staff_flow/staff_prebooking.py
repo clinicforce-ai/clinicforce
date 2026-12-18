@@ -294,6 +294,7 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
             on_start=lambda: prebooking_progress.publish("recovering_eligibility"))
         if isinstance(recovered, tuple):
             details, payer, provider, response = recovered
+            ecw_policy = details.pop("_recovered_ecw_policy", ecw_policy)
     if not provider.get("npi"):
         return await unavailable(response.get("message") or "ClinicForce could not route this eligibility inquiry.",
                                  payer, reason="provider_access")

@@ -87,7 +87,6 @@ def _oop_conflict_reason(payload: dict, wanted: list[tuple[int, dict]], ids: lis
     return (f'The payer returned {label} for the same plan and network tier. '
             f'Ask the payer which {suffix} applies on this service date.')
 
-
 def normalize_stedi_271(payload: dict[str, Any], service_type_code: str, provider_network_verified: bool,
                         other_active_coverage: bool = False, *, procedure_code: str | None = None,
                         provider_out_of_network_verified: bool = False,
@@ -268,6 +267,13 @@ def normalize_stedi_271(payload: dict[str, Any], service_type_code: str, provide
     cap_rows = [row for score, row in copay_caps if score == max(s for s, _ in copay_caps)] if copay_caps else []
     cap_values = {_stedi_cents(row.get('benefitAmount')) for row in cap_rows}
     copay_cap = next(iter(cap_values)) if len(cap_values) == 1 and None not in cap_values else None
+    family_cap_rows = [row for row in relevant if row.get('code') == 'F'
+                       and str(row.get('coverageLevel') or row.get('coverageLevelCode') or '').upper() in {'FAMILY', 'FAM'}
+                       and _network_indicator(row) in accepted_networks
+                       and (not _procedure(row) or _procedure(row) == procedure_code)
+                       and str(row.get('timeQualifierCode') or row.get('timeQualifier') or '').upper() in {'29', 'REMAINING'}
+                       and any(re.fullmatch(r'COPAY MAX(?:IMUM)?', note.strip(), re.I) for note in notes([row.get('messages'), row.get('additionalInformation')]))]
+    family_cap_values = {_stedi_cents(row.get('benefitAmount')) for row in family_cap_rows}
     waived_rows = [row for _, row in wanted if office and row.get('code') == 'F' and any(
         re.fullmatch(r'(?:Specialist Visit or Evaluation|(?:Specialist )?Office Visit)/Plan Ded Waived', note.strip(), re.I)
         for note in notes([row.get('messages'), row.get('additionalInformation')]))]
@@ -308,6 +314,12 @@ def normalize_stedi_271(payload: dict[str, Any], service_type_code: str, provide
         if str(row.get('code') or '').upper() not in {'F', 'Y'}:
             return False
         labels = notes([row.get('messages'), row.get('additionalInformation')])
+        # Age eligibility for dependents or students does not limit an
+        # active subscriber's own covered service.
+        if (not payload.get("dependent") and row.get('code') == 'F'
+                and (row.get('quantity') or {}).get('qualifier') == 'YEARS'
+                and labels and all(re.fullmatch(r'MAX (?:DEPENDENT|STUDENT) AGE', label.strip(), re.I) for label in labels)):
+            return False
         if zero_additional_office_limit(payload, row, office=office, place_of_service=place_of_service, coinsurance=coinsurance):
             return False
         if zero_additional_diagnostic_limit(payload, row, service_type_code, place_of_service, coinsurance):
@@ -324,7 +336,9 @@ def normalize_stedi_271(payload: dict[str, Any], service_type_code: str, provide
         # count or dollar cap. Other percentages and restrictions stay in review.
         if (row.get('code') == 'F' and not row.get('quantity') and row.get('benefitAmount') is None
                 and str(row.get('benefitPercent') if row.get('benefitPercent') is not None else row.get('percent')) in {'1', '1.0', '1.00'}
-                and [label.strip().upper() for label in labels] == ['PHYSICIAN OFFICE VISIT SPECIALIST']):
+                and labels and all(re.match(r'^(?:PHYSICIAN OFFICE VISIT|TELEHEALTH VISIT)\b', label.strip(), re.I)
+                    and not re.search(r'\b(?:limit|maximum|minimum|only|except|unless|not|after|before|deductible|authorization|referral|frequency)\b', label, re.I)
+                    for label in labels)):
             return False
         if labels and all(re.fullmatch(
                 r'LIMITS DO NOT APPLY FOR MH/SA DIAGNOSIS FOR SERVICES BILLED WITH A PRIMARY DIAGNOSIS OF MH/SA',
@@ -342,7 +356,8 @@ def normalize_stedi_271(payload: dict[str, Any], service_type_code: str, provide
                         or str(row.get('timeQualifierCode') or row.get('timeQualifier') or '').upper() in {'23', 'CALENDAR_YEAR'}
                         and labels == ['All Other In-Network Providers'])
         return True
-    limitations = any(unresolved_limit(row) for row in relevant)
+    limit_ids = [row["evidence_path"] for row in relevant if unresolved_limit(row)]
+    limitations = bool(limit_ids)
     # Provider roles and an ordinary "office visit copay" describe the selected
     # service. Require an actual condition or visit-count phrase before review.
     conditional_terms = selected_ids is None and any(re.search(r"\b(first|after|before|beginning|waived|unless|only|limit|\d+\s+visits?|visits?\s+(?:remaining|allowed|maximum))\b", note, re.IGNORECASE) for row in (copay, coinsurance) if row for note in notes([row.get("messages"), row.get("additionalInformation")])
@@ -421,6 +436,7 @@ def normalize_stedi_271(payload: dict[str, Any], service_type_code: str, provide
         review_reasons.append("The payer's structured and raw responses conflict for applicable cost sharing.")
     return {"active": active, "coverage_evidence": coverage,
             "excluded_service_evidence_ids": excluded_service_ids,
+            "unresolved_limit_ids": limit_ids,
             "coverage_status_conflict": bool(inactive and has_active) or coverage['status'] == 'CONFLICT',
             "coverage_dates_invalid": invalid_dates,
             "source_errors": source_errors, "service_date_matches": date_matches, "returned_service_dates": returned_service,
@@ -462,6 +478,8 @@ def normalize_stedi_271(payload: dict[str, Any], service_type_code: str, provide
             "copay_id": copay.get("evidence_path") if copay else None,
             "coinsurance_id": coinsurance.get("evidence_path") if coinsurance else None,
             "copay_remaining_cents": copay_cap,
+            "copay_family_remaining_cents": next(iter(family_cap_values)) if len(family_cap_values) == 1 and None not in family_cap_values else None,
+            "copay_family_limit_ids": [row['evidence_path'] for row in family_cap_rows],
             "copay_limit_ids": [row['evidence_path'] for row in cap_rows],
             "separate_copay_limit": bool(cap_rows),
             **({'deductible_applies': deductible_applies} if deductible_applies is not None else {}),
