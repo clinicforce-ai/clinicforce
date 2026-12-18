@@ -259,6 +259,9 @@ def estimate(lines: list[dict[str, Any]], benefits: dict[str, Any], rules: dict[
             raise CommercialError('A sourced Medicare fee is required for every selected CPT.')
     elif out_of_network:
         supported = {'payer_out_of_network', 'medicare_fee_schedule'}
+        if rules.get('prospective_accumulators') and rules.get('allow_out_of_network_reference'):
+            from app.insurance.prebooking_evidence import ESTIMATION_REFERENCE_BASES
+            supported |= ESTIMATION_REFERENCE_BASES
         if (not verified_out_of_network(benefits) or rules.get('allowed_basis') not in supported or
                 any(line.get('allowed_source') != rules['allowed_basis'] or not line.get('rate_id') for line in lines)):
             raise CommercialError('A sourced out-of-network payer allowance or approved Medicare fee is required for every selected CPT.')
@@ -348,6 +351,7 @@ def estimate(lines: list[dict[str, Any]], benefits: dict[str, Any], rules: dict[
         "oop_adjustment_cents": allowed_share - patient,
         "patient_cents": patient, "plan_cents": allowed - patient, "lines": explanation,
         "charged_deductible_cents": charged_deductible, "charged_copay_cents": charged_copay,
+        "charged_coinsurance_cents": patient - charged_deductible - charged_copay,
         "cost_share": cost_share, "network_tier": 'not_applicable' if original_medicare else 'out_of_network' if out_of_network else 'in_network',
         "possible_additional_out_of_network_charges_cents": None if out_of_network else 0,
         "calculation_version": "commercial-v1", "disclaimer": "Pre-service estimate only; final responsibility depends on services performed and payer adjudication." +

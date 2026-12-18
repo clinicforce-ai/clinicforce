@@ -7,6 +7,7 @@ from datetime import date
 from app.insurance import commercial, cpt_rules, fep_focus_diagnostics, identity
 from app.insurance.stedi_benefits import accumulators
 from app.insurance import published_plan_benefits, prebooking_evidence, prebooking_published_terms
+from app.insurance.prebooking_evidence import ESTIMATION_REFERENCE_BASES
 from app.insurance.network_participation import verified_out_of_network
 from app.insurance.stedi_benefits.linked import merge_linked_medical_oop
 from app.insurance.provider_specialty import office_role
@@ -217,7 +218,10 @@ def price_lines(codes: list[dict], rates: list[dict], benefits: dict, rules: dic
                 applied['review_reasons'] = [reason for reason in applied.get('review_reasons', []) if 'remaining individual deductible' not in reason]
                 applied['requires_review'] = bool(applied['review_reasons'])
         if rules.get('prospective_accumulators') and line_payload is not None and not selection_valid:
-            accumulators.apply(applied, line_payload, stc or '30', code['code'], service_date, rules)
+            family_rules = (payload or {}).get('_prebooking_family_rules') or {}
+            if family_rules:
+                line_rules['_prebooking_family_rules'] = family_rules
+            accumulators.apply(applied, line_payload, stc or '30', code['code'], service_date, line_rules)
         if rules.get("prospective_accumulators") and ((payload or {}).get("_prebooking_plan_research") or (payload or {}).get("_prebooking_document_rules")):
             prebooking_published_terms.apply(applied, payload, payload.get("_prebooking_plan_research") or {},
                                              code["code"], service_date, rules, direct)
@@ -275,7 +279,10 @@ def price_lines(codes: list[dict], rates: list[dict], benefits: dict, rules: dic
                    and (rate.get('units') is None or rate['units'] == units)
                    and (not rate.get('product_binding') or rate['product_binding'] == rules.get('product_binding'))
                    and (not out_of_network or
-                        rate.get('basis') in {'payer_out_of_network', 'medicare_fee_schedule'}
+                        rules.get('prospective_accumulators') and rules.get('allow_out_of_network_reference')
+                        and rate.get('basis') in ESTIMATION_REFERENCE_BASES and rate.get('line_id') == line_id
+                        and rate.get('id') and rate.get('source_reference')
+                        or rate.get('basis') in {'payer_out_of_network', 'medicare_fee_schedule'}
                         and rate.get('id') and rate.get('source_reference')
                         and (rate.get('verified_at') if rate.get('basis') == 'payer_out_of_network'
                              else rate.get('effective_from') and rate['effective_from'] <= service_date)
@@ -389,11 +396,15 @@ def price_lines(codes: list[dict], rates: list[dict], benefits: dict, rules: dic
             }]
         if rules.get('prospective_accumulators'):
             accumulators.apply_calculation_rules(applied, line_rules, line['issues'])
-        full_deductible = prebooking_evidence.full_deductible_covers_line(line, applied, codes)
+        full_deductible = prebooking_evidence.full_deductible_covers_line(
+            line, applied, codes, deductible_used=deductible_used.get(deductible_key, 0),
+            oop_used=oop_used.get(oop_key, 0), prospective=bool(rules.get('prospective_accumulators')))
         if full_deductible:
             line['issues'] = []
+        bounds, immaterial = prebooking_evidence.invariant_calculation_inputs(applied, line['allowed_cents'], codes, rates) if rules.get('prospective_accumulators') and not alternatives else ({}, [])
+        line['issues'] = [issue for issue in line['issues'] if issue not in immaterial]
         if not line['issues']:
-            calculation_benefits = deepcopy(applied)
+            calculation_benefits = {**deepcopy(applied), **bounds}
             calculation_benefits['review_reasons'] = []
             calculation_benefits['requires_review'] = False
             if full_deductible:
@@ -421,6 +432,8 @@ def price_lines(codes: list[dict], rates: list[dict], benefits: dict, rules: dic
                     # Zero is used only on a zero-dollar post-deductible base.
                     calc['coinsurance_percent'] = None
                     calc['full_deductible_cost_share_invariant'] = True
+                if bounds:
+                    calc['household_accumulator_calculation_bounds'] = bounds
                 line['calculation'] = calc
                 if not alternatives:
                     deductible_used[deductible_key] = deductible_used.get(deductible_key, 0) + calc['charged_deductible_cents']

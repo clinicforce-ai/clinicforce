@@ -9,10 +9,10 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-from unittest.mock import AsyncMock, patch
 import hashlib
 import json
 import os
+import re
 import traceback
 from pathlib import Path
 
@@ -21,11 +21,11 @@ import psycopg
 from psycopg.rows import dict_row
 
 from app.core import clinic_store, object_store, patient_store, staff_store
-from app.insurance import commercial, commercial_store, identity, library_pricing, prebooking, prebooking_271, prebooking_cash, stedi_financial
+from app.insurance import commercial, commercial_store, identity, library_pricing, prebooking, prebooking_271, prebooking_cash, stedi, stedi_financial, stedi_payers
 from app.api.routers.staff_flow.staff_prebooking_pricing import _estimate_from_payer
 
 
-def retained_receipts(practice: str, entries: list[dict]) -> tuple[dict, dict, dict]:
+def retained_receipts(practice: str, entries: list[dict], receipts: list | None = None) -> tuple[dict, dict, dict]:
     key = stedi_financial.credentials(practice)
     general = None
     service = {}
@@ -44,6 +44,8 @@ def retained_receipts(practice: str, entries: list[dict]) -> tuple[dict, dict, d
             digest = hashlib.sha256(str(returned.get("x12") or "").encode()).hexdigest()
             if entry.get("raw_sha256") and digest != entry["raw_sha256"]:
                 raise ValueError("Original receipt checksum changed")
+            if receipts is not None:
+                receipts.append((asked, returned))
             scope = entry.get("scope")
             services = (asked.get("encounter") or {}).get("services") or []
             if not any(str(item.get("value")) == scope for item in services):
@@ -69,33 +71,102 @@ def retained_case(practice: str, case_id: str) -> tuple[dict, dict]:
     raw = object_store.get_object_bytes(case["previsit_raw_object_key"])
     if hashlib.sha256(raw).hexdigest() != case["previsit_raw_sha256"]:
         raise ValueError("Saved response checksum mismatch")
-    return json.loads(raw), case["previsit_context"]
+    return json.loads(raw), {**case["previsit_context"], "_retained_review": case.get("visit_review") or {}}
 
 
-async def run_agent(practice, details, context, payer, provider, payload, day, lines, service, procedures):
+class RetainedTransport(httpx.AsyncBaseTransport):
+    """Execute actual Stedi methods but replay only original, exactly scoped responses.
+
+    GET directory/enrollment reads are authorized. Every POST is intercepted,
+    including COB and discovery. Missing historical replies remain visible.
+    """
+    def __init__(self, receipts: list[tuple[dict, dict]]):
+        self.receipts = receipts
+        self.used = []
+
+    async def handle_async_request(self, request):
+        if request.method == "GET" and request.url.host.endswith(".stedi.com"):
+            async with httpx.AsyncClient() as client:
+                response = await client.get(request.url, headers=request.headers)
+                return httpx.Response(response.status_code, content=response.content, headers={"Content-Type": response.headers.get("Content-Type", "application/json")})
+        if request.method != "POST":
+            return httpx.Response(405, json={})
+        body = json.loads(request.content)
+        services = (body.get("encounter") or {}).get("services") or []
+        scopes = [item.get("value") for item in services]
+        reply = next((response for asked, response in self.receipts if _same_request(asked, body)), None)
+        kind = "eligibility" if str(request.url) == stedi.ELIGIBILITY_URL else "coordination_or_discovery"
+        self.used.append({"kind": kind, "scope": scopes, "receipt_available": kind == "eligibility" and bool(reply)})
+        if kind == "eligibility" and reply:
+            return httpx.Response(200, json=reply)
+        return httpx.Response(422, json={"message": "No matching retained transaction is available for historical replay."})
+
+
+def _same_request(original: dict, requested: dict) -> bool:
+    if identity.normalized(original.get("payerId")) != identity.normalized(requested.get("payerId")):
+        return False
+    if (original.get("provider") or {}).get("npi") != (requested.get("provider") or {}).get("npi"):
+        return False
+    for field in ("subscriber", "dependent"):
+        first, second = original.get(field) or {}, requested.get(field) or {}
+        if bool(first) != bool(second):
+            return False
+        if not first:
+            continue
+        for key in ("memberId", "dateOfBirth"):
+            if identity.normalized(first.get(key)) != identity.normalized(second.get(key)):
+                return False
+        if any(identity.normalized(commercial.payer_person(first).get(key)) !=
+               identity.normalized(commercial.payer_person(second).get(key)) for key in ("firstName", "lastName")):
+            return False
+    first, second = original.get("encounter") or {}, requested.get("encounter") or {}
+    return (first.get("services") == second.get("services") and first.get("dates") == second.get("dates")
+            and first.get("placeOfService") == second.get("placeOfService"))
+
+
+def original_request(practice: str, payload: dict) -> dict | None:
+    """Corroborate a saved receipt against the original Stedi transaction and request."""
+    receipt = str(payload.get("id") or "")
+    if not re.fullmatch(r"ec_[A-Za-z0-9-]{1,80}", receipt) or not payload.get("x12"):
+        return None
+    root = "https://manager.us.stedi.com/2024-04-01/eligibility-manager/eligibility-checks/" + receipt
+    try:
+        with httpx.Client(timeout=20, headers={"Authorization": stedi_financial.credentials(practice)}) as client:
+            response = client.get(root + "/v4/response")
+            request = client.get(root + "/v4/request")
+            response.raise_for_status()
+            request.raise_for_status()
+        returned, asked = response.json()["document"], request.json()["document"]
+        if (hashlib.sha256(str(returned.get("x12") or "").encode()).digest() !=
+                hashlib.sha256(str(payload["x12"]).encode()).digest()):
+            return None
+        return asked
+    except (httpx.HTTPError, KeyError, ValueError):
+        return None
+
+
+async def run_agent(practice, details, context, payer, provider, payload, day, lines, receipts):
     from app.api.routers.staff_flow import staff_prebooking_financial_recovery as recovery
     from app.insurance import prebooking_runtime
-    used = []
-    async def read_existing(client, details, payer, provider, inquiry_day, checks, category, **kwargs):
-        code = (kwargs.get("procedure") or {}).get("code")
-        response = procedures.get(code) if code else service.get(category)
-        used.append({"scope": code or category, "receipt_available": bool(response)})
-        return {"outcome": "complete", "payload": response} if response else {"outcome": "unavailable"}
+    transport = RetainedTransport(receipts)
+    key = stedi_financial.credentials(practice)
+    client = stedi.Client(stedi.Settings("production", key), transport=transport)
+    try:
+        directory = await stedi_payers.search_payer(payer["displayName"], [payer["stediId"]], key, transport=transport)
+    except (httpx.HTTPError, ValueError):
+        directory = None
+    if directory:
+        payer = directory
     execution = prebooking_runtime.Execution({"member_identifier_supplied": True, "insurer_supplied": True,
         "selected_service_count": len(lines), "explicit_service_date": True}, budget_seconds=150)
     token = prebooking_runtime.current.set(execution)
     try:
-        # Replay only definitive retained replies. A missing historical scope
-        # is an evaluation limitation, never a new paid transaction.
-        with patch.object(recovery.prebooking_recovery, "check", read_existing), \
-             patch.object(recovery.prebooking_coordination, "check", AsyncMock(return_value=None)), \
-             patch.object(recovery.prebooking_secondary, "verify", AsyncMock(return_value=None)):
-            estimate, evidence, unresolved = await recovery.reprice(_estimate_from_payer, practice_id=practice,
-                details=details, context=context, payer=payer, provider=provider, payload=payload,
-                service_date=day, lines=lines, client=None, check_ids=[], unresolved=set(),
-                provisional=False, uncertain=False)
+        estimate, evidence, unresolved = await recovery.reprice(_estimate_from_payer, practice_id=practice,
+            details=details, context=context, payer=payer, provider=provider, payload=payload,
+            service_date=day, lines=lines, client=client, check_ids=[], unresolved=set(),
+            provisional=False, uncertain=False)
         return estimate or {}, evidence, {"model_invocations": execution.attempts,
-            "retained_inquiry_requests": used, "unresolved_categories": sorted(unresolved),
+            "retained_inquiry_requests": transport.used, "unresolved_categories": sorted(unresolved),
             "tool_outcomes": ((estimate or {}).get("_financial_recovery") or {}).get("attempts"),
             "agent_choices": [block["toolUse"]["name"] for message in execution.history
                               for block in message.get("content", []) if "toolUse" in block],
@@ -105,6 +176,8 @@ async def run_agent(practice, details, context, payer, provider, payload, day, l
 
 
 def replay(case: dict, practice: str, *, baseline: bool = False, agent: bool = False) -> dict:
+    receipts = []
+    original_ask = None
     if "saved_case" in case:
         primary, visit = retained_case(practice, case["saved_case"])
         service, procedures = {}, {}
@@ -112,14 +185,34 @@ def replay(case: dict, practice: str, *, baseline: bool = False, agent: bool = F
         inputs, source = visit.get("inputs") or {}, visit.get("source") or {}
         coverage = original.get("insurance_details") or inputs.get("coverage") or {}
         if not identity.patient_benefits_bound(identity.compare(primary, coverage)):
-            return {"status": "historical_member_binding_unresolved"}
+            # The payer may have corrected the subscriber relationship or name.
+            # Require exact patient name, DOB and policy ID before accepting that
+            # correction, and verify it against the original submission.
+            candidate = {"given_name": coverage.get("patient_first"), "family_name": coverage.get("patient_last"),
+                         "birth_date": identity.birth_date(coverage.get("patient_birth_date")), "member_id": coverage.get("member_id")}
+            if not all(candidate.values()) or not prebooking.matches_identity(primary, candidate):
+                return {"status": "historical_member_binding_unresolved"}
+            original_ask = original_request(practice, primary)
+            if not original_ask or not prebooking.matches_identity(original_ask, candidate):
+                return {"status": "historical_original_request_unavailable"}
         selected = (original.get("price_range") or {}).get("lines") or []
+        if not selected:
+            review = visit.get("_retained_review") or {}
+            selected_ids = set(review.get("selected_ids") or [])
+            selected = [{**row, "units": (review.get("confirmed_units") or {}).get(row["id"], row.get("units"))}
+                        for row in original.get("codes") or [] if row.get("id") in selected_ids]
+            if len(selected) != len(selected_ids) or any(type(row.get("units")) is not int or row["units"] < 1 for row in selected):
+                selected = []
         day = inputs["service_date"]
         payer_name = original.get("payer")
-        pos = inputs.get("place_of_service") or "11"
+        pos = inputs.get("place_of_service")
+        if not pos:
+            from app.insurance import office_locations
+            if office_locations.mapped(practice, source.get("location_id"), day):
+                pos = "11"
         rendering = (source.get("rendering_provider") or {}).get("npi")
     else:
-        primary, service, procedures = retained_receipts(practice, case["receipts"])
+        primary, service, procedures = retained_receipts(practice, case["receipts"], receipts)
         selected, day, payer_name, pos = (case[key] for key in ("services", "service_date", "payer", "pos"))
         source = {}
         rendering = (primary.get("provider") or {}).get("npi")
@@ -140,14 +233,52 @@ def replay(case: dict, practice: str, *, baseline: bool = False, agent: bool = F
     if not all(details.get(field) for field in ("given_name", "family_name", "birth_date", "member_id")):
         return {"status": "historical_identity_unresolved"}
     npi = (primary.get("provider") or {}).get("npi")
+    scope_recovery = "exact_configured_context"
+    if "saved_case" in case and not npi:
+        candidates = prebooking_271.raw_provider_npis(primary) & {rendering, (source.get("billing_provider") or {}).get("npi")}
+        if len(candidates) == 1 and prebooking_271._raw_rows(primary, details, next(iter(candidates))):
+            npi = next(iter(candidates))
+            primary = {**primary, "provider": {**(primary.get("provider") or {}), "npi": npi}}
+            scope_recovery = "raw_provider_verified"
+    if "saved_case" in case and (not npi or agent):
+        original_ask = original_ask or original_request(practice, primary)
+        if original_ask:
+            receipts.append((original_ask, primary))
+        if not npi and original_ask and prebooking.matches_identity(original_ask, details):
+            npi = (original_ask.get("provider") or {}).get("npi")
+            if npi in {rendering, (source.get("billing_provider") or {}).get("npi")}:
+                primary = {**primary, "provider": {**(primary.get("provider") or {}), "npi": npi}}
+                scope_recovery = "original_request_verified"
+            else:
+                npi = None
     contexts = [row for row in commercial_store.list_networks(practice)
                 if row.get("status") == "verified" and row.get("rendering_npi") == rendering
                 and row.get("place_of_service") == pos
                 and (not source.get("location_id") or row.get("location_id") == source["location_id"])]
     unique = {(row.get("billing_npi"), row.get("location_id"), row.get("tin")): row for row in contexts}
-    if len(unique) != 1 or not npi or not selected:
+    if not selected:
+        return {"status": "historical_service_scope_unresolved"}
+    if len(unique) == 1 and npi:
+        context = next(iter(unique.values()))
+    elif source and npi and pos and source.get("location_id"):
+        billing = source.get("billing_provider") or {}
+        # The archived encounter provides the actual setting. Validate the practice
+        # billing/rendering pair against RDS, then use its original POS/location
+        # so current provider participation and allowances are independently checked.
+        matching = [row for row in commercial_store.list_networks(practice)
+                    if row.get("status") == "verified" and row.get("rendering_npi") == rendering
+                    and (not billing.get("npi") or row.get("billing_npi") == billing["npi"])
+                    and (not billing.get("tin") or str(row.get("tin") or "").replace("-", "") == str(billing["tin"]).replace("-", ""))
+                    and npi in {rendering, row.get("billing_npi")} and row.get("tin")]
+        practices = {(row["billing_npi"], row["tin"]) for row in matching}
+        if len(practices) != 1 or billing.get("tin_conflict"):
+            return {"status": "historical_provider_scope_unresolved"}
+        billing_npi, tin = next(iter(practices))
+        context = {"rendering_npi": rendering, "billing_npi": billing_npi, "tin": tin,
+                   "location_id": source["location_id"], "place_of_service": pos}
+        scope_recovery = "verified_historical_encounter_context"
+    else:
         return {"status": "historical_provider_scope_unresolved"}
-    context = next(iter(unique.values()))
     payload = prebooking_271.recover(primary, details, npi) or dict(primary)
     payload["_service_payloads"] = {scope: prebooking_271.recover(item, details, npi) or item
                                     for scope, item in service.items()}
@@ -164,10 +295,11 @@ def replay(case: dict, practice: str, *, baseline: bool = False, agent: bool = F
     trace = {}
     if agent:
         result, payload, trace = asyncio.run(run_agent(practice, details, context, payer, provider, payload,
-                                                        day, lines, service, procedures))
+                                                        day, lines, receipts))
     else:
         result = _estimate_from_payer(practice, details, context, payer, provider, payload, day, lines)
     pricing_evidence = [{"code": row.get("code"), "allowed_cents": row.get("allowed_cents"),
+        "issue_count": len(row.get("issues") or []),
         "rate_basis": row.get("allowed_basis"), "rate_status": (row.get("rate_resolution") or {}).get("status"),
         "terms": {key: (row.get("benefits") or {}).get(key) for key in (
             "active", "coverage_level", "service_date_matches", "deductible_applies",
@@ -181,9 +313,11 @@ def replay(case: dict, practice: str, *, baseline: bool = False, agent: bool = F
         {"stediId": primary["payerId"], "displayName": payer_name}, day, lines, payload)
     liability = result.get("patient_min_cents")
     amount = (result.get("collection") or {}).get("amount_cents")
-    return {"status": "calculated" if type(liability) is int else "unresolved",
+    return {"status": ("conditional_reference" if "payer_allowance" in (result.get("financial_gaps") or [])
+                       else "calculated") if type(liability) is int else "unresolved",
             "liability_cents": liability, "collection_cents": amount,
-            "network": result.get("network_status"), "gaps": result.get("financial_gaps"),
+            "estimate_status": result.get("estimate_status"), "collection_basis": (result.get("collection") or {}).get("basis"),
+            "network": result.get("network_status"), "gaps": result.get("financial_gaps"), "scope_recovery": scope_recovery,
             "pricing_evidence": pricing_evidence, **trace,
             "expected_liability_matches": liability == case["expected_liability_cents"]
                 if "expected_liability_cents" in case else None,

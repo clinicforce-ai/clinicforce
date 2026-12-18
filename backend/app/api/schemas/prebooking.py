@@ -255,6 +255,8 @@ class PrebookingEstimateTerms(Model):
     oop_annual_cents: int | None
     oop_remaining_cents: int | None
     oop_scope: Literal["family"] | None = Field(default=None, description="Family annual limit and remaining balance apply to the selected service.")
+    oop_balance_scope: str | None = Field(default=None, description="Scope of the current OOP accumulator, including unresolved family applicability.")
+    deductible_balance_scope: str | None = Field(default=None, description="Scope of the current deductible accumulator.")
     deductible_applicability: str | None
     authorization_signal: str | None
     referral_signal: str | None
@@ -277,7 +279,7 @@ class PrebookingEstimateLine(Model):
     service_type: str | None
     allowed_cents: int | None
     patient_cents: int | None
-    rate_basis: str | None = Field(default=None, description="Dated fee source classification, including the BCBSTX estimation reference.")
+    rate_basis: str | None = Field(default=None, description="Fee source classification, including negotiated RDS rates, approved BCBSTX and Medicare benchmarks, and public Transparency in Coverage references. Original submitted charges are independent of this field.")
     rate_source: str | None = Field(description="Matched NMCT contract or dated Medicare fee source for this selected service; available even when patient cost sharing is unknown")
     benefits: PrebookingEstimateTerms
     issues: list[str]

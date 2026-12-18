@@ -93,6 +93,13 @@ class Recovery:
                 else:
                     result = await available[chosen]()
             except asyncio.TimeoutError:
+                if chosen in {"discover_plan_identity", "research_plan_documents", "find_public_documents",
+                               "read_public_document", "find_library_documents", "search_library_document",
+                               "read_clinical_library", "read_financial_policy", "read_historical_claim_evidence"}:
+                    retry_scope = (chosen, keys[chosen][1] + ":source_retry")
+                    if retry_scope not in self.scopes:
+                        self.scopes.add(retry_scope)
+                        self.scopes.discard(keys[chosen])
                 self.note(chosen, "source_deadline", start)
                 if execution:
                     execution.record(step_ref, "source_deadline")

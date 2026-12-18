@@ -35,7 +35,7 @@ def _fee(code: str, day: str, *, reference: bool = False) -> dict | None:
 
 
 def benchmark(code: str, modifiers: list[str], day: str, pos: str | None) -> dict | None:
-    """The approved Houston nonfacility table is usable for unmodified office services."""
-    if modifiers or pos != "11":
+    """The approved Houston nonfacility table applies to office and covered home telehealth services."""
+    if modifiers or pos not in {"11", "10"}:
         return None
     return _fee(code, day, reference=True)

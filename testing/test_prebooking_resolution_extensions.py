@@ -1,0 +1,186 @@
+"""Regression tests for patient-free public research and financially relevant evidence."""
+from __future__ import annotations
+
+import asyncio
+import io
+import json
+
+import httpx
+import pytest
+
+from app.insurance import (commercial, prebooking_document_rules, prebooking_evidence,
+    prebooking_pbp, prebooking_public_plans, prebooking_public_rates, prebooking_public_tables,
+    stedi)
+from app.insurance.stedi_benefits.fields import financial_source_errors
+from testing.prebooking_production_replay import RetainedTransport
+
+
+@pytest.mark.parametrize('network, deductible, copay, coins, oop, expected', [
+    ('in_network', 3000, 2500, '20', 8000, 8000),
+    ('in_network', 0, 2500, '0', 100000, 2500),
+    ('out_of_network', 3000, 2500, '20', 100000, 8900),
+    ('out_of_network', 3000, 0, '20', 100000, 6400),
+])
+def test_deterministic_reference_calculation_without_submitted_charge(network, deductible, copay, coins, oop, expected):
+    terms = {'active': True, 'coverage_level': 'individual', 'network_status': network,
+        'network_source': 'payer_participation_message', 'deductible_remaining_cents': deductible,
+        'deductible_applies': bool(deductible), 'copay_cents': copay, 'coinsurance_percent': coins,
+        'oop_remaining_cents': oop}
+    basis = 'clinic_contract' if network == 'in_network' else 'bcbstx_rate_fallback'
+    rules = {'cost_share': 'cumulative', 'prospective_accumulators': True,
+             'allow_out_of_network_reference': True, 'allowed_basis': basis}
+    result = commercial.estimate([{'code': '99214', 'allowed_cents': 10000, 'units': 2,
+                                   'allowed_source': basis, 'rate_id': 'verified-fee'}], terms, rules)
+    assert result['patient_cents'] == expected
+    assert result['patient_cents'] + result['plan_cents'] == 20000
+    assert sum(result[key] for key in ('charged_deductible_cents', 'charged_copay_cents', 'charged_coinsurance_cents')) == expected
+    if network == 'out_of_network':
+        with pytest.raises(commercial.CommercialError):
+            commercial.estimate([{'code': '99214', 'allowed_cents': 10000, 'units': 2,
+                                  'allowed_source': basis, 'rate_id': 'verified-fee'}], terms,
+                                 {**rules, 'allow_out_of_network_reference': False})
+
+
+def test_dynamic_verified_publisher_deep_discovery(monkeypatch):
+    root = 'https://www.example-plan.org/'
+    docs = {'https://www.example-plan.org/' + ('members' * i):
+        f'<a href="{root}{"members" * (i + 1)}">Member resources</a>'.encode() for i in range(7)}
+    docs[root + 'members' * 7] = b'<a href="/2026-example-plan-sbc.pdf">Example Plan Summary of Benefits</a>'
+    calls = []
+    def download(url, domains):
+        calls.append(url)
+        assert domains == ('example-plan.org',)
+        return docs[url]
+    monkeypatch.setattr(prebooking_public_plans, '_download', download)
+    directory = {'displayName': 'Example Health', 'urls': {'website': root}}
+    result = prebooking_public_plans.discover_documents('Example Health', ['Example Plan'], '2026', directory)
+    assert result['doc_0']['url'] == root + '2026-example-plan-sbc.pdf'
+    assert len(calls) == 8
+    assert prebooking_public_plans._publishers('Unrelated', directory) == []
+
+
+def test_table_network_and_combined_cost_rule():
+    rows = prebooking_public_tables.scoped_rows([
+        ['Service', 'In-Network', 'Out-of-Network'],
+        ['Specialist office visit', '$30 copay per visit plus 10% coinsurance after deductible', '$80 copay per visit, deductible waived'],
+    ])
+    first, second = map(prebooking_document_rules._explicit_rule, rows)
+    assert (first['copay_cents'], first['coinsurance_percent'], first['network']) == (3000, '10', 'in_network')
+    assert (second['copay_cents'], second['deductible_applies'], second['network']) == (8000, False, 'out_of_network')
+    assert prebooking_document_rules._explicit_rule('In-network specialist $20 copay or 10% coinsurance, deductible waived.') is None
+
+
+@pytest.mark.parametrize('value, code, invalid', [('12000000', 'F', False), ('12000000', 'B', True), ('-1', 'F', True)])
+def test_large_plan_limits_do_not_masquerade_as_bad_copays(value, code, invalid):
+    errors = financial_source_errors([{'code': code, 'benefitAmount': value, 'evidence_path': 'benefit:1'}])
+    assert bool(errors) is invalid
+
+
+def test_pbp_out_of_network_rules_are_separate_and_scope_bound():
+    row = {'pbp_c_oon_out_mc_bendesc_cats': '7d;8b1', 'pbp_c_oon_outpt_ded_yn': '2',
+        'pbp_c_oon_outpt_maxplan_yn': '2', 'pbp_c_oon_outpt_copay_yn': '2',
+        'pbp_c_oon_outpt_coins_yn': '1', 'pbp_c_oon_outpt_coins_min_pct': '40', 'pbp_c_oon_outpt_coins_max_pct': '40'}
+    annual = {'pbp_d_oon_deduct_yn': '1', 'pbp_d_oon_deduct_m_yn': '1', 'pbp_d_comb_deduct_yn': '2'}
+    result = prebooking_pbp.out_of_network_rules([row], annual, prebooking_public_plans._fixed, prebooking_public_plans._fixed_percent)
+    assert set(result) == {'specialist_office', 'diagnostic_radiology'}
+    assert result['specialist_office']['coinsurance_percent'] == '40'
+    assert result['specialist_office']['deductible_applies'] is True
+    assert not prebooking_pbp.out_of_network_rules([row, row], annual, prebooking_public_plans._fixed, prebooking_public_plans._fixed_percent)
+
+
+def test_explicit_family_rule_requires_plan_wide_scope():
+    assert prebooking_document_rules._family_rule('In-network embedded individual out-of-pocket maximum applies to all covered medical services.')['mode'] == 'embedded'
+    assert prebooking_document_rules._family_rule('In-network non-embedded individual deductible applies to all covered medical services.') is None
+    assert prebooking_document_rules._family_rule('In-network aggregate family deductible may apply.') is None
+
+
+@pytest.mark.parametrize('used, expected', [(0, True), (5000, True), (5001, False)])
+def test_shared_remaining_deductible_absorbs_approved_procedure_rate(used, expected):
+    line = {'code': '95886', 'allowed_cents': 10000, 'units': 1, 'allowed_basis': 'payer_fee_schedule',
+            'rate_resolution': {'status': 'RESOLVED'}, 'issues': ['Confirm which copay or coinsurance term applies, including any visit-count conditions.']}
+    terms = {'network_status': 'in_network', 'deductible_applies': True, 'deductible_id': 'D', 'oop_id': 'O',
+             'deductible_remaining_cents': 15000, 'oop_remaining_cents': 100000, 'cost_share_sequence': 'deductible_first'}
+    assert prebooking_evidence.full_deductible_covers_line(line, terms, [line, {'code': '95911'}],
+        deductible_used=used, prospective=True) is expected
+
+
+def test_public_file_rate_extraction_binds_plan_provider_pos_and_conflicts():
+    query = {'product': 'exampleplan', 'plan_ids': ['123456789'], 'npi': '1234567890', 'tin': '123456789',
+             'pos': '11', 'day': '2026-12-18', 'codes': ['95886'], 'network': 'in_network'}
+    index = {'reporting_structure': [{'reporting_plans': [{'plan_name': 'Example Plan', 'plan_id': '123456789'}],
+        'in_network_files': [{'location': 'https://files.example.org/2026.json.gz'}]}]}
+    assert prebooking_public_rates._matching_files(io.BytesIO(json.dumps(index).encode()), query) == {'https://files.example.org/2026.json.gz'}
+    price = {'negotiated_type': 'negotiated', 'billing_class': 'professional', 'service_code': ['11'],
+             'expiration_date': '2026-12-31', 'negotiated_rate': 125.99}
+    data = {'in_network': [{'billing_code': '95886', 'billing_code_type': 'CPT', 'negotiation_arrangement': 'ffs',
+        'negotiated_rates': [{'provider_references': [1], 'negotiated_prices': [price, {**price, 'service_code': ['22'], 'negotiated_rate': 500}, {**price, 'negotiated_rate': 126}]}]}]}
+    assert prebooking_public_rates._matched_rates(io.BytesIO(json.dumps(data).encode()), query, {1}) == {'95886': {12599, 12600}}
+    assert not prebooking_public_rates._matched_rates(io.BytesIO(json.dumps(data).encode()), query, {2})
+    oon = {'out_of_network': [{'billing_code': '95886', 'billing_code_type': 'CPT', 'allowed_amounts': [
+        {'tin': {'type': 'ein', 'value': query['tin']}, 'service_code': ['11'], 'payments': [
+            {'allowed_amount': 90, 'providers': [{'npi': [int(query['npi'])], 'billed_charge': 200}]}]}]}]}
+    assert prebooking_public_rates._historical_oon_rates(io.BytesIO(json.dumps(oon).encode()), query) == {'95886': {9000}}
+
+
+def test_historical_replay_executes_client_and_blocks_unmatched_secondary_posts():
+    body = {'payerId': 'PAYER', 'provider': {'npi': '1234567890'},
+            'subscriber': {'memberId': 'EXAMPLE', 'dateOfBirth': '1980-01-01', 'name': {'person': {'firstName': 'Example', 'lastName': 'Person'}}},
+            'encounter': {'services': [{'system': 'STC', 'value': '30'}]}}
+    transport = RetainedTransport([(body, {'payerId': 'PAYER', 'id': 'ec_example'})])
+    client = stedi.Client(stedi.Settings('test', 'synthetic-key'), transport=transport)
+    async def run():
+        assert (await client.check(body))['outcome'] == 'complete'
+        assert (await client.check({**body, 'payerId': 'SECONDARY'}))['outcome'] == 'payer_error'
+        async with httpx.AsyncClient(transport=transport) as http:
+            assert (await http.post('https://healthcare.us.stedi.com/example-cob', json=body)).status_code == 422
+    asyncio.run(run())
+    assert [result['receipt_available'] for result in transport.used] == [True, False, False]
+    assert transport.used[-1]['kind'] == 'coordination_or_discovery'
+
+
+@pytest.mark.parametrize('mode, plan, percent, expected', [
+    ('standard_medigap', 'G', None, 3000), ('standard_medigap', 'F', None, 0),
+    ('verified_secondary_percentage', None, '50', 4450), ('verified_secondary_percentage', None, '100', 0),
+])
+def test_secondary_payment_is_applied_to_primary_share(mode, plan, percent, expected):
+    from app.insurance import prebooking_secondary
+    primary = {'patient_cents': 8900, 'charged_deductible_cents': 3000}
+    assert prebooking_secondary.residual_cents(primary, {'mode': mode, 'plan': plan, 'percent': percent}) == expected
+
+
+def test_secondary_percentage_requires_explicit_coordination_language(monkeypatch):
+    from app.insurance import prebooking_secondary
+    note = 'SECONDARY PAYS 50% OF PRIMARY PLAN MEMBER COST SHARING; NO SEPARATE DEDUCTIBLE OR LIMIT'
+    row = {'code': 'D', 'serviceTypeCodes': ['30'], 'messages': [note], 'evidence_path': 'source:0'}
+    monkeypatch.setattr(prebooking_secondary, '_stedi_entries', lambda _: [row])
+    assert prebooking_secondary._explicit_secondary_payment({}, '2026-12-18') == ('50', ['source:0'])
+    row['messages'] = ['50% coinsurance']
+    assert prebooking_secondary._explicit_secondary_payment({}, '2026-12-18') is None
+
+
+def test_scanned_public_plan_pdf_ocr():
+    import fitz
+    import shutil
+    if not shutil.which('tesseract'):
+        pytest.skip('Tesseract is installed in the production backend image.')
+    with fitz.open() as original:
+        page = original.new_page()
+        page.insert_text((70, 80), 'EXAMPLE PLAN 2026', fontsize=22)
+        page.insert_text((70, 120), 'Specialist visit $40 copay', fontsize=22)
+        pixels = page.get_pixmap(dpi=150)
+        with fitz.open() as scan:
+            scanned = scan.new_page()
+            scanned.insert_image(scanned.rect, pixmap=pixels)
+            content = scan.tobytes()
+    pages = prebooking_public_plans._pdf_pages(content)
+    assert len(pages) == 1 and 'Specialist visit' in pages[0]
+    assert prebooking_public_plans.search_pages(pages, 'cost_sharing', 'specialist')
+
+
+@pytest.mark.parametrize('individual, family, expected', [(430604, 798315, 430604), (0, 500000, None), (100, 500000, None)])
+def test_unknown_family_rule_only_uses_mathematically_nonbinding_cap(individual, family, expected):
+    terms = {'network_status': 'in_network', 'oop_balance_scope': 'family_rule_unverified',
+             'accumulator_evidence': {'oop': {'in_network': {'individual': {'remaining_cents': individual, 'conflict': False},
+                                      'family': {'remaining_cents': family, 'conflict': False}}}}}
+    assert prebooking_evidence.nonbinding_family_bound(terms, 'oop', 6000) == expected
+    assert terms.get('oop_remaining_cents') is None

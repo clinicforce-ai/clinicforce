@@ -57,3 +57,32 @@ def parse(content: bytes) -> dict:
         raise ValueError("The ERA does not contain a payment total and at least one claim payment.")
     return {"payment_cents": payment, "payment_date": payment_date, "payer": payer, "payer_id": payer_id,
             "claim_count": len(claims), "claims": claims}
+
+
+def service_allowances(content: bytes, claim_ids: set[str]) -> list[dict]:
+    """Read explicit AMT B6 line allowances from exact claim-control matches."""
+    rows = _segments(content)
+    component = rows[0][16] if len(rows[0]) > 16 else ':'
+    matched = False
+    service = None
+    payer_id = None
+    found = []
+    for row in rows:
+        tag = row[0]
+        if tag == 'N1' and len(row) > 4 and row[1] == 'PR':
+            payer_id = row[4]
+        elif tag == 'CLP':
+            matched = len(row) > 2 and row[1] in claim_ids and row[2] in {'1', '2', '3', '19', '20', '21'}
+            service = None
+        elif tag == 'SVC':
+            service = None
+            if matched and len(row) > 4:
+                code = row[1].split(component)
+                if len(code) >= 2 and code[0] in {'HC', 'AD'}:
+                    service = {'code': code[1], 'modifiers': code[2:], 'payer_id': payer_id,
+                               'submitted_cents': _cents(row[2]), 'paid_units': row[5] if len(row) > 5 else None}
+        elif tag == 'DTM' and service is not None and len(row) > 2 and row[1] == '472':
+            service['service_date'] = row[2]
+        elif tag == 'AMT' and service is not None and len(row) > 2 and row[1] == 'B6':
+            found.append({**service, 'allowed_cents': _cents(row[2])})
+    return found

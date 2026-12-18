@@ -8,6 +8,9 @@ from app.insurance.stedi_benefits.fields import _stedi_entries, _procedure
 from app.insurance.stedi_benefits.linked import same_member_and_medical_plan
 from app.insurance.prebooking_271 import _scope, _atomic_rows
 
+ESTIMATION_REFERENCE_BASES = {"bcbstx_rate_fallback", "prior_contract_reference", "medicare_fee_benchmark",
+                              "clinic_cash_schedule_reference", "tic_published_reference"}
+
 
 def signature(payload: dict) -> str:
     """Ignore receipt IDs, ordering and request echoes when detecting repeated benefits."""
@@ -69,31 +72,75 @@ def independent_after_unresolved(line: dict, terms: dict, preceding: list[dict],
         for row in unresolved))
 
 
+def nonbinding_family_bound(terms: dict, kind: str, maximum_charge: int) -> int | None:
+    """Prove that either household rule produces the same cost for this charge.
+
+    The lower bound is a calculation input only; the actual remaining family
+    or individual amount and household rule stay unresolved in payer evidence.
+    """
+    if terms.get(f"{kind}_balance_scope") != "family_rule_unverified" or maximum_charge < 0:
+        return None
+    tier = terms.get("network_status")
+    levels = ((terms.get("accumulator_evidence") or {}).get(kind) or {}).get(tier) or {}
+    balances = [levels.get(level) or {} for level in ("individual", "family")]
+    if any(row.get("conflict") or type(row.get("remaining_cents")) is not int for row in balances):
+        return None
+    lower = min(row["remaining_cents"] for row in balances)
+    return lower if lower >= maximum_charge else None
+
+
+def invariant_calculation_inputs(terms: dict, allowed: int | None, selected: list[dict], rates: list[dict]) -> tuple[dict, list[str]]:
+    if type(allowed) is not int or not selected or any(type(row.get("units")) is not int or row["units"] < 1 for row in selected):
+        return {}, []
+    # An upper bound for the whole encounter prevents double counting shared
+    # balances while the actual controlling household rule remains unknown.
+    maxima = [max((rate["allowed_cents"] * row["units"] for rate in rates
+                   if rate.get("code") == row.get("code") and type(rate.get("allowed_cents")) is int), default=-1)
+              for row in selected]
+    if any(amount < 0 for amount in maxima):
+        return {}, []
+    upper = sum(maxima)
+    values, issues = {}, []
+    for kind, name in (("oop", "out of pocket"), ("deductible", "deductible")):
+        if kind == "deductible" and (terms.get("deductible_applies") is not True or terms.get("cost_share_sequence") != "deductible_first"):
+            continue
+        bound = nonbinding_family_bound(terms, kind, upper)
+        if bound is not None:
+            values[f"{kind}_remaining_cents"] = bound
+            issues.append(f"Confirm whether the family or individual {name} controls this service.")
+    return values, issues
+
+
 _EPO_COST_SHARE_ISSUES = {
     'The insurer returned different coinsurance rows for this service. Their percentages or visit conditions differ, and the reply did not identify which one applies to this visit.',
     'Confirm which copay or coinsurance term applies, including any visit-count conditions.',
 }
 
 
-def full_deductible_covers_line(line: dict, terms: dict, codes: list[dict]) -> bool:
+def full_deductible_covers_line(line: dict, terms: dict, codes: list[dict], *, deductible_used: int = 0, oop_used: int = 0, prospective: bool = False) -> bool:
     """A zero post-deductible base makes differing percentages immaterial."""
     allowed = line.get('allowed_cents')
     office_codes = {str(n) for n in (*range(99202, 99206), *range(99212, 99216))}
-    return (len(codes) == 1 and line.get('code') in office_codes
+    legacy_office = (len(codes) == 1 and line.get('code') in office_codes
             and line.get('units') == 1 and not line.get('modifiers')
-            and line.get('allowed_basis') == 'clinic_contract'
+            and line.get('allowed_basis') == 'clinic_contract')
+    explicit_sequence = (prospective and terms.get('cost_share_sequence') == 'deductible_first'
+                         and not terms.get('cost_share_sequence_conflict')
+                         and terms.get('network_status') == 'in_network'
+                         and line.get('allowed_basis') in {'clinic_contract', 'payer_fee_schedule', 'aetna_fee_schedule',
+                             'bcbstx_rate_fallback', 'prior_contract_reference', 'medicare_fee_benchmark', 'clinic_cash_schedule_reference', 'tic_published_reference'})
+    return ((legacy_office or explicit_sequence)
             and (line.get('rate_resolution') or {}).get('status') == 'RESOLVED'
             and type(allowed) is int and allowed > 0
             and terms.get('deductible_applies') is True
-            and terms.get('deductible_balance_scope') != 'family_fallback'
-            and terms.get('oop_balance_scope') != 'family_fallback'
+            and terms.get('deductible_balance_scope') not in {'family_fallback', 'family_rule_unverified', 'conflict'}
+            and terms.get('oop_balance_scope') not in {'family_fallback', 'family_rule_unverified', 'conflict'}
             and bool(terms.get('deductible_id') and terms.get('oop_id'))
             and type(terms.get('deductible_remaining_cents')) is int
-            and terms['deductible_remaining_cents'] >= allowed
+            and terms['deductible_remaining_cents'] - deductible_used >= allowed
             and type(terms.get('oop_remaining_cents')) is int
-            and terms['oop_remaining_cents'] >= allowed
-            and terms.get('copay_cents') is None
-            and terms.get('coinsurance_percent') is None
+            and terms['oop_remaining_cents'] - oop_used >= allowed
+            and (explicit_sequence or terms.get('copay_cents') is None and terms.get('coinsurance_percent') is None)
             and bool(line['issues'])
             and set(line['issues']) <= _EPO_COST_SHARE_ISSUES)
 

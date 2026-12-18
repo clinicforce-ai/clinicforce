@@ -14,6 +14,7 @@ from app.insurance.stedi_benefits.uhc_office import zero_additional_diagnostic_l
 
 from app.insurance.stedi_benefits.fields import (
     _deductible_message,
+    financial_source_errors,
     _stedi_cents,
     _procedure,
     _network_indicator,
@@ -358,23 +359,7 @@ def normalize_stedi_271(payload: dict[str, Any], service_type_code: str, provide
         and not focus_professional)
     if deductible_assumed:
         deductible_applies, deductible_applicability = True, 'APPLIES'
-    source_errors = []
-    for _, row in wanted:
-        if row.get('code') in {'F', 'Y'} and not unresolved_limit(row):
-            continue
-        for field in ('benefitAmount', 'benefitPercent', 'percent'):
-            value = row.get(field)
-            if value is None or value == '':
-                continue
-            try:
-                number = Decimal(str(value))
-                invalid = not number.is_finite() or number < 0 or number > (100 if field != 'benefitAmount' else 1000000)
-            except Exception:
-                invalid = True
-            if invalid:
-                source_errors.append({'path': row['evidence_path'] + '.' + field,
-                    'kind': 'invalid_financial_value',
-                    'message': 'Invalid financial evidence: the payer returned an invalid amount or percentage. Verify the source before collection.'})
+    source_errors = financial_source_errors([row for _, row in wanted if row.get('code') not in {'F', 'Y'} or unresolved_limit(row)])
     review_reasons = list(dict.fromkeys(error['message'] for error in source_errors))
     if zero_combined_individual_unresolved and not family_limit_reconciled:
         review_reasons.append('The payer reports a $0 combined individual out-of-pocket limit while the in-network family balance is positive. Confirm the individual limit for this office visit with the payer.')

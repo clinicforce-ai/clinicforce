@@ -121,10 +121,28 @@ def _finished(task: asyncio.Task) -> None:
 async def resume_loop() -> None:
     await asyncio.sleep(20)
     ticks = 0
+    rate_worker = None
     while True:
         try:
             if ticks % 120 == 0:
                 await run_in_threadpool(store.expire)
+            if rate_worker is None or rate_worker.done():
+                from app.core import prebooking_public_rate_store as rate_store
+                from app.insurance import prebooking_public_rates
+                async def run_rate(job):
+                    result = await run_in_threadpool(prebooking_public_rates.scan, job["query"])
+                    await run_in_threadpool(rate_store.finish, job, result)
+                    collection_event("prebooking_public_rate_research", stage="financial_evidence", source="public_rate_file",
+                                     outcome=result.get("status"), count=len(result.get("rates") or result.get("ranges") or {}))
+                try:
+                    rate_job = await run_in_threadpool(rate_store.claim)
+                except DatabaseError:
+                    rate_job = None
+                    collection_event("prebooking_job_stopped", stage="prebooking", reason_code="public_rate_queue_unavailable")
+                if rate_job:
+                    rate_worker = asyncio.create_task(run_rate(rate_job))
+                    _tasks.add(rate_worker)
+                    rate_worker.add_done_callback(_finished)
             if job := await run_in_threadpool(store.claim):
                 await _execute(job, reclaimed=True)
         except Exception:

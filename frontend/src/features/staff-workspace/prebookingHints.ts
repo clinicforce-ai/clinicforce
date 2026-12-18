@@ -1,7 +1,7 @@
 export function payerLookupHint(insurer: string): string {
   return /\b(phcs|multiplan|sbma)\b/i.test(insurer)
     ? 'PHCS/MultiPlan is the provider network, while SBMA administers the benefits. Stedi has no matching eligibility route for this search. Use the exact member ID on the card in the SBMA provider portal or provider eligibility line; check that the planned office visit or EMG is one of this member’s covered services, the $25 specialist copay applies, and the selected NMCT clinician participates in this PHCS product.'
-    : 'Stedi has no matching eligibility route for this search. Check the exact benefit administrator and member ID on the card, then use that administrator’s eligibility portal or a supported Availity payer route. Confirm service-date coverage, the planned CPT benefit, provider network tier, copay or coinsurance, deductible and out-of-pocket remaining, and the applicable clinic or payer allowed amount.'
+    : 'Stedi has no matching eligibility route for this search. Check the exact benefit administrator and member ID on the card, then contact the verified benefit administrator if Stedi cannot retrieve the information. Confirm service-date coverage, the planned CPT benefit, provider network tier, copay or coinsurance, deductible and out-of-pocket remaining, and the applicable clinic or payer allowed amount.'
 }
 
 export function visitTypeHint(visitType: string): string {
@@ -16,4 +16,5 @@ export const isPrebookingRateReference = (basis?: string | null) =>
     'prior_contract_reference',
     'medicare_fee_benchmark',
     'clinic_cash_schedule_reference',
+    'tic_published_reference',
   ].includes(basis ?? '')

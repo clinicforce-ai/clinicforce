@@ -126,3 +126,23 @@ def test_checkpoint_continues_with_new_lease_and_clears_private_evidence(isolate
         completed = db.execute("SELECT checkpoint,inputs,actor,state FROM prebooking_recovery_jobs WHERE id=%s",
                                (job["id"],)).fetchone()
     assert completed == {"checkpoint": {}, "inputs": {}, "actor": {}, "state": "complete"}
+
+
+def test_public_price_job_and_versioned_document_cache(isolated):
+    from app.core import prebooking_public_intelligence, prebooking_public_rate_store
+    query = {'payer': 'example', 'network': 'in_network', 'version': 1, 'product': 'exampleplan', 'npi': '1234567890',
+             'tin': '123456789', 'pos': '11', 'day': '2026-12-18', 'plan_ids': ['123456789'], 'codes': ['95886']}
+    assert prebooking_public_rate_store.enqueue('example-key', query)['state'] == 'pending'
+    job = prebooking_public_rate_store.claim()
+    assert job['query'] == query
+    assert prebooking_public_rate_store.claim() is None
+    result = {'status': 'complete', 'rates': {'95886': 12599}}
+    prebooking_public_rate_store.finish(job, result)
+    assert prebooking_public_rate_store.enqueue('example-key', query)['result'] == result
+    assert prebooking_public_rate_store.matching('example', 'exampleplan', '1234567890', '123456789', '11', '2026-12-18', ['123456789'])[0]['result'] == result
+    assert not prebooking_public_rate_store.matching('example', 'exampleplan', '1234567890', '123456789', '22', '2026-12-18', ['123456789'])
+    prebooking_public_intelligence.remember('https://example.org/eoc.pdf', 'example-digest', ['Public text'])
+    assert prebooking_public_intelligence.recent('https://example.org/eoc.pdf')['pages'] == ['Public text']
+    rules = {'status': 'rules_recovered', 'sources': [{'sha256': 'example-digest'}]}
+    prebooking_public_intelligence.remember_plan('H1234-001-000', '2026', 'Example', 'all', rules)
+    assert prebooking_public_intelligence.plan_rules('H1234-001-000', '2026', 'Example', 'all') == rules

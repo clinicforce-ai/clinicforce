@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from fastapi.concurrency import run_in_threadpool
 
-from app.insurance import commercial, prebooking_document_rules, prebooking_library, prebooking_public_plans, prebooking_runtime
+from app.insurance import commercial, cpt_rules, prebooking_document_rules, prebooking_library, prebooking_public_plans, prebooking_runtime
 
 
 class DocumentRecovery:
@@ -16,6 +16,15 @@ class DocumentRecovery:
         self.rules: dict = {}
         self.applied: list[dict] = []
         self.topics = ["cost_sharing"]
+        self.sections = ["general", "specialist", "diagnostic", "primary_care", "telehealth"]
+        self.rate_query = None
+        self.rate_status = None
+        self.rate_evidence = None
+        self.rate_key = None
+        self.claim_scope = None
+        self.claim_key = None
+        self.claim_evidence = None
+        self.product = commercial.plan_details(payload)
 
     async def catalog_clinic(self):
         self.clinic = await run_in_threadpool(prebooking_library.document_catalog,
@@ -24,20 +33,32 @@ class DocumentRecovery:
 
     async def catalog_public(self):
         self.public = await run_in_threadpool(prebooking_public_plans.discover_documents,
-            self.payer["displayName"], commercial.plan_details(self.payload).get("names") or [], self.day[:4])
+            self.payer["displayName"], self.product.get("names") or [], self.day[:4], self.payer)
         return None
 
-    def set_topics(self, gaps: set) -> None:
+    def set_topics(self, gaps: set, lines: list[dict] | None = None, provider: dict | None = None,
+                   pos: str | None = None) -> None:
         aliases = {"billing_protection": "secondary_coverage", "payer_requirements": "service_limits",
                    "clinic_rate": "pricing", "payer_allowance": "pricing", "provider_network": "network",
                    "service_coverage": "service_limits", "calculation_evidence": "cost_sharing"}
         topics = {aliases.get(gap, gap) for gap in gaps}
         self.topics = sorted(topics & prebooking_public_plans._TOPICS.keys()) or ["deductible", "out_of_pocket"]
+        if lines is not None:
+            from app.insurance.provider_specialty import office_role
+            sections = ["general"]
+            if any(cpt_rules.service_definition(line["code"])["group"] == "visit" for line in lines):
+                role = office_role((provider or {}).get("roles") or [])
+                sections.extend([role] if role in {"specialist", "primary_care"} else ["specialist", "primary_care"])
+            if any(cpt_rules.service_definition(line["code"])["group"] != "visit" for line in lines):
+                sections.append("diagnostic")
+            if pos in {"02", "10"}:
+                sections.append("telehealth")
+            self.sections = sections
 
     def pending(self, source: str) -> list[str]:
         catalog = self.clinic if source == "clinic" else self.public
-        return [handle for handle in catalog or {} if any(f"{handle}:{topic}" not in self.searched[source]
-                                                        for topic in self.topics)]
+        return [handle for handle in catalog or {} if any(f"{handle}:{topic}:{section}" not in self.searched[source]
+                                                        for topic in self.topics for section in self.sections)]
 
     async def read(self, source: str):
         catalog = self.clinic if source == "clinic" else self.public
@@ -47,10 +68,10 @@ class DocumentRecovery:
         execution = prebooking_runtime.current.get()
         args = execution.arguments if execution else {}
         handle = args.get("document") if args.get("document") in pending else pending[0]
-        remaining = [topic for topic in self.topics if f"{handle}:{topic}" not in self.searched[source]]
-        topic = args.get("topic") if args.get("topic") in remaining else remaining[0]
-        section = args.get("section", "general")
-        self.searched[source].add(f"{handle}:{topic}")
+        remaining = [(topic, section) for topic in self.topics for section in self.sections
+                     if f"{handle}:{topic}:{section}" not in self.searched[source]]
+        requested = args.get("topic"), args.get("section", "general")
+        topic, section = requested if requested in remaining else remaining[0]
         from app.logs.collection_audit import collection_event
         collection_event("prebooking_document_query", stage="financial_evidence",
                          source="search_library_document" if source == "clinic" else "read_public_document",
@@ -58,14 +79,19 @@ class DocumentRecovery:
         if source == "clinic":
             found = await run_in_threadpool(prebooking_library.search_document, self.practice, catalog[handle], topic, section)
         else:
-            found = await run_in_threadpool(prebooking_public_plans.read_document, self.payer["displayName"], catalog[handle], topic, section)
-        self.results[f"{source}:{handle}:{topic}"] = found
+            found = await run_in_threadpool(prebooking_public_plans.read_document, self.payer["displayName"], catalog[handle], topic, section, self.payer)
+        self.searched[source].add(f"{handle}:{topic}:{section}")
+        if found.get("status") == "read" and section == "general" and not found.get("passages"):
+            self.searched[source].update(f"{handle}:{topic}:{scope}" for scope in self.sections)
+        if found.get("status") in {"document_changed", "checksum_mismatch", "publisher_unknown", "publisher_scope_mismatch"}:
+            self.searched[source].update(f"{handle}:{field}:{scope}" for field in self.topics for scope in self.sections)
+        self.results[f"{source}:{handle}:{topic}:{section}"] = found
         return None
 
     def validated_rules(self, payload: dict, identifier: str | None, lines: list[dict], provider: dict,
                         pos: str | None, network: str | None) -> dict:
         self.rules = {handle: rule for handle, rule in prebooking_document_rules.candidates(
-            self.results, payload, identifier, self.day, lines, provider, pos).items()
+            self.results, payload, identifier, self.day, lines, provider, pos, product=self.product).items()
             if rule.get("network") == network and rule not in self.applied}
         return self.rules
 
@@ -74,6 +100,13 @@ class DocumentRecovery:
             return None
         candidate = self.rules.get(handle) or next(iter(self.rules.values()))
         self.applied.append(candidate)
+        if candidate.get("kind") == "accumulator_scope":
+            existing = evidence.get("_prebooking_family_rules") or {}
+            key = f"{candidate['code']}:{candidate['accumulator']}:{candidate['network']}"
+            previous = existing.get(key)
+            if previous and previous.get("mode") != candidate["mode"]:
+                return {**evidence, "_prebooking_family_rules": {**existing, key: {**candidate, "mode": "conflict"}}}
+            return {**evidence, "_prebooking_family_rules": {**existing, key: candidate}}
         existing = evidence.get("_prebooking_document_rules") or {}
         prior = existing.get(candidate["code"])
         if prior and any(prior.get(key) != candidate.get(key) for key in (
@@ -84,8 +117,57 @@ class DocumentRecovery:
                                                                     if source not in prior["sources"]]}
         return {**evidence, "_prebooking_document_rules": {**existing, candidate["code"]: candidate}}
 
+    def configure_rates(self, gaps: set, context: dict, lines: list[dict], details: dict, registered: dict, client, network: str) -> None:
+        from app.insurance import prebooking_public_rates
+        execution = prebooking_runtime.current.get()
+        previous_names = self.product.get("names")
+        self.product = commercial.plan_details(self.payload)
+        if self.public == {} and previous_names != self.product.get("names"):
+            self.public = None
+        # A current chart-bound policy may fill a missing group/plan identifier
+        # for document matching, but cannot replace a conflicting payer value.
+        from app.insurance import identity, prebooking_ecw
+        if (registered.get("source") and identity.normalized(registered.get("member_id")) == identity.normalized(details.get("member_id"))
+                and prebooking_ecw.matches_payer(registered.get("insurer_text") or "", self.payer)):
+            for field, kind in (("group_number", "group"), ("plan_number", "plan")):
+                values = {str(row.get("value") or "") for row in registered.get("plan_classes") or [] if row.get("type") == kind and row.get("value")}
+                if len(values) == 1 and not self.product.get(field):
+                    self.product[field] = next(iter(values))
+        details["_prebooking_rate_product"] = self.product
+        self.claim_scope = (details, registered, context, lines, getattr(client, "transport", None)) if context and gaps & {"clinic_rate", "payer_allowance"} else None
+        self.rate_query = (prebooking_public_rates.scope(self.payer, self.product, context, self.day, lines, network)
+                           if gaps & {"clinic_rate", "payer_allowance"} and context and execution and execution.job_id else None)
+        key = prebooking_public_rates.fingerprint(self.rate_query) if self.rate_query else None
+        if key != self.rate_key:
+            self.rate_key, self.rate_status, self.rate_evidence = key, None, None
+        import hashlib
+        chart = (registered.get("source") or {}).get("_patient_id")
+        claim_key = hashlib.sha256(str(chart or "unmatched").encode()).hexdigest()
+        if claim_key != self.claim_key:
+            self.claim_key, self.claim_evidence = claim_key, None
+
+    async def research_rates(self):
+        from app.core import prebooking_public_rate_store
+        from app.insurance import prebooking_public_rates
+        row = await run_in_threadpool(prebooking_public_rate_store.enqueue,
+                                     prebooking_public_rates.fingerprint(self.rate_query), self.rate_query)
+        self.rate_evidence = row.get("result")
+        self.rate_status = row["state"] if row["state"] != "complete" else (self.rate_evidence or {}).get("status", "complete")
+        return None
+
+    async def historical_claims(self):
+        from app.insurance import prebooking_claim_evidence
+        details, registered, context, lines, transport = self.claim_scope
+        self.claim_evidence = await prebooking_claim_evidence.read(self.practice, details, registered,
+            self.payer, context, lines, self.day, transport=transport)
+        return None
+
     def actions(self) -> dict:
         tools = {}
+        if self.claim_scope and self.claim_evidence is None:
+            tools["read_historical_claim_evidence"] = self.historical_claims
+        if self.rate_query and self.rate_status in {None, "pending"}:
+            tools["research_public_rates"] = self.research_rates
         if self.clinic is None:
             tools["find_library_documents"] = self.catalog_clinic
         elif self.pending("clinic"):
@@ -98,7 +180,7 @@ class DocumentRecovery:
 
     def tool_inputs(self) -> dict:
         tools = {name: {"document": self.pending(source), "topic": self.topics,
-                       "section": ["general", "specialist", "diagnostic", "primary_care", "telehealth"]}
+                       "section": self.sections}
                 for name, source in (("search_library_document", "clinic"), ("read_public_document", "public"))
                 if self.pending(source)}
         if self.rules:
@@ -106,23 +188,36 @@ class DocumentRecovery:
         return tools
 
     def facts(self) -> dict:
-        return {"clinic_documents": {key: {"kind": row["kind"], "effective_from": row.get("effective_from")}
+        return {"public_rate_research": self.rate_status, "public_rate_evidence": self.rate_evidence, "historical_claim_evidence": self.claim_evidence, "clinic_documents": {key: {"kind": row["kind"], "effective_from": row.get("effective_from")}
                                      for key, row in (self.clinic or {}).items()},
                 "public_documents": self.public or {}, "validated_document_rules": self.rules, "document_evidence": {handle: {key: value for key, value in result.items()
                     if key != "cover"} for handle, result in self.results.items()}}
 
     def snapshot(self) -> dict:
         return {"clinic": self.clinic, "public": self.public, "results": self.results,
-                "searched": {source: sorted(handles) for source, handles in self.searched.items()}, "applied": self.applied}
+                "searched": {source: sorted(handles) for source, handles in self.searched.items()}, "applied": self.applied,
+                "rate_status": self.rate_status, "rate_evidence": self.rate_evidence, "rate_key": self.rate_key,
+                "claim_evidence": self.claim_evidence, "claim_key": self.claim_key}
 
     def restore(self, prior: dict) -> None:
         self.clinic, self.public = prior.get("clinic"), prior.get("public")
         self.results = prior.get("results") or {}
         self.applied = prior.get("applied") or []
+        self.rate_status = prior.get("rate_status")
+        self.rate_evidence = prior.get("rate_evidence")
+        self.rate_key = prior.get("rate_key")
+        self.claim_key = prior.get("claim_key")
+        self.claim_evidence = prior.get("claim_evidence")
         self.searched = {source: set((prior.get("searched") or {}).get(source, []))
                          for source in ("clinic", "public")}
 
     def revision(self, name: str) -> str:
+        if name == "read_historical_claim_evidence":
+            return self.claim_key or ""
+        if name == "research_public_rates":
+            # On the next lease poll the same durable research job.
+            from app.insurance import prebooking_public_rates
+            return prebooking_public_rates.fingerprint(self.rate_query) if self.rate_query else ""
         if name == "apply_document_rule":
             return str(len(self.applied))
         if name in {"search_library_document", "read_public_document"}:

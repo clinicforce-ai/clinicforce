@@ -41,6 +41,8 @@ TOOLS = {
     "targeted_service_inquiry": "Request exact planned CPT and place-of-service benefits from Stedi.",
     "calculate_collection": "Match network, dated RDS rates, plan rules and protections and run the shared integer-cent calculator.",
     "retry_financial_calculation": "Reread applicable clinic rates and network rules and retry the deterministic calculation.",
+    "read_historical_claim_evidence": "Read exact chart-bound historical remittance line amounts for missing allowance evidence. Historical amounts are references until current product, provider and service scope are verified.",
+    "research_public_rates": "Queue official Transparency in Coverage price files for an exactly matched public plan and clinic provider. Published fees are estimation references only.",
     "find_public_documents": "Discover publicly accessible official payer plan documents; private case values stay on the server.",
     "read_public_document": "Search a discovered official document for an applicable benefit topic and return page provenance.",
     "find_library_documents": "List candidate clinical library plan and contract documents scoped to this payer.",

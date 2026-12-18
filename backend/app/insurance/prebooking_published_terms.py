@@ -6,22 +6,19 @@ from __future__ import annotations
 
 from decimal import Decimal, InvalidOperation
 
-from app.insurance import cpt_rules
-from app.insurance.provider_specialty import office_role
+from app.insurance import prebooking_pbp
 
 
 def apply(terms: dict, payload: dict, research: dict, code: str, day: str, rules: dict, direct: bool) -> None:
     if (terms.get("active") is not True
-            or rules.get("place_of_service") != "11"
+            or rules.get("place_of_service") not in {"11", "02", "10"}
             or direct or terms.get("coverage_status_conflict") or terms.get("source_errors")):
         return
-    role = office_role(rules.get("provider_specialties") or [])
-    category = (("specialist_office" if role == "specialist" else "primary_office" if role == "primary_care" else None)
-                if cpt_rules.service_definition(code)["group"] == "visit"
-                else "diagnostic_office" if role == "specialist" and code in cpt_rules.NCS_CODES | cpt_rules.EMG_CODES else None)
-    rule = (research.get("rules") or {}).get(category)
+    category = prebooking_pbp.category(code, rules.get("provider_specialties") or [], rules.get("place_of_service"))
+    tier = terms.get("network_status")
+    rule = (research.get("oon_rules" if tier == "out_of_network" else "rules") or {}).get(category)
     if (research.get("status") != "rules_recovered" or research.get("year") != day[:4]
-            or terms.get("network_status") != "in_network"):
+            or tier not in {"in_network", "out_of_network"}):
         rule = None
     specific = (payload.get("_prebooking_document_rules") or {}).get(code)
     sources = research.get("sources", [])
@@ -29,7 +26,8 @@ def apply(terms: dict, payload: dict, research: dict, code: str, day: str, rules
         terms.setdefault("review_reasons", []).append("Retrieved plan documents disagree on this service.")
         terms["requires_review"] = True
         return
-    if specific and specific.get("network") == terms.get("network_status") and specific.get("year") == day[:4]:
+    if (specific and specific.get("network") == terms.get("network_status") and specific.get("year") == day[:4]
+            and specific.get("pos") == rules.get("place_of_service")):
         if rule and any(rule.get(key) != specific.get(key) for key in (
                 "copay_cents", "coinsurance_percent", "deductible_applies", "period")):
             terms.setdefault("review_reasons", []).append("Retrieved plan documents disagree on this service.")
@@ -38,7 +36,7 @@ def apply(terms: dict, payload: dict, research: dict, code: str, day: str, rules
         rule, category, sources = specific, specific["category"], specific["sources"]
     if not rule:
         return
-    plan_deductible = research.get("annual_deductible_cents")
+    plan_deductible = research.get("annual_deductible_cents") if terms.get("network_status") == "in_network" else None
     if (type(plan_deductible) is int and type(terms.get("deductible_annual_cents")) is int
             and plan_deductible != terms["deductible_annual_cents"]):
         terms.setdefault("review_reasons", []).append("The member deductible differs from the retrieved plan document.")
@@ -60,7 +58,8 @@ def apply(terms: dict, payload: dict, research: dict, code: str, day: str, rules
                  copay_period=rule["period"], deductible_applies=rule["deductible_applies"],
                  deductible_applicability=("DOES_NOT_APPLY" if not rule["deductible_applies"]
                                            else "ALREADY_MET" if terms.get("deductible_remaining_cents") == 0 else "APPLIES"),
-                 copay_id=f"public_plan:{category}", cost_share="coinsurance" if Decimal(rule["coinsurance_percent"]) else "copay",
+                 copay_id=f"public_plan:{category}", cost_share=("cumulative" if rule["copay_cents"] and Decimal(rule["coinsurance_percent"])
+                     else "coinsurance" if Decimal(rule["coinsurance_percent"]) else "copay"),
                  cost_share_sequence=rule.get("cost_share_sequence") or "deductible_first",
                  prospective_public_plan_rule={"category": category, "sources": sources})
     # Only the exact service rule resolves a missing generic term. Any
@@ -70,4 +69,8 @@ def apply(terms: dict, payload: dict, research: dict, code: str, day: str, rules
     if not rule["deductible_applies"]:
         resolved.add("Confirm the remaining individual deductible that applies to this visit.")
     terms["review_reasons"] = [reason for reason in terms.get("review_reasons", []) if reason not in resolved]
+    if rule.get("authorization_required"):
+        terms["review_reasons"].append("The official plan requires authorization for this service.")
+    if rule.get("referral_required"):
+        terms["review_reasons"].append("The official plan requires a referral for this service.")
     terms["requires_review"] = bool(terms["review_reasons"])

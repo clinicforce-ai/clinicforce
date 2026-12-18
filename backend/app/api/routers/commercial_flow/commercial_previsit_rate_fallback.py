@@ -9,8 +9,11 @@ def apply_missing_commercial_rates(selected: list[dict], rates: list[dict], rule
                                    issues: list[str], benefits: dict, source: dict,
                                    inputs: dict, practice_id: str, payer_name: str,
                                    medicare_plan: bool) -> list[str]:
+    from app.insurance import network_participation
+    oon_reference = (source.get('prebooking') is True and not benefits.get('original_medicare')
+                     and network_participation.verified_out_of_network(benefits))
     if (not selected or medicare_plan and (not source.get('prebooking') or benefits.get('original_medicare'))
-            or benefits.get('network_status') != 'in_network'
+            or benefits.get('network_status') != 'in_network' and not oon_reference
             or source.get('payer_plan_bound') is not True or rules['provider_npi_conflict']):
         return issues
     missing = [line for line in selected if not any(
@@ -20,6 +23,8 @@ def apply_missing_commercial_rates(selected: list[dict], rates: list[dict], rule
         for rate in rates)]
     if not missing:
         return issues
+    if oon_reference:
+        rules['allow_out_of_network_reference'] = True
     reference = {'codes': missing, 'plan_details': {'stedi': benefits.get('plan_details') or {}}}
     try:
         _attach_temporary_blue_cross_rates(reference, practice_id, inputs, source, payer_name)
@@ -40,10 +45,11 @@ def apply_missing_commercial_rates(selected: list[dict], rates: list[dict], rule
     if source.get("prebooking"):
         from app.insurance.prebooking_reference_pricing import append_estimation_references
         append_estimation_references(selected, rates, practice_id, inputs.get("service_date", ""),
-                                     inputs.get("place_of_service"))
+                                     inputs.get("place_of_service"), source=source, inputs=inputs,
+                                     product=(source.get("_prebooking_rate_product") or benefits.get("plan_details") or {}) if not oon_reference else {})
     unresolved = [line for line in missing if not any(
         rate.get('line_id') == line.get('id') and rate.get('basis') in {
-            'bcbstx_rate_fallback', 'medicare_fee_benchmark', 'clinic_cash_schedule_reference'}
+            'bcbstx_rate_fallback', 'medicare_fee_benchmark', 'clinic_cash_schedule_reference', 'tic_published_reference'}
         for rate in rates)]
     if not unresolved:
         issues = [issue for issue in issues if 'fee schedule has no' not in issue.lower()]
