@@ -131,6 +131,12 @@ def replay(case: dict, practice: str, *, baseline: bool = False, agent: bool = F
                "member_id": subscriber.get("memberId"), "reason": "Explicit retained service scope",
                "visit_type": case.get("visit_type", "new"),
                "relationship": "dependent" if primary.get("dependent") else "self"}
+    if primary.get("dependent"):
+        policyholder = commercial.payer_person(subscriber)
+        details.update(subscriber_given_name=policyholder.get("firstName"),
+                       subscriber_family_name=policyholder.get("lastName"),
+                       subscriber_birth_date=identity.birth_date(subscriber.get("dateOfBirth")))
+
     if not all(details.get(field) for field in ("given_name", "family_name", "birth_date", "member_id")):
         return {"status": "historical_identity_unresolved"}
     npi = (primary.get("provider") or {}).get("npi")
