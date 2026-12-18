@@ -32,6 +32,24 @@ def _unresolved_collection() -> dict:
             "components": None}
 
 
+def _diagnostic_copay_scope(rows: list[dict]) -> bool:
+    for row in rows:
+        terms = row.get("benefits") or {}
+        if (terms.get("active") is not True or terms.get("network_status") != "in_network"
+                or terms.get("copay_period") not in {"DAY", "VISIT", "7", "27"}
+                or str(terms.get("coinsurance_percent")) not in {"0", "0.0", "0.00"}):
+            return False
+        selected = [item for item in terms.get("reported_options") or []
+                    if item.get("id") == terms.get("copay_id") and item.get("kind") == "copay"]
+        if len(selected) != 1:
+            return False
+        source = selected[0]
+        if (source.get("network") not in {"IN_NETWORK", "Y"} or source.get("diagnosis_scoped")
+                or source.get("procedure_code") and source["procedure_code"] != row.get("code")):
+            return False
+    return bool(rows)
+
+
 def configured_policy(practice_id: str, payer_id: str) -> dict:
     if not payer_id:
         return {}
@@ -63,7 +81,27 @@ def _prospective_collection(practice_id: str, payer_id: str, benefits: dict, com
         and len(price.get("lines") or []) == 1
         and price["lines"][0].get("id") == lines[0]["id"]
         and visit_estimate.clinical_group(lines[0]["code"]) == "visit")
-    if not ready and not office_copay_candidate:
+    # Use the same service-bound daily copay proof as booked visits. The
+    # prospective path must independently establish the applicable OOP cap.
+    from app.insurance.collection.office_copay import diagnostic_day_copay_amount
+    diagnostic_rows = price.get("lines") or []
+    diagnostic_copay_candidate = (network_participation.is_nmct_practice(practice_id)
+        and benefits.get("active") is True and identity.patient_benefits_bound(comparison)
+        and in_network and not price.get("conditional") and not price.get("service_issues")
+        and bool(lines) and [row.get("id") for row in diagnostic_rows] == [row["id"] for row in lines]
+        and _diagnostic_copay_scope(diagnostic_rows)
+        and all(not row.get("conditions") and not (row.get("benefits") or {}).get("diagnosis_unverified_ids")
+                and type((row.get("benefits") or {}).get("oop_remaining_cents")) is int
+                and not (row.get("benefits") or {}).get("separate_copay_limit")
+                and (row.get("benefits") or {}).get("oop_balance_scope") not in
+                    {"family_rule_unverified", "family_fallback", "conflict"} for row in diagnostic_rows)
+        and bool(diagnostic_day_copay_amount(price, diagnostic_rows, {}, [])))
+    from app.insurance.prebooking_invariants import invariant_single_service
+    invariant = (invariant_single_service(price) if not ready and network_participation.is_nmct_practice(practice_id)
+        and benefits.get("active") is True and identity.patient_benefits_bound(comparison)
+        and (in_network or out_of_network) and len(lines) == 1 and len(diagnostic_rows) == 1
+        and diagnostic_rows[0].get("id") == lines[0]["id"] else None)
+    if not ready and not office_copay_candidate and not diagnostic_copay_candidate and not invariant:
         return missing
     if office_copay_candidate:
         from app.insurance.prebooking_evidence import nonbinding_family_bound, nonbinding_oop_conflict
@@ -108,7 +146,10 @@ def _prospective_collection(practice_id: str, payer_id: str, benefits: dict, com
         return {**missing, "reason": "The approved clinic collection policy could not be read."}
     office_copay_candidate = office_copay_candidate and (
         in_network or policy.get("allow_supported_oon_advance") is True)
-    if not ready and not office_copay_candidate:
+    diagnostic_copay_candidate = diagnostic_copay_candidate and policy.get("mode") in {
+        "collect_verified_copay", "collect_supported_advance"}
+    invariant = invariant if invariant and (in_network or policy.get("allow_supported_oon_advance") is True) else None
+    if not ready and not office_copay_candidate and not diagnostic_copay_candidate and not invariant:
         return missing
     evidence = {"prebooking": True, "benefits": benefits, "identity": comparison, "price_range": price, "payer": payer_name,
                 "codes": lines, "selected_ids": [row["id"] for row in lines],
@@ -125,6 +166,30 @@ def _prospective_collection(practice_id: str, payer_id: str, benefits: dict, com
     except (ValueError, TypeError, KeyError, AttributeError, IndexError):
         return {**missing, "reason": "The clinic collection formula could not be completed; review the payer check and clinic policy."}
     independent_copay = guidance.get("basis") == "office_copay" and office_copay_candidate
+    independent_diagnostic = guidance.get("basis") == "diagnostic_day_copay" and diagnostic_copay_candidate
+    if invariant and (summary.get("collect_today_cents") is None or guidance.get("basis") == "claim_after_service"):
+        # The proof establishes the same total under every supported interpretation.
+        # Project only that total into the existing policy and summary pipeline;
+        # preserve the original incomplete price and leave components unspecified.
+        share = invariant["amount_cents"]
+        row = price["lines"][0]
+        projected_price = {**price, "complete": True, "patient_min_cents": share, "patient_max_cents": share,
+                           "lines": [{**row, "calculation": {"patient_cents": share,
+                                                     "plan_cents": row["allowed_cents"] - share}}]}
+        projected = {**evidence, "price_range": projected_price}
+        try:
+            verified = collection_guidance.build(projected, review)
+            summary_verified = encounter_summary.build({**projected, "collection_guidance": verified}, review)
+        except (ValueError, TypeError, KeyError, AttributeError, IndexError):
+            summary_verified, verified = {}, {}
+        paid = summary_verified.get("payments_verified_cents") or 0
+        if (not summary_verified.get("integrity_error") and type(paid) is int and paid >= 0
+                and verified.get("basis") in {"patient_obligations", "anticipated_services", "office_copay", "out_of_pocket_limit"}
+                and type(summary_verified.get("collect_today_cents")) is int
+                and summary_verified["collect_today_cents"] == max(0, share - paid)):
+            return {"amount_cents": summary_verified["collect_today_cents"], "basis": "invariant_service_share",
+                    "reason": "All evidence-supported financial interpretations produce the same visit share. The applicable clinic collection policy permits this amount after verified prior payments.",
+                    "components": None, "_invariant_share_cents": share}
     if out_of_network and not ready and not independent_copay:
         return missing
     covered_share = price.get("patient_min_cents")
@@ -134,7 +199,7 @@ def _prospective_collection(practice_id: str, payer_id: str, benefits: dict, com
                    and type(covered_share) is int and covered_share == price.get("patient_max_cents")
                    and type(collected) is int and collected == max(0, covered_share - (summary.get("payments_verified_cents") or 0)))
     amount = (collected if not summary.get("integrity_error")
-              and (summary.get("complete") or independent_copay or oon_advance) else None)
+              and (summary.get("complete") or independent_copay or independent_diagnostic or oon_advance) else None)
     components = summary.get("components") or {}
     complete_components = ((summary.get("complete") or oon_advance) and len(components) == 5
                            and all(type(value) is int for value in components.values()))
@@ -158,8 +223,14 @@ def operational_blocker(benefits: dict, price: dict, collection: dict | None = N
     rows = price.get("lines") or []
     amount = (collection or {}).get("amount_cents")
     fixed = len(rows) == 1 and (collection or {}).get("basis") == "office_copay" and type(amount) is int
+    invariant = (collection or {}).get("basis") == "invariant_service_share"
+    if invariant:
+        from app.insurance.prebooking_invariants import invariant_single_service
+        invariant = bool(invariant_single_service(price))
     total = sum(row.get("allowed_cents") or 0 for row in rows)
     for index, terms in enumerate(scoped_terms):
+        if invariant:
+            continue
         if rows and price.get("complete") and type(((rows[index].get("calculation") or {}).get("household_accumulator_calculation_bounds") or {}).get("oop_remaining_cents")) is int:
             continue
         if not (terms.get("oop_remaining_conflict_ids") or

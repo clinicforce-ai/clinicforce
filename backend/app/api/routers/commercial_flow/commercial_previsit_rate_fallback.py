@@ -34,13 +34,17 @@ def apply_missing_commercial_rates(selected: list[dict], rates: list[dict], rule
     if str(fee_reference.get('reference_place_of_service') or inputs.get('place_of_service') or '') != str(inputs.get('place_of_service') or ''):
         fee_reference = {}
     for row in fee_reference.get('lines') or []:
-        if not str(row.get('source_reference') or '').startswith('library:'):
+        basis = 'bcbstx_rate_fallback' if str(row.get('source_reference') or '').startswith('library:') else None
+        if source.get('prebooking'):
+            from app.insurance.prebooking_reference_pricing import blue_cross_reference_basis
+            basis = blue_cross_reference_basis(row, inputs.get('place_of_service') or '', inputs.get('service_date') or '')
+        if not basis:
             continue
         rates.append({'id': f"bcbstx-fallback:{row['id']}", 'line_id': row['id'],
                       'code': row['code'], 'modifier': ','.join(row.get('modifiers') or []),
                       'units': row['units'], 'allowed_cents': row['unit_reference_cents'],
-                      'basis': 'bcbstx_rate_fallback', 'source_reference': row['source_reference']})
-    if any(rate.get('basis') == 'bcbstx_rate_fallback' for rate in rates):
+                      'basis': basis, 'source_reference': row['source_reference']})
+    if any(rate.get('basis') in {'bcbstx_rate_fallback', 'bcbstx_published_reference'} for rate in rates):
         rules['cost_share'] = rules.get('cost_share') or 'payer_returned'
     if source.get("prebooking"):
         from app.insurance.prebooking_reference_pricing import append_estimation_references
@@ -49,7 +53,7 @@ def apply_missing_commercial_rates(selected: list[dict], rates: list[dict], rule
                                      product=(source.get("_prebooking_rate_product") or benefits.get("plan_details") or {}) if not oon_reference else {})
     unresolved = [line for line in missing if not any(
         rate.get('line_id') == line.get('id') and rate.get('basis') in {
-            'bcbstx_rate_fallback', 'medicare_fee_benchmark', 'clinic_cash_schedule_reference', 'tic_published_reference'}
+            'bcbstx_rate_fallback', 'bcbstx_published_reference', 'medicare_fee_benchmark', 'clinic_cash_schedule_reference', 'tic_published_reference'}
         for rate in rates)]
     if not unresolved:
         issues = [issue for issue in issues if 'fee schedule has no' not in issue.lower()]

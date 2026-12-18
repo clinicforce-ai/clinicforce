@@ -6,7 +6,7 @@ from decimal import Decimal
 
 from app.insurance.stedi_benefits.selection import select_benefit_rows
 from app.insurance.stedi_benefits.status import resolve_coverage_status
-from app.insurance.stedi_benefits.terms import applicable_raw_conflict, documented_cost_share_order, select_cost_share_rows, copay_limit_relation
+from app.insurance.stedi_benefits.terms import applicable_raw_conflict, documented_cost_share_order, select_cost_share_rows, copay_limit_relation, deductible_applicability_signals
 from app.insurance.stedi_benefits.family_oop import combined_individual_zero_with_family_cap
 from app.insurance.stedi_benefits.payer_order import other_payer_applies
 from app.insurance.stedi_benefits.uhc_office import zero_additional_diagnostic_limit, zero_additional_office_limit
@@ -273,39 +273,9 @@ def normalize_stedi_271(payload: dict[str, Any], service_type_code: str, provide
                        and str(row.get('timeQualifierCode') or row.get('timeQualifier') or '').upper() in {'29', 'REMAINING'}
                        and any(re.fullmatch(r'COPAY MAX(?:IMUM)?', note.strip(), re.I) for note in notes([row.get('messages'), row.get('additionalInformation')]))]
     family_cap_values = {_stedi_cents(row.get('benefitAmount')) for row in family_cap_rows}
-    waived_rows = [row for _, row in wanted if office and row.get('code') == 'F' and any(
-        re.fullmatch(r'(?:Specialist Visit or Evaluation|(?:Specialist )?Office Visit)/Plan Ded Waived', note.strip(), re.I)
-        for note in notes([row.get('messages'), row.get('additionalInformation')]))]
-    deductible_signals = [(False, row) for row in waived_rows]
-    for specificity, row in wanted:
-        period = str(row.get('timeQualifierCode') or row.get('timeQualifier') or '').upper()
-        amount = _stedi_cents(row.get('benefitAmount')) if row.get('code') == 'C' else None
-        # A zero remaining balance means met, never waived. General positive
-        # accumulators do not prove that today's service uses the deductible.
-        if amount is not None and (specificity >= 2 or amount == 0) and (period in {'', '23', 'CALENDAR_YEAR', '22', 'SERVICE_YEAR'}
-                or specificity >= 2 and amount > 0 and period in {'29', 'REMAINING'}):
-            deductible_signals.append((amount > 0, row))
-        if (row.get('evidence_path') in {x.get('evidence_path') for x in (copay, coinsurance) if x}
-                or specificity >= 2 and row.get('code') == 'C'):
-            for note in notes([row.get('messages'), row.get('additionalInformation')]):
-                for label in note.split(';'):
-                    applies = _deductible_message(label)
-                    if applies is not None:
-                        deductible_signals.append((applies, row))
-    if deductible_signals:
-        # A procedure-specific waiver/requirement has a narrower scope than
-        # plan-wide or generic-service deductibles. Preserve disagreements at
-        # the same applicable scope instead of manufacturing cross-scope ones.
-        def applicability_scope(row):
-            if procedure_code and _procedure(row) == procedure_code:
-                return 3
-            if service_type_code != "30" and service_type_code in (row.get("serviceTypeCodes") or []):
-                return 2
-            return 1
-        best_scope = max(applicability_scope(row) for _, row in deductible_signals)
-        deductible_signals = [(value, row) for value, row in deductible_signals if applicability_scope(row) == best_scope]
-    deductible_values = {value for value, _ in deductible_signals}
-    deductible_applies = next(iter(deductible_values)) if len(deductible_values) == 1 else None
+    deductible_signals, deductible_values, conditional_deductible, uncertain_ids = deductible_applicability_signals(
+        wanted, copay, coinsurance, procedure_code, service_type_code, office)
+    deductible_applies = next(iter(deductible_values)) if len(deductible_values) == 1 and not conditional_deductible else None
     deductible_conflict = len(deductible_values) > 1
     deductible_applicability = ('UNKNOWN' if deductible_conflict else 'DOES_NOT_APPLY' if deductible_applies is False
                                else 'ALREADY_MET' if deductible_cents == 0 else 'APPLIES' if deductible_applies is True else 'UNKNOWN')
@@ -366,7 +336,7 @@ def normalize_stedi_271(payload: dict[str, Any], service_type_code: str, provide
         and [str(name).strip().upper() for name in plan_details(payload).get('names') or []] == ['FEP BLUE FOCUS']
         and service_type_code == '98')
     deductible_assumed = (provider_network_verified and type(deductible_cents) is int and deductible_cents > 0
-        and deductible_applies is None and not deductible_conflict and not conditional_terms
+        and deductible_applies is None and not deductible_conflict and not conditional_terms and not conditional_deductible
         and not focus_professional)
     if deductible_assumed:
         deductible_applies, deductible_applicability = True, 'APPLIES'
@@ -395,6 +365,8 @@ def normalize_stedi_271(payload: dict[str, Any], service_type_code: str, provide
         review_reasons.append("Confirm active coverage for the visit date with the payer.")
     if deductible_conflict:
         review_reasons.append('Conflicting deductible applicability evidence requires review before calculation.')
+    if conditional_deductible and deductible_cents != 0:
+        review_reasons.append('Confirm whether the deductible applies to this service.')
     if deductible_cents is None and deductible_applies is not False:
         review_reasons.append("Confirm the remaining individual deductible that applies to this visit.")
     if oop_cents is None:
@@ -460,7 +432,8 @@ def normalize_stedi_271(payload: dict[str, Any], service_type_code: str, provide
             **documented_cost_share_order(copay, coinsurance),
             "deductible_applicability": deductible_applicability,
             "deductible_default_source": 'clinic_in_network_policy' if deductible_assumed else None,
-            "deductible_applicability_ids": list(dict.fromkeys(row['evidence_path'] for _, row in deductible_signals)),
+            "deductible_applicability_ids": list(dict.fromkeys([row['evidence_path'] for _, row in deductible_signals]
+                + uncertain_ids)),
             "family_oop_remaining_cents": family_oop_cents,
             "individual_oop_limit_not_applicable": family_limit_reconciled,
             "family_oop_id": family_best[0]['evidence_path'] if family_oop_cents is not None and len(family_best) == 1 else None,

@@ -654,6 +654,26 @@ def test_medical_program_in_stedi_status_blocks_generic_cash_deposit():
         {"names": ["Example Commercial PPO"]})
 
 
+def test_prospective_public_program_protection_blocks_even_a_positive_cost_share(monkeypatch):
+    from app.api.routers import commercial_estimator
+    from app.api.routers.staff_flow import staff_prebooking_pricing as pricing
+
+    payload = response()
+    payload["plans"][0]["name"] = "Example Medicare Advantage HMO"
+    payload["plans"][0]["benefits"]["statuses"][0]["insuranceType"] = "HEALTH_MAINTENANCE_ORGANIZATION_HMO_MEDICARE_RISK"
+    details = {**PERSON, "reason": "Office visit", "visit_type": "new"}
+    selected = prebooking.validate_services([{"code": "99204", "units": 1}], "new", details["reason"])
+    context = {"billing_npi": PROVIDER["npi"], "rendering_npi": PROVIDER["npi"],
+               "location_id": "office-1", "place_of_service": "11"}
+    monkeypatch.setattr(commercial_estimator, "_attach_previsit_pricing", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(pricing, "_prospective_collection", lambda *_args, **_kwargs: {
+        "amount_cents": 3000, "basis": "office_copay", "reason": "Fixed reported office copay", "components": None})
+    result = pricing._estimate_from_payer(network_participation.NMCT_PRACTICE_ID, details, context,
+        {"stediId": "SYNTHETIC", "displayName": "Example Medical"}, PROVIDER, payload, "2026-11-18", selected)
+    assert result["collection"]["amount_cents"] is None
+    assert "billing_protection" in result["financial_gaps"]
+
+
 def test_prebooking_passes_verified_rendering_specialty_to_office_benefits():
     from app.api.routers import commercial_estimator
 

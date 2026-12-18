@@ -13,6 +13,7 @@ export function visitTypeHint(visitType: string): string {
 export const isPrebookingRateReference = (basis?: string | null) =>
   [
     'bcbstx_rate_fallback',
+    'bcbstx_published_reference',
     'prior_contract_reference',
     'medicare_fee_benchmark',
     'clinic_cash_schedule_reference',

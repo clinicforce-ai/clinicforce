@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from app.insurance.stedi_benefits.fields import _benefit_notes, _network_indicator, _procedure, _stedi_cents, oop_plan_association, separate_supplementary_plan
+from app.insurance.stedi_benefits.fields import _deductible_message, _benefit_notes, _network_indicator, _procedure, _stedi_cents, oop_plan_association, separate_supplementary_plan
 from app.insurance.stedi_benefits.uhc_office import highest_tier_duplicate
 from app.insurance.stedi_payers import original_medicare_271
 
@@ -184,6 +184,59 @@ def select_cost_share_rows(entries: list[dict[str, Any]], payload: dict[str, Any
     return CostShareRows(wanted, deductible, oop, annual_deductible, annual_oop, copay, coinsurance,
                          conflicts, oop_medical_candidate_ids, oop_quarantined_ids)
 
+
+
+def _deductible_uncertain_message(note: str) -> bool:
+    """Recognize applicability uncertainty without treating it as a waiver."""
+    text = note.strip().rstrip('.').casefold()
+    return bool(re.fullmatch(
+        r'(?:deductible (?:(?:is )?not always applicable(?: to (?:this|the) (?:service|benefit))?|may (?:not )?apply|'
+        r'may or may not apply|(?:may|may not) be applicable|might (?:not )?apply|may be waived|'
+        r'not applicable to all services|does not apply to all services|may apply to some services)|'
+        r'not all services (?:are )?subject to deductible)', text))
+
+
+def deductible_applicability_signals(wanted, copay, coinsurance, procedure_code, service_type_code, office):
+    """Resolve explicit applicability and uncertain conditions at their applicable scope."""
+    waived_rows = [row for _, row in wanted if office and row.get('code') == 'F' and any(
+        re.fullmatch(r'(?:Specialist Visit or Evaluation|(?:Specialist )?Office Visit)/Plan Ded Waived', note.strip(), re.I)
+        for note in _benefit_notes([row.get('messages'), row.get('additionalInformation')]))]
+    deductible_signals = [(False, row) for row in waived_rows]
+    uncertain_deductible_rows = []
+    for specificity, row in wanted:
+        period = str(row.get('timeQualifierCode') or row.get('timeQualifier') or '').upper()
+        amount = _stedi_cents(row.get('benefitAmount')) if row.get('code') == 'C' else None
+        # A zero remaining balance means met, never waived. General positive
+        # accumulators do not prove that today's service uses the deductible.
+        if amount is not None and (specificity >= 2 or amount == 0) and (period in {'', '23', 'CALENDAR_YEAR', '22', 'SERVICE_YEAR'}
+                or specificity >= 2 and amount > 0 and period in {'29', 'REMAINING'}):
+            deductible_signals.append((amount > 0, row))
+        if row.get('evidence_path') in {x.get('evidence_path') for x in (copay, coinsurance) if x} or row.get('code') == 'C':
+            for note in _benefit_notes([row.get('messages'), row.get('additionalInformation')]):
+                for label in note.split(';'):
+                    applies = _deductible_message(label)
+                    if applies is not None and (row.get('code') != 'C' or specificity >= 2):
+                        deductible_signals.append((applies, row))
+                    elif _deductible_uncertain_message(label):
+                        uncertain_deductible_rows.append(row)
+    def applicability_scope(row):
+        if procedure_code and _procedure(row) == procedure_code:
+            return 3
+        if service_type_code != "30" and service_type_code in (row.get("serviceTypeCodes") or []):
+            return 2
+        return 1
+    uncertain_scope = max((applicability_scope(row) for row in uncertain_deductible_rows), default=0)
+    best_scope = max((applicability_scope(row) for _, row in deductible_signals), default=0)
+    conditional_deductible = uncertain_scope > 0 and uncertain_scope >= best_scope
+    if deductible_signals:
+        # A procedure-specific waiver/requirement has a narrower scope than
+        # plan-wide or generic-service deductibles. Preserve disagreements at
+        # the same applicable scope instead of manufacturing cross-scope ones.
+        deductible_signals = [(value, row) for value, row in deductible_signals if applicability_scope(row) == best_scope]
+    deductible_values = {value for value, _ in deductible_signals}
+    uncertain_ids = [row["evidence_path"] for row in uncertain_deductible_rows
+                     if applicability_scope(row) == uncertain_scope and conditional_deductible]
+    return deductible_signals, deductible_values, conditional_deductible, uncertain_ids
 
 
 def documented_cost_share_order(copay: dict | None, coinsurance: dict | None) -> dict:

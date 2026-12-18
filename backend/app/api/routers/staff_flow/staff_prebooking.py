@@ -27,7 +27,7 @@ from app.insurance.prebooking_bootstrap import prepare_request, selected_context
 from app.api.routers.staff_flow import prebooking_office_history, prebooking_progress
 from app.api.services import prebooking_card_resume, prebooking_jobs
 from app.logs.collection_audit import collection_event
-from app.api.routers.staff_flow.staff_prebooking_pricing import _estimate_from_payer, append_estimate_issues
+from app.api.routers.staff_flow.staff_prebooking_pricing import _estimate_from_payer, append_estimate_issues, apply_independent_office_component
 from app.api.routers.staff_flow.staff_prebooking_financial_recovery import reprice
 router = _staff.router
 @router.get("/prebooking-estimate/contexts", response_model=PrebookingContextsResponse, description="List this clinic's configured provider/location choices for an unsaved prospective estimate. A listed context does not establish participation in a patient's plan.")
@@ -48,7 +48,7 @@ async def prebooking_estimate_plan(value: PrebookingPlanRequest, request: Reques
              "The interactive flow uses the current coverage date and recovers patient and policyholder details "
              "from retained 271, clinic records and eCW before querying a payer that requires names. Bedrock reviews applicable "
              "gaps before and after pricing, including exact service and QMB evidence, and uses explicit remote POS with verified provider identity. Collection is a nonnegative amount with its insured, refundable deposit, "
-             "self-pay, billing protection or claim-first basis. When recovery continues beyond the interactive window, "
+             "self-pay, billing protection or claim-first basis. Bedrock can accept an independently supported copay or invariant service share while final claim-liability facts remain unresolved. When recovery continues beyond the interactive window, "
              "poll the returned recovery_job_id for the completed decision. An unresolved Medicare identity can include "
              "a private one-use card upload link and a staff-only continuation ID. "
              "Send Accept: application/x-ndjson for phase events and a terminal result or error. "
@@ -479,20 +479,11 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
         estimate["lines"] = [{**row, "allowed_cents": None, "patient_cents": None, "rate_source": None}
                              if row["service_type"] in unresolved_categories else row for row in estimate["lines"]]
         estimate["collection"] = _unresolved_collection()
-        estimate["collection_blocker"] = "ClinicForce could not establish coverage for every planned service."
-    office_lines = [line for line in lines if visit_estimate.clinical_group(line["code"]) == "visit"]
-    if ((estimate.get("collection") or {}).get("amount_cents") is None and len(lines) > 1 and len(office_lines) == 1
-            and "98" not in unresolved_categories and not estimate.get("deposit_protected")
-            and not estimate.get("qmb_protected") and not planning_provisional):
-        try:
-            component = await run_in_threadpool(_estimate_from_payer, staff["practice_id"], details,
-                context, payer, provider, payload, service_date, office_lines)
-            collection = component["collection"]
-            if (collection.get("basis") == "office_copay" and type(collection.get("amount_cents")) is int
-                    and collection["amount_cents"] > 0 and not component.get("collection_blocker")):
-                estimate["collection"] = {**collection, "basis": "independent_component"}
-        except (ValueError, TypeError, KeyError, AttributeError, IndexError):
-            pass
+        estimate["collection_blocker"] = (estimate.get("collection_blocker") or base.get("collection_blocker")
+            or "ClinicForce could not establish coverage for every planned service.")
+    await run_in_threadpool(apply_independent_office_component, estimate, staff["practice_id"], details,
+        context, payer, provider, payload, service_date, lines,
+        provisional=planning_provisional, unresolved=unresolved_categories)
     append_estimate_issues(estimate, issues)
     answer = {**base, **estimate}
     answer["collection_blocker"] = estimate.get("collection_blocker") or base.get("collection_blocker")

@@ -70,6 +70,7 @@ def apply(terms: dict, payload: dict, research: dict, code: str, day: str, rules
     # Only the exact service rule resolves a missing generic term. Any
     # explicit contradictory member evidence, limits and protections remain.
     resolved = {"Confirm which copay or coinsurance term applies, including any visit-count conditions.",
+                "Confirm whether the deductible applies to this service.",
                 "Conflicting deductible applicability evidence requires review before calculation."}
     if not rule["deductible_applies"]:
         resolved.add("Confirm the remaining individual deductible that applies to this visit.")

@@ -92,7 +92,7 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
         collection["decision"] = ("protected" if qmb or payer_protected else
                                   "self_pay" if basis == "clinic_self_pay" else
                                   "deposit" if basis in {"refundable_clinic_deposit", "refundable_reference_advance"} else
-                                  "partial" if basis == "covered_oon_share" or basis in {"office_copay", "independent_component"}
+                                  "partial" if basis == "covered_oon_share" or basis in {"office_copay", "independent_component", "diagnostic_day_copay"}
                                       and result.get("patient_max_cents") is None else
                                   "deferred" if deferred else "insured")
         status = (result.get("coverage") or {}).get("status")
@@ -101,8 +101,11 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
             "payer_rejected": "rejected",
         }.get(status, "unverified")
         low, high = result.get("patient_min_cents"), result.get("patient_max_cents")
+        invariant_share = collection.pop("_invariant_share_cents", None)
         collection["estimated_patient_responsibility_cents"] = (
             collection["amount_cents"] if collection["decision"] == "self_pay" else
+            invariant_share if basis == "invariant_service_share" and result["eligibility_verification"] == "verified_active"
+                and type(invariant_share) is int else
             high + (collection.get("balance_billing_cents") or 0) if result["eligibility_verification"] == "verified_active"
                 and (result.get("estimate_status") in {"priced", "conditional"} or basis == "out_of_pocket_limit")
                 and type(high) is int and low == high else None)
@@ -203,14 +206,39 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
         blocker = result.get("collection_blocker")
         reference = []
         complete = False
+        deposit = None
         if selected and (result.get("_pricing_scope") or result.get("place_of_service")):
             try:
                 from app.insurance import prebooking_reference_pricing
-                reference, complete = prebooking_reference_pricing.references(result, practice_id, service_date, selected)
+                # The previously approved Cigna no-value rule has its own
+                # narrow scope, including a separately labelled POS 11 reference.
+                if (not (protected or payer_protected or met_oop or blocker) and payload
+                        and recovery.get("stop_reason") not in {"request_deadline", "tool_budget_exhausted"}):
+                    deposit = prebooking_reference_pricing.cigna_no_value_deposit(
+                        result, practice_id, payer, service_date, selected, payload, recovery)
+                if not deposit:
+                    reference, complete = prebooking_reference_pricing.references(result, practice_id, service_date, selected)
             except (RuntimeError, ValueError, KeyError, TypeError, OSError, DatabaseError):
                 pass
+        if deposit:
+            result["deposit_lines"] = result["pricing_reference_lines"] = deposit["deposit_lines"]
+            collection.update(amount_cents=deposit["amount_cents"], basis="refundable_clinic_deposit",
+                components=None, reason="The clinic-approved refundable advance uses the BCBSTX fee reference because the matched payer response returned no financial terms. Provider participation and final insured responsibility remain unverified. Apply the deposit to the processed claim and refund any excess.")
+            return finish()
         if reference:
             result["pricing_reference_lines"] = reference
+        if complete and reference and not (protected or payer_protected or blocker or met_oop):
+            try:
+                oon_deposit = _approved_oon_office_reference(result, practice_id, payer, recovery, selected, reference, payload)
+            except (RuntimeError, ValueError, KeyError, TypeError, AttributeError, DatabaseError):
+                oon_deposit = None
+            if oon_deposit is not None:
+                result["deposit_lines"] = reference
+                collection_event("prebooking_arrival_rule", stage="prebooking", source="clinic_policy",
+                                 outcome="accepted", reason_code="nmct_oon_office_reference_20261218", amount_cents=oon_deposit)
+                collection.update(amount_cents=oon_deposit, basis="refundable_clinic_deposit", components=None,
+                    reason="Collect the clinic-approved refundable reference advance for this planned out-of-network physician-office visit. Disclose the nonparticipating status to the patient before payment. Apply the deposit to the processed claim and refund any excess.")
+                return finish()
         if (complete and reference and all(line["amount_cents"] > 0 for line in reference)
                 and sum(line["amount_cents"] for line in reference) <= 100_000_000
                 and not (protected or payer_protected or met_oop or blocker)
@@ -224,6 +252,85 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
                 reason=blocker or unresolved_reason or "The applicable patient share remains unverified.")
     collection.setdefault("basis", "insured_benefits")
     return finish()
+
+
+def _approved_oon_office_reference(result: dict, practice_id: str, payer: dict, recovery: dict,
+                                   selected: list[dict], reference: list[dict], payload: dict | None) -> int | None:
+    """NMCT's 2026-12-18 limited prospective commercial office deposit approval.
+
+    The fee reference funds a refundable advance; it is not the insurer's
+    allowance or permission to balance bill. Facility, diagnostic, emergency,
+    public-program and other protected or unresolved service scopes are excluded.
+    """
+    from app.insurance import identity
+    gaps = set(result.get("financial_gaps") or [])
+    if (not network_participation.is_nmct_practice(practice_id) or len(selected) != 1 or len(reference) != 1
+            or selected[0].get("code") not in _OFFICE_CODES or selected[0].get("units") != 1 or selected[0].get("modifiers")
+            or result.get("place_of_service") != "11" or result.get("network_status") != "out_of_network"
+            or (result.get("coverage") or {}).get("status") != "active_today" or not result.get("patient_registration")
+            or not result.get("plan_name") or not result.get("network_evidence") or result.get("collection_blocker")
+            or result.get("recovery_pending") or recovery.get("uncertain_submission")
+            or recovery.get("stop_reason") in {"request_deadline", "tool_budget_exhausted"}
+            or result.get("recovery_reason") == "uncertain_submission" or not "payer_allowance" in gaps
+            or not gaps <= {"payer_allowance", "deductible", "cost_sharing"}
+            or "cigna" in str(payer.get("displayName") or "").casefold()):
+        return None
+    if payload:
+        from app.insurance.stedi_benefits.fields import _benefit_notes, _procedure, _stedi_entries
+        import re
+        restriction = re.compile(r"\b(?:do not collect|no (?:advance )?payment (?:is )?(?:due|required) at (?:the )?(?:time of service|visit)|"
+                                 r"(?:advance collection|balance billing) (?:is )?(?:prohibited|not permitted)|"
+                                 r"(?:member|patient) (?:is )?(?:cost[- ]share|billing) protected)\b", re.I)
+        if any(payload.get(key) for key in ("_prebooking_card_financial_conflict", "_prebooking_raw_conflicts")):
+            return None
+        replies = [payload, *(payload.get("_service_payloads") or {}).values(), *(payload.get("_procedure_payloads") or {}).values()]
+        for reply in replies:
+            for row in _stedi_entries(reply):
+                procedure = _procedure(row)
+                if procedure and procedure != selected[0]["code"] or not procedure and not {"30", "98"}.intersection(row.get("serviceTypeCodes") or []):
+                    continue
+                notes = " ".join(_benefit_notes([row.get("messages"), row.get("additionalInformation")]))
+                if restriction.search(notes):
+                    return None
+    scoped = result.get("_pricing_scope") or {}
+    benefits, review = scoped.get("benefits") or {}, scoped.get("review") or {}
+    if (benefits.get("active") is not True or benefits.get("service_date_matches") is False
+            or not network_participation.verified_out_of_network(benefits)
+            or not identity.patient_benefits_bound(scoped.get("comparison") or {})
+            or any(benefits.get(key) for key in ("has_secondary", "reported_secondary_payer", "resolved_secondary",
+                "source_errors", "coverage_status_conflict", "coverage_dates_invalid", "historical_only"))
+            or benefits.get("qmb_status") == "protected" or (review.get("billing_protection") or {}).get("status") == "qmb"):
+        return None
+    line = (scoped.get("priced_rows") or {}).get(selected[0]["id"]) or {}
+    terms, fee = line.get("benefits") or {}, reference[0]
+    amount = fee.get("amount_cents")
+    if (line.get("code") != selected[0]["code"] or line.get("units") != 1 or line.get("conditions")
+            or terms.get("active") is not True or terms.get("network_status") != "out_of_network"
+            or terms.get("source_errors") or terms.get("diagnosis_unverified_ids")
+            or terms.get("separate_copay_limit") or terms.get("unresolved_limit_ids")
+            or fee.get("code") != line["code"] or fee.get("units") != 1 or not fee.get("source")
+            or type(amount) is not int or not 0 < amount <= 100_000_000
+            or terms.get("copay_cents") == 0 and str(terms.get("coinsurance_percent")) in {"0", "0.0", "0.00"}
+               and (terms.get("deductible_applies") is False or terms.get("deductible_remaining_cents") == 0)):
+        return None
+    # All applicable returned OON household limits must permit the advance.
+    levels = ((terms.get("accumulator_evidence") or {}).get("oop") or {}).get("out_of_network") or {}
+    caps = [row.get("remaining_cents") for row in levels.values()]
+    if (not caps or any(type(value) is not int or value < amount for value in caps)
+            or any(row.get("conflict") or not row.get("evidence_ids") for row in levels.values())
+            or terms.get("oop_balance_scope") in {"family_rule_unverified", "conflict", "family_fallback"}
+               and not {"individual", "family"} <= levels.keys()
+            or type(terms.get("oop_remaining_cents")) is int and terms["oop_remaining_cents"] < amount):
+        return None
+    try:
+        policy = prebooking_collection.configured_policy(practice_id, payer.get("stediId") or "")
+    except (DatabaseError, RuntimeError, ValueError, TypeError):
+        return None
+    if policy.get("mode") in {"defer_to_claim", "collect_verified_copay"} or policy.get("allow_supported_oon_advance") is False:
+        return None
+    payment = review.get("payments") or {}
+    paid = payment.get("amount_cents") if payment.get("reference") else 0
+    return max(0, amount - paid) if type(paid) is int and paid >= 0 else None
 
 
 def _deposit_permitted(result: dict, practice_id: str, payer: dict, recovery: dict, selected: list[dict]) -> bool:

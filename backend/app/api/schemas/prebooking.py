@@ -323,7 +323,7 @@ class PrebookingCollection(Model):
     amount_cents: int = Field(ge=0, description="Upfront collection in cents. Zero can be a claim-first policy, a billing protection, or a supported zero cost share.")
     estimated_patient_responsibility_cents: int | None = Field(default=None, ge=0,
         description="Complete supported patient estimate in cents. Null when patient responsibility is undetermined, even if the upfront collection decision is $0.")
-    basis: str = Field(description="Insured calculation, refundable clinic deposit, billing protection, or explicit clinic deferral basis")
+    basis: str = Field(description="Insured calculation, invariant service share, separately supported copay, authorized refundable advance, billing protection, or explicit clinic deferral basis")
     decision: Literal["insured", "partial", "deposit", "self_pay", "protected", "deferred"] = "deferred"
     reason: str = Field(description="Collection policy and any remaining insurer benefit or pricing uncertainty")
     balance_billing_cents: int | None = Field(default=None, ge=0, description="Additional charge independently authorized for this exact out-of-network visit.")
@@ -350,7 +350,8 @@ class PrebookingDepositLine(Model):
     amount_cents: int = Field(ge=0)
     basis: Literal["clinic_cash_schedule", "medicare_fee_benchmark", "payer_fee_benchmark", "bcbstx_rate_fallback",
                    "prior_contract_reference", "clinic_contract", "payer_fee_schedule", "aetna_fee_schedule",
-                   "medicare_fee_schedule", "payer_out_of_network"]
+                   "medicare_fee_schedule", "payer_out_of_network", "bcbstx_published_reference",
+                   "clinic_cash_schedule_reference", "tic_published_reference"]
     source: str
 
 
@@ -417,7 +418,7 @@ class PrebookingEstimateResponse(Model):
     secondary_evidence: dict | None = Field(default=None, description="Bound secondary eligibility check, evidence paths and applicable verified rule.")
     cost_share_protected: bool = Field(default=False, description="The current member-bound payer response establishes a medical cost-sharing protection.")
     coordination_status: str | None = Field(default=None, description="Classification from an applicable Stedi coordination check.")
-    financial_gaps: list[str] = Field(default_factory=list, description="Material outstanding financial facts after electronic recovery, including an unverified diagnosis condition when a payer quotes diagnosis-qualified terms. Display-only missing accumulator facts remain in benefit review.")
+    financial_gaps: list[str] = Field(default_factory=list, description="Outstanding financial facts after electronic recovery, including diagnosis-qualified terms. A verified arrival component or invariant share can be collected while additional claim-liability facts remain unresolved. Display-only missing accumulator facts remain in benefit review.")
     payer_call: PrebookingPayerCall | None = Field(default=None, description="Verified payer contact and exact missing evidence when a payer inquiry is needed after electronic recovery.")
     cash_reference: PrebookingCashReference | None = Field(default=None, description="Exact dated clinic cash price supporting a separately labeled refundable deposit when insured liability is unknown")
     pricing_reference_lines: list[PrebookingDepositLine] = Field(default_factory=list, description="Scoped planning references for selected CPTs when an insured share is incomplete.")

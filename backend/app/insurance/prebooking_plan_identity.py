@@ -1,7 +1,13 @@
 """Patient-bound plan discovery for prospective financial recovery."""
 from __future__ import annotations
 
+import csv
+import hashlib
+import io
 import re
+from zipfile import BadZipFile, ZipFile
+
+import httpx
 
 from fastapi.concurrency import run_in_threadpool
 
@@ -39,6 +45,179 @@ def from_coverage(policy: dict) -> dict:
     return {**reconcile_identifiers(identifiers), "source": "ecw_coverage"}
 
 
+def _profile_caps(estimate: dict) -> tuple[int, int] | None:
+    """Use medical individual calendar caps; never mix separate OON accumulators."""
+    signatures = set()
+    # The public line projection omits active/date/source flags. Use the
+    # exact calculator rows from this request's private pricing scope.
+    priced = (estimate.get("_pricing_scope") or {}).get("priced_rows") or {}
+    lines = list(priced.values()) if priced else estimate.get("lines") or []
+    if len(lines) != len(estimate.get("lines") or []):
+        return None
+    for line in lines:
+        terms = line.get("benefits") or {}
+        if (terms.get("active") is not True or terms.get("service_date_matches") is False
+                or terms.get("coverage_status_conflict") or terms.get("source_errors")):
+            return None
+        oop = (terms.get("accumulator_evidence") or {}).get("oop") or {}
+        individual = (oop.get("in_network") or {}).get("individual") or {}
+        shared = (oop.get("out_of_network") or {}).get("individual") or {}
+        if (individual.get("conflict") or shared.get("conflict")
+                or individual.get("network_scope") != "tier" or shared.get("network_scope") != "shared_tiers"
+                or individual.get("annual_period") != "calendar_year" or not individual.get("annual_source_id")):
+            return None
+        amounts = [individual.get(key) for key in ("annual_cents", "accumulated_cents", "remaining_cents")]
+        used, remaining = shared.get("accumulated_cents"), shared.get("remaining_cents")
+        if (any(type(value) is not int or value < 0 for value in [*amounts, used, remaining])
+                or amounts[0] <= 0 or amounts[0] != amounts[1] + amounts[2]
+                or len(set(shared.get("evidence_ids") or [])) < 2
+                or used < amounts[1] or used + remaining < amounts[0]):
+            return None
+        combined = used + remaining
+        if shared.get("annual_cents") not in {None, combined} or shared.get("annual_period") not in {None, "calendar_year"}:
+            return None
+        signatures.add((amounts[0], combined))
+    return next(iter(signatures)) if len(signatures) == 1 else None
+
+
+def _profile_name(name: str) -> str:
+    # Strip only the official CMS identifier and ordinary PPO designation.
+    # Preserve marketing names, SNP and employer-product qualifiers.
+    name = re.sub(r"\b[HRS]\d{4}[- ]?\d{3}(?:[- ]\d{3})?\b", "", name, flags=re.I)
+    name = re.sub(r"\s*\((?:Regional\s+)?PPO\)\s*$", "", name, flags=re.I)
+    return commercial._key(name)
+
+
+def _medical_caps(payload: dict, day: str) -> tuple[int, int] | None:
+    """Independently bind the fingerprint to general medical rows in the 271."""
+    from app.insurance.stedi_benefits.accumulator_evidence import IN_NETWORK, SHARED, balance
+    from app.insurance.stedi_benefits.fields import _network_indicator, _procedure, _stedi_entries, oop_plan_association
+    from app.insurance.stedi_benefits.status import dated_rows
+
+    rows = [row for row in _stedi_entries(payload) if row.get("code") == "G"
+            and set(row.get("serviceTypeCodes") or []) == {"30"} and not _procedure(row)
+            and str(row.get("coverageLevelCode") or row.get("coverageLevel") or "").upper() in {"IND", "INDIVIDUAL"}
+            and oop_plan_association(row, payload) == "medical"]
+    rows, invalid_dates = dated_rows(payload, rows, day)
+    if invalid_dates:
+        return None
+    individual, shared = (balance([row for row in rows if _network_indicator(row) in network])
+                          for network in (IN_NETWORK, SHARED))
+    if (individual.get("conflict") or shared.get("conflict") or individual.get("annual_period") != "calendar_year"
+            or shared.get("annual_period") not in {None, "calendar_year"}):
+        return None
+    annual, used, remaining = individual.get("annual_cents"), shared.get("accumulated_cents"), shared.get("remaining_cents")
+    if any(type(value) is not int or value < 0 for value in (annual, used, remaining)):
+        return None
+    return annual, used + remaining
+
+
+def profile_rules(payload: dict, estimate: dict, payer: dict, day: str) -> dict:
+    """Recover only the financial rules shared by every matching published MA PPO segment.
+
+    This is a product-profile match, not proof of the member's exact enrollment.
+    The current payer's named medical product and independently scoped caps must
+    match the complete official catalog for the service calendar year.
+    """
+    from app.insurance import prebooking_public_plans as public
+    from app.logs.collection_audit import collection_event
+
+    def unresolved(reason):
+        collection_event("prebooking_plan_profile", stage="financial_evidence", source="public_cms_profile",
+                         outcome="rejected", reason_code=reason)
+        return {"status": "plan_profile_unresolved"}
+
+    product = commercial.plan_details(payload)
+    names = product.get("names") or []
+    caps = _profile_caps(estimate)
+    publisher = public._publisher(payer.get("displayName") or "")
+    if (not publisher or len(names) != 1 or not product.get("medicare_ppo_evidence")
+            or product.get("medicare_hmo_evidence") or not re.fullmatch(r"20[2-4]\d-\d{2}-\d{2}", day)):
+        return unresolved("named_medical_ppo_unconfirmed")
+    if not caps or _medical_caps(payload, day) != caps:
+        return unresolved("current_general_individual_caps_unconfirmed")
+    family = _profile_name(names[0])
+    if not family or family in {"ppo", "medicare", "medicareppo", commercial._key(payer["displayName"])}:
+        return unresolved("public_marketing_product_unconfirmed")
+    url = public.CMS_ROOT.format(year=day[:4])
+    try:
+        content = public._download(url, ("cms.gov",))
+        with ZipFile(io.BytesIO(content)) as archive:
+            def rows(filename):
+                if archive.getinfo(filename).file_size > 40_000_000:
+                    raise ValueError("CMS section exceeds retrieval limit")
+                with archive.open(filename) as stream:
+                    return list(csv.DictReader(io.TextIOWrapper(stream, encoding="latin1"), delimiter="\t"))
+
+            def identifier(row):
+                return cms_plan_id(f"{row['pbp_a_hnumber']}-{row['pbp_a_plan_identifier']}-{row['segment_id'].zfill(3)}")
+
+            products = [row for row in rows("pbp_Section_A.txt")
+                        if row.get("pbp_a_plan_type") in {"04", "31"}
+                        and public._publisher(row.get("pbp_a_org_marketing_name") or "") == publisher
+                        and _profile_name(row.get("pbp_a_plan_name") or "") == family]
+            annual = {}
+            for row in rows("pbp_Section_D.txt"):
+                annual.setdefault(identifier(row), []).append(row)
+            candidates = []
+            for row in products:
+                candidate = identifier(row)
+                matches = annual.get(candidate) or []
+                if not candidate or len(matches) != 1:
+                    return unresolved("cms_candidate_period_incomplete")
+                cap_row = matches[0]
+                values = tuple(public._money(cap_row.get(key)) for key in ("pbp_d_out_pocket_amt", "pbp_d_comb_max_enr_amt"))
+                # A missing annual cap cannot exclude a plausible enrollment.
+                if None in values:
+                    return unresolved("cms_candidate_caps_incomplete")
+                if values == caps:
+                    candidates.append(candidate)
+    except (ValueError, KeyError, OSError, BadZipFile, httpx.HTTPError):
+        return unresolved("cms_catalog_unavailable")
+    candidates = sorted(set(candidates))
+    if not 1 <= len(candidates) <= 4:
+        return unresolved("cms_candidate_scope_unresolved")
+    results = [public.research(candidate, day[:4], payer["displayName"], "all", payer) for candidate in candidates]
+    if any(result.get("status") != "rules_recovered" or result.get("plan_id") != candidate
+           or result.get("year") != day[:4] for candidate, result in zip(candidates, results)):
+        return unresolved("cms_candidate_rule_unavailable")
+    common = {field: {category: rule for category, rule in (results[0].get(field) or {}).items()
+                      if all((result.get(field) or {}).get(category) == rule for result in results[1:])}
+              for field in ("rules", "oon_rules")}
+    if not any(common.values()):
+        return unresolved("cms_candidate_rule_disagreement")
+    deductibles = {result.get("annual_deductible_cents") for result in results}
+    collection_event("prebooking_plan_profile", stage="financial_evidence", source="public_cms_profile",
+                     outcome="matched", count=len(candidates), reason_code="candidate_rule_consensus")
+    return {"status": "rules_recovered", "year": day[:4], **common,
+            "candidate_plan_ids": candidates, "identification_basis": "published_product_profile_consensus",
+            "annual_deductible_cents": next(iter(deductibles)) if len(deductibles) == 1 else None,
+            "sources": [{"url": url, "sha256": hashlib.sha256(content).hexdigest(),
+                         "year": day[:4], "section": "PBP Section A/D matching medical product and both individual caps"},
+                        *(source for result in results for source in result.get("sources") or [])]}
+
+
+def profile_conflicts(payload: dict, found: dict) -> bool:
+    candidates = (payload.get("_prebooking_plan_research") or {}).get("candidate_plan_ids") or []
+    identifier = found.get("cms_plan_id")
+    return bool(candidates and (found.get("conflict") or identifier and not any(
+        candidate == identifier or candidate.startswith(identifier + "-") for candidate in candidates)))
+
+
+def reconcile_profile_and_card(payload: dict, found: dict, diagnostics: dict) -> tuple[dict, bool]:
+    """Discard inferred rules when later exact plan evidence conflicts."""
+    conflict = profile_conflicts(payload, found)
+    if not conflict and not found.get("card_financial_conflict"):
+        return payload, False
+    candidate = dict(payload)
+    if conflict:
+        candidate.pop("_prebooking_plan_research", None)
+        diagnostics.pop("plan_research", None)
+    if found.get("card_financial_conflict"):
+        candidate["_prebooking_card_financial_conflict"] = True
+    return candidate, conflict
+
+
 def _bound_card(card: dict, details: dict, payer: dict) -> dict:
     fields = card.get("fields") or {}
     name = str(fields.get("member_name") or "")
@@ -46,14 +225,31 @@ def _bound_card(card: dict, details: dict, payer: dict) -> dict:
         last, first = name.split(",", 1)
         name = f"{first.strip()} {last.strip()}"
     expected = f"{details.get('given_name', '')} {details.get('family_name', '')}"
+    member_match = identity.normalized(fields.get("member_id")) == identity.normalized(details["member_id"])
+    name_match = identity.normalized(name) == identity.normalized(expected)
+    payer_match = prebooking_ecw.matches_payer(fields.get("payer") or "", payer)
+    dob_match = not fields.get("birth_date") or identity.birth_date(fields["birth_date"]) == details["birth_date"]
+    financial_conflict = _card_financial_conflict(fields, member_match, name_match, payer_match, dob_match)
     if (card.get("reference_only") or identity.normalized(name) != identity.normalized(expected)
-            or identity.normalized(fields.get("member_id")) != identity.normalized(details["member_id"])
-            or not prebooking_ecw.matches_payer(fields.get("payer") or "", payer)
-            or fields.get("birth_date") and identity.birth_date(fields["birth_date"]) != details["birth_date"]):
-        return {"status": "card_binding_failed"}
+            or not member_match or not payer_match or not dob_match):
+        return {"status": "card_binding_failed", "card_financial_conflict": financial_conflict}
     identifier = cms_plan_id(fields.get("cms_plan_id"))
     return {"status": "matched" if identifier else "card_plan_identifier_missing",
-            "cms_plan_id": identifier, "source": card.get("source") or "card"}
+            "cms_plan_id": identifier, "source": card.get("source") or "card",
+            "card_financial_conflict": financial_conflict}
+
+
+def _card_financial_conflict(fields: dict, member: bool, name: bool, payer: bool, dob: bool) -> bool:
+    """A known card cost-share or explicit identity conflict precludes unknown-terms advance.
+
+    Missing OCR fields are not a contradiction. This flag is deliberately
+    separate from eligibility, product identity and authorized collection.
+    """
+    printed_financial = any(fields.get(key) is not None and re.search(r"\d", str(fields[key]))
+                            for key in ("specialist_copay", "office_visit_copay_pair", "copay", "coinsurance", "deductible"))
+    return bool((member and payer and (printed_financial or not dob or fields.get("member_name") and not name))
+                or name and payer and fields.get("member_id") and not member
+                or name and member and fields.get("payer") and not payer)
 
 
 def _name_visible(text: str, details: dict) -> bool:
@@ -79,6 +275,7 @@ def _visible_plan(contents: list[bytes], details: dict, payer: dict) -> dict:
                     if isinstance(value, str) and len(identity.normalized(value)) >= 4}
     verified = []
     phones = []
+    financial_conflict = False
     for mode in ("6", "11", "3"):
         if len(verified) == 2:
             break
@@ -94,6 +291,7 @@ def _visible_plan(contents: list[bytes], details: dict, payer: dict) -> dict:
             f"{details.get('given_name')} {details.get('family_name')}")
         payer_match = any(label in identity.normalized(text) for label in payer_labels)
         dob_match = not fields.get("birth_date") or identity.birth_date(fields["birth_date"]) == details["birth_date"]
+        financial_conflict |= _card_financial_conflict(fields, member_match, name_match, payer_match, dob_match)
         possible = {identifier for match in re.finditer(r"\b[HRS]\d{4}[- ]?\d{3}(?:[- ]\d{3})?\b", text, re.I)
                     if (identifier := cms_plan_id(match.group())) and identity.normalized(match.group()) != member
                     and identity.normalized(match.group()) != identity.normalized(fields.get("group_number"))}
@@ -111,8 +309,9 @@ def _visible_plan(contents: list[bytes], details: dict, payer: dict) -> dict:
     agreed = verified[0] & verified[1] if len(verified) == 2 else set()
     if len(agreed) == 1:
         return {"status": "matched", "cms_plan_id": next(iter(agreed)), "source": "ecw_card_visible",
-                "provider_phone": phones[0] if len(phones) == 2 and phones[0] and phones[0] == phones[1] else None}
-    return {"status": "card_visible_plan_unverified"}
+                "provider_phone": phones[0] if len(phones) == 2 and phones[0] and phones[0] == phones[1] else None,
+                "card_financial_conflict": financial_conflict}
+    return {"status": "card_visible_plan_unverified", "card_financial_conflict": financial_conflict}
 
 
 async def from_card(practice_id: str, details: dict, payer: dict, service_date: str, registered: dict | None = None) -> dict:
@@ -130,7 +329,7 @@ async def from_card(practice_id: str, details: dict, payer: dict, service_date: 
             contents = [item.get("_content") for item in cards]
             if 1 <= len(contents) <= 2 and all(isinstance(content, bytes) and len(content) <= 10_000_000 for content in contents):
                 found = await run_in_threadpool(_visible_plan, contents, details, payer)
-                if found.get("cms_plan_id"):
+                if found.get("cms_plan_id") or found.get("card_financial_conflict"):
                     return {**found, "policy": policy}
                 found = {**found, "policy": policy}
             else:
@@ -141,6 +340,6 @@ async def from_card(practice_id: str, details: dict, payer: dict, service_date: 
             {"practice_id": practice_id, "patient_id": patient["id"]}, patient.get("ecw_patient_id"), find_plan_id=True)
         if card.get("status") == "read":
             alternate = _bound_card(card, details, payer)
-            if alternate.get("cms_plan_id"):
+            if alternate.get("cms_plan_id") or alternate.get("card_financial_conflict"):
                 return alternate
     return found

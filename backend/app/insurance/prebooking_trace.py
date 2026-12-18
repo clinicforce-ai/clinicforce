@@ -14,6 +14,13 @@ def calculation(result):
             outcome='calculated' if computed else 'unresolved', count=len(row.get('issues') or []),
             basis=row.get('allowed_basis'), evidence_paths=selected, tool_arguments={'line': row.get('id')},
             financial_values={**terms, **computed, 'allowed_cents': row.get('allowed_cents')}, **context)
+        if outcome_range := row.get('arrival_cost_share_range'):
+            paths = [part for value in outcome_range.get('benefit_evidence_ids') or []
+                     if isinstance(value, str) for part in value.split('+')]
+            collection_event('prebooking_counterfactual_range', stage='financial_evidence', source='calculator',
+                outcome='invariant' if outcome_range.get('invariant') else 'range', basis=outcome_range.get('rate_basis'),
+                evidence_paths=paths, tool_arguments={'line': row.get('id')},
+                financial_values={key: outcome_range.get(key) for key in ('minimum_cents', 'maximum_cents')}, **context)
         for key, reason in [('diagnosis_unverified_ids', 'diagnosis_applicability'), ('diagnosis_rejected_ids', 'diagnosis_mismatch'),
                             ('oop_remaining_conflict_ids', 'oop_balance_conflict'), ('excluded_service_evidence_ids', 'service_scope_mismatch')]:
             if paths := terms.get(key):

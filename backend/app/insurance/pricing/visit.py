@@ -433,6 +433,13 @@ def price_lines(codes: list[dict], rates: list[dict], benefits: dict, rules: dic
                         copays_applied.add(copay_key)
             except commercial.CommercialError as exc:
                 line['issues'].append(str(exc))
+        if rules.get('prospective_accumulators') and not alternatives and not lines and line['calculation'] is None:
+            # One independently priced first line may support an arrival
+            # advance while the selected-service accumulator allocation is
+            # unknown. Keep this separate from the full insured estimate.
+            outcome_range = prebooking_invariants.collection_outcomes(applied, {**line, 'rate_id': rate.get('id')}, line_rules)
+            if outcome_range is not None:
+                line['arrival_cost_share_range'] = outcome_range
         lines.append(line)
         prior_unresolved = prior_unresolved or line['calculation'] is None
     service_issues = [] if alternatives else cpt_rules.service_selection_issues([line['code'] for line in lines])
