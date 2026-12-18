@@ -291,3 +291,21 @@ async def recover_dated_scope(client, details: dict, payer: dict, provider: dict
         lambda: {"targeted_category_inquiry": check} if pending() else {},
         lambda: {"cause": "visit_date", "tool_inputs": {"targeted_category_inquiry": {"category": pending()}}},
         revision=lambda _: ",".join(pending()))
+
+def checkpoint_binding(practice_id: str, details: dict, context: dict | None, payer: dict, provider: dict,
+                       day: str, lines: list[dict], primary: dict) -> dict:
+    """Bind continuation to the exact request scope and original payer reply."""
+    scope = [practice_id, [details.get(key) for key in ("member_id", "birth_date", "given_name", "family_name")],
+             payer.get("stediId"), provider.get("npi"), context, day, lines]
+    def digest(value):
+        return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()
+    return {"request_scope_digest": digest(scope), "primary_digest": digest(primary)}
+
+
+def checkpoint_matches(saved: dict, binding: dict, primary: dict) -> bool:
+    prior = saved.get("evidence")
+    # A patient-bound receipt without a plan name can resume its own recovery.
+    # A new request scope must never inherit completed tools from another one.
+    return (isinstance(prior, dict)
+            and saved.get("request_scope_digest", binding["request_scope_digest"]) == binding["request_scope_digest"]
+            and (saved.get("primary_digest") == binding["primary_digest"] or same_member_and_medical_plan(primary, prior)))
