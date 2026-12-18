@@ -145,7 +145,7 @@ def oop_plan_association(row: dict, payload: dict) -> str:
             and _network_indicator(row) in {'Y', 'YES', 'IN_NETWORK', 'N', 'NO',
                                             'OUT_OF_NETWORK', 'W', 'IN_AND_OUT_OF_NETWORK'}
             and str(row.get('timeQualifier') or row.get('timeQualifierCode') or '').upper()
-                in {'23', 'CALENDAR_YEAR', '22', 'SERVICE_YEAR', 'CONTRACT', '29', 'REMAINING'}):
+                in {'23', 'CALENDAR_YEAR', '22', 'SERVICE_YEAR', 'CONTRACT', '24', 'YEAR_TO_DATE', '29', 'REMAINING'}):
         plan = plans[index]
         statuses = ((plan.get('benefits') or {}).get('statuses') or []) if isinstance(plan, dict) else []
         medical = [status for status in statuses if isinstance(status, dict)

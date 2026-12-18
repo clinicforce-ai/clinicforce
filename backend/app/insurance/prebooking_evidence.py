@@ -9,7 +9,7 @@ from app.insurance.stedi_benefits.fields import _stedi_entries, _procedure, _ben
 from app.insurance.stedi_benefits.linked import same_member_and_medical_plan
 from app.insurance.prebooking_271 import _scope, _atomic_rows, _compatible_dates
 
-ESTIMATION_REFERENCE_BASES = {"bcbstx_rate_fallback", "prior_contract_reference", "medicare_fee_benchmark",
+ESTIMATION_REFERENCE_BASES = {"bcbstx_rate_fallback", "bcbstx_published_reference", "prior_contract_reference", "medicare_fee_benchmark",
                               "clinic_cash_schedule_reference", "tic_published_reference"}
 
 
@@ -279,8 +279,7 @@ def full_deductible_covers_line(line: dict, terms: dict, codes: list[dict], *, d
     explicit_sequence = (prospective and terms.get('cost_share_sequence') == 'deductible_first'
                          and not terms.get('cost_share_sequence_conflict')
                          and terms.get('network_status') == 'in_network'
-                         and line.get('allowed_basis') in {'clinic_contract', 'payer_fee_schedule', 'aetna_fee_schedule',
-                             'bcbstx_rate_fallback', 'prior_contract_reference', 'medicare_fee_benchmark', 'clinic_cash_schedule_reference', 'tic_published_reference'})
+                         and line.get('allowed_basis') in ESTIMATION_REFERENCE_BASES | {'clinic_contract', 'payer_fee_schedule', 'aetna_fee_schedule'})
     return ((legacy_office or explicit_sequence)
             and (line.get('rate_resolution') or {}).get('status') == 'RESOLVED'
             and type(allowed) is int and allowed > 0
@@ -300,12 +299,15 @@ def full_deductible_covers_line(line: dict, terms: dict, codes: list[dict], *, d
 def pricing_facts(result: dict | None) -> list[dict]:
     """Give Bedrock the actual selected terms and rejected line reasons."""
     facts = []
-    priced = {row.get("code"): row for row in ((result or {}).get("_pricing_scope") or {}).get("priced_rows", {}).values()}
-    for line in (result or {}).get("lines") or []:
-        terms = (priced.get(line.get("code")) or {}).get("benefits") or line.get("benefits") or {}
-        facts.append({"code": line.get("code"), "units": line.get("units"),
+    priced = list(((result or {}).get("_pricing_scope") or {}).get("priced_rows", {}).values())
+    for index, line in enumerate((result or {}).get("lines") or []):
+        matched = priced[index] if index < len(priced) and all(priced[index].get(key) == line.get(key) for key in ("code", "units")) else {}
+        terms = matched.get("benefits") or line.get("benefits") or {}
+        facts.append({"line_id": matched.get("id"), "code": line.get("code"), "units": line.get("units"),
                       "allowed_cents": line.get("allowed_cents"), "patient_cents": line.get("patient_cents"),
                       "rate_basis": line.get("rate_basis"), "issues": line.get("issues") or [],
+                      "arrival_cost_share_range": matched.get("arrival_cost_share_range"),
+                      "arrival_office_scope_floor": matched.get("arrival_office_scope_floor"),
                       "terms": {key: terms.get(key) for key in (
                           "copay_cents", "coinsurance_percent", "deductible_annual_cents",
                           "deductible_remaining_cents", "deductible_applicability", "oop_annual_cents",

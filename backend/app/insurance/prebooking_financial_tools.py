@@ -2,10 +2,71 @@
 import hashlib
 import json
 
-from app.insurance import commercial, prebooking_secondary, stedi_payers
+from app.insurance import commercial, prebooking_evidence, prebooking_recovery, prebooking_secondary, stedi_payers, visit_estimate
+from app.logs.collection_audit import collection_event
 
 PAID_TOOLS = {'targeted_service_inquiry', 'targeted_category_inquiry', 'verify_secondary_benefits',
               'check_payer_coordination', 'check_medicare_protection'}
+
+
+def _reported_product_conflict(primary, additional) -> bool:
+    """Two explicit incompatible policy identifiers defeat a no-values deposit."""
+    from app.insurance import identity
+
+    first, second = commercial.plan_details(primary), commercial.plan_details(additional)
+    for key in ("group_number", "plan_number"):
+        if first.get(key) and second.get(key) and identity.normalized(first[key]) != identity.normalized(second[key]):
+            return True
+    names = {identity.normalized(name) for name in first.get("names") or [] if name}
+    other_names = {identity.normalized(name) for name in second.get("names") or [] if name}
+    return bool(names and other_names and names.isdisjoint(other_names))
+
+
+def observe_reply(reply, tool, primary, evidence, details, payer, provider_npi, signatures):
+    fresh = prebooking_recovery.payload_of(reply)
+    if not fresh or reply.get("outcome") != "complete":
+        return evidence, False
+    if "cigna" in str(payer.get("displayName") or "").casefold():
+        from app.insurance import prebooking, prebooking_requirements
+        from app.insurance.prebooking_reference_pricing import no_value_reply_disqualifies
+        if (no_value_reply_disqualifies(fresh, provider_npi) or not prebooking.matches_identity(fresh, details)
+                or not prebooking_requirements.same_payer(fresh, payer)
+                or _reported_product_conflict(primary, fresh)):
+            evidence = {**evidence, "_prebooking_additional_financial_conflict": True}
+    if not prebooking_evidence.bound_service_reply(primary, fresh, details, payer, provider_npi):
+        collection_event("prebooking_evidence_received", stage="financial_evidence", source=tool,
+                         outcome="rejected", reason_code="member_plan_provider_unbound")
+        return evidence, False
+    if prebooking_secondary.medicare_member_identifier(fresh, details):
+        evidence = {**evidence, "_prebooking_protection_payload": fresh}
+    digest = prebooking_evidence.signature(fresh)
+    equivalent = digest in signatures
+    signatures.add(digest)
+    collection_event("prebooking_evidence_received", stage="financial_evidence", source=tool,
+                     outcome="equivalent_response" if equivalent else "new_evidence", evidence_digest=digest)
+    return evidence, equivalent
+
+
+def pending_service_lines(lines, current, unresolved):
+    # Match the selected line order, rather than treating repeated CPTs as
+    # interchangeable. A priced modifier/unit combination cannot clear another.
+    prices = (current or {}).get("lines") or []
+    return [line for index, line in enumerate(lines)
+            if index >= len(prices) or type(prices[index].get("patient_cents")) is not int
+            or visit_estimate.service_type(line["code"], {}) in unresolved]
+
+
+def pending_categories(lines, context, attempts, evidence, current):
+    categories = {category for line in lines for category in prebooking_evidence.inquiry_categories(
+        line, (context or {}).get("place_of_service"))}
+    return sorted(categories - attempts - set(evidence.get("_service_payloads") or {})
+                  - prebooking_evidence.returned_remote_category(current))
+
+
+def pending_procedures(lines, attempts, evidence, generic_categories):
+    return [line["id"] for line in lines if not line.get("modifiers") and line["id"] not in attempts
+            and line["id"] not in (evidence.get("_procedure_payloads") or {})
+            and (visit_estimate.service_type(line["code"], {}) or "30") not in generic_categories]
 
 
 def available_inquiries(gaps, context, protected, evidence, payer, details, registered, attempts, has_raw,

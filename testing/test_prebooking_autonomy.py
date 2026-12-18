@@ -191,10 +191,23 @@ def test_ecw_member_and_birth_date_recover_the_bound_policyholder(monkeypatch):
     assert details["relationship"] == "dependent"
     assert details["subscriber_given_name"] == "Sam"
     assert details["source"] == {"_patient_id": "child", "coverage_id": "policy"}
+    assert details["service_date"] == "2026-12-17" and details["active_count"] == 1
 
     rows.append({**linked, "ecw_patient_id": "another-patient"})
     assert asyncio.run(prebooking_ecw.policy("clinic", values, "2026-12-17")) is None
     assert access.await_count == 1
+
+
+def test_exact_policy_scope_survives_empty_recovery_but_not_conflicting_chart_evidence():
+    details = {"member_id": "MEM123", "ecw_multiple_policies": True}
+    evidence = {"member_id": "MEM123", "service_date": "2026-12-17", "multiple": True, "active_count": 2,
+                "source": {"_patient_id": "synthetic-chart", "coverage_id": "synthetic-primary"}}
+    assert prebooking_ecw.update_policy_multiplicity(details, evidence)
+    assert details["_prebooking_ecw_policy"] == evidence
+    assert not prebooking_ecw.update_policy_multiplicity(details, {})
+    assert details["_prebooking_ecw_policy"] == evidence
+    assert prebooking_ecw.update_policy_multiplicity(details, {"multiple": True})
+    assert "_prebooking_ecw_policy" not in details and details["ecw_multiple_policies"]
 
 
 def test_bedrock_selects_only_one_available_tool_without_demographics(monkeypatch):

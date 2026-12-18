@@ -654,6 +654,26 @@ def test_medical_program_in_stedi_status_blocks_generic_cash_deposit():
         {"names": ["Example Commercial PPO"]})
 
 
+def test_prospective_public_program_protection_blocks_even_a_positive_cost_share(monkeypatch):
+    from app.api.routers import commercial_estimator
+    from app.api.routers.staff_flow import staff_prebooking_pricing as pricing
+
+    payload = response()
+    payload["plans"][0]["name"] = "Example Medicare Advantage HMO"
+    payload["plans"][0]["benefits"]["statuses"][0]["insuranceType"] = "HEALTH_MAINTENANCE_ORGANIZATION_HMO_MEDICARE_RISK"
+    details = {**PERSON, "reason": "Office visit", "visit_type": "new"}
+    selected = prebooking.validate_services([{"code": "99204", "units": 1}], "new", details["reason"])
+    context = {"billing_npi": PROVIDER["npi"], "rendering_npi": PROVIDER["npi"],
+               "location_id": "office-1", "place_of_service": "11"}
+    monkeypatch.setattr(commercial_estimator, "_attach_previsit_pricing", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(pricing, "_prospective_collection", lambda *_args, **_kwargs: {
+        "amount_cents": 3000, "basis": "office_copay", "reason": "Fixed reported office copay", "components": None})
+    result = pricing._estimate_from_payer(network_participation.NMCT_PRACTICE_ID, details, context,
+        {"stediId": "SYNTHETIC", "displayName": "Example Medical"}, PROVIDER, payload, "2026-11-18", selected)
+    assert result["collection"]["amount_cents"] is None
+    assert "billing_protection" in result["financial_gaps"]
+
+
 def test_prebooking_passes_verified_rendering_specialty_to_office_benefits():
     from app.api.routers import commercial_estimator
 
@@ -1347,7 +1367,8 @@ def test_medicare_qmb_protection_overrides_a_positive_unverified_collection():
         {"stediId": "CMS", "displayName": "Original Medicare"}, "2026-11-18",
         [{"id": "office", "code": "99204", "units": 1}])
     assert answer["collection"]["amount_cents"] == 0
-    assert answer["collection"]["basis"] == "clinic_claim_deferral"
+    assert answer["collection"]["basis"] == "qmb_protection"
+    assert answer["collection"]["decision"] == "protected"
 
 
 def test_prebooking_active_out_of_network_emg_defers_without_procedure_price():
@@ -2072,7 +2093,8 @@ def test_estimate_route_requests_benefits_for_selected_rendering_clinician():
                  ])) as check, \
                  patch.object(staff_prebooking.provider_specialty, "lookup", AsyncMock(return_value={
                      "npi": context["rendering_npi"], "roles": ["Neurology"]})) as specialty, \
-                 patch.object(staff_prebooking, "_estimate_from_payer", return_value={"issues": [], "lines": []}) as estimate, \
+                 patch.object(staff_prebooking, "_estimate_from_payer", return_value={"issues": [], "lines": [],
+                     "collection": {"amount_cents": 1000, "basis": "anticipated_services", "reason": "Synthetic verified estimate"}}) as estimate, \
                  patch.dict(os.environ, {"STEDI_EXECUTION_MODE": "commercial_pilot", "STEDI_LIVE_ELIGIBILITY_ENABLED": "true"}):
                 reply = await client.post("/api/staff/prebooking-estimate/check", json={**PERSON,
                     "reason": "Office consultation", "visit_type": "established",

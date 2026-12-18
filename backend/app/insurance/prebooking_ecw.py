@@ -137,12 +137,21 @@ async def replacement_policy(practice_id: str, details: dict, payer: dict, day: 
 def update_policy_multiplicity(details: dict, policy: dict) -> bool:
     """Refresh the chart's coordination flag only with current bound coverage."""
     previous = bool(details.get("ecw_multiple_policies"))
+    previous_policy = details.get("_prebooking_ecw_policy")
+    if policy:
+        if ((policy.get("source") or {}).get("coverage_id") and policy.get("service_date")
+                and policy.get("member_id")
+                and identity.normalized(policy["member_id"]) == identity.normalized(details.get("member_id"))):
+            details["_prebooking_ecw_policy"] = policy
+        else:
+            details.pop("_prebooking_ecw_policy", None)
     if policy.get("multiple") or policy.get("other_policies"):
         details["ecw_multiple_policies"] = True
     elif (policy.get("source") and policy.get("multiple") is False and policy.get("member_id")
           and identity.normalized(policy["member_id"]) == identity.normalized(details.get("member_id"))):
         details["ecw_multiple_policies"] = False
-    return previous != bool(details.get("ecw_multiple_policies"))
+    return (previous != bool(details.get("ecw_multiple_policies"))
+            or previous_policy != details.get("_prebooking_ecw_policy"))
 
 
 async def _demographic_policy(details: dict, payer: dict, service_date: str) -> dict | None:
@@ -199,6 +208,7 @@ async def _coverage(client, issuer, token, patient, details, service_date, payer
     if len(exact) != 1:
         return {"multiple": True} if len(active) > 1 else None
     coverage, answer = exact[0]
+    answer.update(active_count=len(active), service_date=service_date)
     if payer or len(active) > 1:
         answer["multiple"] = len(active) > 1
     # Retain exact candidates only from the same verified chart and visit date.

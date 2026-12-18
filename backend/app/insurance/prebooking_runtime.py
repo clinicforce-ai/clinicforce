@@ -44,6 +44,7 @@ TOOLS = {
     "targeted_category_inquiry": "Request a supported missing service category and verify payer, patient, plan, provider, and visit date.",
     "targeted_service_inquiry": "Request exact planned CPT and place-of-service benefits from Stedi.",
     "calculate_collection": "Match network, dated RDS rates, plan rules and protections and run the shared integer-cent calculator.",
+    "accept_supported_arrival": "Accept the server-validated independent fixed copay for arrival. Remaining claim-liability gaps are preserved; choose this only if further evidence cannot change the permitted advance.",
     "retry_financial_calculation": "Reread applicable clinic rates and network rules and retry the deterministic calculation.",
     "read_historical_claim_evidence": "Read exact chart-bound historical remittance line amounts for missing allowance evidence. Historical amounts are references until current product, provider and service scope are verified.",
     "research_public_rates": "Queue official Transparency in Coverage price files for an exactly matched public plan and clinic provider. Published fees are estimation references only.",
@@ -93,8 +94,12 @@ def _converse(messages: list[dict], names: list[str]) -> dict:
         for name in names]}
     request = {
         "modelId": BEDROCK_MODEL_ID,
-        "system": [{"text": ("Investigate the unresolved financial or identity evidence. Choose one available "
+        "system": [{"text": ("Determine the accurately supported amount to collect when the patient arrives. Investigate unresolved financial or identity evidence. Choose one available "
             "tool and its validated arguments based on actual results. Identify the exact missing evidence; "
+            "Distinguish a permitted fixed copay or approved refundable advance from a complete claim-liability estimate. "
+            "Use the validated calculation alternatives to prioritize facts that can change the permitted amount. "
+            "Accept a supported arrival rule when applicable; preserve remaining claim-liability gaps without treating them as prerequisites for that advance. "
+            "Prioritize unresolved patient identity, coverage, service applicability, provider participation, other insurance, and billing protections before accepting collection. "
             "inspect relevant payer rows before additional traffic. If an inquiry returns equivalent evidence, "
             "change the recovery strategy. When service terms remain ambiguous, recover the exact product "
             "identifier from the bound card or Coverage, then research official plan rules before spending more "

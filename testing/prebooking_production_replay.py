@@ -78,6 +78,7 @@ def retained_case(practice: str, case_id: str) -> tuple[dict, dict]:
     if hashlib.sha256(raw).hexdigest() != case["previsit_raw_sha256"]:
         raise ValueError("Saved response checksum mismatch")
     return json.loads(raw), {**case["previsit_context"], "_retained_review": case.get("visit_review") or {}, "_retained_raw_key": case["previsit_raw_object_key"],
+        "_retained_raw_sha256": case["previsit_raw_sha256"],
         "_retained_transactions": [(stedi_discovery.URL, attempt) for attempt in (case.get("previsit_discovery") or {}).get("attempts", [])]
             + ([(stedi_cob.URL, case["previsit_cob"])] if case.get("previsit_cob") else [])}
 
@@ -215,12 +216,37 @@ async def run_agent(practice, details, context, payer, provider, payload, day, l
         logger.removeHandler(handler)
 
 
+def retained_ordered_policy(source: dict, details: dict, day: str) -> dict | None:
+    """Retain only exact date-scoped order evidence from the saved chart."""
+    from app.insurance.ecw.ecw_fields import _period_contains
+    if source.get("active_coverages") != 2 or not source.get("_patient_id"):
+        return None
+    policies = []
+    for row in source.get("coverage_records") or []:
+        if row.get("status") != "active" or not _period_contains(row, day):
+            continue
+        names = {str(name).strip() for name in row.get("payer") or [] if str(name).strip()}
+        if len(names) != 1 or not row.get("member_id") or not row.get("id") or str(row.get("order")) not in {"1", "2"}:
+            return None
+        policies.append({"member_id": row["member_id"], "insurer_text": names.pop(), "order": int(row["order"]),
+                         "source": {"coverage_id": row["id"], "_patient_id": source["_patient_id"]}})
+    policies.sort(key=lambda row: row["order"])
+    if (len(policies) != 2 or [row["order"] for row in policies] != [1, 2]
+            or policies[0]["source"]["coverage_id"] != source.get("coverage_id")
+            or policies[0]["source"] == policies[1]["source"]
+            or identity.normalized(policies[0]["member_id"]) != identity.normalized(details.get("member_id"))):
+        return None
+    return {**policies[0], "multiple": True, "active_count": 2, "service_date": day, "other_policies": policies[1:]}
+
+
 def replay(case: dict, practice: str, *, baseline: bool = False, agent: bool = False, live_scope=None) -> dict:
     receipts = []
     original_ask = None
     archive_trace, other_receipts = {}, []
     if "saved_case" in case:
         primary, visit = retained_case(practice, case["saved_case"])
+        if case.get("_cohort_raw_sha256") and visit.get("_retained_raw_sha256") != case["_cohort_raw_sha256"]:
+            return {"status": "cohort_receipt_changed"}
         service, procedures = {}, {}
         if agent and live_scope is None:
             receipts, other_receipts, archive_trace = load_case_archives(practice, visit["_retained_raw_key"],
@@ -287,6 +313,15 @@ def replay(case: dict, practice: str, *, baseline: bool = False, agent: bool = F
         # member-bound reply. No historical financial terms leave this branch.
         return live_scope(details, rendering, source, pos, selected, day,
                           {"stediId": primary.get("payerId"), "displayName": payer_name}, primary.get("id"))
+    if "saved_case" in case:
+        # The booked encounter captured active, date-scoped chart coverages.
+        # Preserve the same coordination warning that the prospective eCW
+        # policy lookup would provide. A retained primary 271 cannot clear it.
+        active_count = source.get("active_coverages")
+        if type(active_count) is int and active_count > 1:
+            details["ecw_multiple_policies"] = details["deposit_protected"] = True
+            if ordered := retained_ordered_policy(source, details, day):
+                details["_prebooking_ecw_policy"] = ordered
     npi = (primary.get("provider") or {}).get("npi")
     scope_recovery = "exact_configured_context"
     if "saved_case" in case and not npi:
@@ -369,17 +404,26 @@ def replay(case: dict, practice: str, *, baseline: bool = False, agent: bool = F
         "calculation": {key: (row.get("calculation") or {}).get(key) for key in (
             "patient_cents", "plan_cents", "charged_deductible_cents", "charged_copay_cents", "charged_coinsurance_cents")}}
         for row in ((result.get("_pricing_scope") or {}).get("priced_rows") or {}).values()]
+    protection_evidence_count = len(((result.get("_pricing_scope") or {}).get("benefits") or {}).get("qmb_evidence_ids") or [])
+    if (payload.get("_prebooking_medicare_protection") or {}).get("status") == "qmb":
+        protection_evidence_count += len(payload["_prebooking_medicare_protection"].get("evidence_ids") or [])
     result = prebooking_cash.finalize({**result, "payer": payer_name,
         "coverage": prebooking.evaluate(primary, details, day),
+        "patient_registration": prebooking.registration_details(primary, details),
         "check_ids": [entry["receipt"] for entry in case.get("receipts", [])]}, practice,
         {"stediId": primary["payerId"], "displayName": payer_name}, day, lines, payload)
     liability = result.get("patient_min_cents")
+    if (result.get("collection") or {}).get("basis") == "invariant_service_share":
+        liability = result["collection"].get("estimated_patient_responsibility_cents")
     amount = (result.get("collection") or {}).get("amount_cents")
     return {"status": ("conditional_diagnosis" if "diagnosis_applicability" in (result.get("financial_gaps") or [])
                        else "conditional_reference" if "payer_allowance" in (result.get("financial_gaps") or [])
                        else "calculated") if type(liability) is int else "unresolved",
             "liability_cents": liability, "collection_cents": amount,
             "estimate_status": result.get("estimate_status"), "collection_basis": (result.get("collection") or {}).get("basis"),
+            "collection_decision": (result.get("collection") or {}).get("decision"),
+            "qmb_protected": result.get("qmb_protected") is True,
+            "protection_evidence_count": protection_evidence_count,
             "network": result.get("network_status"), "gaps": result.get("financial_gaps"), "scope_recovery": scope_recovery,
             "pricing_evidence": pricing_evidence, **archive_trace, **trace,
             "expected_liability_matches": liability == case["expected_liability_cents"]
@@ -388,12 +432,40 @@ def replay(case: dict, practice: str, *, baseline: bool = False, agent: bool = F
                 if "expected_collection_cents" in case else None}
 
 
+def consecutive_cohort(practice: str, before: str, limit: int) -> tuple[list[dict], str]:
+    """Select the latest distinct retained-and-selected visits without outcome filtering."""
+    with psycopg.connect(patient_store._database_url(), row_factory=dict_row) as db:
+        records = db.execute("SELECT id,workflow_json FROM insurance_cases WHERE practice_id=%s AND created_at<=%s "
+                             "ORDER BY created_at DESC,id DESC", (practice, before)).fetchall()
+    seen, candidates = set(), []
+    for record in records:
+        case = json.loads(record["workflow_json"])
+        context = case.get("previsit_context") or {}
+        inputs, source = context.get("inputs") or {}, context.get("source") or {}
+        day = inputs.get("service_date")
+        appointment = source.get("appointment_id") or inputs.get("appointment_id")
+        if not day or not appointment or (day, appointment) in seen:
+            continue
+        seen.add((day, appointment))
+        price = (context.get("result") or {}).get("price_range") or {}
+        selected = (price.get("mode") == "services" and bool(price.get("lines"))
+                    or bool((case.get("visit_review") or {}).get("selected_ids")))
+        if selected and case.get("previsit_raw_object_key") and case.get("previsit_raw_sha256"):
+            candidates.append((day, str(appointment), record["id"], case["previsit_raw_sha256"]))
+    candidates.sort(key=lambda row: (row[0], row[1]), reverse=True)
+    candidates = candidates[:limit]
+    fingerprint = hashlib.sha256(json.dumps([(row[2], row[3]) for row in candidates]).encode()).hexdigest()
+    return [{"saved_case": row[2], "_cohort_raw_sha256": row[3]} for row in candidates], fingerprint
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("manifest", type=Path)
     parser.add_argument("--baseline", action="store_true", help="Reproduce original pricing without candidate public-plan evidence")
     parser.add_argument("--agent", action="store_true", help="Run native Bedrock recovery against retained receipts")
     parser.add_argument("--case-index", type=int, action="append", help="Limit replay to selected manifest entries")
+    parser.add_argument("--consecutive-before", help="Select consecutive retained, selected visits at a fixed saved-case cutoff")
+    parser.add_argument("--cohort-limit", type=int, default=100)
     args = parser.parse_args()
     os.environ["PGOPTIONS"] = "-c default_transaction_read_only=on -c statement_timeout=10000"
     # Existing production schema and compiled document projections only.
@@ -401,6 +473,11 @@ def main():
     staff_store._bootstrap_initialized = True
     library_pricing.prepare = staff_store.list_library
     manifest = json.loads(args.manifest.read_text())
+    if args.consecutive_before:
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}", args.consecutive_before) or not 1 <= args.cohort_limit <= 1000:
+            parser.error("Supply an ISO timestamp and cohort limit between 1 and 1000.")
+        manifest["cases"], digest = consecutive_cohort(manifest["practice_id"], args.consecutive_before, args.cohort_limit)
+        print(json.dumps({"cohort_size": len(manifest["cases"]), "cohort_digest": digest}), flush=True)
     for index, case in enumerate(manifest["cases"]):
         if args.case_index is not None and index not in args.case_index:
             continue

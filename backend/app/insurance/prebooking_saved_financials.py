@@ -36,12 +36,22 @@ def review(practice_id: str, details: dict, context: dict, payer_id: str, servic
         if len(selected) != len(lines) or {_line_scope(row) for row in selected} != {_line_scope(row) for row in lines}:
             continue
         prior_ids = {_line_scope(line): line["id"] for line in selected}
-        matches.append((prior, prior_ids, source.get("appointment_id") or booked.get("appointment_id")))
+        matches.append((prior, prior_ids, source.get("appointment_id") or booked.get("appointment_id"), result, source))
     if len(matches) != 1:
         return {}
-    prior, prior_ids, appointment_id = matches[0]
+    prior, prior_ids, appointment_id, result, source = matches[0]
     exact_visit = bool(details.get("appointment_id")) and appointment_id == details["appointment_id"]
     answer: dict = {"payer_allowances": {}, "lines": {}}
+    if exact_visit:
+        from app.insurance.ecw_billing import collection_note
+        note = collection_note(source.get("appointment_fields") or []) or result.get("billing_note") or {}
+        if note.get("kind") in {"no_collection", "self_pay"}:
+            answer["billing_note"] = {"kind": note["kind"]}
+        for key, adverse in (("card_check", {"conflict", "mismatch", "multiple_cards"}),
+                             ("coordination", {"primacy_reported", "primacy_conflict"})):
+            evidence = result.get(key) or {}
+            if evidence.get("status") in adverse:
+                answer[key] = {"status": evidence["status"]}
     for line in lines:
         old_id = prior_ids[_line_scope(line)]
         allowance = (prior.get("payer_allowances") or {}).get(old_id) or {}

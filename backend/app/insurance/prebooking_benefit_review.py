@@ -1,6 +1,69 @@
 """Identify material and display-only evidence gaps without guessing plan terms."""
 
 from __future__ import annotations
+from app.insurance import identity, network_participation
+from app.logs.collection_audit import collection_event
+
+
+def arrival_candidate(estimate: dict | None, gaps: set[str]) -> dict | None:
+    """Expose only validated, independently collectible fixed advances.
+
+    A missing full-liability deductible or contracted service price can be
+    immaterial to this supported copay. Protection, service, product, network,
+    diagnosis, and conflicting copay/OOP gaps are never bypassed here.
+    """
+    result = estimate or {}
+    collection = result.get('collection') or {}
+    cents, basis = collection.get('amount_cents'), collection.get('basis')
+    scope = result.get('_pricing_scope') or {}
+    benefits = scope.get('benefits') or {}
+    rows = list((scope.get('priced_rows') or {}).values())
+    office_floor = rows[0].get('arrival_office_scope_floor') if len(rows) == 1 else None
+    floor_verified = bool(office_floor and basis in {'office_copay', 'invariant_service_share'}
+                          and type(cents) is int and type(office_floor.get('minimum_cents')) is int
+                          and type(office_floor.get('maximum_cents')) is int
+                          and 0 <= cents <= office_floor['minimum_cents'])
+    zero_verified = bool(floor_verified and basis == 'invariant_service_share'
+                         and office_floor['minimum_cents'] == office_floor['maximum_cents'] == cents == 0)
+    permitted_gaps = {'deductible', 'clinic_rate', 'payer_allowance'}
+    if floor_verified:
+        permitted_gaps |= {'out_of_pocket', 'cost_sharing'}
+    if (type(cents) is not int or cents <= 0 and not zero_verified or not gaps
+            or result.get('collection_blocker') or result.get('qmb_protected') or result.get('cost_share_protected')
+            or benefits.get('active') is not True or benefits.get('service_date_matches') is False
+            or not identity.patient_benefits_bound(scope.get('comparison') or {})
+            or not (network_participation.verified_in_network(benefits) or network_participation.verified_out_of_network(benefits))
+            or collection.get('decision') in {'deferred', 'deposit', 'protected', 'self_pay'}
+            or any(benefits.get(key) for key in ('has_secondary', 'reported_secondary_payer', 'source_errors',
+                         'coverage_dates_invalid', 'coverage_status_conflict', 'historical_only'))
+            or not gaps <= permitted_gaps
+            or basis not in {'office_copay', 'diagnostic_day_copay', 'invariant_service_share'}):
+        return None
+    return {'rule': 'rule_1', 'basis': basis, 'amount_cents': cents,
+            'remaining_liability_gaps': sorted(gaps), 'insurance_liability_resolved': zero_verified}
+
+
+def accept_arrival(candidate: dict | None, rule: str) -> dict | None:
+    if not candidate or rule != candidate['rule']:
+        return None
+    collection_event('prebooking_arrival_rule', stage='financial_evidence', source='calculator',
+                     outcome='accepted', basis=candidate['basis'], amount_cents=candidate['amount_cents'],
+                     tool_arguments={'rule': rule})
+    return candidate
+
+
+def supported_collection(current: dict) -> bool:
+    collection = current.get("collection") or {}
+    amount, basis = collection.get("amount_cents"), collection.get("basis")
+    if type(amount) is not int or amount < 0 or collection.get("decision") == "deferred":
+        return False
+    if basis in {"clinic_claim_deferral", "clinic_identity_deferral", "clinic_price_unavailable_deferral",
+                 "provisional_service_plan", "needs_review"}:
+        return False
+    if basis == "claim_after_service":
+        return (current.get("patient_min_cents") == current.get("patient_max_cents") == 0
+                and not current.get("financial_gaps") and not current.get("collection_blocker"))
+    return True
 
 
 def completeness(estimate: dict | None) -> dict[str, list[str] | bool]:
@@ -31,5 +94,4 @@ def completeness(estimate: dict | None) -> dict[str, list[str] | bool]:
             "insured_estimate_resolved": type(current.get("patient_min_cents")) is int
             and current.get("patient_min_cents") == current.get("patient_max_cents")
             and not {"payer_allowance", "diagnosis_applicability"}.intersection(current.get("financial_gaps") or []),
-            "collection_supported": (current.get("collection") or {}).get("amount_cents") is not None
-            and (current.get("collection") or {}).get("basis") not in {"clinic_claim_deferral", "clinic_identity_deferral"}}
+            "collection_supported": supported_collection(current)}
