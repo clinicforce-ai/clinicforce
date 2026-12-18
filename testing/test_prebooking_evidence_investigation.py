@@ -181,6 +181,7 @@ def test_exact_plan_rules_and_shared_deductible_reconcile_multiple_lines(include
 
 
 def test_medicare_advantage_missing_rate_can_use_approved_benchmark(monkeypatch):
+    from app.api.routers import commercial_estimator  # Initialize the normal estimate entry point.
     from app.api.routers.commercial_flow import commercial_previsit_rate_fallback as fallback
     from app.insurance import prebooking_reference_pricing as refs
 
