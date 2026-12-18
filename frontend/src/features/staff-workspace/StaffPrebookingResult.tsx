@@ -1,18 +1,12 @@
-import type {
-  PrebookingEstimate,
-  PrebookingPlan,
-  PrebookingTerms,
-} from '../../services/api/prebooking-eligibility'
+import type { PrebookingEstimate, PrebookingPlan } from '../../services/api/prebooking-eligibility'
 import InsuranceCards from '../insurance-card/InsuranceCards'
+import { BenefitTerms } from './PrebookingAmount'
 import { isPrebookingRateReference } from './prebookingHints'
 
 const money = (cents: number | null | undefined) =>
   cents == null
     ? 'Not calculated'
     : new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(cents / 100)
-
-const benefitMoney = (cents: number | null | undefined) =>
-  cents == null ? 'No confirmed amount for this visit' : money(cents)
 
 function issueText(issue: string) {
   const explanations: Record<string, string> = {
@@ -26,63 +20,6 @@ function issueText(issue: string) {
       'NMCT has no matched contract rate for this service and plan.',
   }
   return explanations[issue] || issue
-}
-
-function BenefitTerms({ terms }: { terms: PrebookingTerms }) {
-  return (
-    <dl className="prebooking-benefits">
-      <div>
-        <dt>Copay</dt>
-        <dd>{benefitMoney(terms.copay_cents)}</dd>
-      </div>
-      <div>
-        <dt>Coinsurance</dt>
-        <dd>
-          {terms.coinsurance_percent == null
-            ? 'No confirmed rate for this visit'
-            : `${terms.coinsurance_percent}%`}
-        </dd>
-      </div>
-      <div>
-        <dt>Annual deductible</dt>
-        <dd>{benefitMoney(terms.deductible_annual_cents)}</dd>
-      </div>
-      <div>
-        <dt>Deductible remaining</dt>
-        <dd>{benefitMoney(terms.deductible_remaining_cents)}</dd>
-      </div>
-      <div>
-        <dt>
-          {terms.oop_scope === 'family'
-            ? 'Annual family out-of-pocket max'
-            : 'Annual out-of-pocket max'}
-        </dt>
-        <dd>{benefitMoney(terms.oop_annual_cents)}</dd>
-      </div>
-      <div>
-        <dt>
-          {terms.oop_scope === 'family'
-            ? 'Family out-of-pocket remaining'
-            : 'Out-of-pocket remaining'}
-        </dt>
-        <dd>{benefitMoney(terms.oop_remaining_cents)}</dd>
-      </div>
-      {terms.separate_copay_limit && (
-        <>
-          <div>
-            <dt>Individual copay limit remaining</dt>
-            <dd>{benefitMoney(terms.copay_remaining_cents)}</dd>
-          </div>
-          {terms.copay_family_remaining_cents != null && (
-            <div>
-              <dt>Family copay limit remaining</dt>
-              <dd>{benefitMoney(terms.copay_family_remaining_cents)}</dd>
-            </div>
-          )}
-        </>
-      )}
-    </dl>
-  )
 }
 
 export default function StaffPrebookingResult({

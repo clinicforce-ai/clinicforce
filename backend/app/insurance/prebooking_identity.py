@@ -103,7 +103,7 @@ def _history(practices: list[str], details: dict, payer: dict) -> tuple[list[dic
                reason=status if status in {"object_access_denied", "object_not_found", "invalid_digest",
                                             "object_scope_mismatch", "source_unavailable"} else None)
         if found:
-            candidates.append({**found, "_retained_chart_id": row["chart"]} if row.get("chart") else found)
+            candidates.append({**found, "_retained_chart_id": row.get("chart"), "_retained_payer_label": row.get("payer_label")})
         unavailable |= status in {"source_unavailable", "object_access_denied", "object_not_found", "invalid_digest"}
     if unavailable and not candidates:
         raise RuntimeError("The matching protected eligibility evidence could not be read.")
@@ -190,6 +190,10 @@ async def resolve(practice_id: str, details: dict, payer: dict, service_date: st
                             if row.get("_retained_chart_id") and _person_key(row) == retained_key})
         if chart_ids:
             canonical[retained_key]["_retained_chart_ids"] = chart_ids
+        labels = sorted({row["_retained_payer_label"] for row in historical if row.get("_retained_payer_label")
+                         and _person_key(row) == retained_key})
+        if labels:
+            canonical[retained_key]["_retained_payer_labels"] = labels
     demographics = {(identity.normalized(row["given_name"]), identity.normalized(row["family_name"])): row
                     for row in [*(intakes or []), *canonical.values()]}
     # An intake is a search hint. An exact chart, active member policy, and payer corroborate it.
@@ -230,8 +234,10 @@ async def resolve(practice_id: str, details: dict, payer: dict, service_date: st
     if policy and policy.get("given_name") and policy.get("family_name") and _person_key(policy) == key and not enriched.get("subscriber_birth_date"):
         enriched = {**enriched, "subscriber_birth_date": policy.get("subscriber_birth_date")}
     _event("identity_resolution", "matched", start, 1)
-    return Resolution("matched", {**_projection(enriched), **({"_retained_chart_ids": enriched["_retained_chart_ids"]}
-        if retained_key == key and enriched.get("_retained_chart_ids") else {})}, policy, retained_payer_identity=retained_key == key)
+    verified = _projection(enriched)
+    if retained_key == key:
+        verified.update({field: enriched[field] for field in ("_retained_chart_ids", "_retained_payer_labels") if enriched.get(field)})
+    return Resolution("matched", verified, policy, retained_payer_identity=retained_key == key)
 
 
 def _projection(details: dict) -> dict:

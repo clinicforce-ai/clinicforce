@@ -331,9 +331,13 @@ async def recover(client, details: dict, trial_details: dict, payer: dict, provi
         if any(details.get(field) and identity.normalized(details[field]) != identity.normalized(bound.get(field))
                for field in ("given_name", "family_name")):
             return None
-        current = await prebooking_ecw.replacement_policy(practice_id, {**details, **bound}, payer, service_date)
+        # A retained receipt can establish a previously verified payer route
+        # for the exact clinic insurance label even if the directory no longer
+        # lists that label. Its only use here is to select the chart candidate.
+        chart_payer = {**payer, "names": list(dict.fromkeys([*(payer.get("names") or []), *(bound.get("_retained_payer_labels") or [])]))}
+        current = await prebooking_ecw.replacement_policy(practice_id, {**details, **bound}, chart_payer, service_date)
         if (not current or not current.get("member_id") or not current.get("source")
-                or not prebooking_ecw.matches_payer(current.get("insurer_text") or "", payer)
+                or not prebooking_ecw.matches_payer(current.get("insurer_text") or "", chart_payer)
                 or identity.normalized(current["member_id"]) == identity.normalized(details["member_id"])):
             return None
         proposed = {**details, **prebooking_identity._projection(current), "member_id": current["member_id"],

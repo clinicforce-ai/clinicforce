@@ -429,14 +429,16 @@ def test_rejected_member_can_recover_exact_current_chart_policy(monkeypatch, ret
     from testing.test_prebooking_financial_agent import PERSON, PAYER, DAY, NPI, payer_response
     from app.insurance import prebooking_identity, prebooking_agent
 
-    bound = {"given_name": PERSON["given_name"], "family_name": PERSON["family_name"], "relationship": "self"}
+    bound = {"given_name": PERSON["given_name"], "family_name": PERSON["family_name"], "relationship": "self",
+             "_retained_payer_labels": ["Archived clinic payer label"]}
     monkeypatch.setattr(prebooking_identity, "resolve", AsyncMock(return_value=prebooking_identity.Resolution(
         "matched", bound, retained_payer_identity=retained)))
-    policy = {**bound, "member_id": "CURRENT-MEMBER", "insurer_text": PAYER["displayName"],
+    policy = {**bound, "member_id": "CURRENT-MEMBER", "insurer_text": "Archived clinic payer label",
               "source": {"_patient_id": "verified-chart"}, "multiple": True}
     async def chart(_, details, payer, date):
         assert details["member_id"] == PERSON["member_id"] and details["birth_date"] == PERSON["birth_date"]
-        assert details["given_name"] == PERSON["given_name"] and payer == PAYER and date == DAY
+        assert details["given_name"] == PERSON["given_name"] and payer["stediId"] == PAYER["stediId"] and date == DAY
+        assert "Archived clinic payer label" in payer["names"]
         return policy
     chart_read = AsyncMock(side_effect=chart)
     monkeypatch.setattr(prebooking_ecw, "replacement_policy", chart_read)

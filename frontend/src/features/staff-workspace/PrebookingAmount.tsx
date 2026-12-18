@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react'
 import type {
   CollectionDecision,
   EligibilityVerification,
+  PrebookingTerms,
 } from '../../services/api/prebooking-eligibility'
 
 const currency = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' })
@@ -62,5 +63,65 @@ export default function PrebookingAmount({
       {eligibility && decision !== 'self_pay' && <small>{eligibilityLabel[eligibility]}</small>}
       <small>{message}</small>
     </div>
+  )
+}
+
+const benefitMoney = (cents: number | null | undefined) =>
+  cents == null ? 'No confirmed amount for this visit' : currency.format(cents / 100)
+
+export function BenefitTerms({ terms }: { terms: PrebookingTerms }) {
+  return (
+    <dl className="prebooking-benefits">
+      <div>
+        <dt>Copay</dt>
+        <dd>{benefitMoney(terms.copay_cents)}</dd>
+      </div>
+      <div>
+        <dt>Coinsurance</dt>
+        <dd>
+          {terms.coinsurance_percent == null
+            ? 'No confirmed rate for this visit'
+            : `${terms.coinsurance_percent}%`}
+        </dd>
+      </div>
+      <div>
+        <dt>Annual deductible</dt>
+        <dd>{benefitMoney(terms.deductible_annual_cents)}</dd>
+      </div>
+      <div>
+        <dt>Deductible remaining</dt>
+        <dd>{benefitMoney(terms.deductible_remaining_cents)}</dd>
+      </div>
+      <div>
+        <dt>
+          {terms.oop_scope === 'family'
+            ? 'Annual family out-of-pocket max'
+            : 'Annual out-of-pocket max'}
+        </dt>
+        <dd>{benefitMoney(terms.oop_annual_cents)}</dd>
+      </div>
+      <div>
+        <dt>
+          {terms.oop_scope === 'family'
+            ? 'Family out-of-pocket remaining'
+            : 'Out-of-pocket remaining'}
+        </dt>
+        <dd>{benefitMoney(terms.oop_remaining_cents)}</dd>
+      </div>
+      {terms.separate_copay_limit && (
+        <>
+          <div>
+            <dt>Individual copay limit remaining</dt>
+            <dd>{benefitMoney(terms.copay_remaining_cents)}</dd>
+          </div>
+          {terms.copay_family_remaining_cents != null && (
+            <div>
+              <dt>Family copay limit remaining</dt>
+              <dd>{benefitMoney(terms.copay_family_remaining_cents)}</dd>
+            </div>
+          )}
+        </>
+      )}
+    </dl>
   )
 }

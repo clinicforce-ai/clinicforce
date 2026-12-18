@@ -92,6 +92,8 @@ async def corroborate(practice_id: str, details: dict, payer: dict, service_date
     if not ecw_backend.configured():
         _source_unavailable("ecw_policy", "ecw_not_configured")
         return None
+    if details.get("_retained_payer_labels"):
+        payer = {**payer, "names": list(dict.fromkeys([*(payer.get("names") or []), *details["_retained_payer_labels"]]))}
     policy = None
     try:
         policy = await asyncio.wait_for(_demographic_policy(details, payer, service_date), 6)

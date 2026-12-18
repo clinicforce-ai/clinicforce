@@ -82,7 +82,8 @@ def historical_responses(practices: list[str], member: str, dob: str) -> list[di
         projection = """SELECT matches.practice_id, matches.id,
                    c.workflow_json::jsonb->>'previsit_raw_object_key' AS object_key,
                    c.workflow_json::jsonb->>'previsit_raw_sha256' AS digest,
-                   c.workflow_json::jsonb #>> '{previsit_context,source,_patient_id}' AS chart
+                   c.workflow_json::jsonb #>> '{previsit_context,source,_patient_id}' AS chart,
+                   c.workflow_json::jsonb #>> '{previsit_context,result,payer}' AS payer_label
               FROM matches JOIN insurance_cases c USING (practice_id, id)"""
         rows = db.execute(f"""WITH matches AS ({" UNION ".join(queries)} LIMIT %s) {projection}""",
             (*((practices, member, dob, dob.replace("-", "")) * len(queries)), MAX_CANDIDATES + 1)).fetchall()
