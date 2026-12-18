@@ -938,6 +938,40 @@ def test_aetna_fee_basis_can_complete_unsaved_office_collection(fee_basis, decis
     assert completed["collection"]["estimated_patient_responsibility_cents"] == (1390 if decision == "insured" else None)
 
 
+@pytest.mark.parametrize("authorized,expected", [(True, 3200), (False, 0)])
+def test_out_of_network_fixed_copay_without_allowance(authorized, expected):
+    from test_collection_guidance import scenario
+    from testing.synthetic_policy import COPAY_POLICY
+
+    case = scenario(3200)
+    comparison = {"status": "matched", "binding": "synthetic", "match_version": 2}
+    benefits = case["benefits"]
+    benefits.update(identity=comparison, active=True, service_date_matches=True,
+        network_status="out_of_network", network_source="payer_participation_message",
+        deductible_remaining_cents=0, deductible_applies=False, oop_remaining_cents=15200,
+        coinsurance_percent="0")
+    price = case["price_range"]
+    price.update(complete=False, patient_min_cents=None, patient_max_cents=None)
+    line = price["lines"][0]
+    line.update(allowed_cents=None, calculation=None, allowed_basis=None, rate_resolution={"status": "RATE_UNAVAILABLE"})
+    line["benefits"].update(benefits, copay_cents=3200, copay_period="VISIT", copay_id="exact-oop-office",
+        reported_options=[{"id": "exact-oop-office", "kind": "copay", "service_type_code": "98",
+            "amount_cents": 3200, "network": "OUT_OF_NETWORK", "time_period": "VISIT"}])
+    selected = [{"id": line["id"], "code": line["code"], "units": 1}]
+    policy = {**COPAY_POLICY, "allow_supported_oon_advance": authorized}
+    with patch.object(staff_prebooking.commercial_store, "list_connections", return_value=[
+            {"stedi_payer_id": "EXAMPLE", "rules": {"collection_policy": policy}}]):
+        collection = staff_prebooking._prospective_collection(network_participation.NMCT_PRACTICE_ID,
+            "EXAMPLE", benefits, comparison, price, selected, None, False)
+    result = prebooking_cash.finalize({"collection": collection, "network_status": "out_of_network",
+        "coverage": {"status": "active_today"}}, network_participation.NMCT_PRACTICE_ID, PAYER,
+        "2026-12-17", selected)
+    assert result["collection"]["amount_cents"] == expected
+    assert result["collection"]["basis"] == ("office_copay" if authorized else "clinic_claim_deferral")
+    assert result["collection"]["decision"] == ("partial" if authorized else "deferred")
+    assert result["collection"]["estimated_patient_responsibility_cents"] is None
+
+
 def test_estimate_route_reuses_explicit_office_terms_from_general_check():
     async def run():
         payload = response()

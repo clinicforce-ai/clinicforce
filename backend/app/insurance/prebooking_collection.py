@@ -53,16 +53,19 @@ def _prospective_collection(practice_id: str, payer_id: str, benefits: dict, com
     missing = {"amount_cents": None, "basis": "needs_review", "reason":
                "ClinicForce did not calculate one patient share for these services or find an applicable fixed office copay in the insurer's reply.",
                "components": None}
+    policy = configured_policy(practice_id, payer_id)
+    in_network = network_participation.verified_in_network(benefits)
+    approved_oon = (network_participation.verified_out_of_network(benefits)
+                    and policy.get("allow_supported_oon_advance") is True)
     office_copay_candidate = (network_participation.is_nmct_practice(practice_id)
         and benefits.get("active") is True and identity.patient_benefits_bound(comparison)
-        and network_participation.verified_in_network(benefits)
+        and (in_network or approved_oon)
         and price.get("mode") == "services" and len(lines) == 1
         and len(price.get("lines") or []) == 1
         and price["lines"][0].get("id") == lines[0]["id"]
         and visit_estimate.clinical_group(lines[0]["code"]) == "visit")
     if not ready and not office_copay_candidate:
         return missing
-    policy = configured_policy(practice_id, payer_id)
     evidence = {"prebooking": True, "benefits": benefits, "identity": comparison, "price_range": price, "payer": payer_name,
                 "codes": lines, "selected_ids": [row["id"] for row in lines],
                 "network_evidence": network_evidence, "payment_mode": "insurance",
@@ -70,7 +73,7 @@ def _prospective_collection(practice_id: str, payer_id: str, benefits: dict, com
                 "prebooking_medicare_assignment": medicare_assignment,
                 "service_selection_status": "confirmed",
                 "plan_details": {"stedi": benefits.get("plan_details") or {}},
-                "nmct_fixed_office_copay_advance_enabled": office_copay_candidate,
+                "nmct_fixed_office_copay_advance_enabled": office_copay_candidate and in_network,
                 "collection_policy": policy}
     try:
         guidance = collection_guidance.build(evidence, review)
