@@ -86,6 +86,9 @@ def collection_event(event: str, *, practice_id: str | None = None, intake_id: s
         keys = {"allowed_cents", "patient_cents", "plan_cents", "copay_cents", "deductible_remaining_cents",
                 "oop_remaining_cents", "charged_deductible_cents", "charged_copay_cents", "charged_coinsurance_cents"}
         data["financial_values"] = {key: value for key, value in financial_values.items() if key in keys and type(value) is int}
+        percent = financial_values.get("coinsurance_percent")
+        if isinstance(percent, str) and re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{1,4})?", percent) and float(percent) <= 100:
+            data["financial_values"]["coinsurance_percent"] = percent
     if tool_arguments or tool_options:
         # These argument fields are server-enumerated service or evidence handles.
         # Never serialize arbitrary model text, public query strings or identifiers.

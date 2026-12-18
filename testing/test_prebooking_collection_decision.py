@@ -196,6 +196,50 @@ def test_agent_continues_after_source_timeout_and_recalculates():
     assert recovered == {"amount_cents": 1780, "basis": "office_copay"}
 
 
+def test_plan_discovery_retries_transient_read_failure_and_reconciles_virtual_cost_share():
+    import asyncio
+    import httpx
+    from app.insurance import prebooking_agent
+
+    calls = []
+    recovered = {}
+
+    async def discover():
+        calls.append("plan_document")
+        if len(calls) == 1:
+            raise httpx.ReadTimeout("unavailable")
+        recovered.update(amount_cents=0, deductible_applies=False)
+
+    recovery = prebooking_agent.Recovery(stage="financial_evidence", max_actions=4)
+    asyncio.run(recovery.run({"discover_plan_identity": discover}, {"gap": "deductible"},
+                            stop=lambda: "benefits_reconciled" if recovered else None))
+    assert calls == ["plan_document", "plan_document"]
+    assert recovered == {"amount_cents": 0, "deductible_applies": False}
+    assert recovery.stop_reason == "benefits_reconciled"
+
+
+def test_source_http_error_retry_is_bounded_and_excludes_paid_and_denied_requests():
+    import asyncio
+    import httpx
+    from app.insurance import prebooking_agent
+
+    for tool, status, expected in (("discover_plan_identity", 503, 2),
+                                   ("discover_plan_identity", 403, 1),
+                                   ("targeted_service_inquiry", 503, 1)):
+        calls = []
+
+        async def unavailable():
+            calls.append(tool)
+            request = httpx.Request("GET", "https://example.invalid")
+            raise httpx.HTTPStatusError("unavailable", request=request,
+                                        response=httpx.Response(status, request=request))
+
+        recovery = prebooking_agent.Recovery(stage="financial_evidence", max_actions=4)
+        asyncio.run(recovery.run({tool: unavailable}, {"gap": "deductible"}))
+        assert len(calls) == expected
+        assert recovery.stop_reason == "no_available_tools"
+
+
 def test_wellcare_texas_medical_evidence_gap_returns_verified_provider_contact():
     from app.insurance import network_participation, prebooking_knowledge
 

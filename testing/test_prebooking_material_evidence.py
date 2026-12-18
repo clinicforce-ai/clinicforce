@@ -154,3 +154,39 @@ def test_mixed_cost_share_separate_caps_require_documented_relation(relation, se
     assert result['patient_cents'] + result['plan_cents'] == 12000
     with pytest.raises(commercial.CommercialError, match='Separate copay'):
         commercial.estimate(lines, {**terms, 'copay_limit_relation': None}, rules)
+
+
+def test_calculation_audit_links_line_handles_without_private_payload():
+    import json
+    import logging
+    from app.insurance import prebooking_trace
+    from app.logs.collection_audit import logger
+
+    events = []
+    class Capture(logging.Handler):
+        def emit(self, record):
+            events.append(json.loads(record.getMessage()))
+    capture = Capture()
+    logger.addHandler(capture)
+    try:
+        prebooking_trace.calculation({'_pricing_scope': {'priced_rows': {
+            '99213:0': {'id': '99213:0', 'allowed_cents': 10000, 'allowed_basis': 'payer_fee_schedule',
+                        'benefits': {'selected_benefit_ids': ['plans[0].benefits.coInsurance[2]'],
+                                     'diagnosis_rejected_ids': ['plans[0].benefits.coPayment[3]', 'private-member-identifier'],
+                                     'coinsurance_percent': '20', 'member_id': 'private-member-identifier'},
+                        'calculation': {'patient_cents': 2000, 'plan_cents': 8000, 'charged_coinsurance_cents': 2000}},
+            '95886:1': {'id': '95886:1', 'allowed_cents': 5000, 'benefits': {'selected_benefit_ids': None},
+                        'calculation': {'patient_cents': 1000, 'plan_cents': 4000}}}},
+            'collection': {'amount_cents': 3000, 'basis': 'anticipated_services'}})
+    finally:
+        logger.removeHandler(capture)
+    line = [event for event in events if event['event'] == 'prebooking_calculation_line']
+    assert [event['tool_arguments']['line'] for event in line] == ['99213:0', '95886:1']
+    assert line[0]['financial_values']['patient_cents'] == 2000
+    assert line[0]['financial_values']['coinsurance_percent'] == '20'
+    assert line[0]['evidence_paths'] == ['plans[0].benefits.coInsurance[2]']
+    rejected = next(event for event in events if event['event'] == 'prebooking_calculation_evidence')
+    assert rejected['tool_arguments']['line'] == '99213:0'
+    assert rejected['reason_code'] == 'diagnosis_mismatch'
+    assert rejected['evidence_paths'] == ['plans[0].benefits.coPayment[3]']
+    assert 'private-member-identifier' not in json.dumps(events)

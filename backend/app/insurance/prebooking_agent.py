@@ -15,6 +15,11 @@ from psycopg import Error as DatabaseError
 from app.insurance import prebooking_runtime
 from app.logs.collection_audit import collection_event
 
+_RETRYABLE_READS = {"discover_plan_identity", "research_plan_documents", "find_public_documents",
+                    "read_public_document", "find_library_documents", "search_library_document",
+                    "read_clinical_library", "read_financial_policy", "read_historical_claim_evidence",
+                    "read_clinical_orders", "discover_provider_contact"}
+
 
 def _choose(actions: list[str], facts: dict) -> str | None:
     response = prebooking_runtime._converse(
@@ -38,6 +43,12 @@ class Recovery:
     stage: str = "eligibility"
     stop_reason: str = "no_available_tools"
     last_action: str = ""
+
+    def allow_retry(self, scope: tuple[str, str]) -> None:
+        retry_scope = (scope[0], scope[1] + ":source_retry")
+        if retry_scope not in self.scopes:
+            self.scopes.add(retry_scope)
+            self.scopes.discard(scope)
 
     def note(self, name: str, outcome: str, start: float) -> None:
         self.attempts[name] = outcome
@@ -103,15 +114,9 @@ class Recovery:
                 else:
                     result = await available[chosen]()
             except asyncio.TimeoutError:
-                if chosen in {"discover_plan_identity", "research_plan_documents", "find_public_documents",
-                               "read_public_document", "find_library_documents", "search_library_document",
-                               "read_clinical_library", "read_financial_policy", "read_historical_claim_evidence",
-                               "targeted_service_inquiry", "targeted_category_inquiry", "check_payer_coordination",
+                if chosen in _RETRYABLE_READS | {"targeted_service_inquiry", "targeted_category_inquiry", "check_payer_coordination",
                                "verify_secondary_benefits", "check_medicare_protection"}:
-                    retry_scope = (chosen, keys[chosen][1] + ":source_retry")
-                    if retry_scope not in self.scopes:
-                        self.scopes.add(retry_scope)
-                        self.scopes.discard(keys[chosen])
+                    self.allow_retry(keys[chosen])
                 self.note(chosen, "source_deadline", start)
                 if execution:
                     execution.record(step_ref, "source_deadline")
@@ -122,11 +127,16 @@ class Recovery:
                         break
                 continue
             except (httpx.HTTPError, DatabaseError, RuntimeError, ValueError, TypeError, KeyError, ImportError) as exc:
+                status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
+                if chosen in _RETRYABLE_READS and (isinstance(exc, httpx.RequestError) or
+                        status in {408, 429} or status is not None and status >= 500):
+                    self.allow_retry(keys[chosen])
                 reason = ("database_unavailable" if isinstance(exc, DatabaseError) else
                           "source_http_error" if isinstance(exc, httpx.HTTPError) else
                           "integration_error" if isinstance(exc, (RuntimeError, ImportError)) else "invalid_evidence")
                 self.note(chosen, "source_error", start)
-                collection_event("prebooking_evidence_rejected", stage=self.stage, source=chosen, reason_code=reason)
+                collection_event("prebooking_evidence_rejected", stage=self.stage, source=chosen, reason_code=reason,
+                                 http_status=status)
                 if execution:
                     execution.record(step_ref, "source_error", {"reason": reason})
                     if checkpoint:
