@@ -145,6 +145,7 @@ export default function StaffPrebookingResult({
                     ? 'Conditional estimate'
                     : 'Estimate ready'
                   : 'Arrival amount ready'
+  const chosenReferences = result.deposit_lines ?? result.pricing_reference_lines ?? []
   const networkSource =
     result.network_status === 'unknown'
       ? null
@@ -327,39 +328,23 @@ export default function StaffPrebookingResult({
             <strong>What to say:</strong> “{result.payer_call.script}”
           </p>
           <p className="staff-small staff-muted">
-            Keep collection on hold until the payer confirms these details.
+            Use the payer’s response to reconcile the patient balance.
           </p>
         </section>
       )}
-      {result.collection.decision === 'deposit' && (result.deposit_lines?.length ?? 0) > 0 && (
+      {chosenReferences.length > 0 && (
         <div className="prebooking-cost-card" role="note">
-          <span>Clinic deposit references for planned services</span>
+          <span>Approved pricing references</span>
           <ul>
-            {result.deposit_lines?.map((line) => (
-              <li key={line.code}>
+            {chosenReferences.map((line, index) => (
+              <li key={`${line.code}-${index}`}>
                 CPT {line.code} × {line.units}: {money(line.amount_cents)} · {line.source}
-                {line.basis !== 'clinic_cash_schedule' ? ' (fee benchmark)' : ''}
               </li>
             ))}
           </ul>
-          <small>
-            These references set a refundable advance, not the insurer’s allowed amounts.
-          </small>
+          <small>These rates are references for planning or a refundable deposit.</small>
         </div>
       )}
-      {result.collection.decision !== 'deposit' &&
-        Boolean(result.pricing_reference_lines?.length) && (
-          <section className="prebooking-service-benefits">
-            <h3>Approved pricing references</h3>
-            <ul>
-              {result.pricing_reference_lines?.map((line, index) => (
-                <li key={`${line.code}-${index}`}>
-                  {line.code} × {line.units} · {money(line.amount_cents)} · {line.source}
-                </li>
-              ))}
-            </ul>
-          </section>
-        )}
       {result.cash_reference && result.collection.basis !== 'refundable_clinic_deposit' && (
         <div className="prebooking-cost-card" role="note">
           <span>Clinic direct-pay price reference</span>
