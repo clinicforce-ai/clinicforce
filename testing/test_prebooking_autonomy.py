@@ -353,3 +353,48 @@ def test_retained_raw_medicare_271_binds_exact_subscriber_when_json_omits_demogr
         row, {**details, "birth_date": "1980-01-03"}, payer)[0] is None
     payload["subscriber"] = {"name": {"person": {"lastName": "CONFLICT"}}}
     assert prebooking_identity._historical_candidate(row, details, payer)[0] is None
+
+
+@pytest.mark.parametrize("chart_name,chart_relationship,chart_subscriber,expected", [
+    ("Pat", "self", "Pat", "matched"),
+    ("Other", "self", "Other", "conflict"),
+    ("Pat", "dependent", "Other", "conflict"),
+])
+def test_retained_payer_relationship_reconciles_exact_chart(monkeypatch, chart_name, chart_relationship,
+                                                           chart_subscriber, expected):
+    from app.insurance import prebooking, prebooking_identity, prebooking_identity_recovery
+
+    details = {"member_id": "SYNTHETIC", "birth_date": "1980-01-01",
+               "given_name": "", "family_name": "", "relationship": "self"}
+    retained = {"given_name": "Pat", "family_name": "Example", "relationship": "dependent",
+                "subscriber_given_name": "Sam", "subscriber_family_name": "Example"}
+    chart = {**retained, "given_name": chart_name, "relationship": chart_relationship,
+             "subscriber_given_name": chart_subscriber, "subscriber_birth_date": "1980-01-01",
+             "member_id": details["member_id"], "source": {"_patient_id": "synthetic"}}
+    monkeypatch.setattr(prebooking_identity, "_history", lambda *_: ([], False))
+    monkeypatch.setattr(prebooking_identity, "_recent", lambda *_: [retained])
+    monkeypatch.setattr(prebooking_identity, "_intake_names", lambda *_: [])
+    monkeypatch.setattr(prebooking_ecw, "corroborate", AsyncMock(return_value=chart))
+    monkeypatch.setattr(prebooking_identity_recovery.prebooking_ecw_index.network_participation,
+                        "is_nmct_practice", lambda *_: True)
+    monkeypatch.setattr(prebooking_identity_recovery.prebooking_ecw_index, "secret_key", lambda: "synthetic")
+    monkeypatch.setattr(prebooking_identity_recovery.ecw_backend, "configured", lambda: True)
+    monkeypatch.setattr(prebooking_identity_recovery.prebooking_ecw_index, "resolve",
+                        AsyncMock(return_value=(chart, "identity_verified")))
+    monkeypatch.setattr(prebooking_identity_recovery, "exact_ecw_policy", AsyncMock(return_value=(None, "unavailable")))
+    monkeypatch.setattr(prebooking_identity_recovery.prebooking_card_evidence, "recover", AsyncMock(return_value=None))
+    monkeypatch.setattr(prebooking_identity_recovery.prebooking_diagnostics, "read", lambda: {})
+    monkeypatch.setattr(prebooking_identity_recovery.prebooking_agent, "_choose", lambda *_: "search_clinic_identity")
+
+    result = asyncio.run(prebooking_identity_recovery.discover("clinic", details, {"stediId": "EXAMPLE"}, "2026-12-17"))
+    assert result.outcome == expected
+    if expected == "matched":
+        assert result.retained_payer_identity and result.details == retained
+        request_details = {**details, **result.details}
+        assert not request_details.get("subscriber_birth_date")
+        body = prebooking.request_body(request_details, {"stediId": "EXAMPLE"}, {"npi": "1234567893"})
+        assert body["subscriber"]["name"]["person"]["firstName"] == "Sam"
+        assert body["dependent"]["name"]["person"]["firstName"] == "Pat"
+        assert "dateOfBirth" not in body["subscriber"]
+        payer_reply = {"subscriber": {**body["subscriber"], "memberId": details["member_id"]}, "dependent": body["dependent"]}
+        assert prebooking.matches_identity(payer_reply, request_details)
