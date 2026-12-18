@@ -9,6 +9,7 @@ import { ticTreatmentRows } from './ticTreatmentRows'
 import { uhcNmCardPlan } from './uhcNmOfficeReference'
 import type { CommercialEstimateModel } from './useCommercialEstimateModel'
 import { dbsCodingIssue } from './dbsCodingDisplay'
+import { isUncodedBookedZeroArrival } from './isClinicZeroArrival'
 
 export function commercialAllowedTotalRow(
   result: PrevisitEstimate,
@@ -310,10 +311,7 @@ export function commercialCptRows(
     result.fee_proxy_estimate?.basis === 'bcbstx_uhc_dsnp_office_proxy'
       ? result.fee_proxy_estimate
       : null
-  const uncodedDeferral =
-    result.collection_guidance?.collection_rule?.reference ===
-      'NMCT booked visit provisional CPT no-advance rule' &&
-    result.collection_guidance.amount_cents === 0
+  const uncodedDeferral = isUncodedBookedZeroArrival(result)
   const zeroOopAlternatives =
     supportedAmount &&
     result.price_range?.mode === 'alternatives' &&

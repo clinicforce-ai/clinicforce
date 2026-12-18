@@ -96,20 +96,6 @@ assert.doesNotMatch(arrival, /Confirm DBS programming code|95971/)
 const model = deriveCommercialEstimateView({ result: zeroSaved, appointments: [],
   selectedVisit: null, busy: null, error: null, readOnly: true, recovering: false })
 assert.doesNotMatch(model.summaryExplanation || '', /95971/)
-const server = await createServer({ root: new URL('../frontend/', import.meta.url).pathname,
-  server: { middlewareMode: true }, appType: 'custom' })
-try {
-  const { RequirementCards } = await server.ssrLoadModule(
-    '/src/features/commercial-estimate/EstimatePanels.tsx')
-  const cards = renderToStaticMarkup(React.createElement(RequirementCards, {
-    result: saved, readOnly: true, payerName: 'Aetna',
-  }))
-  assert.match(cards, /Document the planned CPT in eCW/)
-  assert.doesNotMatch(cards, /95971/)
-} finally {
-  await server.close()
-}
-console.log('DBS saved view excludes invalid CPT terms and identifies earlier-date benefit reference')
 
 const uncodedDbs = {
   ...noAdvance,
@@ -141,3 +127,25 @@ const uncodedTable = renderToStaticMarkup(React.createElement(CommercialCostBrea
 assert.match(uncodedTable, /Amount to collect at visit.*\$0\.00/s)
 assert.match(uncodedTable, /95983.*95970/s)
 assert.doesNotMatch(uncodedTable + uncodedHeadline, /Visit amount pending|No CPTs selected|No priced CPTs selected/)
+
+const server = await createServer({ root: new URL('../frontend/', import.meta.url).pathname,
+  server: { middlewareMode: true }, appType: 'custom' })
+try {
+  const { RequirementCards } = await server.ssrLoadModule(
+    '/src/features/commercial-estimate/EstimatePanels.tsx')
+  const cards = renderToStaticMarkup(React.createElement(RequirementCards, {
+    result: saved, readOnly: true, payerName: 'Aetna',
+  }))
+  assert.match(cards, /Document the planned CPT in eCW/)
+  assert.doesNotMatch(cards, /95971/)
+  const uncodedCards = renderToStaticMarkup(React.createElement(RequirementCards, {
+    result: { ...uncodedDbs, requirement_evidence: {
+      referral: { status: 'Verification required' }, authorization: { status: 'Verification required' },
+    } }, readOnly: true, payerName: 'United Healthcare',
+  }))
+  assert.match(uncodedCards, /Check procedure requirements when the anticipated CPT is known/)
+  assert.doesNotMatch(uncodedCards, /Document the planned CPT in eCW/)
+} finally {
+  await server.close()
+}
+console.log('DBS saved view excludes invalid CPT terms and identifies earlier-date benefit reference')

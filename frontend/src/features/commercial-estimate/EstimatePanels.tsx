@@ -8,6 +8,7 @@ import ConflictingOopRows from './ConflictingOopRows'
 import { oopConflictReason } from './oopConflictReason'
 import AssumedAetnaRequirements from './AssumedAetnaRequirements'
 import { dbsCodingIssue } from './dbsCodingDisplay'
+import { isUncodedBookedZeroArrival } from './isClinicZeroArrival'
 export function ApplicableBenefits({
   result,
   readOnly = false,
@@ -448,7 +449,8 @@ export function RequirementCards({
   const plannedCodes = result.codes?.map((row) => row.code)
   if (result.collection_guidance?.basis === 'aetna_clinic_assumed_televisit')
     return <AssumedAetnaRequirements />
-  const needsCodeSelection = result.price_range?.mode === 'alternatives'
+  const uncodedDeferral = isUncodedBookedZeroArrival(result)
+  const needsCodeSelection = result.price_range?.mode === 'alternatives' || uncodedDeferral
   const bothAwaitCode =
     !!dbsCodingIssue(result) ||
     (result.requirement_evidence?.referral?.status === 'Verification required' &&
@@ -461,11 +463,13 @@ export function RequirementCards({
         <div className="requirement-content">
           Referral and prior authorization
           <strong>
-            {needsCodeSelection
-              ? result.provisional_scenario?.kind === 'ncs_study_count'
-                ? 'Choose a planning study-count level to narrow these rules'
-                : 'Choose an anticipated CPT level to narrow these rules'
-              : 'Document the planned CPT in eCW'}
+            {uncodedDeferral
+              ? 'Check procedure requirements when the anticipated CPT is known'
+              : needsCodeSelection
+                ? result.provisional_scenario?.kind === 'ncs_study_count'
+                  ? 'Choose a planning study-count level to narrow these rules'
+                  : 'Choose an anticipated CPT level to narrow these rules'
+                : 'Document the planned CPT in eCW'}
           </strong>
         </div>
       </div>
