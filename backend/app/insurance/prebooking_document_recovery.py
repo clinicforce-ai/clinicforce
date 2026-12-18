@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from fastapi.concurrency import run_in_threadpool
 
+from app.logs.collection_audit import collection_event
 from app.insurance import commercial, cpt_rules, prebooking_document_rules, prebooking_library, prebooking_public_plans, prebooking_runtime
 
 
@@ -23,17 +24,22 @@ class DocumentRecovery:
         self.rate_key = None
         self.claim_scope = None
         self.claim_key = None
+        self.reviewed_documents = set()
         self.claim_evidence = None
         self.product = commercial.plan_details(payload)
 
     async def catalog_clinic(self):
         self.clinic = await run_in_threadpool(prebooking_library.document_catalog,
                                              self.practice, self.payer, self.payload)
+        collection_event("prebooking_document_catalog", stage="financial_evidence", source="clinic_library",
+                         outcome="catalog_read", count=len(self.clinic))
         return None
 
     async def catalog_public(self):
         self.public = await run_in_threadpool(prebooking_public_plans.discover_documents,
             self.payer["displayName"], self.product.get("names") or [], self.day[:4], self.payer)
+        collection_event("prebooking_document_catalog", stage="financial_evidence", source="public_publisher",
+                         outcome="catalog_read", count=len(self.public))
         return None
 
     def set_topics(self, gaps: set, lines: list[dict] | None = None, provider: dict | None = None,
@@ -72,7 +78,6 @@ class DocumentRecovery:
                      if f"{handle}:{topic}:{section}" not in self.searched[source]]
         requested = args.get("topic"), args.get("section", "general")
         topic, section = requested if requested in remaining else remaining[0]
-        from app.logs.collection_audit import collection_event
         collection_event("prebooking_document_query", stage="financial_evidence",
                          source="search_library_document" if source == "clinic" else "read_public_document",
                          tool_arguments={"document": handle, "topic": topic, "section": section})
@@ -80,12 +85,16 @@ class DocumentRecovery:
             found = await run_in_threadpool(prebooking_library.search_document, self.practice, catalog[handle], topic, section)
         else:
             found = await run_in_threadpool(prebooking_public_plans.read_document, self.payer["displayName"], catalog[handle], topic, section, self.payer)
-        self.searched[source].add(f"{handle}:{topic}:{section}")
-        if found.get("status") == "read" and section == "general" and not found.get("passages"):
+        if not found.get("ocr_pages_pending") or found.get("passages"):
+            self.searched[source].add(f"{handle}:{topic}:{section}")
+        if found.get("status") == "read" and section == "general" and not found.get("passages") and not found.get("ocr_pages_pending"):
             self.searched[source].update(f"{handle}:{topic}:{scope}" for scope in self.sections)
         if found.get("status") in {"document_changed", "checksum_mismatch", "publisher_unknown", "publisher_scope_mismatch"}:
             self.searched[source].update(f"{handle}:{field}:{scope}" for field in self.topics for scope in self.sections)
         self.results[f"{source}:{handle}:{topic}:{section}"] = found
+        collection_event("prebooking_document_evidence", stage="financial_evidence", source=source,
+                         outcome=found.get("status"), count=len(found.get("passages") or []),
+                         evidence_digest=found.get("sha256"), tool_arguments={"document": handle, "topic": topic, "section": section})
         return None
 
     def validated_rules(self, payload: dict, identifier: str | None, lines: list[dict], provider: dict,
@@ -93,6 +102,17 @@ class DocumentRecovery:
         self.rules = {handle: rule for handle, rule in prebooking_document_rules.candidates(
             self.results, payload, identifier, self.day, lines, provider, pos, product=self.product).items()
             if rule.get("network") == network and rule not in self.applied}
+        for handle, document in self.results.items():
+            review_key = (handle, identifier, str(self.product.get("group_number")), str(self.product.get("plan_number")))
+            if review_key in self.reviewed_documents or document.get("status") != "read":
+                continue
+            self.reviewed_documents.add(review_key)
+            bound = prebooking_document_rules._bound(document, self.product, identifier, self.day)
+            accepted = any(any(source.get("document_handle") == handle for source in rule.get("sources", [])) for rule in self.rules.values())
+            collection_event("prebooking_document_rule_review", stage="financial_evidence", source="validated_document",
+                outcome="accepted" if accepted else "rejected",
+                reason_code="document_rule_scoped" if accepted else "document_conditions_incomplete" if bound else "document_product_or_period_unbound",
+                evidence_digest=document.get("sha256"))
         return self.rules
 
     def select_rule(self, handle: str | None, evidence: dict) -> dict | None:
@@ -153,6 +173,8 @@ class DocumentRecovery:
                                      prebooking_public_rates.fingerprint(self.rate_query), self.rate_query)
         self.rate_evidence = row.get("result")
         self.rate_status = row["state"] if row["state"] != "complete" else (self.rate_evidence or {}).get("status", "complete")
+        collection_event("prebooking_public_rate_research", stage="financial_evidence", source="public_rate_file",
+                         outcome=self.rate_status)
         return None
 
     async def historical_claims(self):
@@ -160,6 +182,8 @@ class DocumentRecovery:
         details, registered, context, lines, transport = self.claim_scope
         self.claim_evidence = await prebooking_claim_evidence.read(self.practice, details, registered,
             self.payer, context, lines, self.day, transport=transport)
+        collection_event("prebooking_historical_claim_evidence", stage="financial_evidence", source="historical_claims",
+                         outcome=self.claim_evidence.get("status"), count=self.claim_evidence.get("transactions_checked"))
         return None
 
     def actions(self) -> dict:
@@ -221,5 +245,7 @@ class DocumentRecovery:
         if name == "apply_document_rule":
             return str(len(self.applied))
         if name in {"search_library_document", "read_public_document"}:
-            return ",".join(sorted(self.searched["clinic" if name == "search_library_document" else "public"]))
+            source = "clinic" if name == "search_library_document" else "public"
+            pending_ocr = [(key, result.get("ocr_pages_pending")) for key, result in self.results.items() if key.startswith(source + ":")]
+            return str((sorted(self.searched[source]), sorted(pending_ocr)))
         return ""

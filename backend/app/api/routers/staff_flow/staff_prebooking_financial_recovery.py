@@ -431,7 +431,7 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
         attempts=saved.get("attempts") or {}, scopes={tuple(scope) for scope in saved.get("scopes", []) if scope[0] != "research_public_rates"})
 
     async def checkpoint():
-        if execution and execution.job_id:
+        if execution:
             await execution.save_checkpoint({"evidence": evidence, "check_ids": check_ids,
                 "registered": registered, "uncertain": uncertain, "plan_identity": plan_identity,
                 "attempts": recovery.attempts, "scopes": [list(scope) for scope in recovery.scopes],

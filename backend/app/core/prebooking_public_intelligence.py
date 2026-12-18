@@ -6,7 +6,7 @@ from psycopg.types.json import Jsonb
 
 from app.core import patient_store
 
-EXTRACTION_VERSION = 2
+EXTRACTION_VERSION = 3
 
 
 def initialize(db) -> None:
@@ -34,14 +34,17 @@ def recent(url: str) -> dict | None:
         return None
 
 
-def remember(url: str, digest: str, pages: list[str]) -> None:
-    if not pages or sum(map(len, pages)) > 5_000_000:
+def remember(url: str, digest: str, pages: list) -> None:
+    if not pages or sum(len(page or "") for page in pages) > 5_000_000:
         return
     try:
         with patient_store._connection() as db:
             db.execute("""INSERT INTO prebooking_public_intelligence
                 (source_url,sha256,extraction_version,pages) VALUES (%s,%s,%s,%s)
-                ON CONFLICT (source_url,sha256,extraction_version) DO UPDATE SET retrieved_at=now()""",
+                ON CONFLICT (source_url,sha256,extraction_version) DO UPDATE SET retrieved_at=now(),
+                pages=(SELECT jsonb_agg(CASE WHEN excluded.pages->position <> 'null'::jsonb
+                    THEN excluded.pages->position ELSE prebooking_public_intelligence.pages->position END ORDER BY position)
+                    FROM generate_series(0,jsonb_array_length(excluded.pages)-1) AS position)""",
                 (url, digest, EXTRACTION_VERSION, Jsonb(pages)))
     except (DatabaseError, RuntimeError):
         # A missing cache is recoverable via the official publisher.

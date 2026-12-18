@@ -132,22 +132,33 @@ def _fixed_percent(row: dict, indicator: str, low: str, high: str) -> str | None
     except (InvalidOperation, KeyError):
         return None
 
-def _pdf_pages(content: bytes, *, include_tables: bool = False) -> list[str]:
+def _pdf_pages(content: bytes, *, include_tables: bool = False, prior_pages: list | None = None,
+               progressive: bool = False) -> list:
     with fitz.open(stream=content, filetype="pdf") as doc:
         if not 1 <= len(doc) <= 450:
             return []
         pages = []
         ocr_deadline = monotonic() + 12
         table_deadline = monotonic() + 15
-        for page in doc:
+        for number, page in enumerate(doc):
+            if prior_pages is not None and len(prior_pages) == len(doc) and prior_pages[number] is not None:
+                pages.append(prior_pages[number])
+                continue
             document_text = page.get_text()
-            if len(document_text.strip()) < 40 and monotonic() < ocr_deadline:
+            if len(document_text.strip()) < 40 and (page.get_images() or page.get_drawings()):
+                if monotonic() >= ocr_deadline:
+                    pages.append(None if progressive else document_text)
+                    continue
                 try:
                     pixels = page.get_pixmap(dpi=160, colorspace=fitz.csGRAY)
                     result = subprocess.run(["tesseract", "stdin", "stdout", "--psm", "6"],
                         input=pixels.tobytes("png"), capture_output=True,
                         timeout=min(4, max(0.1, ocr_deadline - monotonic())), check=True)
                     document_text = result.stdout.decode(errors="replace")
+                except subprocess.TimeoutExpired:
+                    if progressive:
+                        pages.append(None)
+                        continue
                 except (OSError, subprocess.SubprocessError):
                     pass
             if (include_tables and monotonic() < table_deadline
@@ -356,6 +367,8 @@ def search_pages(pages: list[str], topic: str, section: str = "general") -> list
     scope_pattern = section_patterns.get(section, "")
     seen = set()
     for number, page in enumerate(pages, 1):
+        if not page:
+            continue
         for row in re.findall(r"^\[Benefit row\] (.+)$", page, re.M):
             if re.search(pattern, row, re.I) and (not scope_pattern or re.search(scope_pattern, row, re.I)):
                 hits.append((5, number, row))
@@ -442,14 +455,20 @@ def read_document(payer: str, document: dict, topic: str, section: str = "genera
     durable = bool(execution and execution.job_id)
     cached = prebooking_public_intelligence.recent(url) if durable else None
     try:
-        if cached:
+        if cached and None not in cached["pages"]:
             digest, pages = cached["sha256"], cached["pages"]
         else:
             file = _download(url, domains)
-            digest, pages = hashlib.sha256(file).hexdigest(), _pdf_pages(file, include_tables=True)
-            if durable and all(page.strip() for page in pages):
+            digest = hashlib.sha256(file).hexdigest()
+            prior = cached["pages"] if cached and cached["sha256"] == digest else None
+            pages = _pdf_pages(file, include_tables=True, prior_pages=prior, progressive=True)
+            if durable and pages:
                 prebooking_public_intelligence.remember(url, digest, pages)
     except (ValueError, OSError, RuntimeError, httpx.HTTPError):
         return {"status": "document_unavailable"}
+    pending = sum(page is None for page in pages)
+    if not pending and not any(page and page.strip() for page in pages):
+        return {"status": "document_no_extractable_text", "url": url, "sha256": digest}
     return {"status": "read", "url": url, "sha256": digest,
-            "passages": search_pages(pages, topic, section), "cover": " ".join(pages[:3])[:10000]}
+            "passages": search_pages(pages, topic, section), "cover": " ".join(page or "" for page in pages[:3])[:10000],
+            "ocr_pages_pending": pending}

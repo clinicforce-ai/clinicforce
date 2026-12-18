@@ -143,6 +143,9 @@ def test_public_price_job_and_versioned_document_cache(isolated):
     assert not prebooking_public_rate_store.matching('example', 'exampleplan', '1234567890', '123456789', '22', '2026-12-18', ['123456789'])
     prebooking_public_intelligence.remember('https://example.org/eoc.pdf', 'example-digest', ['Public text'])
     assert prebooking_public_intelligence.recent('https://example.org/eoc.pdf')['pages'] == ['Public text']
+    prebooking_public_intelligence.remember('https://example.org/scanned.pdf', 'scan-digest', ['Cover', None, None])
+    prebooking_public_intelligence.remember('https://example.org/scanned.pdf', 'scan-digest', [None, 'Page 2', None])
+    assert prebooking_public_intelligence.recent('https://example.org/scanned.pdf')['pages'] == ['Cover', 'Page 2', None]
     rules = {'status': 'rules_recovered', 'sources': [{'sha256': 'example-digest'}]}
     prebooking_public_intelligence.remember_plan('H1234-001-000', '2026', 'Example', 'all', rules)
     assert prebooking_public_intelligence.plan_rules('H1234-001-000', '2026', 'Example', 'all') == rules

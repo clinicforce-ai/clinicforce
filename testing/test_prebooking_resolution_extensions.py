@@ -184,3 +184,30 @@ def test_unknown_family_rule_only_uses_mathematically_nonbinding_cap(individual,
                                       'family': {'remaining_cents': family, 'conflict': False}}}}}
     assert prebooking_evidence.nonbinding_family_bound(terms, 'oop', 6000) == expected
     assert terms.get('oop_remaining_cents') is None
+
+
+def test_historical_replay_continues_checkpoint_without_reposting(monkeypatch):
+    from app.api.routers.staff_flow import staff_prebooking_financial_recovery as recovery
+    from app.insurance import prebooking_runtime, prebooking_transactions, stedi_financial, stedi_payers
+    from testing.prebooking_production_replay import run_agent
+    from unittest.mock import AsyncMock
+    body = {"payerId": "PAYER", "provider": {"npi": "1234567890"}, "subscriber": {"memberId": "TEST"},
+            "encounter": {"services": [{"system": "STC", "value": "30"}]}}
+    retained = {"id": "ec_example", "payerId": "PAYER"}
+    monkeypatch.setattr(stedi_financial, "credentials", lambda _: "synthetic-key")
+    monkeypatch.setattr(stedi_payers, "search_payer", AsyncMock(return_value=None))
+    observed = []
+    async def reprice(calculate, **kwargs):
+        execution = prebooking_runtime.current.get()
+        observed.append(execution.checkpoint.copy())
+        reply = await prebooking_transactions.recorded("eligibility", body, lambda: kwargs["client"].check(body))
+        assert reply["payload"] == retained
+        await execution.save_checkpoint({"prior": True})
+        reason = "tool_budget_exhausted" if len(observed) == 1 else "benefits_reconciled"
+        return {"benefit_review": {"stop_reason": reason}}, retained, set()
+    monkeypatch.setattr(recovery, "reprice", reprice)
+    _, _, trace = asyncio.run(run_agent("example", {}, {}, {"stediId": "PAYER", "displayName": "Example"},
+                                      {}, retained, "2026-12-18", [], [(body, retained)]))
+    assert observed == [{}, {"prior": True}]
+    assert trace["leases"] == [{"attempt": 1, "stop_reason": "tool_budget_exhausted"}, {"attempt": 2, "stop_reason": "benefits_reconciled"}]
+    assert len(trace["retained_inquiry_requests"]) == 1

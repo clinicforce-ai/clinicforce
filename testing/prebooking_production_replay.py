@@ -11,6 +11,7 @@ import argparse
 import asyncio
 import hashlib
 import json
+import logging
 import os
 import re
 import traceback
@@ -83,6 +84,7 @@ class RetainedTransport(httpx.AsyncBaseTransport):
     def __init__(self, receipts: list[tuple[dict, dict]]):
         self.receipts = receipts
         self.used = []
+        self.seen = set()
 
     async def handle_async_request(self, request):
         if request.method == "GET" and request.url.host.endswith(".stedi.com"):
@@ -96,7 +98,10 @@ class RetainedTransport(httpx.AsyncBaseTransport):
         scopes = [item.get("value") for item in services]
         reply = next((response for asked, response in self.receipts if _same_request(asked, body)), None)
         kind = "eligibility" if str(request.url) == stedi.ELIGIBILITY_URL else "coordination_or_discovery"
-        self.used.append({"kind": kind, "scope": scopes, "receipt_available": kind == "eligibility" and bool(reply)})
+        digest = hashlib.sha256(request.content + str(request.url).encode()).digest()
+        self.used.append({"kind": kind, "scope": scopes, "receipt_available": kind == "eligibility" and bool(reply),
+                          "repeated": digest in self.seen})
+        self.seen.add(digest)
         if kind == "eligibility" and reply:
             return httpx.Response(200, json=reply)
         return httpx.Response(422, json={"message": "No matching retained transaction is available for historical replay."})
@@ -157,22 +162,57 @@ async def run_agent(practice, details, context, payer, provider, payload, day, l
         directory = None
     if directory:
         payer = directory
-    execution = prebooking_runtime.Execution({"member_identifier_supplied": True, "insurer_supplied": True,
-        "selected_service_count": len(lines), "explicit_service_date": True}, budget_seconds=150)
-    token = prebooking_runtime.current.set(execution)
+    class ReplayExecution(prebooking_runtime.Execution):
+        async def save_checkpoint(self, snapshot):
+            # The production checkpoint payload is reused in memory, without
+            # reserving or writing a recovery job in the production database.
+            self.checkpoint = snapshot
+
+    class SafeTrace(logging.Handler):
+        def emit(self, record):
+            try:
+                event = json.loads(record.getMessage())
+                if event.get("stage") == "financial_evidence" and event.get("event") in {
+                        "prebooking_recovery_attempt", "prebooking_document_evidence", "prebooking_document_rule_review",
+                        "prebooking_document_catalog", "prebooking_historical_claim_evidence", "prebooking_public_rate_research"}:
+                    executed.append({key: event[key] for key in ("event", "source", "outcome", "reason_code", "count", "evidence_digest") if key in event})
+            except (ValueError, TypeError):
+                pass
+
+    from app.logs.collection_audit import logger
+    checkpoint, transactions, unresolved = {}, {}, set()
+    executed, proposals, leases = [], [], []
+    model_invocations = 0
+    handler = SafeTrace()
+    logger.addHandler(handler)
+    original = payload
     try:
-        estimate, evidence, unresolved = await recovery.reprice(_estimate_from_payer, practice_id=practice,
-            details=details, context=context, payer=payer, provider=provider, payload=payload,
-            service_date=day, lines=lines, client=client, check_ids=[], unresolved=set(),
-            provisional=False, uncertain=False)
-        return estimate or {}, evidence, {"model_invocations": execution.attempts,
+        for attempt in range(1, 5):
+            execution = ReplayExecution({"member_identifier_supplied": True, "insurer_supplied": True,
+                "selected_service_count": len(lines), "explicit_service_date": True}, budget_seconds=150,
+                checkpoint=checkpoint, transaction_receipts=transactions, job_attempt=attempt)
+            token = prebooking_runtime.current.set(execution)
+            try:
+                estimate, evidence, unresolved = await recovery.reprice(_estimate_from_payer, practice_id=practice,
+                    details=details, context=context, payer=payer, provider=provider, payload=original,
+                    service_date=day, lines=lines, client=client, check_ids=[], unresolved=unresolved,
+                    provisional=False, uncertain=False)
+            finally:
+                prebooking_runtime.current.reset(token)
+            checkpoint, transactions = execution.checkpoint, execution.transaction_receipts
+            model_invocations += execution.attempts
+            proposals.extend(block["toolUse"]["name"] for message in execution.history
+                             for block in message.get("content", []) if "toolUse" in block)
+            reason = ((estimate or {}).get("benefit_review") or {}).get("stop_reason")
+            leases.append({"attempt": attempt, "stop_reason": reason})
+            if reason not in {"request_deadline", "tool_budget_exhausted"} or not checkpoint:
+                break
+        return estimate or {}, evidence, {"model_invocations": model_invocations,
             "retained_inquiry_requests": transport.used, "unresolved_categories": sorted(unresolved),
             "tool_outcomes": ((estimate or {}).get("_financial_recovery") or {}).get("attempts"),
-            "agent_choices": [block["toolUse"]["name"] for message in execution.history
-                              for block in message.get("content", []) if "toolUse" in block],
-            "stop_reason": ((estimate or {}).get("benefit_review") or {}).get("stop_reason")}
+            "agent_choices": proposals, "executed_actions": executed, "leases": leases, "stop_reason": reason}
     finally:
-        prebooking_runtime.current.reset(token)
+        logger.removeHandler(handler)
 
 
 def replay(case: dict, practice: str, *, baseline: bool = False, agent: bool = False) -> dict:
