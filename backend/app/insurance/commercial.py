@@ -272,9 +272,11 @@ def estimate(lines: list[dict[str, Any]], benefits: dict[str, Any], rules: dict[
     if benefits.get("requires_review"):
         raise CommercialError(" ".join(benefits.get("review_reasons") or
                                       ["The selected benefits contain an unresolved limit, authorization, referral, or payer review."]))
-    if benefits.get('separate_copay_limit'):
+    separate_copay = benefits.get('separate_copay_limit') is True
+    relation = benefits.get('copay_limit_relation')
+    if separate_copay and (not rules.get('prospective_accumulators') or relation not in {'included', 'excluded'}):
         raise CommercialError('Separate copay and general out-of-pocket limits require a scoped copay advance or plan review.')
-    if not original_medicare and _benefit_cents(benefits, 'oop_remaining_cents') == 0:
+    if not original_medicare and not separate_copay and _benefit_cents(benefits, 'oop_remaining_cents') == 0:
         # Covered in-network services cannot exceed an exhausted patient cap.
         # These calculation inputs do not overwrite the returned benefit facts.
         benefits = {**benefits, 'deductible_remaining_cents': 0, 'coinsurance_percent': '0', 'copay_cents': 0}
@@ -335,15 +337,42 @@ def estimate(lines: list[dict[str, Any]], benefits: dict[str, Any], rules: dict[
     coinsurance_cents = int((Decimal(remainder) * coinsurance / 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
     raw_patient = deductible + coinsurance_cents + copay
     allowed_share = min(allowed, raw_patient)
-    if oop_remaining is None and not original_medicare and allowed_share:
-        raise CommercialError("The applicable remaining out-of-pocket balance is required.")
-    patient = allowed_share if original_medicare or oop_remaining is None else min(allowed_share, oop_remaining)
-    if sequence == "copay_first":
-        charged_copay = min(patient, copay)
-        charged_deductible = min(patient - charged_copay, deductible)
+    def components(share):
+        if sequence == "copay_first":
+            charged_copay = min(share, copay)
+            charged_deductible = min(share - charged_copay, deductible)
+        else:
+            charged_deductible = min(share, deductible)
+            charged_copay = min(copay, max(0, share - charged_deductible - coinsurance_cents))
+        return charged_deductible, charged_copay, share - charged_deductible - charged_copay
+
+    if separate_copay:
+        # Each documented bucket caps the component it governs. A component
+        # waived by its cap does not become a charge in another bucket.
+        charged_deductible, charged_copay, charged_coinsurance = components(allowed_share)
+        copay_remaining = _benefit_cents(benefits, 'copay_remaining_cents')
+        if charged_copay and copay_remaining is None:
+            raise CommercialError('Confirm the applicable remaining separate copay limit.')
+        charged_copay = min(charged_copay, copay_remaining) if copay_remaining is not None else 0
+        general_share = charged_deductible + charged_coinsurance + (charged_copay if relation == 'included' else 0)
+        if general_share and oop_remaining is None:
+            raise CommercialError('The applicable remaining out-of-pocket balance is required.')
+        remaining = min(general_share, oop_remaining) if oop_remaining is not None else 0
+        if relation == 'included' and sequence == 'copay_first':
+            charged_copay = min(charged_copay, remaining)
+            remaining -= charged_copay
+        charged_deductible = min(charged_deductible, remaining)
+        remaining -= charged_deductible
+        charged_coinsurance = min(charged_coinsurance, remaining)
+        remaining -= charged_coinsurance
+        if relation == 'included' and sequence == 'deductible_first':
+            charged_copay = min(charged_copay, remaining)
+        patient = charged_deductible + charged_copay + charged_coinsurance
     else:
-        charged_deductible = min(patient, deductible)
-        charged_copay = min(copay, max(0, patient - charged_deductible - coinsurance_cents))
+        if oop_remaining is None and not original_medicare and allowed_share:
+            raise CommercialError("The applicable remaining out-of-pocket balance is required.")
+        patient = allowed_share if original_medicare or oop_remaining is None else min(allowed_share, oop_remaining)
+        charged_deductible, charged_copay, charged_coinsurance = components(patient)
     return {
         "allowed_cents": allowed, "deductible_cents": deductible, "coinsurance_base_cents": remainder,
         "coinsurance_percent": str(coinsurance), "coinsurance_cents": coinsurance_cents,
@@ -351,7 +380,7 @@ def estimate(lines: list[dict[str, Any]], benefits: dict[str, Any], rules: dict[
         "oop_adjustment_cents": allowed_share - patient,
         "patient_cents": patient, "plan_cents": allowed - patient, "lines": explanation,
         "charged_deductible_cents": charged_deductible, "charged_copay_cents": charged_copay,
-        "charged_coinsurance_cents": patient - charged_deductible - charged_copay,
+        "charged_coinsurance_cents": charged_coinsurance,
         "cost_share": cost_share, "network_tier": 'not_applicable' if original_medicare else 'out_of_network' if out_of_network else 'in_network',
         "possible_additional_out_of_network_charges_cents": None if out_of_network else 0,
         "calculation_version": "commercial-v1", "disclaimer": "Pre-service estimate only; final responsibility depends on services performed and payer adjudication." +

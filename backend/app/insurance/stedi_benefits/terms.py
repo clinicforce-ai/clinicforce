@@ -217,3 +217,11 @@ def applicable_raw_conflict(payload: dict, service: str, procedure: str | None,
                and (_procedure(row) == procedure if _procedure(row) else
                     bool({service, "30"} & set(row.get("serviceTypeCodes") or [])))
                for row in rows)
+
+
+def copay_limit_relation(rows):
+    """Recognize explicit payer statements about which OOP bucket counts copays."""
+    labels = {note.strip().rstrip('.').casefold() for row in rows for note in _benefit_notes([row.get('messages'), row.get('additionalInformation')])}
+    included = bool(labels & {'copay included in general oop', 'copays included in general medical out-of-pocket maximum', 'copay counts toward general medical out-of-pocket maximum'})
+    excluded = bool(labels & {'copay excluded from general oop', 'copays excluded from general medical out-of-pocket maximum', 'copay does not count toward general medical out-of-pocket maximum'})
+    return 'included' if included and not excluded else 'excluded' if excluded and not included else None

@@ -90,6 +90,8 @@ def _provider_directory(payer: dict, result: dict) -> tuple[str | None, str | No
         return "1-888-505-7724", "https://sbmabenefits.com/providers/"
     if any(word in product for word in ("meritain", "administrator", "bluecard", "medicaid", "chip")):
         return None, None
+    if "humana" in name and ("medicare" in product or result.get("original_medicare") or result.get("_medicare_advantage")):
+        return "800-457-4708", "https://provider.humana.com/help-and-support"
     if payer_id == "60054" and "aetna" in name and result.get("plan_type"):
         phone = "1-800-624-0756" if result.get("plan_type") == "HMO" or "medicare" in product else "1-888-632-3862"
         return phone, _AETNA_PROVIDER
@@ -97,8 +99,8 @@ def _provider_directory(payer: dict, result: dict) -> tuple[str | None, str | No
         return "1-800-451-0287", _BCBSTX_PROVIDER
     if payer_id == "87726" and "unitedhealthcare" in name:
         return "1-877-842-3210", "https://www.uhcprovider.com/en/contact-us.html"
-    if payer_id == "62308" and "cigna" in name and result.get("plan_type") == "PPO":
-        return "1-800-882-4462", "https://www.cigna.com/contact-us/contact-numbers"
+    if payer_id == "62308" and "cigna" in name and "medicare" not in product:
+        return "1-800-882-4462", "https://www.cigna.com/health-care-providers"
     return None, None
 
 
@@ -122,6 +124,7 @@ _QUESTIONS = {
     "payer_allowance": ("What is the applicable out-of-network allowance per CPT, modifier, POS and unit, and may the provider balance bill?",),
     "secondary_coverage": ("Which policy pays first? What responsibility may remain after the secondary policy, and are there billing protections?",),
     "billing_protection": ("Does QMB, Medicaid or another billing protection apply to this member and these covered services?",),
+    "diagnosis_applicability": ("Which diagnosis qualifies the quoted copay, deductible, coinsurance and authorization terms for the planned procedure? What terms apply to the actual diagnosis?",),
     "payer_requirements": ("Is there a referral or authorization requirement, and is an active approval on file for these services and units?",),
 }
 
@@ -130,7 +133,7 @@ def guidance(result: dict, payer: dict, selected: list[dict], service_date: str,
              payload: dict | None = None, *, practice_id: str = "",
              secondary: dict | None = None, pos: str | None = None) -> dict | None:
     collection = result.get("collection") or {}
-    if (collection.get("amount_cents") is not None and collection.get("decision") not in {"deferred", "deposit"}
+    if (collection.get("amount_cents") is not None and collection.get("decision") not in {"deferred", "deposit", "partial"}
             or result.get("planning_provisional")
             or result.get("patient_question") or result.get("offer_patient_card")):
         return None
@@ -160,6 +163,10 @@ def guidance(result: dict, payer: dict, selected: list[dict], service_date: str,
             phone, source = "1-855-538-0454", prebooking_knowledge.SOURCES["wellcare_tx_medicare_provider"]
         if not phone:
             phone, source = _provider_directory(payer, result)
+        if not phone and not use_secondary:
+            contact = (payload or {}).get("_prebooking_provider_contact") or {}
+            if contact.get("source") and (candidate := _phone(contact.get("phone"))):
+                phone, source = candidate, contact["source"]
         if not phone and not use_secondary:
             research = (payload or {}).get("_prebooking_plan_research") or {}
             if research.get("status") == "rules_recovered" and (phone := _phone(research.get("member_services_phone"))):

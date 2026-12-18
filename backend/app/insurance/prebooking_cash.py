@@ -113,10 +113,11 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
         if result.get("benefit_review") is not None:
             from app.insurance.prebooking_benefit_review import completeness
             result["benefit_review"] = {**result["benefit_review"], **completeness(result)}
-        needs_reconciliation = collection["decision"] in {"deferred", "deposit"}
+        needs_reconciliation = collection["decision"] in {"deferred", "deposit"} or (
+            collection["decision"] == "partial" and bool(result.get("financial_gaps")))
         result["payer_call"] = (prebooking_payer_call.guidance(result, payer, selected, service_date, payload,
             practice_id=practice_id, secondary=secondary, pos=pos)
-            if needs_reconciliation and not recovery.get("uncertain_submission") else None)
+            if needs_reconciliation else None)
         result["next_steps"] = (prebooking_payer_call.next_steps(result, result["payer_call"],
             uncertain=bool(recovery.get("uncertain_submission"))) if needs_reconciliation else [])
         if deferred:

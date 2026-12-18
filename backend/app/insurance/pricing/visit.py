@@ -6,67 +6,16 @@ from datetime import date
 
 from app.insurance import commercial, cpt_rules, fep_focus_diagnostics, identity
 from app.insurance.stedi_benefits import accumulators
-from app.insurance import published_plan_benefits, prebooking_evidence, prebooking_published_terms
+from app.insurance import published_plan_benefits, prebooking_evidence, prebooking_published_terms, prebooking_invariants
 from app.insurance.prebooking_evidence import ESTIMATION_REFERENCE_BASES
 from app.insurance.network_participation import verified_out_of_network
 from app.insurance.stedi_benefits.linked import merge_linked_medical_oop
-from app.insurance.provider_specialty import office_role
-from app.insurance.stedi_benefits.fields import _benefit_notes, _network_indicator
-from app.insurance.stedi_benefits.selection import select_benefit_rows
+from app.insurance.pricing.epo_office import _apply_bcbstx_epo_office_terms
 
 
 def _workflow_condition(reason: str) -> bool:
     return 'authorization' in reason.lower() or 'referral' in reason.lower()
 
-
-def _apply_bcbstx_epo_office_terms(terms: dict, payload: dict, stc: str, code: str,
-                                  rules: dict, service_date: str) -> None:
-    """Use the EPO specialist share when the verified BCBS office has no copay."""
-    if (not rules.get('bcbstx_epo_office') or stc != '98'
-            or code not in {str(n) for n in (*range(99202, 99206), *range(99212, 99216))}
-            or office_role(rules.get('provider_specialties') or []) != 'specialist'
-            or terms.get('copay_cents') is not None or terms.get('deductible_applies') is False
-            or terms.get('network_status') != 'in_network'
-            or not (terms.get('deductible_id') or terms.get('family_deductible_id'))
-            or not (terms.get('oop_id') or terms.get('family_oop_id'))):
-        return
-    selected = select_benefit_rows(payload, stc, True, procedure_code=code,
-        service_date=service_date, selected_ids=None,
-        office_service_types=rules.get('office_service_types'),
-        place_of_service=rules.get('place_of_service'),
-        visit_context=rules.get('visit_context'), provider_npi=rules.get('provider_npi'),
-        provider_specialties=rules.get('provider_specialties'))
-    if any(row.get('code') == 'B' for row in selected.entries):
-        return
-    office_shares = [row for row in selected.entries if row.get('code') == 'A'
-                     and stc in (row.get('serviceTypeCodes') or [])]
-    allowed_notes = ({'SPECIALIST', 'EPO NETWORK'}, {'SPECIALIST', 'PAR NETWORK'},
-                     {'EPO NETWORK', 'PAR NETWORK'})
-    if any(set(note.strip().upper() for note in _benefit_notes(
-            [row.get('messages'), row.get('additionalInformation')])) not in allowed_notes
-            for row in office_shares):
-        return
-    epo = [row for row in office_shares
-        if _network_indicator(row) in {'Y', 'YES', 'IN_NETWORK'}
-        and set(note.strip().upper() for note in _benefit_notes(
-            [row.get('messages'), row.get('additionalInformation')])) == {'SPECIALIST', 'EPO NETWORK'}]
-    if len(epo) != 1:
-        return
-    options = {row['id']: row for row in commercial.reported_stedi_options(payload, stc)}
-    percent = options.get(epo[0]['evidence_path'], {}).get('percent')
-    if percent is None:
-        return
-    terms['coinsurance_percent'] = percent
-    terms['coinsurance_id'] = epo[0]['evidence_path']
-    terms['selected_benefit_ids'] = [row['evidence_path'] for row in epo]
-    terms['deductible_applies'] = True
-    terms['deductible_applicability'] = ('ALREADY_MET' if terms.get('deductible_remaining_cents') == 0 else 'APPLIES')
-    terms['deductible_default_source'] = 'bcbstx_epo_no_copay_rule'
-    terms['benefit_assumptions'] = [note for note in terms.get('benefit_assumptions', [])
-        if not note.startswith('Clinic policy assumes the remaining in-network deductible')]
-    terms['review_reasons'] = [reason for reason in terms.get('review_reasons', [])
-        if reason not in prebooking_evidence._EPO_COST_SHARE_ISSUES]
-    terms['requires_review'] = bool(terms['review_reasons'])
 
 
 def service_type(code: str, rules: dict) -> str | None:
@@ -118,6 +67,7 @@ def price_lines(codes: list[dict], rates: list[dict], benefits: dict, rules: dic
     lines = []
     deductible_used: dict[str, int] = {}
     oop_used: dict[str, int] = {}
+    copay_caps_used: dict[str, int] = {}
     reported_balances: dict[tuple[str, str], int] = {}
     copays_applied: set[str] = set()
     nmct_visit_copay = rules.get('nmct_visit_copay') is True and not alternatives
@@ -163,12 +113,16 @@ def price_lines(codes: list[dict], rates: list[dict], benefits: dict, rules: dic
             elif (diagnostic := prebooking_evidence.diagnostic_payload(payload, line_payload, code['code'])) is not None:
                 line_payload, stc = diagnostic, '73'
             line_payload = prebooking_evidence.with_general_accumulators(payload, line_payload)
+        visit_context = rules.get("visit_context") or {}
+        if rules.get("prospective_accumulators"):
+            visit_context = {**visit_context, "diagnoses": (visit_context.get("verified_diagnoses_by_code") or {}).get(
+                code["code"], visit_context.get("diagnoses") if len(codes) == 1 else [])}
         raw_benefits = commercial.normalize_stedi_271(line_payload, stc or ('30' if medical_line else '98'), benefits.get('network_status') == 'in_network',
             benefits.get('has_secondary', False), procedure_code=code['code'], service_date=service_date,
             provider_out_of_network_verified=verified_out_of_network(benefits),
             selected_ids=selection.get('selected_ids') if selection_valid else None,
             office_service_types=office_types, place_of_service=rules.get('place_of_service'),
-            visit_context=rules.get('visit_context'), provider_npi=rules.get('provider_npi'),
+            visit_context=visit_context, provider_npi=rules.get('provider_npi'),
             provider_specialties=rules.get('provider_specialties')) if payload is not None else deepcopy(benefits)
         if line_payload is not None and (line_payload is payload and stc == '98'
                 or line_id in ((payload or {}).get('_procedure_payloads') or {})):
@@ -227,7 +181,7 @@ def price_lines(codes: list[dict], rates: list[dict], benefits: dict, rules: dic
             family_rules = (payload or {}).get('_prebooking_family_rules') or {}
             if family_rules:
                 line_rules['_prebooking_family_rules'] = family_rules
-            accumulators.apply(applied, line_payload, stc or '30', code['code'], service_date, {**line_rules, 'office_service_types': office_types})
+            accumulators.apply(applied, line_payload, stc or '30', code['code'], service_date, {**line_rules, 'office_service_types': office_types, 'visit_context': visit_context})
         if rules.get("prospective_accumulators") and ((payload or {}).get("_prebooking_plan_research") or (payload or {}).get("_prebooking_document_rules")):
             prebooking_published_terms.apply(applied, payload, payload.get("_prebooking_plan_research") or {},
                                              code["code"], service_date, rules, direct)
@@ -331,6 +285,8 @@ def price_lines(codes: list[dict], rates: list[dict], benefits: dict, rules: dic
             line['benefit_source'] = applied['published_diagnostic_rule']['label']
         if name_difference:
             line['conditions'].append('Estimated using the returned policy; patient names differ between eCW and the payer.')
+        if applied.get('diagnosis_unverified_ids'):
+            line['conditions'].append('The quoted financial or authorization rule is conditional on a diagnosis that has not been verified for this service.')
         if direct:
             line['benefit_basis'] = 'Procedure-specific payer benefit'
         if medical_line and not direct and not selection_valid:
@@ -372,7 +328,9 @@ def price_lines(codes: list[dict], rates: list[dict], benefits: dict, rules: dic
         if not alternatives and not nmct_visit_copay and len(codes) > 1 and positive_copay and not period:
             line['issues'].append('Confirm whether this copay applies once per visit or to each service.')
         deductible_key = applied.get('deductible_pool') or applied.get('deductible_id') or 'encounter'
-        oop_key = ('copay:' + str(applied.get('network_status')) if applied.get('separate_copay_limit')
+        explicit_copay_cap = rules.get('prospective_accumulators') and applied.get('separate_copay_limit') and applied.get('copay_limit_relation') in {'included', 'excluded'}
+        copay_pool = 'copay:' + str(applied.get('network_status'))
+        oop_key = (copay_pool if applied.get('separate_copay_limit') and not explicit_copay_cap
                    else applied.get('oop_pool') or applied.get('oop_id') or 'encounter')
         if not alternatives and rules.get('prospective_accumulators'):
             for kind, key in (('deductible', deductible_key), ('oop', oop_key)):
@@ -380,24 +338,26 @@ def price_lines(codes: list[dict], rates: list[dict], benefits: dict, rules: dic
                 if type(balance) is not int or kind == 'deductible' and applied.get('deductible_applies') is False:
                     continue
                 original_balance = reported_balances.setdefault((kind, key), balance)
-                if original_balance != balance:
+                if original_balance != balance and min(original_balance, balance) < prebooking_invariants.encounter_upper(codes, rates):
                     line['issues'].append('The payer reports conflicting balances for the same visit accumulator.')
         if not alternatives:
             separate_deductible = deductible_key.startswith('service:') and all(
                 key.startswith('service:') for key, amount in deductible_used.items() if amount)
             if (any(deductible_used.values()) and deductible_key not in deductible_used
                     and applied.get('deductible_remaining_cents') and applied.get('deductible_applies') is not False
-                    and not separate_deductible):
+                    and not separate_deductible
+                    and (applied.get('deductible_remaining_cents') or 0) < prebooking_invariants.encounter_upper(codes, rates)):
                 line['issues'].append('Confirm how the different service deductibles share an accumulator before totaling the visit.')
             separate_oop = (oop_key.startswith('service:') and all(key.startswith('service:') for key in oop_used)
                             or oop_key.startswith('copay:') or all(key.startswith('copay:') for key in oop_used))
-            if oop_used and oop_key not in oop_used and not separate_oop:
+            if (oop_used and oop_key not in oop_used and not separate_oop
+                    and (applied.get('oop_remaining_cents') or 0) < prebooking_invariants.encounter_upper(codes, rates)):
                 line['issues'].append('Confirm how the different out-of-pocket limits apply together.')
         if prior_unresolved and not alternatives and not (
                 rules.get("prospective_accumulators") and prebooking_evidence.independent_after_unresolved(
                     line, applied, lines, deductible_used.get(deductible_key, 0), oop_used.get(oop_key, 0))):
             line['issues'].append('Resolve the preceding service before allocating the remaining visit balances.')
-        if applied.get('oop_remaining_cents') == 0:
+        if applied.get('oop_remaining_cents') == 0 and not applied.get('separate_copay_limit'):
             line['issues'] = [reason for reason in line['issues'] if reason not in {
                 'Confirm the remaining individual deductible that applies to this visit.',
                 'Confirm which copay or coinsurance term applies, including any visit-count conditions.',
@@ -410,6 +370,16 @@ def price_lines(codes: list[dict], rates: list[dict], benefits: dict, rules: dic
         if full_deductible:
             line['issues'] = []
         bounds, immaterial = prebooking_evidence.invariant_calculation_inputs(applied, line['allowed_cents'], codes, rates) if rules.get('prospective_accumulators') and not alternatives else ({}, [])
+        if explicit_copay_cap:
+            cap = prebooking_invariants.separate_cap(applied, prebooking_invariants.encounter_upper(codes, rates))
+            if cap is None and positive_copay:
+                line["issues"].append("Confirm which separate copay limit applies to this service.")
+            else:
+                bounds, immaterial = {"copay_remaining_cents": cap, "separate_copay_limit": True}, []
+        if rules.get("prospective_accumulators") and not alternatives and not bounds:
+            bounds, immaterial = prebooking_invariants.prove(applied, {**line, 'rate_id': rate.get('id')}, line_rules,
+                deductible_used=deductible_used.get(deductible_key, 0), oop_used=oop_used.get(oop_key, 0),
+                copay_paid=visit_copay_paid, service_copay=service_copay, encounter_copay=encounter_copay)
         line['issues'] = [issue for issue in line['issues'] if issue not in immaterial]
         if not line['issues']:
             calculation_benefits = {**deepcopy(applied), **bounds}
@@ -424,6 +394,8 @@ def price_lines(codes: list[dict], rates: list[dict], benefits: dict, rules: dic
                 if calculation_benefits.get('oop_remaining_cents') is not None:
                     calculation_benefits['oop_remaining_cents'] = max(0, calculation_benefits['oop_remaining_cents'] - oop_used.get(oop_key, 0))
                 copay_key = applied.get('copay_id') or '|'.join(applied.get('selected_benefit_ids', [])) or 'visit'
+                if explicit_copay_cap and type(calculation_benefits.get('copay_remaining_cents')) is int:
+                    calculation_benefits['copay_remaining_cents'] = max(0, calculation_benefits['copay_remaining_cents'] - copay_caps_used.get(copay_pool, 0))
                 if service_copay and positive_copay:
                     calculation_benefits['copay_cents'] *= units
                 if encounter_copay and positive_copay:
@@ -444,10 +416,17 @@ def price_lines(codes: list[dict], rates: list[dict], benefits: dict, rules: dic
                     calc['household_accumulator_calculation_bounds'] = bounds
                     if bounds.get('separate_copay_limit') is False:
                         calc['separate_copay_calculation_balance'] = bounds['oop_remaining_cents']
+                    elif explicit_copay_cap and applied.get('copay_limit_relation') == 'excluded':
+                        calc['separate_copay_calculation_balance'] = bounds.get('copay_remaining_cents')
                 line['calculation'] = calc
                 if not alternatives:
                     deductible_used[deductible_key] = deductible_used.get(deductible_key, 0) + calc['charged_deductible_cents']
-                    oop_used[oop_key] = oop_used.get(oop_key, 0) + calc['patient_cents']
+                    general_paid = calc['patient_cents']
+                    if explicit_copay_cap:
+                        copay_caps_used[copay_pool] = copay_caps_used.get(copay_pool, 0) + calc['charged_copay_cents']
+                        if applied.get('copay_limit_relation') == 'excluded':
+                            general_paid -= calc['charged_copay_cents']
+                    oop_used[oop_key] = oop_used.get(oop_key, 0) + general_paid
                     if encounter_copay and positive_copay:
                         visit_copay_paid += calc['charged_copay_cents']
                     if period in {'VISIT', '27', 'DAY', '7'}:

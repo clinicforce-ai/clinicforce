@@ -1,8 +1,6 @@
 """Recover scoped payer evidence and rerun the existing previsit calculator."""
 from __future__ import annotations
 
-import hashlib
-import json
 import os
 from typing import Callable
 
@@ -14,7 +12,7 @@ from fastapi.concurrency import run_in_threadpool
 from app.api.routers.staff_flow import prebooking_progress
 from app.insurance import (commercial, prebooking, prebooking_271, prebooking_agent, prebooking_benefit_review, prebooking_coordination, prebooking_diagnostics, prebooking_ecw, prebooking_knowledge, prebooking_library, prebooking_secondary,
                            prebooking_recovery, prebooking_runtime, stedi_payers, visit_estimate)
-from app.insurance import prebooking_evidence, prebooking_plan_identity, prebooking_public_plans
+from app.insurance import prebooking_clinical_evidence, prebooking_evidence, prebooking_financial_tools, prebooking_provider_contact, prebooking_trace, prebooking_plan_identity, prebooking_public_plans
 from app.insurance.prebooking_document_recovery import DocumentRecovery
 from app.logs.collection_audit import collection_event
 from app.insurance.stedi_benefits.fields import _procedure, _stedi_entries
@@ -22,7 +20,7 @@ from app.insurance.stedi_benefits.fields import _procedure, _stedi_entries
 _PARSE_ERRORS = (ValueError, TypeError, KeyError, AttributeError, IndexError, ArithmeticError)
 _PAYER_GAPS = {"plan_product", "provider_network", "cost_sharing", "deductible", "out_of_pocket",
                "payer_allowance", "service_coverage", "payer_requirements", "secondary_coverage",
-               "billing_protection", "calculation_evidence"}
+               "billing_protection", "calculation_evidence", "diagnosis_applicability"}
 
 async def reprice(calculate: Callable, *, practice_id: str, details: dict, context: dict | None,
                   payer: dict, provider: dict, payload: dict, service_date: str, lines: list[dict],
@@ -31,8 +29,11 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
     async def price(evidence: dict) -> dict | None:
         prebooking_progress.publish("calculating_collection")
         try:
-            return await run_in_threadpool(calculate, practice_id, details, context, payer,
-                                           provider, evidence, service_date, lines)
+            calculated = await run_in_threadpool(calculate, practice_id, details, context, payer,
+                                                 provider, evidence, service_date, lines)
+            if calculated is not None:
+                prebooking_trace.calculation(calculated)
+            return calculated
         except (DatabaseError, *_PARSE_ERRORS):
             return None
 
@@ -47,6 +48,10 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
     else:
         saved = {}
     registered = saved.get("registered") or ecw_policy or {}
+    if execution:
+        execution.transaction_states.update(saved.get("transaction_states") or {})
+    if saved.get("verified_diagnoses_by_code"):
+        details["verified_diagnoses_by_code"] = saved["verified_diagnoses_by_code"]
     prebooking_ecw.update_policy_multiplicity(details, registered)
     current, evidence = await prebooking_runtime.required("calculate_collection", lambda: price(payload)), payload
     coordination, secondary_contact = saved.get("coordination") or {}, saved.get("secondary_contact")
@@ -103,10 +108,9 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
 
     def review():
         return prebooking_benefit_review.completeness(current)
+
     def stop():
-        findings = review()
-        if (complete() and not gaps_now() and not findings["missing_fields"]
-                and not findings["conflicting_accumulators"]):
+        if complete() and not gaps_now():
             return "benefits_reconciled"
         return None
 
@@ -128,7 +132,7 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
     async def targeted_check():
         nonlocal current, evidence, uncertain
         gaps = gaps_now()
-        # An uncertain submission stops additional payer traffic in this request.
+        # The transaction journal prevents repeated equivalent submissions.
         pos = (context or {}).get("place_of_service")
         if not pos:
             return None
@@ -141,9 +145,9 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
                 continue
             if unresolved and category not in unresolved and not (gaps - {"service_coverage"}):
                 continue
-            cpt_attempts.add(line["id"])
             reply = await prebooking_recovery.check(client, details, payer, provider, inquiry_date or service_date,
                 check_ids, category or "30", procedure=line, pos=pos)
+            cpt_attempts.add(line["id"])
             if prebooking_recovery.failure_kind(reply) == "uncertain_submission":
                 uncertain = True
                 break
@@ -187,9 +191,9 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
             return None
         requested = argument("category")
         category = requested if requested in pending else pending[0]
-        category_attempts.add(category)
         reply = await prebooking_recovery.check(client, details, payer, provider,
             inquiry_date, check_ids, category, retry=True)
+        category_attempts.add(category)
         if prebooking_recovery.failure_kind(reply) == "uncertain_submission":
             uncertain = True
             return None
@@ -226,10 +230,10 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
         nonlocal coordination_checked
         if coordination_checked:
             return None
-        coordination_checked = True
         if found := await prebooking_coordination.check(client, evidence, details, payer, context or {}, service_date):
             coordination.update(found)
             diagnostics["coordination_status"] = found["status"]
+        coordination_checked = True
         return None
 
     async def verify_secondary():
@@ -363,6 +367,27 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
                 and line["id"] not in (evidence.get("_procedure_payloads") or {})
                 and (visit_estimate.service_type(line["code"], {}) or "30") not in generic_categories]
 
+    async def discover_provider_contact():
+        nonlocal evidence
+        from app.insurance.prebooking_cash import public_program_reported
+        found = await run_in_threadpool(prebooking_provider_contact.discover, payer, (current or {}).get("plan_type"),
+            public_program_reported(evidence, commercial.plan_details(evidence)))
+        if found:
+            evidence = {**evidence, "_prebooking_provider_contact": found}
+        diagnostics["provider_contact"] = "verified" if found else "not_verified"
+        return None
+
+    async def read_clinical_orders():
+        nonlocal registered, current
+        if not registered:
+            registered = await prebooking_ecw.corroborate(practice_id, details, payer, service_date) or {}
+        found = await prebooking_clinical_evidence.order_diagnoses(registered, details, lines, service_date)
+        diagnostics["clinical_orders"] = "diagnosis_bound" if found else "no_applicable_order_diagnosis"
+        if found:
+            details["verified_diagnoses_by_code"] = found
+            current = await price(evidence) or current
+        return complete()
+
     async def apply_document_rule():
         nonlocal current, evidence
         candidate = documents.select_rule(argument("rule"), evidence)
@@ -373,15 +398,13 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
         return complete()
     def available():
         gaps = gaps_now()
-        findings = review()
-        descriptive_gaps = findings["missing_fields"] or findings["conflicting_accumulators"]
         tools = {}
         has_raw = evidence.get("x12") or any(source.get("x12") for source in (evidence.get("_service_payloads") or {}).values())
         if has_raw:
             tools["inspect_raw_271"] = inspect_raw
-        if descriptive_gaps or gaps & (_PAYER_GAPS | {"clinic_rate", "network_tier"}):
+        if gaps & (_PAYER_GAPS | {"clinic_rate", "network_tier"}):
             tools["read_clinical_library"] = refresh_library
-        if descriptive_gaps or gaps & (_PAYER_GAPS | {"clinic_rate"}):
+        if gaps & (_PAYER_GAPS | {"clinic_rate"}):
             tools["read_payer_knowledge"] = read_payer_knowledge
             if (not portal and not stedi_payers.original_medicare_route(payer)
                     and not plan_identity.get("cms_plan_id") and not plan_identity.get("conflict")):
@@ -398,25 +421,17 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
                                         (context or {}).get("place_of_service"), (current or {}).get("network_status")):
                 tools["apply_document_rule"] = apply_document_rule
         protected = current and (current.get("qmb_protected") or current.get("cost_share_protected"))
-        paid_deadline = any(recovery.attempts.get(tool) == "source_deadline"
-            for tool in ("targeted_service_inquiry", "targeted_category_inquiry",
-                         "verify_secondary_benefits", "check_payer_coordination", "check_medicare_protection"))
-        if (not uncertain and not paid_deadline and not protected and context
-                and (gaps & {"secondary_coverage", "billing_protection"} or registered.get("other_policies") or registered.get("multiple"))):
-            if (payer.get("transactionSupport") or {}).get("coordinationOfBenefits") == "SUPPORTED":
-                tools["check_payer_coordination"] = check_coordination
-            tools["verify_secondary_benefits"] = verify_secondary
-        execution = prebooking_runtime.current.get()
-        can_submit = (not uncertain and not paid_deadline and not protected and (not has_raw or "inspect_raw_271" in recovery.attempts)
-                      and (execution is None or execution.seconds_left() > 4))
-        if can_submit and "billing_protection" in gaps and context and prebooking_secondary.medicare_member_identifier(evidence, details):
-            tools["check_medicare_protection"] = verify_medicare_protection
-        if can_submit and gaps & {"cost_sharing", "deductible", "out_of_pocket", "service_coverage", "payer_requirements", "payer_allowance", "calculation_evidence"} and context:
-            if not stedi_payers.original_medicare_route(payer):
-                if pending_lines():
-                    tools["targeted_service_inquiry"] = targeted_check
-                if pending_categories():
-                    tools["targeted_category_inquiry"] = targeted_category
+        paid_deadline = any(recovery.attempts.get(tool) == "source_deadline" for tool in prebooking_financial_tools.PAID_TOOLS)
+        actions = {"check_payer_coordination": check_coordination, "verify_secondary_benefits": verify_secondary,
+                   "check_medicare_protection": verify_medicare_protection, "targeted_service_inquiry": targeted_check,
+                   "targeted_category_inquiry": targeted_category}
+        tools.update({name: actions[name] for name in prebooking_financial_tools.available_inquiries(
+            gaps, context, protected, evidence, payer, details, registered, recovery.attempts, has_raw,
+            pending_lines(), pending_categories())})
+        if gaps & _PAYER_GAPS and not evidence.get("_prebooking_provider_contact"):
+            tools["discover_provider_contact"] = discover_provider_contact
+        if "diagnosis_applicability" in gaps and not portal:
+            tools["read_clinical_orders"] = read_clinical_orders
         if (uncertain or paid_deadline or current is None or unresolved - recovered_categories or gaps & {"calculation_evidence", "cost_sharing"}) and os.getenv("PREBOOKING_DIAGNOSTICS_LOG_GROUP"):
             tools["read_transaction_diagnostics"] = inspect_diagnostics
         if "calculation_evidence" in gaps or "clinic_rate" in gaps and documents.rate_status == "complete":
@@ -429,6 +444,8 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
         if execution:
             await execution.save_checkpoint({"evidence": evidence, "check_ids": check_ids, **binding,
                 "registered": registered, "uncertain": uncertain, "plan_identity": plan_identity,
+                "verified_diagnoses_by_code": details.get("verified_diagnoses_by_code") or {},
+                "transaction_states": execution.transaction_states,
                 "coordination": coordination, "coordination_checked": coordination_checked, "secondary_contact": secondary_contact,
                 "attempts": recovery.attempts, "scopes": [list(scope) for scope in recovery.scopes],
                 "recovered_categories": sorted(recovered_categories, key=lambda value: value or ""), "cpt_attempts": sorted(cpt_attempts),
@@ -455,24 +472,8 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
         }
 
     def revision(name: str) -> str:
-        services = evidence.get("_service_payloads") or {}
-        procedures = evidence.get("_procedure_payloads") or {}
-        if name == "research_plan_documents":
-            return str(plan_identity.get("cms_plan_id") or "") + ",".join(sorted(research_topics_attempted))
-        if name == "targeted_service_inquiry":
-            return ",".join(sorted(cpt_attempts))
-        if name == "targeted_category_inquiry":
-            return ",".join(sorted(category_attempts))
-        if name == "inspect_raw_271":
-            raw = [evidence.get("x12"), *(row.get("x12") for row in services.values())]
-            return hashlib.sha256(json.dumps(raw).encode()).hexdigest()
-        if name == "read_clinical_library":
-            return json.dumps([commercial.plan_details(evidence).get("names"), sorted(services), sorted(procedures)])
-        if name == "check_medicare_protection":
-            return str(bool(prebooking_secondary.medicare_member_identifier(evidence, details)))
-        if name in {"read_payer_knowledge", "retry_financial_calculation", "verify_secondary_benefits"}:
-            return json.dumps([sorted(gaps_now()), sorted(services), sorted(procedures), documents.rate_status], sort_keys=True)
-        return documents.revision(name)
+        return prebooking_financial_tools.revision(name, evidence, registered, plan_identity,
+            research_topics_attempted, cpt_attempts, category_attempts, details, gaps_now(), documents)
 
     if not stop():
         prebooking_progress.publish("recovering_eligibility")
@@ -491,8 +492,6 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
         current["coordination_status"] = diagnostics.get("secondary_status") or diagnostics.get("coordination_status")
         if secondary_contact:
             current["_secondary_contact"] = secondary_contact
-        current["_financial_recovery"] = {"uncertain_submission": uncertain or any(recovery.attempts.get(tool) == "source_deadline"
-                                            for tool in ("targeted_service_inquiry", "targeted_category_inquiry", "verify_secondary_benefits",
-                                                         "check_payer_coordination", "check_medicare_protection")), "attempts": recovery.attempts,
+        current["_financial_recovery"] = {"uncertain_submission": uncertain or bool(execution and "uncertain" in execution.transaction_states.values()), "attempts": recovery.attempts,
                                           "stop_reason": recovery.stop_reason}
     return current, evidence, unresolved - recovered_categories
