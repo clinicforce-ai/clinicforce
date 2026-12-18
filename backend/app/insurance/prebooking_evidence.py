@@ -164,7 +164,7 @@ def pricing_facts(result: dict | None) -> list[dict]:
 
 
 def progress_phase(tool: str) -> str:
-    if tool in {"find_library_documents", "search_library_document", "read_clinical_library"}:
+    if tool in {"find_library_documents", "search_library_document", "read_clinical_library", "research_public_rates", "read_historical_claim_evidence"}:
         return "checking_clinic_pricing"
     if tool in {"discover_plan_identity", "read_financial_policy"}:
         return "searching_records"

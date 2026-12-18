@@ -488,6 +488,7 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
                                      "plan_research": diagnostics.get("plan_research"),
                                      "plan_identity": diagnostics.get("plan_identity"),
                                      "document_rules": list((evidence.get("_prebooking_document_rules") or {}).values()),
+                                     "public_rate_research": documents.rate_status, "historical_claim_research": (documents.claim_evidence or {}).get("status"),
                                      "equivalent_procedure_responses": sorted(generic_categories)}
         current["coordination_status"] = diagnostics.get("secondary_status") or diagnostics.get("coordination_status")
         if secondary_contact:
