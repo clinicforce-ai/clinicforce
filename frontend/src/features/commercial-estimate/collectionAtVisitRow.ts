@@ -439,6 +439,7 @@ export function collectionAtVisitRow(
                 'trs_hd_office_refundable_deposit',
                 'bluecard_family_office_refundable_deposit',
                 'bluecard_individual_office_refundable_deposit',
+                'bcbstx_office_alternative_advance',
               ].includes(result.collection_guidance.collection_rule?.mode || '')
             ? 'Refundable deposit at visit'
             : 'Refundable advance at visit'
@@ -456,6 +457,7 @@ export function collectionAtVisitRow(
                   'trs_hd_office_refundable_deposit',
                   'bluecard_family_office_refundable_deposit',
                   'bluecard_individual_office_refundable_deposit',
+                  'bcbstx_office_alternative_advance',
                 ].includes(result.collection_guidance.collection_rule?.mode || '')
               ? result.collection_guidance.reason
               : 'The payer returned no financial terms. This refundable advance uses the selected CPTs’ BCBS Texas fee references; it is separate from estimated patient liability. Apply it to the processed claim and refund any excess.'

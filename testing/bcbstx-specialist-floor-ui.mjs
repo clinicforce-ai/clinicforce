@@ -48,3 +48,36 @@ const row = collectionAtVisitRow(result, model, {
 assert.equal(row.value, '$50.00')
 assert.match(row.detail, /refundable advance/)
 console.log('Blue Access tier floor: $50 refundable advance shown in model, next step, and cost table')
+
+const deductibleResult = {
+  ...result,
+  price_range: {
+    ...result.price_range,
+    complete: true,
+    patient_min_cents: 10000,
+    patient_max_cents: 20000,
+  },
+  collection_guidance: {
+    amount_cents: 10000,
+    status: 'estimated',
+    basis: 'bcbstx_refundable_advance',
+    reason: 'Collect the lowest priced anticipated office visit as a refundable advance; reconcile the claim.',
+    collection_rule: { mode: 'bcbstx_office_alternative_advance' },
+    services: [],
+  },
+  encounter_summary: { collect_today_cents: 10000, complete: true, payments_verified_cents: 0 },
+}
+const deductibleModel = deriveCommercialEstimateView({ result: deductibleResult, appointments: [],
+  selectedVisit: '', busy: null, error: '', readOnly: true, recovering: false })
+assert.equal(deductibleModel.supportedAmount, true)
+assert.equal(deductibleModel.amount, '$100.00')
+assert.match(nextStep(deductibleModel, deductibleResult).title, /Collect \$100\.00 refundable office advance/)
+const deductibleRow = collectionAtVisitRow(deductibleResult, deductibleModel, {
+  combinedPlan: null, feeProxy: null, aetnaPlanning: null, aetnaCopayPlanning: null,
+  officeReferenceCopay: null, humanaReferenceCopay: null, partialOfficeCopay: null,
+  pendingAetnaCopay: null, cardPlanningCopay: null, automaticCashFallback: false,
+  cignaFeeProxy: false, proxyFormula: undefined,
+})
+assert.equal(deductibleRow.value, '$100.00')
+assert.equal(deductibleRow.detail, deductibleResult.collection_guidance.reason)
+console.log('BCBSTX deductible office alternatives: numeric refundable advance in model, next step, and cost table')

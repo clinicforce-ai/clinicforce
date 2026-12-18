@@ -77,4 +77,5 @@ def finalize(result: dict, guidance: dict, review: dict | None, lines: list[dict
         for service in guidance.get('services') or []:
             service['patient_cents'] = None
     bcbstx_specialist_floor.apply(result, guidance, review)
+    bcbstx_specialist_floor.apply_deductible_office(result, guidance, review, safe=safe)
     return guidance
