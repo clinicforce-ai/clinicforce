@@ -185,6 +185,68 @@ try {
     },
   ])
     assert.doesNotMatch(headline(unsafe), /Stedi reports a \$40\.00 specialist office copay/)
+  const emg = {
+    ...result,
+    reason: 'EMG Visit',
+    eligibility_request_state: 'complete',
+    identity: { status: 'matched', binding: 'synthetic-binding', match_version: 2 },
+    plan_details: {
+      stedi: { names: ['Humana Essentials'], medicare_ppo_evidence: 'synthetic' },
+    },
+    benefits: { ...result.benefits, qmb_status: 'unknown' },
+    price_range: {
+      ...result.price_range,
+      lines: [
+        { id: 'ncs', code: '95908', units: 1, allowed_cents: null, benefits: { active: true } },
+        {
+          id: 'emg',
+          code: '95886',
+          units: 2,
+          allowed_cents: 18000,
+          allowed_basis: 'payer_fee_schedule',
+          benefits: { active: true },
+        },
+      ],
+    },
+    collection_guidance: {
+      amount_cents: 0,
+      status: 'zero_advance',
+      basis: 'claim_after_service',
+      reason: 'Collect $0.00 at check-in. Any later balance follows the processed Humana claim.',
+      collection_rule: { mode: 'clinic_zero_arrival_default' },
+      services: [],
+    },
+    encounter_summary: { collect_today_cents: 0 },
+    payment_explanation: {
+      sentence: 'Collect $0.00 at check-in. Any later balance follows the processed Humana claim.',
+      reason_code: 'collection_deferred',
+    },
+  }
+  const emgModel = deriveCommercialEstimateView({
+    result: emg,
+    appointments: [],
+    selectedVisit: '',
+    busy: null,
+    error: '',
+    readOnly: true,
+    recovering: false,
+  })
+  assert.equal(emgModel.supportedAmount, true)
+  const emgHeadline = renderToStaticMarkup(
+    React.createElement(ArrivalAmountSummary, {
+      model: emgModel,
+      result: emg,
+      partialCopay: null,
+      visibleAmount: true,
+    }),
+  )
+  const emgTable = renderToStaticMarkup(
+    React.createElement(CommercialCostBreakdown, { model: emgModel, result: emg }),
+  )
+  assert.match(emgHeadline, /<strong role="status">\$0\.00<\/strong>/)
+  assert.match(emgTable, /Amount to collect at visit<\/th><td><span>\$0\.00/)
+  assert.match(emgTable, /Not fully calculated/)
+  assert.doesNotMatch(emgHeadline + emgTable, /Review estimate|Verify QMB/)
   console.log('Humana specialist headline: passed')
 } finally {
   await server.close()
