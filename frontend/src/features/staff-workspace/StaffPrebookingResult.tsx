@@ -145,6 +145,8 @@ export default function StaffPrebookingResult({
                     ? 'Conditional estimate'
                     : 'Estimate ready'
                   : 'Arrival amount ready'
+  const isReference = (basis?: string | null) =>
+    basis === 'bcbstx_rate_fallback' || basis === 'prior_contract_reference'
   const chosenReferences = result.deposit_lines ?? result.pricing_reference_lines ?? []
   const networkSource =
     result.network_status === 'unknown'
@@ -379,8 +381,8 @@ export default function StaffPrebookingResult({
             <small>
               {result.network_status === 'out_of_network'
                 ? 'Payer allowance for selected services'
-                : result.lines.some((line) => line.rate_basis === 'bcbstx_rate_fallback')
-                  ? 'Allowed cost estimate includes a BCBS Texas reference rate'
+                : result.lines.some((line) => isReference(line.rate_basis))
+                  ? 'Estimated cost includes approved fee references'
                   : 'Allowed cost for selected services'}
             </small>
           </div>
@@ -442,9 +444,7 @@ export default function StaffPrebookingResult({
                   </span>
                 </div>
                 <div>
-                  <span>
-                    {line.rate_basis === 'bcbstx_rate_fallback' ? 'Reference fee' : 'Allowed cost'}
-                  </span>
+                  <span>{isReference(line.rate_basis) ? 'Reference fee' : 'Allowed cost'}</span>
                   <strong>{money(line.allowed_cents)}</strong>
                 </div>
                 <div>
@@ -453,7 +453,7 @@ export default function StaffPrebookingResult({
                 </div>
                 <small className="prebooking-rate-source">
                   {line.rate_source
-                    ? `${line.rate_basis === 'bcbstx_rate_fallback' ? 'BCBSTX estimation reference' : 'Rate source'}: ${line.rate_source}`
+                    ? `${isReference(line.rate_basis) ? 'Estimation reference' : 'Rate source'}: ${line.rate_source}`
                     : 'No matched contract rate'}
                 </small>
                 {(line.issues.length > 0 || line.conditions.length > 0) && (

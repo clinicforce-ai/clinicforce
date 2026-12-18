@@ -104,8 +104,10 @@ def operational_blocker(benefits: dict, price: dict) -> str | None:
         return "The payer reports another policy that can affect the patient balance."
     if any(benefits.get(key) for key in ("source_errors", "coverage_dates_invalid", "coverage_status_conflict")):
         return "The payer’s coverage evidence for this visit is incomplete or conflicting."
-    if any(terms.get(key) for terms in [benefits, *(row.get("benefits") or {} for row in price.get("lines") or [])]
-           for key in ("oop_remaining_conflict_ids", "oop_annual_conflict_ids")):
+    scoped_terms = [row.get("benefits") or benefits for row in price.get("lines") or []] or [benefits]
+    if any(terms.get("oop_remaining_conflict_ids") or
+           (terms.get("oop_annual_conflict_ids") and type(terms.get("oop_remaining_cents")) is not int)
+           for terms in scoped_terms):
         return "The payer returned conflicting out-of-pocket balances for the planned services."
     for kind in ("authorization", "referral"):
         rows = [row.get("benefits") or {} for row in price.get("lines") or []]

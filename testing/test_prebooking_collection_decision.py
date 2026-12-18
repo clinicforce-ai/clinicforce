@@ -149,3 +149,14 @@ def test_agent_revisits_read_tool_after_new_evidence_without_repeating_same_revi
     asyncio.run(run())
     assert actions == ["raw", "new_coverage", "raw"]
     assert recovery.stop_reason == "no_available_tools"
+
+
+def test_conflicting_annual_limit_does_not_block_a_verified_remaining_balance():
+    from app.insurance.prebooking_collection import operational_blocker
+
+    general = {"oop_annual_conflict_ids": ["two-annual-rows"]}
+    applicable = {"oop_annual_conflict_ids": ["two-annual-rows"], "oop_remaining_cents": 8500}
+    assert operational_blocker(general, {"lines": [{"benefits": applicable}]}) is None
+    assert operational_blocker(general, {"lines": [{
+        "benefits": {**applicable, "oop_remaining_conflict_ids": ["two-remaining-rows"]}}]})
+    assert operational_blocker(general, {"lines": [{"benefits": general}]})
