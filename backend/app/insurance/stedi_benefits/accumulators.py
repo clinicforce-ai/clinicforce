@@ -95,9 +95,18 @@ def apply(terms: dict, payload: dict, stc: str, code: str, day: str, rules: dict
             modes.add("aggregate")
         if configured in {"embedded", "aggregate"}:
             modes.add(configured)
+        published = (rules.get("_prebooking_family_rules") or {}).get(f"{code}:{kind}:{tier}") or {}
+        if published.get("year") == day[:4] and published.get("pos") == rules.get("place_of_service"):
+            if published.get("mode") in {"embedded", "aggregate"}:
+                modes.add(published["mode"])
+                terms.setdefault("accumulator_rule_sources", {})[kind] = published.get("sources")
+            elif published.get("mode") == "conflict":
+                modes.update({"embedded", "aggregate"})
         mode = next(iter(modes), None)
         if len(modes) > 1 or (ind_conflict and mode != "aggregate") or (fam_conflict and mode in {"aggregate", "embedded"}):
             terms[f"{kind}_balance_scope"] = "conflict"
+            terms[f"{kind}_remaining_cents"] = None
+            terms[f"{kind}_id"] = None
             terms["review_reasons"].append(f"Conflicting applicable {name} accumulator evidence.")
             continue
         if mode == "aggregate":
@@ -117,11 +126,15 @@ def apply(terms: dict, payload: dict, stc: str, code: str, day: str, rules: dict
             # remaining could reduce what the member would pay.
             if ind is not None and fam is not None and fam != ind:
                 terms[f"{kind}_balance_scope"] = "family_rule_unverified"
+                terms[f"{kind}_remaining_cents"] = None
+                terms[f"{kind}_id"] = None
                 terms["review_reasons"].append(f"Confirm whether the family or individual {name} controls this service.")
                 continue
             if ind is None:
                 if fam is not None:
                     terms[f"{kind}_balance_scope"] = "family_rule_unverified"
+                    terms[f"{kind}_remaining_cents"] = None
+                    terms[f"{kind}_id"] = None
                     terms["review_reasons"].append(f"Confirm which family {name} rule applies to this service.")
                 continue
             remaining, source = ind, ind_id

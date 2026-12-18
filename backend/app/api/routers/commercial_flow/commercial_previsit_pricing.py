@@ -186,7 +186,8 @@ def _previsit_range(practice_id: str, inputs: dict, source: dict, payer_id: str,
             issues.append(str(exc.detail) if isinstance(exc, _api.HTTPException) else str(exc))
     if medicare_plan and not is_aetna and not schedule_payer:
         rates = []
-        for line in selected:
+        priced_services = [] if source.get('prebooking') and rules.get('place_of_service') not in {'11', '10'} else selected
+        for line in priced_services:
             fee = medicare_fees.estimate_rate(line['code'], line.get('modifiers') or [], line.get('units'),
                 service_date=str(inputs.get('service_date') or ''),
                 place_of_service=str(rules.get('place_of_service') or ''),
@@ -286,7 +287,6 @@ def _previsit_benefits(payload: dict, coverage: dict, service_date: str | None =
             if comparison.get('policy_differences') else
             'Confirm patient identity: the payer-returned patient details differ from eCW.')
     return benefits
-
 def _apply_inventory_tier(result: dict, benefits: dict, inventory: dict, exclusion: dict) -> None:
     """Use a certified clinic inventory as an operational, never payer-confirmed, tier."""
     if benefits.get('network_conflict'):

@@ -51,9 +51,14 @@ def _explicit_rule(statement: str) -> dict | None:
     subject = bool(re.search(r"\b(?:after (?:the )?deductible|subject to (?:the )?deductible)\b", text, re.I)) and not waiver
     if waiver == subject:
         return None
-    copays = re.findall(r"\$([\d,.]+)\s+(?:copay|copayment)\b", text, re.I)
-    coins = re.findall(r"\b(\d+(?:\.\d+)?)\s*%\s+coinsurance\b", text, re.I)
-    if (len(copays) + len(coins) != 1 or len(re.findall(r"\$\s*[\d,.]+|\b\d+(?:\.\d+)?\s*%", text)) != 1):
+    copays = re.findall(r"\$([\d,.]+)\s+(?:copay|copayment)\b", text, re.I) or re.findall(r"\b(?:copay|copayment)\s*:?\s*\$([\d,.]+)", text, re.I)
+    coins = re.findall(r"\b(\d+(?:\.\d+)?)\s*%\s+coinsurance\b", text, re.I) or re.findall(r"\bcoinsurance\s*:?\s*(\d+(?:\.\d+)?)\s*%", text, re.I)
+    count = len(copays) + len(coins)
+    if (not 1 <= count <= 2 or len(copays) > 1 or len(coins) > 1
+            or len(re.findall(r"\$\s*[\d,.]+|\b\d+(?:\.\d+)?\s*%", text)) != count):
+        return None
+    if count == 2 and (not re.search(r"\b(?:plus|in addition to)\b", text, re.I)
+                       or re.search(r"\b(?:or|either|whichever)\b", text, re.I)):
         return None
     amount = commercial._stedi_cents(copays[0].replace(",", "")) if copays else 0
     percent = Decimal(coins[0]) if coins else Decimal(0)
@@ -67,9 +72,28 @@ def _explicit_rule(statement: str) -> dict | None:
             "deductible_applies": subject, "cost_share_sequence": "deductible_first", "period": period}
 
 
+def _family_rule(statement: str) -> dict | None:
+    text = " ".join(statement.lower().split())
+    network = re.findall(r"\b(in[- ]network|out[- ]of[- ]network)\b", text)
+    if len(network) != 1 or re.search(r"\b(?:except|unless|may|depending|varies|tier|not)\b|\bnon[- ]?embedded individual\b", text):
+        return None
+    if not re.search(r"\ball covered medical services\b", text):
+        return None
+    patterns = (("deductible", "embedded", r"\bembedded individual deductible\b"),
+                ("deductible", "aggregate", r"\b(?:aggregate|non[- ]?embedded) family deductible\b"),
+                ("oop", "embedded", r"\bembedded individual out[- ]of[- ]pocket (?:maximum|limit)\b"),
+                ("oop", "aggregate", r"\b(?:aggregate|non[- ]?embedded) family out[- ]of[- ]pocket (?:maximum|limit)\b"))
+    matches = [(kind, mode) for kind, mode, pattern in patterns if re.search(pattern, text)]
+    if len(matches) != 1:
+        return None
+    kind, mode = matches[0]
+    return {"kind": "accumulator_scope", "accumulator": kind, "mode": mode,
+            "network": "in_network" if network[0].startswith("in") else "out_of_network"}
+
+
 def candidates(documents: dict, payload: dict, plan_id: str | None, day: str, lines: list[dict],
-               provider: dict, pos: str | None) -> dict:
-    product = commercial.plan_details(payload)
+               provider: dict, pos: str | None, *, product: dict | None = None) -> dict:
+    product = product or commercial.plan_details(payload)
     role = office_role(provider.get("roles") or [])
     rules = {}
     for handle, document in documents.items():
@@ -79,12 +103,14 @@ def candidates(documents: dict, payload: dict, plan_id: str | None, day: str, li
             # Individual sentences or table rows must establish all relevant
             # conditions together. Never combine terms from separate rows.
             for sentence in re.split(r"(?<=[.!?])\s+(?=[A-Z])|\s*\|\s*", passage.get("text") or ""):
-                rule = _explicit_rule(sentence)
+                rule = _explicit_rule(sentence) or _family_rule(sentence)
                 if not rule:
                     continue
                 for line in lines:
                     code = line["code"]
-                    if re.search(rf"\bCPT\s+{re.escape(code)}\b", sentence, re.I):
+                    if rule.get("kind") == "accumulator_scope":
+                        category = code
+                    elif re.search(rf"\bCPT\s+{re.escape(code)}\b", sentence, re.I):
                         category = code
                     elif (pos == "11" and role == "specialist" and cpt_rules.service_definition(code)["group"] == "visit"
                           and re.search(r"\bspecialist (?:office )?(?:visit|consultation)s?\b", sentence, re.I)):
@@ -94,7 +120,12 @@ def candidates(documents: dict, payload: dict, plan_id: str | None, day: str, li
                         category = "primary_office"
                     else:
                         continue
-                    if pos != "11" or re.search(r"\b(?:virtual|telehealth|hospital|facility|urgent care)\b", sentence, re.I):
+                    remote = bool(re.search(r"\b(?:virtual|telehealth)\b", sentence, re.I))
+                    if pos in {"02", "10"}:
+                        # Home versus non-home telehealth must be explicit.
+                        if not remote or not re.search(rf"\bPOS\s+{pos}\b", sentence, re.I):
+                            continue
+                    elif pos != "11" or remote or re.search(r"\b(?:hospital|facility|urgent care)\b", sentence, re.I):
                         continue
                     source = {"sha256": document["sha256"], "url": document.get("url"),
                               "page": passage.get("page"), "document_handle": handle}

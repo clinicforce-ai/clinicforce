@@ -58,17 +58,60 @@ def _standard_medigap(payload: dict) -> str | None:
     return match.group(1).upper()
 
 
+def _explicit_secondary_payment(payload: dict, day: str) -> tuple[str, list[str]] | None:
+    """An ordinary secondary copay is not a percentage of the primary share."""
+    from decimal import Decimal
+    from app.insurance.stedi_benefits.fields import _benefit_notes
+    rows = [row for row in _stedi_entries(payload) if _dates_apply(row.get("dates") or {}, day)]
+    if any(row.get("code") in {"C", "F", "I", "Y"} for row in rows):
+        return None
+    matches = []
+    for row in rows:
+        if "30" not in row.get("serviceTypeCodes", []) or _procedure(row):
+            continue
+        for note in _benefit_notes(row):
+            match = re.fullmatch(r"SECONDARY PAYS (\d+(?:\.\d+)?)% OF PRIMARY (?:PLAN )?MEMBER COST SHARING; NO SEPARATE DEDUCTIBLE OR LIMIT", note.strip(), re.I)
+            if match and 0 <= Decimal(match[1]) <= 100:
+                matches.append((format(Decimal(match[1]).normalize(), "f"), row["evidence_path"]))
+    if matches and len({percent for percent, _ in matches}) == 1:
+        return matches[0][0], [source for _, source in matches]
+    return None
+
+
+def _covered_professional_line(primary: dict, line: dict, day: str) -> bool:
+    if line.get("modifiers"):
+        return False
+    if line["code"] in _OFFICE:
+        return True
+    evidence = (primary.get("_procedure_payloads") or {}).get(line.get("id")) or primary
+    rows = [row for row in _stedi_entries(evidence) if _procedure(row) == line["code"]
+            and _dates_apply(row.get("dates") or {}, day)
+            and "11" in {item.get("code") for item in row.get("placesOfService") or [] if isinstance(item, dict)}]
+    return (any(row.get("code") == "1" for row in rows)
+            and not any(row.get("code") in {"I", "F", "Y"} for row in rows))
+
+
 async def verify(client, payer: dict, primary: dict, details: dict, provider: dict, registered: dict,
                  order: dict, day: str, inquiry_date: str | None, context: dict, lines: list[dict],
                  ids: list[str]) -> dict | None:
     """Use eCW only to identify candidate policies. Stedi verifies their terms."""
     policies = registered.get("other_policies") or []
     settings = getattr(client, "settings", None)
-    if (len(policies) > 1 or not settings or not settings.api_key
+    if (not settings or not settings.api_key
             or not prebooking.matches_identity(primary, details) or not prebooking_requirements.same_payer(primary, payer)):
         return None
-    candidate = policies[0] if policies else {}
     reported = reported_secondary_payer(primary, day) or {}
+    if len(policies) > 1:
+        # A named secondary can be investigated without guessing between policies.
+        named = reported.get("payer") or next((item.get("payer_name") for item in order.get("payer_roles") or []
+                                                if item.get("role") == "Secondary Payer"), None)
+        matches = [item for item in policies if named and item.get("insurer_text")
+                   and commercial._key(item["insurer_text"]) == commercial._key(named)]
+        if len(matches) != 1:
+            return {"status": "secondary_policy_order_unresolved", "ordered": False, "payer_payload": {}}
+        candidate = matches[0]
+    else:
+        candidate = policies[0] if policies else {}
     name = candidate.get("insurer_text") or reported.get("payer")
     if not isinstance(name, str) or not name.strip():
         return None
@@ -116,14 +159,28 @@ async def verify(client, payer: dict, primary: dict, details: dict, provider: di
             evidence, "30", day, lines, secondary_provider, context, explicit_date=True):
         return result
     result["status"] = "secondary_verified" if result["ordered"] else "payer_order_unconfirmed"
+    from app.insurance.prebooking_cash import public_program_reported
+    secondary_terms = commercial.normalize_stedi_271(evidence, "30", False, service_date=day)
+    if (public_program_reported(primary, commercial.plan_details(primary))
+            and secondary_terms.get("qmb_status") == "protected" and secondary_terms.get("qmb_evidence_ids")):
+        result.update(mode="verified_qmb_protection", status="secondary_qmb_verified",
+                      evidence_ids=secondary_terms["qmb_evidence_ids"])
+        return result
     if not result["ordered"]:
         return result
+    if len(policies) > 1:
+        result.update(status="additional_policy_order_unresolved", ordered=False)
+        return result
     if (medigap and stedi_payers.original_medicare_route(payer) and context.get("place_of_service") == "11"
-            and len(lines) == 1 and lines[0]["code"] in _OFFICE and not lines[0].get("modifiers")):
+            and lines and all(_covered_professional_line(primary, line, day) for line in lines)):
         result.update(mode="standard_medigap", plan=medigap, status="secondary_terms_verified",
                       rule_source=prebooking_knowledge.SOURCES["cms_medigap"],
                       evidence_ids=[row["evidence_path"] for row in _stedi_entries(evidence)
                                     if row.get("code") in {"1", "status"} and "30" in row.get("serviceTypeCodes", [])])
+    elif payment := _explicit_secondary_payment(evidence, day):
+        percent, proof = payment
+        result.update(mode="verified_secondary_percentage", percent=percent, status="secondary_terms_verified",
+                      evidence_ids=proof)
     else:
         pos = context.get("place_of_service")
         proof = []
@@ -146,3 +203,14 @@ async def verify(client, payer: dict, primary: dict, details: dict, provider: di
             result.update(mode="no_secondary_service_coverage", status="secondary_terms_verified",
                           evidence_ids=[row["evidence_path"] for row in proof])
     return result
+
+
+def residual_cents(calculation: dict, coordination: dict) -> int:
+    """Reconcile each primary-priced line against a verified secondary rule."""
+    from decimal import Decimal, ROUND_HALF_UP
+    primary = calculation["patient_cents"]
+    if coordination.get("mode") == "standard_medigap":
+        return 0 if coordination["plan"] in {"C", "F"} else calculation["charged_deductible_cents"]
+    percent = Decimal(coordination["percent"])
+    secondary = int((Decimal(primary) * percent / 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+    return primary - secondary

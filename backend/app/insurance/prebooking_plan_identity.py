@@ -126,8 +126,9 @@ async def from_card(practice_id: str, details: dict, payer: dict, service_date: 
                 found = await run_in_threadpool(_visible_plan, contents, details, payer)
                 if found.get("cms_plan_id"):
                     return {**found, "policy": policy}
+                found = {**found, "policy": policy}
             else:
-                found = {"status": "card_unreadable_or_not_unique"}
+                found = {"status": "card_unreadable_or_not_unique", "policy": policy}
     patient = await run_in_threadpool(prebooking_ecw._linked_patient, practice_id, details, None, True)
     if patient and patient.get("id"):
         card = await commercial_previsit_card_hints._read_card_hints(

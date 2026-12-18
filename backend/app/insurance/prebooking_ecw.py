@@ -134,20 +134,26 @@ async def _coverage(client, issuer, token, patient, details, service_date, payer
               and row.get("status") == "active" and _period_contains(row, service_date)]
     member = identity.normalized(details.get("member_id"))
     matches = [row for row in active if not member or identity.normalized(coverage_member_id(row)) == member]
-    coverage = matches[0] if len(matches) == 1 else None
-    if not coverage:
+    exact = []
+    for row in matches:
+        answer = await _coverage_record(client, issuer, token, patient, details, row, payer)
+        if answer:
+            exact.append((row, answer))
+    if len(exact) != 1:
         return {"multiple": True} if len(active) > 1 else None
-    answer = await _coverage_record(client, issuer, token, patient, details, coverage, payer)
-    if not answer:
-        return None
+    coverage, answer = exact[0]
     if payer or len(active) > 1:
         answer["multiple"] = len(active) > 1
     # Retain exact candidates only from the same verified chart and visit date.
-    if len(active) == 2:
-        other = next(row for row in active if row is not coverage)
-        secondary = await _coverage_record(client, issuer, token, patient, details, other)
-        if secondary:
-            answer["other_policies"] = [secondary]
+    if len(active) > 1:
+        others = []
+        for row in active:
+            if row is not coverage:
+                secondary = await _coverage_record(client, issuer, token, patient, details, row)
+                if secondary:
+                    others.append(secondary)
+        if others:
+            answer["other_policies"] = others
     return answer
 
 

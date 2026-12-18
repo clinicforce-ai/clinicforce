@@ -29,6 +29,21 @@ def _segments(raw: object) -> tuple[list[list[str]], str, str]:
     return [line.strip().split(separator) for line in raw.split(end) if line.strip()], component, repeat
 
 
+def raw_provider_npis(payload: dict) -> set[str]:
+    """Read only the explicitly identified information receiver in a 271."""
+    segments, _, _ = _segments(payload.get("x12"))
+    if [segment[:2] for segment in segments if segment[0] == "ST"] != [["ST", "271"]]:
+        return set()
+    loop = ""
+    providers = set()
+    for row in segments:
+        if row[0] == "HL" and len(row) > 3:
+            loop = row[3]
+        elif loop == "21" and row[:2] == ["NM1", "1P"] and len(row) > 9 and row[8] == "XX":
+            providers.add(row[9])
+    return providers
+
+
 def rejection_rows(payload: dict) -> list[dict]:
     """Preserve raw AAA location and permitted follow-up when JSON omitted it."""
     segments, _, _ = _segments(payload.get("x12"))

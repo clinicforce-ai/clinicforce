@@ -19,7 +19,7 @@ def _terms(benefits: dict) -> dict:
     values = {key: benefits.get(key) for key in ("copay_cents", "coinsurance_percent",
               "deductible_annual_cents", "deductible_remaining_cents", "oop_annual_cents",
               "oop_remaining_cents", "deductible_applicability", "authorization_signal",
-              "referral_signal", "resolved_service_type", "accumulator_evidence")}
+              "referral_signal", "resolved_service_type", "accumulator_evidence", "oop_balance_scope", "deductible_balance_scope")}
     if benefits.get("oop_balance_scope") == "aggregate":
         values["oop_scope"] = "family"
     return values
@@ -64,6 +64,20 @@ def _prospective_collection(practice_id: str, payer_id: str, benefits: dict, com
         and visit_estimate.clinical_group(lines[0]["code"]) == "visit")
     if not ready and not office_copay_candidate:
         return missing
+    if office_copay_candidate:
+        from app.insurance.prebooking_evidence import nonbinding_family_bound
+        row = price["lines"][0]
+        terms = row.get("benefits") or {}
+        copay = terms.get("copay_cents")
+        if type(copay) is int and copay > 0 and (bound := nonbinding_family_bound(terms, "oop", copay)) is not None:
+            # Either actual household cap permits this fixed copay. Use the
+            # proven bound only in the collection projection.
+            row = {**row, "benefits": {**terms, "oop_remaining_cents": bound},
+                   "issues": [issue for issue in row.get("issues") or [] if issue not in {
+                       "Confirm whether the family or individual out of pocket controls this service.",
+                       "Confirm whether the family or individual out-of-pocket maximum controls this service.",
+                       "Confirm whether the family or individual out-of-pocket limit controls this service."}]}
+            price = {**price, "lines": [row]}
     try:
         policy = configured_policy(practice_id, payer_id)
     except (DatabaseError, RuntimeError):
@@ -87,6 +101,8 @@ def _prospective_collection(practice_id: str, payer_id: str, benefits: dict, com
     except (ValueError, TypeError, KeyError, AttributeError, IndexError):
         return {**missing, "reason": "The clinic collection formula could not be completed; review the payer check and clinic policy."}
     independent_copay = guidance.get("basis") == "office_copay" and office_copay_candidate
+    if out_of_network and not ready and not independent_copay:
+        return missing
     covered_share = price.get("patient_min_cents")
     collected = summary.get("collect_today_cents")
     oon_advance = (ready and network_participation.verified_out_of_network(benefits)

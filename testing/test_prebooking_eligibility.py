@@ -1451,7 +1451,10 @@ def test_prebooking_office_status_ignores_separate_virtual_care_exclusion():
         assert reply.status_code == 200, reply.text
         result = reply.json()
         assert check.await_count == 2
-        assert estimator.call_args.args[5]["_service_payloads"]["98"] == office
+        enriched = estimator.call_args.args[5]["_service_payloads"]["98"]
+        assert {key: enriched[key] for key in office} == office
+        assert enriched["provider"]["npi"] == PROVIDER["npi"]
+        assert enriched["_prebooking_provider_binding"] == "original_request"
         assert result["issues"] == []
         assert result["collection"]["amount_cents"] == 5000
     asyncio.run(run())

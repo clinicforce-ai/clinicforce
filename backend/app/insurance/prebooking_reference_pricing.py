@@ -11,7 +11,7 @@ from app.logs.collection_audit import collection_event
 _APPROVED_LINE_BASES = {
     "clinic_contract", "payer_fee_schedule", "aetna_fee_schedule", "prior_contract_reference",
     "bcbstx_rate_fallback", "medicare_fee_schedule", "payer_out_of_network",
-    "medicare_fee_benchmark", "clinic_cash_schedule_reference",
+    "medicare_fee_benchmark", "clinic_cash_schedule_reference", "tic_published_reference",
 }
 
 
@@ -71,18 +71,26 @@ def references(result: dict, practice_id: str, day: str, selected: list[dict]) -
 
 
 def append_estimation_references(selected: list[dict], rates: list[dict], practice_id: str,
-                                 day: str, pos: str | None) -> None:
+                                 day: str, pos: str | None, *, source: dict | None = None, inputs: dict | None = None,
+                                 product: dict | None = None) -> None:
     """Fill otherwise unpriced lines with approved, explicitly conditional references."""
     if not network_participation.is_nmct_practice(practice_id):
         return
+    from app.insurance import prebooking_public_rates
+    public = prebooking_public_rates.cached_rates(inputs["payer_id"], product or {}, source or {}, inputs) if inputs and source and inputs.get("payer_id") else {}
     for line in selected:
         if any(rate.get("code") == line["code"]
                and (rate.get("modifier") or "") == ",".join(line.get("modifiers") or [])
                and (not rate.get("line_id") or rate["line_id"] == line["id"]) for rate in rates):
             continue
+        published = public.get(line["code"]) if not line.get("modifiers") else None
         fee = _read_reference("medicare_benchmark", medicare_fees.benchmark,
-                              line["code"], line.get("modifiers") or [], day, pos)
-        if fee:
+                              line["code"], line.get("modifiers") or [], day, pos) if not published else None
+        if published:
+            amount, basis = published["cents"], "tic_published_reference"
+            evidence = published["sources"][0] if published["sources"] else {}
+            source = f"Public Transparency in Coverage file {evidence.get('url', '')} ({evidence.get('retrieved', '')})"
+        elif fee:
             amount, basis, source = fee["allowed_cents"], "medicare_fee_benchmark", fee["source_reference"]
         else:
             # A cash package or alternate code cannot establish a per-unit rate.

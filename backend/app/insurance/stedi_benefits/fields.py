@@ -471,3 +471,28 @@ def _provider_participation(note: str, provider_npi: str | None = None) -> bool:
     return bool(provider_npi and (
         re.search(r"(?:^|[.!?]\s+)Our records indicate the provider ID you entered is participating in this patient's network\.(?:\s|$)", note, re.I)
         or re.fullmatch(r'Provider is in[ -]network based on NPI ID provided in request\.?', note.strip(), re.I)))
+
+
+def financial_source_errors(rows: list[dict]) -> list[dict]:
+    """Validate numeric evidence without imposing charge ceilings on plan limitations."""
+    source_errors = []
+    for row in rows:
+        for field in ('benefitAmount', 'benefitPercent', 'percent'):
+            value = row.get(field)
+            if value is None or value == '':
+                continue
+            try:
+                number = Decimal(str(value))
+                # General plan limits can be many millions of dollars. They are
+                # still limitations for review, not invalid deductible/copay amounts.
+                bounded_amount = field == 'benefitAmount' and row.get('code') not in {'F', 'Y'}
+                invalid = (not number.is_finite() or number < 0
+                           or field != 'benefitAmount' and number > 100
+                           or bounded_amount and number > 1000000)
+            except Exception:
+                invalid = True
+            if invalid:
+                source_errors.append({'path': row['evidence_path'] + '.' + field,
+                    'kind': 'invalid_financial_value',
+                    'message': 'Invalid financial evidence: the payer returned an invalid amount or percentage. Verify the source before collection.'})
+    return source_errors

@@ -121,6 +121,20 @@ async def check(client, details: dict, payer: dict, provider: dict, inquiry_date
         if not commercial.eligibility_errors(payload) and (raw_errors := prebooking_271.rejection_rows(payload)):
             payload = {**payload, "errors": raw_errors}
             reply = {**reply, "payload": payload}
+        # A completed, patient/payer-bound reply can omit the JSON provider
+        # echo. Bind its original request only when neither raw nor structured
+        # evidence identifies another provider. This does not confer participation.
+        if (reply.get("outcome") == "complete" and not (payload.get("provider") or {}).get("npi")
+                and not commercial.eligibility_errors(payload) and not warning_actions(payload)
+                and prebooking_requirements.same_payer(payload, payer)
+                and all(details.get(key) for key in ("given_name", "family_name", "birth_date", "member_id"))
+                and prebooking.matches_identity(payload, details)
+                and prebooking_271.raw_provider_npis(payload) <= {provider["npi"]}):
+            payload = {**payload, "provider": {**(payload.get("provider") or {}), "npi": provider["npi"]},
+                       "_prebooking_provider_binding": "original_request"}
+            reply = {**reply, "payload": payload}
+            collection_event("prebooking_evidence_received", stage="eligibility", source="original_request",
+                             outcome="provider_scope_recovered")
         if (category == "30" and reply.get("outcome") == "complete" and stedi_payers.original_medicare_route(payer)
                 and not commercial.eligibility_errors(payload)
                 and not prebooking_requirements.same_payer(payload, payer)):

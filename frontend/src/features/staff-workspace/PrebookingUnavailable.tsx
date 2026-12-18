@@ -30,7 +30,7 @@ export default function PrebookingUnavailable({
           ? payerLookupHint(insurer)
           : medicareEnrollmentError
             ? 'Activate CMS HETS eligibility enrollment for the selected rendering NPI in Stedi, then rerun this Part B check.'
-            : 'Review Stedi activity for this request before retrying. If it did not complete, check the same member and planned service in the payer or Availity eligibility portal.'}{' '}
+            : 'Review Stedi activity for this request before retrying. If it did not complete, use the verified payer contact or the current card’s provider-services number for the same member and planned service.'}{' '}
         <strong>Check:</strong>{' '}
         {medicareEnrollmentError
           ? 'CMS HETS enrollment status LIVE for the requesting NPI; then Part B eligibility, Part B deductible remaining, QMB or secondary coverage, and the dated Medicare allowed amount for the selected CPT.'
