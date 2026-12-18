@@ -8,17 +8,17 @@ def calculation(result):
     context = {'step': execution.trace_step, 'lease': execution.job_attempt} if execution else {}
     for row in ((result.get('_pricing_scope') or {}).get('priced_rows') or {}).values():
         terms, computed = row.get('benefits') or {}, row.get('calculation') or {}
-        selected = [*terms.get('selected_benefit_ids', []), *(terms.get(key) for key in ('copay_id', 'deductible_id', 'oop_id'))]
+        selected = [*(terms.get('selected_benefit_ids') or []), *(terms.get(key) for key in ('copay_id', 'deductible_id', 'oop_id'))]
         selected = [part for value in selected if isinstance(value, str) for part in value.split('+')]
         collection_event('prebooking_calculation_line', stage='financial_evidence', source='calculator',
             outcome='calculated' if computed else 'unresolved', count=len(row.get('issues') or []),
-            basis=row.get('allowed_basis'), evidence_paths=selected,
+            basis=row.get('allowed_basis'), evidence_paths=selected, tool_arguments={'line': row.get('id')},
             financial_values={**terms, **computed, 'allowed_cents': row.get('allowed_cents')}, **context)
         for key, reason in [('diagnosis_unverified_ids', 'diagnosis_applicability'), ('diagnosis_rejected_ids', 'diagnosis_mismatch'),
                             ('oop_remaining_conflict_ids', 'oop_balance_conflict'), ('excluded_service_evidence_ids', 'service_scope_mismatch')]:
             if paths := terms.get(key):
                 collection_event('prebooking_calculation_evidence', stage='financial_evidence', source='calculator',
-                    reason_code=reason, evidence_paths=paths, count=len(paths), **context)
+                    reason_code=reason, evidence_paths=paths, count=len(paths), tool_arguments={'line': row.get('id')}, **context)
     collection = result.get('collection') or {}
     collection_event('prebooking_calculation_total', stage='financial_evidence', source='calculator',
         basis=collection.get('basis'), amount_cents=collection.get('amount_cents'),
