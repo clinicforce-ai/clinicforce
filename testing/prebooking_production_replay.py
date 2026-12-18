@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, patch
 import hashlib
 import json
 import os
+import traceback
 from pathlib import Path
 
 import httpx
@@ -194,7 +195,9 @@ def main():
         try:
             result = replay(case, manifest["practice_id"], baseline=args.baseline, agent=args.agent)
         except Exception as error:
-            result = {"status": "source_error", "error_type": type(error).__name__}
+            result = {"status": "source_error", "error_type": type(error).__name__,
+                      "error_site": [(Path(frame.filename).name, frame.lineno, frame.name)
+                                     for frame in traceback.extract_tb(error.__traceback__)][-4:]}
         print(json.dumps({"case_index": index, **result}), flush=True)
 
 

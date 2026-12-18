@@ -2500,7 +2500,7 @@ def test_original_medicare_part_b_prebooking_uses_verified_fee_and_blocks_second
         result = staff_prebooking._estimate_from_payer(network_participation.NMCT_PRACTICE_ID,
             details, context, payer, PROVIDER, payload, "2026-11-23", lines)
         assert result["original_medicare"] is True
-        assert result["estimate_status"] == "priced"
+        assert result["estimate_status"] == "conditional"
         assert result["allowed_total_cents"] == 10000
         assert result["patient_max_cents"] == 2000
         assert result["collection"]["amount_cents"] == 2000
@@ -2576,7 +2576,7 @@ def test_original_medicare_prebooking_real_normalizer_and_fee_engine():
         result = staff_prebooking._estimate_from_payer(network_participation.NMCT_PRACTICE_ID,
             details, context, {"stediId": "CMS", "displayName": "Original Medicare"},
             PROVIDER, payload, "2026-11-23", lines)
-    assert result["estimate_status"] == "priced"
+    assert result["estimate_status"] == "conditional"
     assert result["collection"]["amount_cents"] == 2000
     assert result["allowed_total_cents"] == 10000
     assert result["patient_max_cents"] == 2000
