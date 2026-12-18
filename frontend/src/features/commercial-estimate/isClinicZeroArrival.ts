@@ -5,6 +5,14 @@ import { patientBenefitsBound } from './identityBinding'
 export const clinicFallbackReason =
   'Check the payer benefit, planned CPT and clinic price before collecting.'
 
+export function isUncodedBookedZeroArrival(result: PrevisitEstimate) {
+  return (
+    result.collection_guidance?.collection_rule?.reference ===
+      'NMCT booked visit provisional CPT no-advance rule' &&
+    result.collection_guidance.amount_cents === 0
+  )
+}
+
 export function isDbsZeroArrivalDecision(result: PrevisitEstimate) {
   const guidance = result.collection_guidance
   return (

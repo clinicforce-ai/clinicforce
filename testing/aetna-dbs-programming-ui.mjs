@@ -96,6 +96,38 @@ assert.doesNotMatch(arrival, /Confirm DBS programming code|95971/)
 const model = deriveCommercialEstimateView({ result: zeroSaved, appointments: [],
   selectedVisit: null, busy: null, error: null, readOnly: true, recovering: false })
 assert.doesNotMatch(model.summaryExplanation || '', /95971/)
+
+const uncodedDbs = {
+  ...noAdvance,
+  service_date: '2026-12-19', payment_mode: 'insurance', codes: [],
+  encounter_summary: { collect_today_cents: 0, complete: false },
+  payer: 'United Healthcare',
+  reason: 'DBS',
+  benefits: { ...result.benefits, service_date_matches: null,
+    network_status: 'in_network', network_source: 'clinic_library_contract',
+    family_oop_remaining_cents: 0, family_oop_zero_applies: true },
+  aetna_office_planning: undefined,
+  selected_ids: [],
+  available_codes: [{ id: 'programming', code: '95983' }, { id: 'analysis', code: '95970' }],
+  suggestions: { groups: [{ codes: [{ code: '95983' }, { code: '95970' }] }] },
+  service_selection_status: 'preview',
+  price_range: { complete: false, mode: 'services', lines: [] },
+  collection_guidance: { ...noAdvance.collection_guidance,
+    reason: 'Collect $0 at check-in. The payer reports $0 remaining on the applicable in-network family out-of-pocket maximum.',
+    collection_rule: { mode: 'clinic_zero_arrival_default', reference: 'NMCT booked visit provisional CPT no-advance rule' } },
+}
+const uncodedModel = deriveCommercialEstimateView({ result: uncodedDbs, appointments: [],
+  selectedVisit: '', busy: null, error: null, readOnly: true, recovering: false })
+assert.equal(uncodedModel.supportedAmount, true)
+const uncodedHeadline = renderToStaticMarkup(React.createElement(ArrivalAmountSummary,
+  { result: uncodedDbs, model: uncodedModel, partialCopay: null, visibleAmount: true }))
+assert.match(uncodedHeadline, /Amount to collect at visit.*\$0\.00/s)
+const uncodedTable = renderToStaticMarkup(React.createElement(CommercialCostBreakdown,
+  { result: uncodedDbs, model: uncodedModel }))
+assert.match(uncodedTable, /Amount to collect at visit.*\$0\.00/s)
+assert.match(uncodedTable, /95983.*95970/s)
+assert.doesNotMatch(uncodedTable + uncodedHeadline, /Visit amount pending|No CPTs selected|No priced CPTs selected/)
+
 const server = await createServer({ root: new URL('../frontend/', import.meta.url).pathname,
   server: { middlewareMode: true }, appType: 'custom' })
 try {
@@ -106,6 +138,13 @@ try {
   }))
   assert.match(cards, /Document the planned CPT in eCW/)
   assert.doesNotMatch(cards, /95971/)
+  const uncodedCards = renderToStaticMarkup(React.createElement(RequirementCards, {
+    result: { ...uncodedDbs, requirement_evidence: {
+      referral: { status: 'Verification required' }, authorization: { status: 'Verification required' },
+    } }, readOnly: true, payerName: 'United Healthcare',
+  }))
+  assert.match(uncodedCards, /Check procedure requirements when the anticipated CPT is known/)
+  assert.doesNotMatch(uncodedCards, /Document the planned CPT in eCW/)
 } finally {
   await server.close()
 }
