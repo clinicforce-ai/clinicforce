@@ -1,11 +1,16 @@
 import { useEffect } from 'react'
 import { ApiError } from '../../services/api/client'
-import { getPrebookingRecovery } from '../../services/api/prebooking-eligibility'
+import {
+  getPrebookingRecovery,
+  prebookingPhases,
+  type PrebookingPhase,
+} from '../../services/api/prebooking-eligibility'
 
 export function usePrebookingRecovery<T>(
   jobId: string | null | undefined,
   portal: boolean,
   onResult: (result: T) => void,
+  onProgress?: (phase: PrebookingPhase) => void,
 ) {
   useEffect(() => {
     if (!jobId) return
@@ -15,6 +20,7 @@ export function usePrebookingRecovery<T>(
     async function poll() {
       try {
         const record = await getPrebookingRecovery<T>(id, portal)
+        if (active && record.phase && record.phase in prebookingPhases) onProgress?.(record.phase)
         if (record.state === 'complete' && record.result) {
           if (active) onResult(record.result)
           return
@@ -29,5 +35,5 @@ export function usePrebookingRecovery<T>(
       active = false
       window.clearTimeout(timer)
     }
-  }, [jobId, onResult, portal])
+  }, [jobId, onResult, portal, onProgress])
 }

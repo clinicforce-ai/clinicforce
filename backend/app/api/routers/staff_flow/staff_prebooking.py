@@ -81,12 +81,16 @@ async def execute_prebooking(value: PrebookingEstimateRequest, staff: dict, *, j
         "member_identifier_supplied": bool(value.member_id), "insurer_supplied": bool(value.insurer_text or value.payer_id),
         "explicit_service_date": bool(value.service_date), "selected_service_count": len(value.selected_services),
         "patient_portal": staff.get("patient_self_service") is True,
-    }, job_id=job_id, budget_seconds=140 if job_id else 42)
+    }, job_id=job_id, budget_seconds=140 if job_id else 42,
+        checkpoint=staff.get("_recovery_checkpoint") or {}, job_attempt=staff.get("_recovery_attempt", 1))
     token = prebooking_runtime.current.set(execution)
     try:
         return await asyncio.wait_for(_estimate_prebooking(value, staff), 145 if job_id else 45)
     except asyncio.TimeoutError:
-        return JSONResponse(await prebooking_jobs.fallback(value, staff), headers=_staff.NO_STORE)
+        body = await prebooking_jobs.fallback(value, staff)
+        if execution.checkpoint_saved:
+            body["_recovery_continuable"] = True
+        return JSONResponse(body, headers=_staff.NO_STORE)
     finally:
         prebooking_runtime.current.reset(token)
 

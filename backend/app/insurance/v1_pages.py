@@ -23,8 +23,10 @@ def outlined_text(page) -> bool:
 
 
 def read_pages(content: bytes, max_pages: int = 100, *, detect_outlined_text: bool = False,
-               local_ocr_mode: str | None = None) -> list[tuple[int, str]]:
+               local_ocr_mode: str | None = None, high_resolution_card: bool = False) -> list[tuple[int, str]]:
     def image_text(image: bytes) -> str:
+        if high_resolution_card and local_ocr_mode is not None:
+            return golden._image_text(image, local_mode=local_ocr_mode, max_dimension=3500)
         return golden._image_text(image) if local_ocr_mode is None else golden._image_text(image, local_mode=local_ocr_mode)
 
     if content.startswith((b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n")):
@@ -61,15 +63,16 @@ def read_pages(content: bytes, max_pages: int = 100, *, detect_outlined_text: bo
                     scanned = scanned or (has_card_image and not re.search(r"(?:member|subscriber|name|\bid)\s*[:#]", text, re.I))
                     scanned = scanned or bool(card_pair)
                     scanned = scanned or detect_outlined_text and outlined_text(page)
-                    if not text or scanned:
+                    if not text or scanned or high_resolution_card:
                         # A portal export often places one card image on a
                         # mostly blank PDF page. OCR its original pixels, not
                         # the page header, whitespace, and adjacent columns.
                         image = card_images[0] if len(card_images) == 1 else None
-                        if image and image.get("xref"):
+                        if image and image.get("xref") and not high_resolution_card:
                             text = image_text(document.extract_image(image["xref"])["image"])
                         else:
-                            scale = min(2, golden.MAX_OCR_DIMENSION / max(page.rect.width, page.rect.height))
+                            dimension = 3500 if high_resolution_card else golden.MAX_OCR_DIMENSION
+                            scale = min(300 / 72 if high_resolution_card else 2, dimension / max(page.rect.width, page.rect.height))
                             pixmap = page.get_pixmap(matrix=fitz.Matrix(scale, scale), colorspace=fitz.csRGB, alpha=False)
                             text = image_text(pixmap.tobytes("png"))
                     pages.append((number, text))

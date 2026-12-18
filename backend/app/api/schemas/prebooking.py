@@ -397,9 +397,9 @@ class PrebookingEstimateResponse(Model):
     plan_type: Literal["PPO", "HMO", "EPO", "POS"] | None = Field(description="Plan type reported on the active general-medical payer status; null if absent or conflicting, and never evidence of this provider's network participation")
     benefits: PrebookingEstimateTerms | None
     lines: list[PrebookingEstimateLine]
-    allowed_total_cents: int | None = Field(description="Total matched clinic contract or Original Medicare fee-schedule cost for selected services; can be known while patient and plan shares remain null")
+    allowed_total_cents: int | None = Field(description="Total matched allowed charges or explicitly labeled approved estimation references for selected services; see each line rate_basis.")
     plan_total_cents: int | None = Field(description="Estimated insurer share of the allowed total; null unless the complete visit is priced")
-    patient_min_cents: int | None
+    patient_min_cents: int | None = Field(description="Estimated insured liability, including an explicitly labeled approved reference estimate when applicable; distinct from the upfront collection policy.")
     patient_max_cents: int | None
     collection: PrebookingCollection
     collection_blocker: str | None = None
@@ -407,7 +407,7 @@ class PrebookingEstimateResponse(Model):
     patient_question: str | None = Field(default=None, description="A missing patient fact ClinicForce can act on after electronic recovery.")
     recovery_reason: str | None = Field(default=None, description="Classified payer or visit evidence gap.")
     identity_dependencies: list[str] = Field(default_factory=list, description="Exact electronic identity source outcomes, including the live eCW demographic search and Encounter-derived Coverage index, when identity could not be verified.")
-    benefit_review: dict | None = Field(default=None, description="Missing fields, scope conflicts, and stopping reason after benefit evidence recovery.")
+    benefit_review: dict | None = Field(default=None, description="Financial resolution, missing fields, scoped accumulator conflicts, provenance of recovered plan rules, and termination reason.")
     place_of_service: str | None = Field(default=None, description="Place of service used to bind the estimate and any payer inquiry.")
     secondary_evidence: dict | None = Field(default=None, description="Bound secondary eligibility check, evidence paths and applicable verified rule.")
     cost_share_protected: bool = Field(default=False, description="The current member-bound payer response establishes a medical cost-sharing protection.")

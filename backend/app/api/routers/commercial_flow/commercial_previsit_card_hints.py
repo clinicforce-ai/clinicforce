@@ -4,8 +4,6 @@ from __future__ import annotations
 import hashlib
 from datetime import datetime
 
-from app.api.routers import commercial_estimator as _api
-
 
 def _latest_ecw_card_set(cards: list[dict]) -> list[dict]:
     """Select the newest document when eCW dates order the returned card sets."""
@@ -27,8 +25,9 @@ def _latest_ecw_card_set(cards: list[dict]) -> list[dict]:
     return latest if len(documents) == 1 else cards
 
 
-async def _read_card_hints(session: dict, patient_id: str | None, *, allow_pending_reference: bool = False) -> dict:
+async def _read_card_hints(session: dict, patient_id: str | None, *, allow_pending_reference: bool = False, find_plan_id: bool = False) -> dict:
     """Read one patient-bound card set; OCR fields are inquiry hints, not benefits."""
+    from app.api.routers import commercial_estimator as _api
     from app.insurance import v1_sources
     from app.api.routers.staff import inspect_file
     contents = []
@@ -123,7 +122,7 @@ async def _read_card_hints(session: dict, patient_id: str | None, *, allow_pendi
             return {'status': 'unavailable', 'fields': {}, 'count': len(contents), 'failure_reason': 'card_too_large'}
         for content in contents:
             await _api.run_in_threadpool(inspect_file, content)
-        fields, evidence, _ = await _api.asyncio.wait_for(_api.asyncio.to_thread(v1_sources.read_card_fields, contents), timeout=35)
+        fields, evidence, _ = await _api.asyncio.wait_for(_api.asyncio.to_thread(v1_sources.read_card_fields, contents, **({"find_plan_id": True} if find_plan_id else {})), timeout=35)
         if submitted_member_id and not fields.get('member_id') and not v1_sources.pharmacy_heading(str(submitted_member_id)):
             fields['member_id'] = submitted_member_id
         return {'status': 'read', 'fields': fields, 'evidence': evidence, 'count': len(contents),

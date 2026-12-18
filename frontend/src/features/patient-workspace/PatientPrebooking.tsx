@@ -13,6 +13,7 @@ import '../staff-workspace/StaffWorkspace.css'
 
 type Decision = {
   recovery_job_id?: string | null
+  recovery_pending?: boolean
   clinic: string
   amount_cents: number
   decision: CollectionDecision
@@ -35,7 +36,7 @@ export default function PatientPrebooking({ clinicNpi }: { clinicNpi: string }) 
   const [reason, setReason] = useState('')
   const [answer, setAnswer] = useState('')
   const [result, setResult] = useState<Decision | null>(null)
-  usePrebookingRecovery(result?.recovery_job_id, true, setResult)
+  usePrebookingRecovery(result?.recovery_job_id, true, setResult, setPhase)
   const [error, setError] = useState('')
   const [signIn, setSignIn] = useState(false)
 
@@ -140,7 +141,7 @@ export default function PatientPrebooking({ clinicNpi }: { clinicNpi: string }) 
           </ul>
         </section>
       )}
-      {busy && <p role="status">{prebookingPhases[phase]}</p>}
+      {(busy || result?.recovery_pending) && <p role="status">{prebookingPhases[phase]}</p>}
       <form
         className="staff-panel print:hidden"
         onSubmit={(event) => void submit(event)}

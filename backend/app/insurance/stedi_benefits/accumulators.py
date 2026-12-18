@@ -50,8 +50,25 @@ def apply(terms: dict, payload: dict, stc: str, code: str, day: str, rules: dict
                     continue
                 top = max(rank for rank, _ in eligible)
                 selected_rows = [row for rank, row in eligible if rank == top]
+                ranked_balance = balance(selected_rows)
+                general_rows = [row for rank, row in eligible if rank[0] == 1 and rank[1] == top[1]]
+                general = balance(general_rows)
+                # Only supplement the same accumulator when its independently
+                # returned remaining value agrees. A service-specific balance
+                # with a different amount must retain its own scope.
+                if (top[0] > 1 and not ranked_balance["conflict"] and not general["conflict"]
+                        and ranked_balance["remaining_cents"] is not None
+                        and ranked_balance["remaining_cents"] == general["remaining_cents"]
+                        and ranked_balance["annual_cents"] in {None, general["annual_cents"]}
+                        and not any(_benefit_notes([row.get("messages"), row.get("additionalInformation")])
+                                    for row in selected_rows)):
+                    ranked_balance = {**general, **{key: value for key, value in ranked_balance.items()
+                                      if value is not None and key not in {"annual_period", "evidence_ids", "source_id"}},
+                                      "evidence_ids": list(dict.fromkeys(general["evidence_ids"] + ranked_balance["evidence_ids"]))}
+                    ranked_balance["source_id"] = general["source_id"]
+                    selected_rows = general_rows
                 scoped_rows[tier_name][level] = selected_rows
-                by_tier[tier_name][level] = balance(selected_rows)
+                by_tier[tier_name][level] = ranked_balance
         terms.setdefault("accumulator_evidence", {})[kind] = by_tier
         if kind == "deductible" and terms.get("deductible_applies") is False:
             continue

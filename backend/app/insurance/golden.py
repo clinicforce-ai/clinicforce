@@ -99,9 +99,9 @@ def open_share_token(token: str, require_beta: bool = False) -> dict[str, Any]:
         raise GoldenCaseError("The clinician share session is invalid") from exc
 
 
-def _write_ocr_image(image: Image.Image, path: Path) -> None:
+def _write_ocr_image(image: Image.Image, path: Path, *, max_dimension: int = MAX_OCR_DIMENSION) -> None:
     prepared = image.convert("RGB")
-    scale = min(2, MAX_OCR_DIMENSION / max(prepared.size))
+    scale = min(2, max_dimension / max(prepared.size))
     if scale != 1:
         prepared = prepared.resize((max(1, round(prepared.width * scale)), max(1, round(prepared.height * scale))), Image.Resampling.LANCZOS)
     prepared.save(path, "PNG")
@@ -150,7 +150,7 @@ def _card_fields(text: str) -> dict[str, str]:
     return fields
 
 
-def _image_text(content: bytes, *, local_mode: str | None = None) -> str:
+def _image_text(content: bytes, *, local_mode: str | None = None, max_dimension: int = MAX_OCR_DIMENSION) -> str:
     try:
         image = Image.open(BytesIO(content))
         if image.width * image.height > MAX_PIXELS:
@@ -160,7 +160,7 @@ def _image_text(content: bytes, *, local_mode: str | None = None) -> str:
         raise GoldenCaseError("The uploaded insurance card is not a readable image") from exc
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "card.png"
-        _write_ocr_image(image, path)
+        _write_ocr_image(image, path, max_dimension=max_dimension)
         if local_mode is not None:
             return _tesseract(path, local_mode)
         if not os.getenv("ECS_CONTAINER_METADATA_URI_V4") and os.getenv("INSURANCE_CARD_OCR") != "textract":

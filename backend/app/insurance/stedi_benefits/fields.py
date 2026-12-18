@@ -88,7 +88,7 @@ def _stedi_entries(payload: dict[str, Any]) -> list[dict[str, Any]]:
                                 "timeQualifier": row.get("timePeriod"), "serviceTypeCodes": stcs,
                                 "plan_index": index, "planCoverage": plan.get("name"),
                                 "evidence_path": f"plans[{index}].benefits.{category}[{i}]"})
-    return [*entries, *(payload.get("_prebooking_raw_rows") or [])]
+    return [*entries, *(payload.get("_prebooking_raw_rows") or []), *(payload.get("_prebooking_linked_rows") or [])]
 
 
 def coverage_kind(row: dict, payload: dict) -> str:

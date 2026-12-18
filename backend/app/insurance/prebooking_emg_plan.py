@@ -101,7 +101,8 @@ def propose(reason: str, policy: dict | None) -> dict:
         return {'kind': 'unknown', 'source': 'question', 'codes': [],
                 'question': question,
                 'assumptions': []}
-    if not visit_estimate.is_emg_visit({'reason': text}):
+    explicit_emg = cpt_rules.planned_cpt_codes(text) & (cpt_rules.NCS_CODES | cpt_rules.EMG_ADD_ONS)
+    if not explicit_emg and not visit_estimate.is_emg_visit({'reason': text}):
         return {'kind': 'other', 'source': 'reason', 'codes': [], 'question': '', 'assumptions': []}
     allowed = sorted(code for code in cpt_rules.NCS_CODES | cpt_rules.EMG_ADD_ONS
                      if cpt_policy.allowed(policy, code))

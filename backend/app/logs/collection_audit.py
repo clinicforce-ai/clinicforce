@@ -44,7 +44,9 @@ def collection_event(event: str, *, practice_id: str | None = None, intake_id: s
                      duration_ms: int | None = None, revision: int | None = None,
                      page: int | None = None,
                      http_status: int | None = None,
-                     cloudfront_request_id: str | None = None) -> None:
+                     cloudfront_request_id: str | None = None,
+                     tool_arguments: dict | None = None,
+                     evidence_digest: str | None = None) -> None:
     """Only opaque UUIDs, fixed codes and numeric facts may enter this log."""
     if not _code(event):
         raise ValueError("Collection audit events require a fixed code")
@@ -70,4 +72,16 @@ def collection_event(event: str, *, practice_id: str | None = None, intake_id: s
                        "http_status": http_status}.items():
         if type(value) is int:
             data[key] = value
+    if isinstance(evidence_digest, str) and re.fullmatch(r"[0-9a-f]{64}", evidence_digest):
+        data["evidence_digest"] = evidence_digest
+    if tool_arguments:
+        # These argument fields are server-enumerated service or evidence handles.
+        # Never serialize arbitrary model text, public query strings or identifiers.
+        patterns = {"category": r"[A-Z0-9]{1,3}", "line": r"[A-Z0-9]{5}:[0-9]{1,3}",
+                    "topic": r"[a-z_]{1,40}", "document": r"doc_[0-9]{1,3}",
+                    "section": r"[a-z_]{1,40}", "rule": r"rule_[0-9]{1,4}"}
+        safe = {key: value for key, value in tool_arguments.items() if key in patterns
+                and isinstance(value, str) and re.fullmatch(patterns[key], value)}
+        if safe:
+            data["tool_arguments"] = safe
     logger.info(json.dumps(data, separators=(",", ":")))

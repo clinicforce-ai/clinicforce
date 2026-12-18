@@ -320,6 +320,6 @@ export const getPrebookingCardRecovery = (linkId: string) =>
   }>(`/api/staff/prebooking/card-recovery/${encodeURIComponent(linkId)}`)
 
 export const getPrebookingRecovery = <T>(jobId: string, portal: boolean) =>
-  request<{ state: 'running' | 'complete'; result: T | null }>(
+  request<{ state: 'running' | 'complete'; result: T | null; phase?: PrebookingPhase | null }>(
     `/api/${portal ? 'patient/prebooking' : 'staff/prebooking-estimate'}/recovery/${encodeURIComponent(jobId)}`,
   )

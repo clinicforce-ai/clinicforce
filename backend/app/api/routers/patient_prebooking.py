@@ -127,7 +127,7 @@ async def get_patient_recovery(job_id: UUID, request: Request):
     if not record:
         raise HTTPException(404, "Pre-booking recovery not found.")
     result = record["result"]
-    return JSONResponse({"state": record["state"], "result": _patient_view(result, result.get("clinic_name", "Clinic"))
+    return JSONResponse({"state": record["state"], "phase": record.get("phase"), "result": _patient_view(result, result.get("clinic_name", "Clinic"))
                          if result else None}, headers=NO_STORE)
 
 

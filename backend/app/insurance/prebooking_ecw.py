@@ -116,7 +116,9 @@ async def _demographic_policy(details: dict, payer: dict, service_date: str) -> 
 
 
 def matches_payer(name: str, payer: dict) -> bool:
-    if stedi_payers._same_name(name, payer.get("displayName") or "", []):
+    if any(stedi_payers._same_name(name, candidate, payer.get("operatingStates") or [])
+           for candidate in [payer.get("displayName") or "", *(payer.get("names") or [])]
+           if isinstance(candidate, str)):
         return True
     return stedi_payers.original_medicare_route(payer) and identity.normalized(name) in {
         "cms", "medicare", "medicarepartb", "originalmedicare", "medicareoftexas", "medicareoftexaspartb",
@@ -168,7 +170,11 @@ async def _coverage_record(client, issuer, token, patient, details, coverage, pa
     member_id = coverage_member_id(coverage)
     if not (relation and member_id and first and last) or payer and not matches_payer(payer_name or "", payer):
         return None
+    plan_classes = [{"type": _coding(item.get("type") or {}, "coverage-class"),
+                     "value": item.get("value"), "name": item.get("name")}
+                    for item in coverage.get("class") or [] if isinstance(item, dict)]
     answer = {"member_id": member_id, "insurer_text": payer_name,
+              "plan_classes": plan_classes,
               "given_name": details["given_name"], "family_name": details["family_name"],
               "relationship": "self" if relation == "18" else "dependent",
               "subscriber_given_name": first, "subscriber_family_name": last,

@@ -1,0 +1,199 @@
+"""Regressions for precise recovery arguments and scoped benefit evidence."""
+from __future__ import annotations
+
+import asyncio
+from copy import deepcopy
+from unittest.mock import patch
+
+import pytest
+
+from app.insurance import prebooking, prebooking_271, prebooking_agent, prebooking_evidence, prebooking_runtime
+from app.insurance import prebooking_public_plans, prebooking_plan_identity
+from app.insurance.stedi_benefits.accumulator_evidence import balance
+
+
+def test_raw_reconciliation_distinguishes_facility_and_repeated_services(monkeypatch):
+    def structured(amount, message):
+        return {"coverageLevel": "INDIVIDUAL", "network": {"indicator": "IN_NETWORK"},
+                "service": {"system": "STC", "value": "73"}, "amount": amount,
+                "timePeriod": "VISIT", "messages": [message]}
+
+    office, hospital = "PHYSICIAN OFFICE RADIOLOGY SPECIALIST", "OUTPATIENT HOSPITAL RADIOLOGY"
+    payload = {"plans": [{"name": "Example Medical", "benefits": {
+        "coPayment": [structured("40", office), structured("130", hospital)]}}]}
+    raw = [{"code": "B", "coverageLevelCode": "IND", "inPlanNetworkIndicatorCode": "Y",
+            "serviceTypeCodes": ["73"], "timeQualifierCode": "27", "benefitAmount": amount,
+            "messages": [message], "evidence_path": f"x12:EB:{index}"}
+           for index, (amount, message) in enumerate([("40", office), ("130", hospital)])]
+    monkeypatch.setattr(prebooking_271, "_raw_rows", lambda *_: raw)
+    assert prebooking_271.recover(payload, {}, "1234567893") is None
+    conflicting = deepcopy(payload)
+    conflicting["plans"][0]["benefits"]["coPayment"][0]["amount"] = "35"
+    result = prebooking_271.recover(conflicting, {}, "1234567893")
+    assert len(result["_prebooking_raw_conflicts"]) == 1
+    assert result["_prebooking_raw_conflicts"][0]["messages"] == [office]
+
+
+@pytest.mark.parametrize("reason, expected", [
+    ("CPT 95886 and CPT 95911", {"95886", "95911"}),
+    ("95886, 95911 plus separate office visit", {"95886", "95911", "99204"}),
+    ("CPT 70551", {"70551"}),
+    ("new patient", {"99204"}),
+])
+def test_explicit_procedure_planning(reason, expected):
+    result = prebooking.plan(reason, "new", {"groups": []})
+    assert {row["code"] for group in result["groups"] for row in group["codes"]
+            if row["selected_by_default"]} == expected
+
+
+def test_agent_validates_structured_tool_arguments_and_records_actual_choice(monkeypatch):
+    execution = prebooking_runtime.Execution({})
+    def converse(messages, names):
+        assert names == ["targeted_service_inquiry"]
+        assert prebooking_runtime._tool_options(messages)["targeted_service_inquiry"] == {
+            "line": ["95886:0", "95911:0"]}
+        return {"stopReason": "tool_use", "output": {"message": {"content": [
+            {"toolUse": {"toolUseId": "choice1", "name": names[0], "input": {"line": "95911:0"}}}]}}}
+    monkeypatch.setattr(prebooking_runtime, "_converse", converse)
+    options = {"targeted_service_inquiry": {"line": ["95886:0", "95911:0"]}}
+    assert asyncio.run(execution.select(["targeted_service_inquiry"], {"tool_inputs": options})) == (
+        "targeted_service_inquiry", "choice1")
+    assert execution.arguments == {"line": "95911:0"}
+    assert not prebooking_runtime.valid_input("targeted_service_inquiry", {"line": "99204:0"}, options)
+    assert not prebooking_runtime.valid_input("targeted_service_inquiry", {"member_id": "untrusted"}, options)
+
+
+@pytest.mark.parametrize("oop, deductible, period, expected", [
+    (100000, 0, "SERVICE", True),
+    (1000, 0, "SERVICE", False),
+    (100000, 10000, "SERVICE", False),
+    (100000, 0, "VISIT", False),
+    (0, 50000, "VISIT", True),
+])
+def test_independent_partial_line_requires_proven_balance_bound(oop, deductible, period, expected):
+    preceding = [{"allowed_cents": 20000, "calculation": None, "benefits": {}}]
+    line = {"allowed_cents": 10000}
+    terms = {"network_status": "in_network", "oop_remaining_cents": oop,
+             "deductible_remaining_cents": deductible, "deductible_applies": True,
+             "cost_share_sequence": "deductible_first", "copay_cents": 500,
+             "copay_period": period}
+    assert prebooking_evidence.independent_after_unresolved(line, terms, preceding, 0, 0) is expected
+
+
+def test_public_lookup_does_not_accept_an_arbitrary_url_or_query():
+    assert prebooking_public_plans._allowed("https://www.cms.gov/files/zip/pbp-benefits-2026.zip", ("cms.gov",))
+    assert not prebooking_public_plans._allowed("https://cms.gov.attacker.invalid/file", ("cms.gov",))
+    assert not prebooking_public_plans._allowed("https://www.cms.gov/?member=unsafe", ("cms.gov",))
+    assert not prebooking_public_plans._allowed("https://127.0.0.1/", ("cms.gov",))
+    assert prebooking_plan_identity.cms_plan_id("H1234-012") == "H1234-012"
+    assert prebooking_plan_identity.cms_plan_id("H1234-012-001") == "H1234-012-001"
+
+
+def test_plan_document_diagnostic_setting_extraction():
+    pages = ["Outpatient diagnostic tests and therapeutic services\nIn-Network:\n"
+             "Diagnostic Procedures and Tests\n$0 copayment\n– PCP's Office\n"
+             "$40 copayment\n– Specialist's Office\n$175 copayment\n– Outpatient Hospital\n"
+             "Advanced Imaging Services\n$200 copayment\n– Specialist's Office"]
+    assert prebooking_public_plans._diagnostic_office_copay(pages) == (4000, 1)
+    assert prebooking_public_plans._diagnostic_office_copay([*pages, pages[0].replace("$40", "$35")]) is None
+
+
+def test_parallel_tool_proposals_are_reassessed_after_first_valid_action(monkeypatch):
+    execution = prebooking_runtime.Execution({})
+    monkeypatch.setattr(prebooking_runtime, "_converse", lambda *_: {
+        "stopReason": "tool_use", "output": {"message": {"content": [
+            {"toolUse": {"toolUseId": "chosen", "name": "discover_plan_identity", "input": {}}},
+            {"toolUse": {"toolUseId": "later", "name": "targeted_service_inquiry", "input": {"line": "95886:0"}}},
+        ]}}})
+    selected, ref = asyncio.run(execution.select(
+        ["targeted_service_inquiry", "discover_plan_identity"],
+        {"tool_inputs": {"targeted_service_inquiry": {"line": ["95886:0"]}}}))
+    assert selected == "discover_plan_identity"
+    execution.record(ref, "matched", {"plan_identifier_available": True})
+    results = [block["toolResult"] for block in execution.history[-1]["content"]]
+    assert results[0]["content"][0]["json"]["outcome"] == "matched"
+    assert results[1]["content"][0]["json"]["outcome"] == "deferred_pending_reassessment"
+
+
+def test_card_plan_discovery_requires_two_visible_exact_matches(monkeypatch):
+    from app.insurance import v1_sources
+    text = "Example Health\nTest A Patient\nMember ID: X1Y2Z3A4\nCMS H1234001\n"
+    monkeypatch.setattr(v1_sources, "read_pages", lambda *_args, **_kwargs: [(1, text)])
+    details = {"given_name": "Test", "family_name": "Patient", "member_id": "X1Y2Z3A4", "birth_date": "1980-01-01"}
+    result = prebooking_plan_identity._visible_plan([b"example"], details, {"displayName": "Example Health"})
+    assert result["cms_plan_id"] == "H1234-001"
+    details["member_id"] = "X1Y2Z3A5"
+    assert prebooking_plan_identity._visible_plan([b"example"], details, {"displayName": "Example Health"})["status"] == "card_visible_plan_unverified"
+
+
+def test_bound_document_rule_is_source_scoped():
+    from app.insurance import prebooking_document_rules
+    document = {"status": "read", "sha256": "a" * 64, "cover": "2026 Example Medical Plan Group GR123 1/1/2026 - 12/31/2026",
+                "passages": [{"page": 2, "text": "In-network specialist office visits $35 copay per visit, deductible does not apply."}]}
+    payload = {"plans": [{"name": "Example Medical Plan", "groupNumber": "GR123"}]}
+    # The exact product identifier is a separate guard from the passage's financial terms.
+    assert prebooking_document_rules._bound(document, {"names": ["Example Medical Plan"], "group_number": "GR123"}, None, "2026-12-17")
+    rule = prebooking_document_rules._explicit_rule(document["passages"][0]["text"])
+    assert rule["copay_cents"] == 3500 and rule["deductible_applies"] is False
+    assert rule["network"] == "in_network" and rule["period"] == "VISIT"
+    assert not prebooking_document_rules._bound(document, {"names": ["Example Medical Plan"], "group_number": "OTHER"}, None, "2026-12-17")
+    assert prebooking_document_rules._explicit_rule("In-network specialist visits $35 copay or $50 copay per visit, deductible waived.") is None
+
+
+@pytest.mark.parametrize("include_office, expected", [(False, 30499), (True, 34499)])
+def test_exact_plan_rules_and_shared_deductible_reconcile_multiple_lines(include_office, expected):
+    from app.insurance import commercial, visit_estimate
+
+    def row(kind, stc, amount, period, messages=()):
+        return {"code": kind, "serviceTypeCodes": [stc], "coverageLevelCode": "IND",
+                "inPlanNetworkIndicatorCode": "Y", "benefitAmount": amount,
+                "timeQualifierCode": period, "messages": list(messages)}
+
+    payload = {"payerId": "TEST", "plans": [{"name": "Synthetic Medical"}],
+               "subscriber": {"memberId": "SYNTHETIC", "dateOfBirth": "1980-01-01",
+                              "name": {"person": {"firstName": "Test", "lastName": "Patient"}}},
+               "benefitsInformation": [{"code": "1", "serviceTypeCodes": ["30", "73", "98"],
+                                       "coverageLevelCode": "IND", "inPlanNetworkIndicatorCode": "Y"},
+                                       row("C", "30", "425", "23"), row("C", "30", "327.03", "29"),
+                                       row("G", "30", "8300", "23"), row("G", "30", "7901.36", "29"),
+                                       row("B", "98", "40", "27", ["PHYSICIAN OFFICE VISIT SPECIALIST"]),
+                                       row("C", "98", "0", "23", ["PHYSICIAN OFFICE VISIT SPECIALIST"])]}
+    payload["_prebooking_plan_research"] = {"status": "rules_recovered", "year": "2026",
+        "annual_deductible_cents": 42500, "sources": [{"url": "https://www.cms.gov/example", "sha256": "synthetic"}],
+        "rules": {
+            "diagnostic_office": {"copay_cents": 4000, "coinsurance_percent": "0",
+                "deductible_applies": True, "period": "VISIT", "cost_share_sequence": "deductible_first"},
+            "specialist_office": {"copay_cents": 4000, "coinsurance_percent": "0",
+                "deductible_applies": False, "period": "VISIT"}}}
+    terms = commercial.normalize_stedi_271(payload, "30", True, service_date="2026-12-17")
+    terms.update(network_status="in_network", network_source="clinic_contract")
+    fees = [("95886", 9497), ("95911", 21002)] + ([("99204", 17147)] if include_office else [])
+    lines = [{"code": code, "id": code + ":0", "units": 1, "modifiers": []} for code, _ in fees]
+    rates = [{"code": code, "allowed_cents": amount, "basis": "payer_fee_schedule",
+              "modifier": "", "id": code} for code, amount in fees]
+    rules = {"prospective_accumulators": True, "cost_share": "payer_returned", "place_of_service": "11",
+             "provider_specialties": ["Neurology"], "nmct_visit_copay": True}
+    result = visit_estimate.price_lines(lines, rates, terms, rules, payload=payload, service_date="2026-12-17")
+    assert result["complete"] is True
+    assert result["patient_min_cents"] == result["patient_max_cents"] == expected
+    assert sum(line["calculation"]["charged_deductible_cents"] for line in result["lines"]) == 30499
+    assert sum(line["calculation"]["charged_copay_cents"] for line in result["lines"]) == (4000 if include_office else 0)
+
+
+def test_medicare_advantage_missing_rate_can_use_approved_benchmark(monkeypatch):
+    from app.api.routers import commercial_estimator  # Initialize the normal estimate entry point.
+    from app.api.routers.commercial_flow import commercial_previsit_rate_fallback as fallback
+    from app.insurance import prebooking_reference_pricing as refs
+
+    monkeypatch.setattr(fallback, "_attach_temporary_blue_cross_rates", lambda *_: None)
+    monkeypatch.setattr(refs.network_participation, "is_nmct_practice", lambda *_: True)
+    monkeypatch.setattr(refs.medicare_fees, "benchmark", lambda *_: {
+        "allowed_cents": 12345, "source_reference": "Approved synthetic Medicare benchmark"})
+    selected = [{"id": "99204:0", "code": "99204", "units": 1, "modifiers": []}]
+    rates = []
+    fallback.apply_missing_commercial_rates(selected, rates, {"provider_npi_conflict": False}, [],
+        {"network_status": "in_network", "original_medicare": False},
+        {"prebooking": True, "payer_plan_bound": True},
+        {"service_date": "2026-12-17", "place_of_service": "11"}, "example", "Example MA", True)
+    assert rates[0]["allowed_cents"] == 12345
+    assert rates[0]["basis"] == "medicare_fee_benchmark"

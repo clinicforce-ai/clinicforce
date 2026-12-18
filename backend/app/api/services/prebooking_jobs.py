@@ -49,12 +49,13 @@ async def _execute(job: dict, *, reclaimed: bool = False) -> JSONResponse:
     value = PrebookingEstimateRequest.model_validate(job["inputs"])
     try:
         verified_actor = await run_in_threadpool(store.authorized_actor, actor) if reclaimed else actor
-        if not verified_actor or job["attempts"] > 2:
+        if not verified_actor or job["attempts"] > 4:
             body = await fallback(value, actor)
         else:
             if verified_actor.get("role") != "admin" and value.billing_protection:
                 value = value.model_copy(update={"billing_protection": None})
-            result = await execute_prebooking(value, verified_actor, job_id=job["id"])
+            result = await execute_prebooking(value, {**verified_actor, "_recovery_attempt": job["attempts"],
+                "_recovery_checkpoint": job.get("checkpoint") or {}}, job_id=job["id"])
             body = json.loads(result.body)
     except Exception:
         collection_event("prebooking_job_stopped", stage="prebooking", reason_code="source_failure")
@@ -63,6 +64,17 @@ async def _execute(job: dict, *, reclaimed: bool = False) -> JSONResponse:
         request_id.reset(trace)
     if actor.get("patient_self_service"):
         body["clinic_name"] = actor["practice_name"]
+    continuable = body.pop("_recovery_continuable", False) or (body.get("benefit_review") or {}).get("stop_reason") in {
+        "request_deadline", "tool_budget_exhausted"}
+    if continuable and job["attempts"] < 4:
+        pending = {**body, "recovery_job_id": job["id"], "recovery_pending": True}
+        if await run_in_threadpool(store.defer, job, pending):
+            deferred_trace = request_id.set(actor.get("audit_request_id") or request_id.get())
+            try:
+                collection_event("prebooking_job_deferred", stage="prebooking", reason_code="recovery_continues")
+            finally:
+                request_id.reset(deferred_trace)
+            return JSONResponse(pending, headers={"Cache-Control": "no-store"})
     await run_in_threadpool(store.finish, job, body)
     if link_id := actor.get("prebooking_resume_link"):
         from app.core import prebooking_card_resume_store

@@ -44,7 +44,7 @@ def planned_cpt_codes(reason: str) -> set[str]:
                                   clause[:clause.find(codes[0])], re.I):
             continue
         explicit = (re.search(r'\bCPT(?:\s+codes?)?\b', clause, re.I)
-                    or re.fullmatch(r'\s*\d{5}(?:\s*(?:[,/&+]|\band\b)\s*\d{5})*\s*', clause, re.I)
+                    or re.fullmatch(r'\s*\d{5}(?:\s*(?:[,/&+]|\band\b)\s*\d{5})*\s*(?:(?:plus|and)\s+(?:a\s+)?separate\s+(?:office visit|consultation|evaluation))?\s*', clause, re.I)
                     or re.search(r'\b(?:planned|scheduled|procedure|perform\w*|EMG|NCS)\b',
                                  clause[:clause.find(codes[0])], re.I))
         if explicit:

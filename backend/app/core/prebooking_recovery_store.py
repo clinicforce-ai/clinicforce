@@ -20,6 +20,7 @@ def initialize(db) -> None:
         lease_until TIMESTAMPTZ NOT NULL DEFAULT now(), result JSONB,
         expires_at TIMESTAMPTZ NOT NULL
     )""")
+    db.execute("ALTER TABLE prebooking_recovery_jobs ADD COLUMN IF NOT EXISTS checkpoint JSONB NOT NULL DEFAULT '{}'")
     db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS prebooking_recovery_active
         ON prebooking_recovery_jobs (practice_id, owner_id, portal, fingerprint) WHERE state='running'""")
     db.execute("""CREATE INDEX IF NOT EXISTS prebooking_recovery_lease
@@ -45,7 +46,7 @@ def reserve(inputs: dict, actor: dict, fingerprint: str) -> tuple[dict, bool]:
         row = db.execute("""INSERT INTO prebooking_recovery_jobs
             (id,practice_id,owner_id,portal,fingerprint,inputs,actor,state,lease_until,expires_at)
             VALUES (%s,%s,%s,%s,%s,%s,%s,'running',now()+make_interval(secs=>%s),now()+make_interval(hours=>%s))
-            RETURNING id,attempts,inputs,actor""",
+            RETURNING id,attempts,inputs,actor,checkpoint""",
             (str(uuid4()), *owner, Jsonb(inputs), Jsonb(actor_fields), LEASE_SECONDS, RETENTION_HOURS)).fetchone()
         return row, True
 
@@ -57,13 +58,13 @@ def claim() -> dict | None:
             WHERE id=(SELECT id FROM prebooking_recovery_jobs
                 WHERE state='running' AND lease_until<=now() AND expires_at>now()
                 ORDER BY lease_until LIMIT 1 FOR UPDATE SKIP LOCKED)
-            RETURNING id,attempts,inputs,actor""", (LEASE_SECONDS,)).fetchone()
+            RETURNING id,attempts,inputs,actor,checkpoint""", (LEASE_SECONDS,)).fetchone()
 
 
 def finish(job: dict, result: dict) -> None:
     with patient_store._connection() as db:
         db.execute("""UPDATE prebooking_recovery_jobs
-            SET state='complete',result=%s,inputs='{}',actor='{}'
+            SET state='complete',result=%s,inputs='{}',actor='{}',checkpoint='{}'
             WHERE id=%s AND attempts=%s AND state='running'""",
             (Jsonb(result), job["id"], job["attempts"]))
         db.execute("""DELETE FROM prebooking_recovery_transactions WHERE job_id=%s
@@ -71,9 +72,25 @@ def finish(job: dict, result: dict) -> None:
             (job["id"], job["id"]))
 
 
+def checkpoint(job_id: str, attempt: int, state: dict) -> bool:
+    """Save private request-local evidence under the current worker lease."""
+    with patient_store._connection() as db:
+        return db.execute("""UPDATE prebooking_recovery_jobs SET checkpoint=%s
+            WHERE id=%s AND attempts=%s AND state='running'""",
+            (Jsonb(state), job_id, attempt)).rowcount == 1
+
+
+def defer(job: dict, result: dict) -> bool:
+    """Release a recoverable job for another authorized background execution."""
+    with patient_store._connection() as db:
+        return db.execute("""UPDATE prebooking_recovery_jobs SET result=%s,lease_until=now()
+            WHERE id=%s AND attempts=%s AND state='running' AND checkpoint<>'{}'::jsonb""",
+            (Jsonb(result), job["id"], job["attempts"])).rowcount == 1
+
+
 def read(job_id: str, owner: str, portal: bool, practice: str | None = None) -> dict | None:
     with patient_store._connection() as db:
-        return db.execute("""SELECT state,result FROM prebooking_recovery_jobs
+        return db.execute("""SELECT state,result,checkpoint->>'phase' AS phase FROM prebooking_recovery_jobs
             WHERE id=%s AND owner_id=%s AND portal=%s AND (%s::text IS NULL OR practice_id=%s) AND expires_at>now()""",
             (job_id, owner, portal, practice, practice)).fetchone()
 

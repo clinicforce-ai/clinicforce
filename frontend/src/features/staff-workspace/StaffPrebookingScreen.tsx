@@ -80,7 +80,7 @@ export default function StaffPrebookingScreen({
     )
     setResult(estimate)
   }, [])
-  usePrebookingRecovery(result?.recovery_job_id, false, showResult)
+  usePrebookingRecovery(result?.recovery_job_id, false, showResult, setPhase)
   useEffect(() => {
     getPrebookingContexts()
       .then(({ contexts: choices }) => {
@@ -246,7 +246,9 @@ export default function StaffPrebookingScreen({
           eligibility={result.eligibility_verification}
         />
       )}
-      {busy === 'checking' && <p role="status">{prebookingPhases[phase]}</p>}
+      {(busy === 'checking' || result?.recovery_pending) && (
+        <p role="status">{prebookingPhases[phase]}</p>
+      )}
       {result?.card_recovery && (
         <PrebookingCardRecovery
           key={result.card_recovery.link_id}
