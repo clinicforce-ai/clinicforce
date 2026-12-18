@@ -290,6 +290,13 @@ def replay(case: dict, practice: str, *, baseline: bool = False, agent: bool = F
         # member-bound reply. No historical financial terms leave this branch.
         return live_scope(details, rendering, source, pos, selected, day,
                           {"stediId": primary.get("payerId"), "displayName": payer_name}, primary.get("id"))
+    if "saved_case" in case:
+        # The booked encounter captured active, date-scoped chart coverages.
+        # Preserve the same coordination warning that the prospective eCW
+        # policy lookup would provide. A retained primary 271 cannot clear it.
+        active_count = source.get("active_coverages")
+        if type(active_count) is int and active_count > 1:
+            details["ecw_multiple_policies"] = details["deposit_protected"] = True
     npi = (primary.get("provider") or {}).get("npi")
     scope_recovery = "exact_configured_context"
     if "saved_case" in case and not npi:
