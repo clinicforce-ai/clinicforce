@@ -327,10 +327,10 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
             gaps.append("payer_requirements")
         elif "QMB" in operational_blocker:
             gaps.append("billing_protection")
-    if amount is None and not operational_blocker:
-        if ready and ("no approved policy" in collection_gap or "after the claim" in collection_gap):
+    if amount is None or not ready and not reference_ready:
+        if not operational_blocker and ready and ("no approved policy" in collection_gap or "after the claim" in collection_gap):
             gaps.append("clinic_collection_policy")
-        if ready and "Explanation of Estimate" in collection_gap:
+        if not operational_blocker and ready and "Explanation of Estimate" in collection_gap:
             gaps.append("payer_cost_estimator")
         if not original_medicare and not plan:
             gaps.append("plan_product")
