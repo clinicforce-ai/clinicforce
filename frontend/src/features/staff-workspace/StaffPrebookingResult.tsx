@@ -278,6 +278,17 @@ export default function StaffPrebookingResult({
             )}
           </p>
           {result.payer_call.source && <a href={result.payer_call.source}>Payer contact source</a>}
+          {!result.recovery_pending && result.payer_call.provider_portal && (
+            <div>
+              <a href={result.payer_call.provider_portal.url} target="_blank" rel="noreferrer">
+                {result.payer_call.provider_portal.name} provider instructions
+              </a>
+              <p>{result.payer_call.provider_portal.instructions}</p>
+              <p className="staff-small staff-muted">
+                {result.payer_call.provider_portal.evidence_to_record}
+              </p>
+            </div>
+          )}
           <p>
             <strong>What to say:</strong> “{result.payer_call.script}”
           </p>

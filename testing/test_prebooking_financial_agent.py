@@ -161,6 +161,36 @@ def test_prebooking_agent_recovers_raw_office_copay_and_reference(monkeypatch):
     assert result["payer_call"] is None
 
 
+def test_conflicting_current_member_offers_secure_card_despite_saved_active_coverage(monkeypatch):
+    app, _, _ = fixture_app(monkeypatch)
+    chart = {**PERSON, "source": {"_patient_id": "fixture"}, "insurer_text": "Aetna"}
+    monkeypatch.setattr(staff_prebooking.prebooking_ecw, "policy", AsyncMock(return_value=chart))
+    saved = AsyncMock(return_value={"active": True})
+    monkeypatch.setattr(staff_prebooking.prebooking_ecw, "saved_coverage", saved)
+    wrong_member = payer_response("30")
+    wrong_member["subscriber"]["memberId"] = "DIFFERENT-FIXTURE"
+    monkeypatch.setattr(stedi.Client, "check", AsyncMock(return_value={"outcome": "complete", "payload": wrong_member}))
+
+    async def conflict(_client, details, *_args, **_kwargs):
+        details["_prebooking_payer_identity_conflict"] = True
+
+    monkeypatch.setattr(staff_prebooking.prebooking_recovery, "recover", conflict)
+
+    async def check():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            return await client.post("/api/staff/prebooking-estimate/check", json=REQUEST)
+
+    response = asyncio.run(check())
+    assert response.status_code == 200
+    result = response.json()
+    assert result["offer_patient_card"] is True
+    assert result["eligibility_verification"] == "unverified"
+    assert result["financial_gaps"] == ["payer_identity_conflict"]
+    assert result["collection"]["amount_cents"] == 0
+    assert result["collection"]["estimated_patient_responsibility_cents"] is None
+    saved.assert_not_awaited()
+
+
 def test_office_estimate_displays_verified_family_oop_pair_from_first_check(monkeypatch):
     app, calls, _ = fixture_app(monkeypatch)
     payload = payer_response("98")

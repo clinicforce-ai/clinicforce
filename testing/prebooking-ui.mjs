@@ -116,6 +116,14 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
       collection: { amount_cents: isEmg || partial ? 0 : 2500, decision: isEmg || partial ? 'deferred' : 'insured', basis: isEmg ? 'provisional_service_plan' : partial ? 'needs_review' : 'anticipated_services', reason: isEmg ? 'Do not collect from a provisional scope.' : partial ? 'The amount to collect has not been calculated.' : 'Synthetic approved advance.', components: null },
       planning_provisional: isEmg,
       estimate_status: partial ? 'needs_review' : 'priced', issues: partial ? ['The insurer did not return enough applicable benefit terms to calculate the patient share.', 'Confirm the remaining individual deductible that applies to this visit.'] : [],
+      payer_call: partial ? {
+        name: 'Example Health', phone: '800-555-0130', script: 'Can you confirm the remaining deductible for the planned visit?',
+        provider_portal: {
+          name: 'Availity Essentials', url: 'https://www.aetna.com/health-care-professionals/availity.html',
+          instructions: 'With your existing staff access, check Eligibility and Benefits for the planned visit.',
+          evidence_to_record: 'Keep the dated response and reference in the secure clinic record.',
+        },
+      } : null,
       next_steps: partial ? [{ why: 'The office benefit is incomplete.', action: 'Review the Stedi office rows.', value_to_check: 'Remaining individual deductible and out-of-pocket balance.' }] : [] }
       : { coverage: { status: 'payer_rejected', message: unexplained ? 'Insurer rejection code 99. Likely explanation (AI inference): the payer could not match the submitted policy.' : 'The insurer rejected the birth date. Check the subscriber birth date on the policy.', coverage_start: null, coverage_end: null },
       payer: 'Example Health', checked_at: '2026-10-29T12:00:00Z', checked_on: '2026-10-29', check_ids: ['ec_synthetic'],
@@ -232,6 +240,10 @@ try {
   assert.equal(await page.locator('.prebooking-share').count(), 0)
   assert.match(await page.locator('.prebooking-service-row').innerText(), /Synthetic signed rate/)
   assert.match(await page.locator('.prebooking-benefit-section').innerText(), /No confirmed amount for this visit/)
+  const portal = page.getByRole('link', { name: 'Availity Essentials provider instructions' })
+  assert.equal(await portal.getAttribute('href'), 'https://www.aetna.com/health-care-professionals/availity.html')
+  assert.equal(await page.getByRole('link', { name: '800-555-0130' }).getAttribute('href'), 'tel:800-555-0130')
+  assert.match(await page.getByLabel('Call the insurance company').innerText(), /Keep the dated response and reference/)
   assert.match(await page.locator('.prebooking-review').last().innerText(), /No remaining individual deductible was matched to this visit/)
   assert.equal(await page.getByText('Confirm the remaining individual deductible that applies to this visit.').count(), 0)
   partial = false

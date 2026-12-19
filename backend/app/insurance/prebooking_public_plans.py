@@ -359,6 +359,9 @@ _TOPICS = {
     "secondary_coverage": r"coordination of benefits|secondary|medicaid|qmb",
     "service_limits": r"authorization|referral|limit|exclusion",
     "pricing": r"allowance|fee schedule|rate|reimbursement",
+    "collection_authority": (r"hold harmless|explanation of estimate|(?:collect|charge|bill|accept)[^.\n]{0,60}"
+                             r"(?:deposit|advance payment|prepayment|cost share|cost.sharing|copay|deductible|coinsurance)|"
+                             r"(?:point|time) of (?:care|service)"),
 }
 
 
@@ -371,6 +374,7 @@ def search_pages(pages: list[str], topic: str, section: str = "general") -> list
                         "primary_care": r"primary care|PCP", "telehealth": r"telehealth|virtual", "general": ""}
     scope_pattern = section_patterns.get(section, "")
     seen = set()
+    authority = topic == "collection_authority"
     for number, page in enumerate(pages, 1):
         if not page:
             continue
@@ -378,13 +382,16 @@ def search_pages(pages: list[str], topic: str, section: str = "general") -> list
             if re.search(pattern, row, re.I) and (not scope_pattern or re.search(scope_pattern, row, re.I)):
                 hits.append((5, number, row))
         for match in re.finditer(pattern, page, re.I):
-            passage = " ".join(page[max(0, match.start() - 220):match.end() + 440].split())
+            preceding, following = (390, 700) if authority else (220, 440)
+            passage = " ".join(page[max(0, match.start() - preceding):match.end() + following].split())
             if passage in seen:
                 continue
             seen.add(passage)
             if scope_pattern and not re.search(scope_pattern, passage, re.I):
                 continue
             score = bool(re.search(r"\$\s*\d|\d+\s*%", passage)) * 2 + bool(scope_pattern)
+            if authority:
+                score += 3 * bool(re.search(r"\b(?:except|unless|shall not|outstanding|shall be permitted|may collect)\b", passage, re.I))
             hits.append((score, number, passage))
     return [{"page": number, "text": passage} for _, number, passage in
             sorted(hits, key=lambda item: (-item[0], item[1]))[:8]]

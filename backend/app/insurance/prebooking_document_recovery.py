@@ -55,8 +55,11 @@ class DocumentRecovery:
                    pos: str | None = None) -> None:
         aliases = {"billing_protection": "secondary_coverage", "payer_requirements": "service_limits",
                    "clinic_rate": "pricing", "payer_allowance": "pricing", "provider_network": "network",
-                   "service_coverage": "service_limits", "calculation_evidence": "cost_sharing"}
+                   "service_coverage": "service_limits", "calculation_evidence": "cost_sharing",
+                   "clinic_collection_policy": "collection_authority", "payer_cost_estimator": "collection_authority"}
         topics = {aliases.get(gap, gap) for gap in gaps}
+        if gaps & {"cost_sharing", "deductible", "payer_allowance", "clinic_rate"}:
+            topics.add("collection_authority")
         self.topics = sorted(topics & prebooking_public_plans._TOPICS.keys()) or ["deductible", "out_of_pocket"]
         if lines is not None:
             from app.insurance.provider_specialty import office_role

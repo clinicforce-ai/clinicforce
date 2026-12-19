@@ -1,5 +1,5 @@
 """Versioned payer and gateway guidance shipped with the runtime."""
-VERSION = "2026-12-19.1"
+VERSION = "2026-12-19.2"
 
 # Every linked financial or operational claim has a narrow production rule.
 # These source URLs do not authorize patient disclosure to a public endpoint.
@@ -18,6 +18,7 @@ SOURCES = {
     "uhc_variable_copay": "https://www.surest.com/resources/variablecopay-edicompanionguide.pdf#page=3",
     "uhc_member_collection": "https://www.uhcprovider.com/content/dam/provider/docs/public/admin-guides/2026-UHC-Administrative-Guide.pdf#page=170",
     "cigna_member_collection": "https://static.cigna.com/assets/chcp/resourceLibrary/medicalResourcesList/medicalPlansAndProduct/medicalPlansProductsOpenAccessPlusOapInNetwork.html",
+    "cigna_virtual_care_r31": "https://static.cigna.com/assets/chcp/secure/pdf/resourceLibrary/clinReimPolsModifiers/R31_Virtual_Care.pdf#page=2",
     "aetna_member_collection": "https://www.aetna.com/content/dam/aetna/pdfs/aetnacom/health-care-professionals/office_manual_hcp.pdf#page=22",
     "aetna_provider": "https://www.aetna.com/health-care-professionals/claims-payment-reimbursement/electronic-transaction-tools.html",
 }
@@ -78,7 +79,8 @@ def facts(reason: str | None, *, original_medicare: bool = False) -> dict:
     return {"payer_knowledge_version": VERSION, "applicable_payer_rules": sorted(set(rules))}
 
 
-def for_scope(payer: dict, payload: dict, gaps: set[str], *, practice_id: str = "", network: str | None = None) -> list[dict]:
+def for_scope(payer: dict, payload: dict, gaps: set[str], *, practice_id: str = "", network: str | None = None,
+              pos: str | None = None, telehealth_modality: str | None = None) -> list[dict]:
     """Return approved source identifiers and rules, with no member content."""
     from app.insurance import commercial, stedi_payers
 
@@ -105,6 +107,11 @@ def for_scope(payer: dict, payload: dict, gaps: set[str], *, practice_id: str = 
         rules.append(("aetna_provider", "Verify exact Aetna medical product and specialty POS. Apply applicable clinic contract referral requirements before quoting or collecting a copay."))
     if (collection_rule := _member_estimate_rule(payer)) and gaps & {"deductible", "out_of_pocket", "cost_sharing", "clinic_collection_policy", "plan_product", "payer_cost_estimator"}:
         rules.append((collection_rule, _MEMBER_ESTIMATE_RULES[collection_rule]))
+    if ("62308" in {payer.get("stediId"), payer.get("primaryPayerId")} and pos == "10"
+            and telehealth_modality == "audio_video" and gaps & {"plan_product", "provider_network", "cost_sharing", "service_coverage", "payer_allowance", "clinic_rate"}):
+        rules.append(("cigna_virtual_care_r31", "For applicable Cigna Commercial direct medical video visits, policy R31 requests billing POS 02 and a qualifying modifier. "
+                      "Confirm the member's plan, applicable billing code and modifier, provider participation and virtual cost sharing. Check for superseding plan, contract or state rules and vendor care. "
+                      "Preserve the patient's actual home setting and do not change inquiry POS or infer liability or collection authority from this reimbursement guidance."))
     if nmct_blue_cross_member_share(payer, practice_id, network) and gaps & {"cost_sharing", "deductible", "out_of_pocket", "clinic_rate"}:
         rules.append(("nmct_bcbstx_signed_agreement_2_10_0", "The clinic's signed Texas Professional agreement restricts covered-service collection to outstanding member cost sharing. Verify the applicable copay or contracted allowance and financial terms. Keep fee references for planning."))
     if "cost_sharing" in gaps:
