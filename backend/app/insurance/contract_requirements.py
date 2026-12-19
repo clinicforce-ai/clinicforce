@@ -51,6 +51,13 @@ def _payer_evidence(result: dict, kind: str, codes: set[str], context: dict) -> 
     if source == 'Stedi' and re.fullmatch(r'ec_[A-Za-z0-9-]+', check_id):
         payer_source['url'] = f'https://portal.stedi.com/app/healthcare/eligibility/checks/{check_id}'
     lines = (result.get('price_range') or {}).get('lines') or []
+    if (kind == 'authorization' and source == 'Stedi' and benefits.get('active') is True
+            and benefits.get('service_date_matches') is not False and payer_identity_verified(identity)):
+        evidence_ids = list(dict.fromkeys(evidence for line in lines if str(line.get('code')) in codes
+            for evidence in (line.get('benefits') or {}).get('office_authorization_evidence_ids') or []))
+        if evidence_ids:
+            return {'status': 'Required', 'reason': 'The payer explicitly requires authorization for the applicable professional office benefit.',
+                    'sources': [{**payer_source, 'evidence_ids': evidence_ids}]}
     signals = {code: set() for code in codes}
     for line in lines:
         code = str(line.get('code') or '')

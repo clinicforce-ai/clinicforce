@@ -4,7 +4,7 @@ import json
 import re
 from decimal import Decimal
 
-from app.insurance.stedi_benefits.selection import select_benefit_rows
+from app.insurance.stedi_benefits.selection import office_authorization_ids, select_benefit_rows
 from app.insurance.stedi_benefits.status import resolve_coverage_status
 from app.insurance.stedi_benefits.terms import applicable_raw_conflict, documented_cost_share_order, select_cost_share_rows, copay_limit_relation, deductible_applicability_signals
 from app.insurance.stedi_benefits.family_oop import combined_individual_zero_with_family_cap
@@ -147,6 +147,8 @@ def normalize_stedi_271(payload: dict[str, Any], service_type_code: str, provide
     relevant = [row for row in entries if not row.get("serviceTypeCodes") or
                 service_type_code in {str(value) for value in row.get("serviceTypeCodes", [])} or
                 "30" in {str(value) for value in row.get("serviceTypeCodes", [])}]
+    named_office_auth = (office_authorization_ids(entries, accepted_networks, procedure_code,
+        place_of_service, provider_specialties or []) if (visit_context or {}).get('prebooking') else [])
     def scoped_auth(row: dict) -> str:
         indicator = str(row.get('authOrCertIndicator') or row.get('priorAuthIndicator') or '').upper()
         # A category contains many procedures. A requirement tied to a named
@@ -155,7 +157,7 @@ def normalize_stedi_271(payload: dict[str, Any], service_type_code: str, provide
             return 'UNKNOWN'
         return indicator
     authorization_values = {scoped_auth(row) for row in relevant}
-    authorization_signal = ("required" if authorization_values & {"Y", "REQUIRED"}
+    authorization_signal = ("required" if named_office_auth or authorization_values & {"Y", "REQUIRED"}
                             else "unknown" if not authorization_values & {"N", "NOT_REQUIRED"} or authorization_values & {"U", "UNKNOWN"}
                             else "not_required")
     def notes(value: Any) -> list[str]:
@@ -219,9 +221,11 @@ def normalize_stedi_271(payload: dict[str, Any], service_type_code: str, provide
         if authorization_signal != 'required':
             authorization_signal = 'unknown'
         authorization_basis = 'Payer notes require review'
-    elif authorization_values <= {''} and active is True and wanted and not response_failed:
+    elif not named_office_auth and authorization_values <= {''} and active is True and wanted and not response_failed:
         authorization_signal = 'not_required'
         authorization_basis = 'Derived from absent indicator in applicable response (Stedi guidance)'
+    if named_office_auth:
+        authorization_basis = 'Explicit payer indicator on the applicable professional office benefit'
     # Contradictory terms must not be cleared by one "not required" message.
     no_referral = any("referral not required" in note or "no referral required" in note for note in descriptions)
     referral_required = any(
@@ -480,6 +484,7 @@ def normalize_stedi_271(payload: dict[str, Any], service_type_code: str, provide
             "copay_period": str((copay or {}).get("timeQualifierCode") or (copay or {}).get("timeQualifier") or ""),
             "plan_details": plan_details(payload),
             "authorization_signal": authorization_signal, "referral_signal": referral_signal,
+            **({'office_authorization_evidence_ids': named_office_auth} if named_office_auth else {}),
             "review_reasons": review_reasons,
             "normalization_notes": ["Stedi 271 benefit schedule does not prove provider participation."],
             "resolved_service_type": service_type_code,
