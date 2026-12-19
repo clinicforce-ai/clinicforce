@@ -147,7 +147,8 @@ def normalize_stedi_271(payload: dict[str, Any], service_type_code: str, provide
     relevant = [row for row in entries if not row.get("serviceTypeCodes") or
                 service_type_code in {str(value) for value in row.get("serviceTypeCodes", [])} or
                 "30" in {str(value) for value in row.get("serviceTypeCodes", [])}]
-    named_office_auth = (office_authorization_ids(entries, accepted_networks, procedure_code,
+    # The financially preferred service category cannot remove a scoped payer authorization.
+    named_office_auth = (office_authorization_ids(provider_rows, accepted_networks, procedure_code,
         place_of_service, provider_specialties or []) if (visit_context or {}).get('prebooking') else [])
     def scoped_auth(row: dict) -> str:
         indicator = str(row.get('authOrCertIndicator') or row.get('priorAuthIndicator') or '').upper()

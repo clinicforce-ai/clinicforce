@@ -33,9 +33,11 @@ def office_authorization_ids(entries: list[dict], network_indicators: set[str], 
             if row.get('code') in {'1', 'A', 'B'} and not _procedure(row)
             and {'98', 'BY', 'BQ'}.intersection(row.get('serviceTypeCodes') or [])
             and _network_indicator(row) in network_indicators
+            and (not row.get('placesOfService') or any(str(location.get('code')) == pos
+                for location in row['placesOfService'] if isinstance(location, dict)))
             and str(row.get('authOrCertIndicator') or row.get('priorAuthIndicator') or '').upper() in {'Y', 'REQUIRED'}
-            and len(labels := _benefit_notes([row.get('messages'), row.get('additionalInformation')])) == 1
-            and re.fullmatch(named_scope, labels[0].strip(), re.I)]
+            and len(labels := {note.strip() for note in _benefit_notes([row.get('messages'), row.get('additionalInformation')])}) == 1
+            and re.fullmatch(named_scope, next(iter(labels)), re.I)]
 
 
 def _walmart_premier_office_row(row: dict) -> dict:

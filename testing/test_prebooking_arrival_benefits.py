@@ -22,9 +22,12 @@ def test_named_office_authorization_is_bound_before_collection(note, specialty, 
         'service': {'system': 'STC', 'value': '98'}, 'coverageLevel': 'INDIVIDUAL',
         'network': {'indicator': tier}, 'timePeriod': 'VISIT', 'amount': '50',
         'messages': [note], 'priorAuthIndicator': 'REQUIRED'}]
+    payload['plans'][0]['benefits']['coInsurance'] = [{
+        'service': {'system': 'STC', 'value': 'BY'}, 'coverageLevel': 'INDIVIDUAL',
+        'network': {'indicator': 'IN_NETWORK'}, 'timePeriod': 'VISIT', 'percent': '0.35'}]
     terms = commercial.normalize_stedi_271(payload, '98', True, procedure_code='99214',
         service_date=DAY, place_of_service=pos, provider_npi=NPI, provider_specialties=[specialty],
-        visit_context={'prebooking': prebooking})
+        office_service_types=['BY', '98'], visit_context={'prebooking': prebooking})
     assert bool(terms.get('office_authorization_evidence_ids')) is expected
     decision = contract_requirements._payer_evidence({'benefit_source': 'Stedi',
         'identity': {'status': 'matched', 'match_version': 2, 'binding': 'synthetic'},
