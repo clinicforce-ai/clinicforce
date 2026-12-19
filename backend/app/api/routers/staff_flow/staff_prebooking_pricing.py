@@ -278,6 +278,7 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
             allowed_total = sum(row["allowed_cents"] for row in priced_rows.values())
     if operational_blocker:
         collection = _unresolved_collection()
+    contract_gap = collection.get("_contract_gap")
     collection_gap = collection["reason"] if collection["amount_cents"] is None else ""
     if collection["amount_cents"] is None:
         advance_proof = collection.get("_evidence_advance")
@@ -368,7 +369,7 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
                   totals[4] - secondary_share, totals[5] - secondary_share)
         price = {**price, "patient_min_cents": totals[4], "patient_max_cents": totals[5]}
     amount = collection["amount_cents"]
-    gaps = []
+    gaps = [contract_gap] if contract_gap else []
     if unresolved_protection:
         gaps.append("billing_protection")
     if benefits.get("has_secondary") or benefits.get("reported_secondary_payer") or details.get("ecw_multiple_policies") and not benefits.get("resolved_secondary"):
@@ -451,7 +452,7 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
             "patient_max_cents": 0 if direct_zero else price.get("patient_max_cents") if ready or reference_ready else None,
             "collection": collection,
             "collection_blocker": operational_blocker,
-            "estimate_status": "conditional" if snapshot_accepted or reference_ready or ready and (price.get("conditional") or collection.get("basis") == "refundable_reference_advance" or "diagnosis_applicability" in gaps or original_medicare and not assigned) else "priced" if ready else "needs_review",
+            "estimate_status": "conditional" if snapshot_accepted or reference_ready or ready and (contract_gap == "clinic_rate" or price.get("conditional") or collection.get("basis") == "refundable_reference_advance" or "diagnosis_applicability" in gaps or original_medicare and not assigned) else "priced" if ready else "needs_review",
             "issues": issues[:20]}
     if collection.get("amount_cents") is None:
         apply_independent_office_component(estimate, practice_id, details, context, payer, provider,

@@ -19,6 +19,27 @@ _WALMART_PREMIER = 'WALMART NATIONAL OFFERINGS PREMIER PPO PLAN FAMILY'
 _WALMART_TELEHEALTH_NOTE = 'DOCTOR ON DEMAND BY INCLUDED HEALTH TELEHEALTH VISITS ARE PAID AT 100%.'
 
 
+def office_authorization_ids(entries: list[dict], network_indicators: set[str], procedure_code: str | None,
+                             pos: str | None, specialties: list[str]) -> list[str]:
+    """Keep explicit authorization on an applicable, named professional office benefit."""
+    if pos != '11' or not re.fullmatch(r'992(?:0[2-5]|1[2-5])', procedure_code or ''):
+        return []
+    role = office_role(specialties)
+    role_label = {'specialist': r'SPECIALIST(?: (?:OFFICE )?VISIT(?: OR EVALUATION)?)?',
+                  'primary_care': r'(?:PCP|PRIMARY CARE)(?: (?:OFFICE )?VISIT(?: OR EVALUATION)?)?'}.get(role)
+    office_label = r'(?:PHYSICIAN )?OFFICE VISIT(?:\s*-\s*PROFESSIONAL)?'
+    named_scope = rf'{office_label}|(?:PHYSICIAN OFFICE VISIT |PHY VISIT\s*-\s*)?{role_label}' if role_label else office_label
+    return [row['evidence_path'] for row in entries
+            if row.get('code') in {'1', 'A', 'B'} and not _procedure(row)
+            and {'98', 'BY', 'BQ'}.intersection(row.get('serviceTypeCodes') or [])
+            and _network_indicator(row) in network_indicators
+            and (not row.get('placesOfService') or any(str(location.get('code')) == pos
+                for location in row['placesOfService'] if isinstance(location, dict)))
+            and str(row.get('authOrCertIndicator') or row.get('priorAuthIndicator') or '').upper() in {'Y', 'REQUIRED'}
+            and len(labels := {note.strip() for note in _benefit_notes([row.get('messages'), row.get('additionalInformation')])}) == 1
+            and re.fullmatch(named_scope, next(iter(labels)), re.I)]
+
+
 def _walmart_premier_office_row(row: dict) -> dict:
     """Remove the 2026 product-wide vendor note from the specialist office row."""
     if (row.get('code') in {'A', 'B'} and '98' in (row.get('serviceTypeCodes') or [])

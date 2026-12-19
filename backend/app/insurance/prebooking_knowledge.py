@@ -1,5 +1,5 @@
 """Versioned payer and gateway guidance shipped with the runtime."""
-VERSION = "2026-12-18.5"
+VERSION = "2026-12-19.1"
 
 # Every linked financial or operational claim has a narrow production rule.
 # These source URLs do not authorize patient disclosure to a public endpoint.
@@ -61,6 +61,16 @@ def member_estimate_source(payer: dict) -> str | None:
     return SOURCES.get(_member_estimate_rule(payer))
 
 
+def nmct_blue_cross_member_share(payer: dict, practice_id: str, network: str | None) -> bool:
+    """Apply the signed NMCT Texas Professional agreement, §2.10.0, to participating care."""
+    from app.insurance import identity, network_participation
+    from app.insurance.requirements.bcbstx_ppo import PAYER_NAMES
+
+    return (network == "in_network" and network_participation.is_nmct_practice(practice_id)
+            and ("84980" in {payer.get("stediId"), payer.get("primaryPayerId")}
+                 or identity.normalized(payer.get("displayName")) in PAYER_NAMES))
+
+
 def facts(reason: str | None, *, original_medicare: bool = False) -> dict:
     rules = list(_RULES.get(reason, ()))
     if original_medicare:
@@ -68,7 +78,7 @@ def facts(reason: str | None, *, original_medicare: bool = False) -> dict:
     return {"payer_knowledge_version": VERSION, "applicable_payer_rules": sorted(set(rules))}
 
 
-def for_scope(payer: dict, payload: dict, gaps: set[str]) -> list[dict]:
+def for_scope(payer: dict, payload: dict, gaps: set[str], *, practice_id: str = "", network: str | None = None) -> list[dict]:
     """Return approved source identifiers and rules, with no member content."""
     from app.insurance import commercial, stedi_payers
 
@@ -95,6 +105,8 @@ def for_scope(payer: dict, payload: dict, gaps: set[str]) -> list[dict]:
         rules.append(("aetna_provider", "Verify exact Aetna medical product and specialty POS. Apply applicable clinic contract referral requirements before quoting or collecting a copay."))
     if (collection_rule := _member_estimate_rule(payer)) and gaps & {"deductible", "out_of_pocket", "cost_sharing", "clinic_collection_policy", "plan_product", "payer_cost_estimator"}:
         rules.append((collection_rule, _MEMBER_ESTIMATE_RULES[collection_rule]))
+    if nmct_blue_cross_member_share(payer, practice_id, network) and gaps & {"cost_sharing", "deductible", "out_of_pocket", "clinic_rate"}:
+        rules.append(("nmct_bcbstx_signed_agreement_2_10_0", "The clinic's signed Texas Professional agreement restricts covered-service collection to outstanding member cost sharing. Verify the applicable copay or contracted allowance and financial terms. Keep fee references for planning."))
     if "cost_sharing" in gaps:
         from app.insurance import prebooking_variable_copay
         if prebooking_variable_copay.needs_proof(payload):

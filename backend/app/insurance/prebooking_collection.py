@@ -9,7 +9,7 @@ from psycopg import Error as DatabaseError
 
 from app.core import staff_store
 from app.insurance import (collection_guidance, commercial_store, contract_requirements, encounter_summary,
-                           identity, network_participation, visit_estimate)
+                           identity, network_participation, prebooking_knowledge, visit_estimate)
 from app.insurance.collection.requirements import _cleared_with_source
 from app.insurance.prebooking_evidence import ESTIMATION_REFERENCE_BASES
 from app.insurance.stedi_benefits.fields import _stedi_entries, _dates_apply, _procedure
@@ -36,24 +36,6 @@ def _unresolved_collection() -> dict:
             "components": None}
 
 
-def _diagnostic_copay_scope(rows: list[dict]) -> bool:
-    for row in rows:
-        terms = row.get("benefits") or {}
-        if (terms.get("active") is not True or terms.get("network_status") != "in_network"
-                or terms.get("copay_period") not in {"DAY", "VISIT", "7", "27"}
-                or str(terms.get("coinsurance_percent")) not in {"0", "0.0", "0.00"}):
-            return False
-        selected = [item for item in terms.get("reported_options") or []
-                    if item.get("id") == terms.get("copay_id") and item.get("kind") == "copay"]
-        if len(selected) != 1:
-            return False
-        source = selected[0]
-        if (source.get("network") not in {"IN_NETWORK", "Y"} or source.get("diagnosis_scoped")
-                or source.get("procedure_code") and source["procedure_code"] != row.get("code")):
-            return False
-    return bool(rows)
-
-
 def configured_policy(practice_id: str, payer_id: str) -> dict:
     if not payer_id:
         return {}
@@ -78,6 +60,8 @@ def _prospective_collection(practice_id: str, payer_id: str, benefits: dict, com
                "components": None}
     in_network = network_participation.verified_in_network(benefits)
     out_of_network = network_participation.verified_out_of_network(benefits)
+    blue_cross_member_share = prebooking_knowledge.nmct_blue_cross_member_share(
+        {"stediId": payer_id, "displayName": payer_name}, practice_id, "in_network" if in_network else None)
     office_copay_candidate = (network_participation.is_nmct_practice(practice_id)
         and benefits.get("active") is True and identity.patient_benefits_bound(comparison)
         and (in_network or out_of_network)
@@ -86,7 +70,7 @@ def _prospective_collection(practice_id: str, payer_id: str, benefits: dict, com
         and price["lines"][0].get("id") == lines[0]["id"]
         and visit_estimate.clinical_group(lines[0]["code"]) == "visit")
     # Prospective daily copays require an independently established OOP cap.
-    from app.insurance.collection.office_copay import diagnostic_day_copay_amount
+    from app.insurance.collection.office_copay import diagnostic_copay_scope, diagnostic_day_copay_amount
     from app.insurance.benefit_review import selected_service_blocker
     diagnostic_rows = price.get("lines") or []
     diagnostic_amount = diagnostic_day_copay_amount(price, diagnostic_rows, {}, [], prospective=True)
@@ -94,7 +78,7 @@ def _prospective_collection(practice_id: str, payer_id: str, benefits: dict, com
         and benefits.get("active") is True and identity.patient_benefits_bound(comparison)
         and in_network and not price.get("conditional") and not price.get("service_issues")
         and bool(lines) and [row.get("id") for row in diagnostic_rows] == [row["id"] for row in lines]
-        and _diagnostic_copay_scope(diagnostic_rows)
+        and diagnostic_copay_scope(diagnostic_rows)
         and selected_service_blocker("in_network", comparison, diagnostic_rows) is None
         and all(not row.get("conditions") for row in diagnostic_rows)
         and bool(diagnostic_amount))
@@ -204,6 +188,10 @@ def _prospective_collection(practice_id: str, payer_id: str, benefits: dict, com
                 and verified.get("basis") in {"patient_obligations", "anticipated_services", "office_copay", "out_of_pocket_limit"}
                 and type(summary_verified.get("collect_today_cents")) is int
                 and summary_verified["collect_today_cents"] == max(0, share - paid)):
+            if (blue_cross_member_share and share > paid and row.get("allowed_basis") in ESTIMATION_REFERENCE_BASES
+                    and verified.get("basis") != "office_copay"):
+                return {**missing, "_contract_gap": "clinic_rate",
+                        "reason": "Verify the contracted allowance before collecting the estimated member share under the clinic’s signed Blue Cross agreement."}
             return {"amount_cents": summary_verified["collect_today_cents"], "basis": "invariant_service_share",
                     "reason": "All evidence-supported financial interpretations produce the same visit share. The applicable clinic collection policy permits this amount after verified prior payments.",
                     "components": None, "_invariant_share_cents": share}
@@ -250,11 +238,14 @@ def _prospective_collection(practice_id: str, payer_id: str, benefits: dict, com
             and not ready and policy.get("mode") == "collect_supported_advance"
             and office_terms.get("oop_remaining_cents") is None and not office_terms.get("separate_copay_limit")
             and not office_terms.get("oop_remaining_conflict_ids") and not office_terms.get("oop_annual_conflict_ids")):
+        if blue_cross_member_share:
+            return {**missing, "_contract_gap": "out_of_pocket",
+                    "reason": "Verify the applicable out-of-pocket balance before collecting the reported office copay."}
         basis = "refundable_reference_advance"
         reason = ("Collect the reported fixed office copay as a refundable advance under the approved clinic policy. "
                   "The applicable out-of-pocket balance is unverified. Apply the advance to the processed claim and refund any excess.")
         complete_components = False
-    elif type(amount) is int and amount > 0 and basis == "diagnostic_day_copay":
+    elif type(amount) is int and amount > 0 and basis == "diagnostic_day_copay" and not blue_cross_member_share:
         if any(row.get("allowed_basis") in ESTIMATION_REFERENCE_BASES for row in diagnostic_rows):
             basis = "refundable_reference_advance"
             reason = ("Collect one payer-reported diagnostic copay as a refundable advance. The clinic approved pricing "
@@ -264,6 +255,9 @@ def _prospective_collection(practice_id: str, payer_id: str, benefits: dict, com
             and any(row.get("allowed_basis") in ESTIMATION_REFERENCE_BASES for row in price.get("lines") or [])
             and (components.get("deductible_cents") != 0 or components.get("coinsurance_cents") != 0
                  or any(row.get("allowed_basis") == "prior_contract_reference" for row in price.get("lines") or []))):
+        if blue_cross_member_share:
+            return {**missing, "_contract_gap": "clinic_rate",
+                    "reason": "Verify the contracted allowance before collecting the estimated member share under the clinic’s signed Blue Cross agreement."}
         basis = "refundable_reference_advance"
         reason = "Collect the calculated share as a refundable advance. An approved fee reference was used. Reconcile the advance after claim processing."
     return {"amount_cents": amount, "basis": basis, "reason": reason,

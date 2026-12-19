@@ -288,9 +288,9 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
 
     async def read_payer_knowledge():
         prebooking_progress.publish("checking_payer_rules")
-        diagnostics["payer_rules"] = prebooking_knowledge.for_scope(payer, evidence, gaps_now())
+        diagnostics["payer_rules"] = prebooking_knowledge.for_scope(
+            payer, evidence, gaps_now(), practice_id=practice_id, network=(current or {}).get("network_status"))
         return None
-
     async def discover_plan():
         prebooking_progress.publish("searching_records")
         nonlocal plan_identity, registered, evidence, current
