@@ -176,7 +176,8 @@ def select_benefit_rows(payload: dict[str, Any], service_type_code: str,
                     and any(re.fullmatch(r'office visits?, (?:PCP|primary care)', clause, re.I)
                             for clause in clauses)
                     and all(re.fullmatch(
-                        r'deductible waived|office (?:visits?, (?:.+\b)?(?:PCP|primary care)|copay (?:PCP|primary care))'
+                        r'deductible waived|office visits?, (?:.+\b)?(?:PCP|primary care)'
+                        r'|(?:[a-z -]+, )?office copay (?:PCP|primary care)'
                         r'|(?:telemedicine|telehealth) services, (?:PCP|primary care|specialist)', clause, re.I)
                         for clause in clauses)):
                 return True

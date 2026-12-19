@@ -171,7 +171,8 @@ def test_out_of_network_office_copay_excludes_pcp_and_virtual_schedule_for_speci
 
     copays = [
         copay("30", "DEDUCTIBLE WAIVED; OFFICE VISITS, SPECIALIST"),
-        copay("0", "DEDUCTIBLE WAIVED; OFFICE VISITS, PCP; OFFICE COPAY PCP; "
+        copay("0", "DEDUCTIBLE WAIVED; OFFICE VISITS, PCP; OFFICE VISITS, DIRECT CARE IN OFFICE, PCP; "
+              "NETWORK OPTION, OFFICE COPAY PCP; "
               "TELEMEDICINE SERVICES, PCP; TELEMEDICINE SERVICES, SPECIALIST"),
     ]
     payload = {"plans": [{"name": "Example Medical PPO", "benefits": {
