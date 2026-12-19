@@ -339,12 +339,15 @@ def _approved_oon_office_component(result: dict, component: dict, practice_id: s
     applicable = [row for row in options if row.get("kind") == "copay" and row.get("service_type_code") == "98"
                   and row.get("procedure_code") in {None, "", office[0]["code"]}
                   and str(row.get("payer_note") or "").strip().casefold() == label]
-    # Raw mirrors can corroborate the price while omitting the structured plan
-    # index. They must agree, but only same-plan, same-period rows prove both tiers.
-    tiers = {row.get("network") for row in applicable
-             if row.get("plan_index") == selected_row.get("plan_index")
-             and row.get("effective_dates") == selected_row.get("effective_dates")}
-    if (not {"IN_NETWORK", "OUT_OF_NETWORK"} <= tiers
+    # The selected row can be the date-bound raw mirror. Prove both tiers
+    # from one structured plan and schedule without inheriting its raw metadata.
+    scopes = {}
+    for row in applicable:
+        dates = row.get("effective_dates") or {}
+        if row.get("plan_index") is not None and (not dates or dates == selected_row.get("effective_dates")):
+            scope = (row["plan_index"], tuple(sorted(dates.items())))
+            scopes.setdefault(scope, set()).add(row.get("network"))
+    if (sum({"IN_NETWORK", "OUT_OF_NETWORK"} <= tiers for tiers in scopes.values()) != 1
             or any(row.get("amount_cents") != copay or row.get("time_period") not in {"VISIT", "27"}
                    or row.get("coverage_level") not in {"INDIVIDUAL", "IND"}
                    or (row.get("places_of_service") and "11" not in row["places_of_service"])
@@ -363,8 +366,7 @@ def _approved_oon_office_component(result: dict, component: dict, practice_id: s
     projection = {**component, "coverage": result.get("coverage"), "patient_registration": result.get("patient_registration"),
                   "recovery_pending": result.get("recovery_pending"), "recovery_reason": result.get("recovery_reason"),
                   "financial_gaps": [gap for gap in component.get("financial_gaps") or [] if gap != "out_of_pocket"]}
-    allowable = line.get("allowed_cents")
-    cap = min(copay, fee["amount_cents"], allowable if type(allowable) is int else copay)
+    cap = min(copay, fee["amount_cents"], line["allowed_cents"] if type(line.get("allowed_cents")) is int else copay)
     return _approved_oon_office_reference(projection, practice_id, payer, recovery, office,
                                           [{**fee, "amount_cents": cap}], payload)
 
@@ -452,7 +454,6 @@ def _approved_oon_office_reference(result: dict, practice_id: str, payer: dict, 
     paid = payment.get("amount_cents") if payment.get("reference") else 0
     return max(0, amount - paid) if type(paid) is int and paid >= 0 else None
 
-
 def _explicit_commercial_status(payload: dict | None, service_date: str | None = None) -> bool:
     """A missing marketing name does not negate an explicit commercial medical type."""
     from app.insurance.stedi_benefits.fields import _stedi_entries
@@ -470,7 +471,6 @@ def _explicit_commercial_status(payload: dict | None, service_date: str | None =
     return (bool(rows) and len({row.get("plan_index") for row in rows}) == 1
             and all(any(str(row.get(key) or "").upper() in {"C1", "COMMERCIAL"}
                         for key in ("insuranceType", "insuranceTypeCode")) for row in rows))
-
 
 def _deposit_permitted(result: dict, practice_id: str, payer: dict, recovery: dict, selected: list[dict],
                        payload: dict | None = None, service_date: str | None = None) -> bool:
