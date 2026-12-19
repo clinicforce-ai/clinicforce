@@ -522,7 +522,7 @@ def test_cigna_covered_service_deposit_prohibition_preserves_fee_reference(monke
 
 @pytest.mark.parametrize('restriction,expected', [
     (None, 4500), ('prior_payment', 3500), ('raw_mirror', 4500), ('raw_conflict', 0),
-    ('unbound_second_tier', 0), ('selected_raw_mirror', 4500), ('limit_exhausted', 0),
+    ('unbound_second_tier', 0), ('family_only_second_tier', 0), ('selected_raw_mirror', 4500), ('limit_exhausted', 0),
     ('unknown_cap', 0), ('different_tier_copay', 0), ('protected', 0),
     ('office_authorization', 0), ('policy_denies', 0), ('different_office', 0),
     ('network_conflict', 0), ('uncertain', 0),
@@ -567,13 +567,15 @@ def test_refundable_oon_office_component_keeps_bundle_liability_unknown(monkeypa
         row['plan_index'] = 0
     if restriction in {'raw_mirror', 'raw_conflict', 'unbound_second_tier'}:
         raw = {**options[0], 'id': 'raw-mirror', 'plan_index': None, 'time_period': '27',
-               'effective_dates': {'benefit row.service': 'fixture-day'}}
+               'coverage_level': None, 'effective_dates': {'benefit row.service': 'fixture-day'}}
         if restriction == 'raw_conflict':
             raw['amount_cents'] = 9000
         if restriction == 'unbound_second_tier':
             options[0] = raw
         else:
             options.append(raw)
+    if restriction == 'family_only_second_tier':
+        options[0]['coverage_level'] = 'FAMILY'
     if restriction == 'selected_raw_mirror':
         options.append({**options[1], 'id': 'raw-selected', 'plan_index': None, 'time_period': '27',
                         'effective_dates': {'benefit row.service': 'fixture-day'}})

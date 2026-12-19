@@ -344,12 +344,12 @@ def _approved_oon_office_component(result: dict, component: dict, practice_id: s
     scopes = {}
     for row in applicable:
         dates = row.get("effective_dates") or {}
-        if row.get("plan_index") is not None and (not dates or dates == selected_row.get("effective_dates")):
+        if (row.get("plan_index") is not None and row.get("coverage_level") in {"INDIVIDUAL", "IND"}
+                and (not dates or dates == selected_row.get("effective_dates"))):
             scope = (row["plan_index"], tuple(sorted(dates.items())))
             scopes.setdefault(scope, set()).add(row.get("network"))
     if (sum({"IN_NETWORK", "OUT_OF_NETWORK"} <= tiers for tiers in scopes.values()) != 1
             or any(row.get("amount_cents") != copay or row.get("time_period") not in {"VISIT", "27"}
-                   or row.get("coverage_level") not in {"INDIVIDUAL", "IND"}
                    or (row.get("places_of_service") and "11" not in row["places_of_service"])
                    or row.get("diagnosis_scoped") or row.get("quantity") for row in applicable)):
         return None
