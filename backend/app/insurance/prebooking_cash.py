@@ -79,6 +79,7 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
     result = dict(result)
     secondary = result.pop("_secondary_contact", None)
     recovery = result.pop("_financial_recovery", {})
+    independent_office = result.pop("_independent_office", None)
     pos = result.get("place_of_service")
     payment_preference = result.pop("payment_preference", "insurance")
     collection = dict(result.get("collection") or {})
@@ -242,6 +243,20 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
             return finish()
         if reference:
             result["pricing_reference_lines"] = reference
+        if independent_office and reference and not (protected or payer_protected or met_oop):
+            try:
+                office_advance = _approved_oon_office_component(
+                    result, independent_office, practice_id, payer, recovery, selected, reference, payload)
+            except (RuntimeError, ValueError, KeyError, TypeError, AttributeError, DatabaseError):
+                office_advance = None
+            if office_advance is not None:
+                collection.update(amount_cents=office_advance, basis="refundable_reference_advance", components=None,
+                    reason="Collect only the supported office copay as a refundable advance. "
+                           "Apply it to the processed claim and refund any excess. Other planned service responsibility remains unresolved.")
+                result["patient_min_cents"] = result["patient_max_cents"] = None
+                collection_event("prebooking_arrival_rule", stage="prebooking", source="clinic_policy",
+                    outcome="accepted", reason_code="independent_oon_office_copay", amount_cents=office_advance)
+                return finish()
         if complete and reference and not (protected or payer_protected or blocker or met_oop):
             try:
                 oon_deposit = _approved_oon_office_reference(result, practice_id, payer, recovery, selected, reference, payload)
@@ -289,6 +304,66 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
                 reason=blocker or unresolved_reason or "The applicable patient share remains unverified.")
     collection.setdefault("basis", "insured_benefits")
     return finish()
+
+
+def _approved_oon_office_component(result: dict, component: dict, practice_id: str, payer: dict,
+                                   recovery: dict, selected: list[dict], reference: list[dict],
+                                   payload: dict | None) -> int | None:
+    """Bound a refundable office-only advance across both benefit tiers."""
+    blocker = result.get("collection_blocker")
+    if blocker not in (None, "ClinicForce could not establish coverage for every planned service.",
+                       prebooking_collection.UNRESOLVED_SERVICE_LIMIT_BLOCKER):
+        return None
+    rows = (component.get("_pricing_scope") or {}).get("priced_rows") or {}
+    office = [line for line in selected if line.get("code") in _OFFICE_CODES]
+    if (len(selected) < 2 or len(office) != 1 or set(rows) != {office[0]["id"]}
+            or component.get("qmb_protected") or component.get("cost_share_protected")
+            or component.get("deposit_protected") or component.get("original_medicare")
+            or component.get("plan_type") not in {"PPO", "POS", "EPO", "HMO"}):
+        return None
+    line = rows[office[0]["id"]]
+    terms = line.get("benefits") or {}
+    copay = terms.get("copay_cents")
+    if (type(copay) is not int or copay <= 0 or terms.get("copay_period") not in {"VISIT", "27"}
+            or str(terms.get("coinsurance_percent")) not in {"0", "0.0", "0.00"}
+            or terms.get("deductible_applies") is True or terms.get("source_errors")
+            or terms.get("separate_copay_limit") or terms.get("cost_share") in {"coinsurance", "cumulative"}
+            or any(terms.get(f"{name}_signal") == "required" for name in ("authorization", "referral"))):
+        return None
+    options = terms.get("reported_options") or []
+    selected_row = next((row for row in options if terms.get("copay_id") and row.get("id") == terms["copay_id"]), {})
+    label = str(selected_row.get("payer_note") or "").strip().casefold()
+    if (label not in {"specialist", "specialist visit", "specialist office visit", "physician office visit specialist"}
+            or selected_row.get("network") != "OUT_OF_NETWORK"):
+        return None
+    applicable = [row for row in options if row.get("kind") == "copay" and row.get("service_type_code") == "98"
+                  and row.get("procedure_code") in {None, "", office[0]["code"]}
+                  and str(row.get("payer_note") or "").strip().casefold() == label]
+    if (not {"IN_NETWORK", "OUT_OF_NETWORK"} <= {row.get("network") for row in applicable}
+            or any(row.get("amount_cents") != copay or row.get("time_period") not in {"VISIT", "27"}
+                   or row.get("coverage_level") not in {"INDIVIDUAL", "IND"}
+                   or (row.get("places_of_service") and "11" not in row["places_of_service"])
+                   or row.get("diagnosis_scoped") or row.get("quantity")
+                   or row.get("plan_index") != selected_row.get("plan_index")
+                   or row.get("effective_dates") != selected_row.get("effective_dates") for row in applicable)):
+        return None
+    balances = (terms.get("accumulator_evidence") or {}).get("oop") or {}
+    caps = [(balances.get(tier) or {}).get(level) or {}
+            for tier in ("in_network", "out_of_network") for level in ("individual", "family")]
+    if any(type(cap.get("remaining_cents")) is not int or cap["remaining_cents"] < copay
+           or cap.get("conflict") or cap.get("network_scope") != "tier" or not cap.get("evidence_ids") for cap in caps):
+        return None
+    fee = next((row for row in reference if row.get("code") == office[0]["code"]
+                and row.get("units") == 1 and type(row.get("amount_cents")) is int), None)
+    if not fee:
+        return None
+    projection = {**component, "coverage": result.get("coverage"), "patient_registration": result.get("patient_registration"),
+                  "recovery_pending": result.get("recovery_pending"), "recovery_reason": result.get("recovery_reason"),
+                  "financial_gaps": [gap for gap in component.get("financial_gaps") or [] if gap != "out_of_pocket"]}
+    allowable = line.get("allowed_cents")
+    cap = min(copay, fee["amount_cents"], allowable if type(allowable) is int else copay)
+    return _approved_oon_office_reference(projection, practice_id, payer, recovery, office,
+                                          [{**fee, "amount_cents": cap}], payload)
 
 
 def _approved_oon_office_reference(result: dict, practice_id: str, payer: dict, recovery: dict,

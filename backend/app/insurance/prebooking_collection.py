@@ -19,6 +19,10 @@ POTENTIAL_OOP_ZERO_BLOCKER = ("The payer reports a potentially controlling exhau
                               "Confirm which individual or family limit governs before collecting.")
 
 
+UNRESOLVED_SERVICE_LIMIT_BLOCKER = ("The payer reports an unresolved benefit limit for the planned service. "
+                                    "Confirm whether the service is covered and which remaining limit applies before collecting.")
+
+
 def _terms(benefits: dict) -> dict:
     values = {key: benefits.get(key) for key in ("copay_cents", "coinsurance_percent",
               "deductible_annual_cents", "deductible_remaining_cents", "oop_annual_cents",
@@ -303,8 +307,7 @@ def operational_blocker(benefits: dict, price: dict, collection: dict | None = N
     if amount is None and any(set(terms.get("unresolved_limit_ids") or []) -
             set((terms.get("oop_nonbinding_floor") or {}).get("nonbinding_limit_ids") or [])
             for terms in scoped_terms):
-        return ("The payer reports an unresolved benefit limit for the planned service. "
-                "Confirm whether the service is covered and which remaining limit applies before collecting.")
+        return UNRESOLVED_SERVICE_LIMIT_BLOCKER
     total = sum(row.get("allowed_cents") or 0 for row in rows)
     for index, terms in enumerate(scoped_terms):
         if invariant:

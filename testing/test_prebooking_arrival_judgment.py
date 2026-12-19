@@ -518,3 +518,77 @@ def test_cigna_covered_service_deposit_prohibition_preserves_fee_reference(monke
     assert answer['pricing_reference_lines'] == reference
     assert not answer.get('deposit_lines')
     assert 'prohibits covered-service deposits' in answer['collection']['reason']
+
+
+@pytest.mark.parametrize('restriction,expected', [
+    (None, 4500), ('prior_payment', 3500), ('limit_exhausted', 0),
+    ('unknown_cap', 0), ('different_tier_copay', 0), ('protected', 0),
+    ('office_authorization', 0), ('policy_denies', 0), ('different_office', 0),
+    ('network_conflict', 0), ('uncertain', 0),
+])
+def test_refundable_oon_office_component_keeps_bundle_liability_unknown(monkeypatch, restriction, expected):
+    from app.insurance import prebooking_reference_pricing
+
+    office = {'id': 'office', 'code': '99214', 'units': 1}
+    imaging = {'id': 'imaging', 'code': '70496', 'units': 1}
+    options = [{'id': tier, 'kind': 'copay', 'network': tier, 'amount_cents': 4500,
+                'time_period': 'VISIT', 'service_type_code': '98',
+                'coverage_level': 'INDIVIDUAL', 'payer_note': 'Specialist'}
+               for tier in ('IN_NETWORK', 'OUT_OF_NETWORK')]
+    caps = {tier: {level: {'remaining_cents': 50000, 'network_scope': 'tier',
+                          'evidence_ids': [f'{tier}-{level}-cap']}
+                   for level in ('individual', 'family')}
+            for tier in ('in_network', 'out_of_network')}
+    terms = {'active': True, 'network_status': 'out_of_network',
+             'copay_cents': 4500, 'copay_id': 'OUT_OF_NETWORK', 'copay_period': 'VISIT',
+             'coinsurance_percent': '0', 'deductible_applicability': 'ALREADY_MET',
+             'oop_balance_scope': 'family_rule_unverified', 'reported_options': options,
+             'accumulator_evidence': {'oop': caps}}
+    benefits = {'active': True, 'service_date_matches': True, 'network_status': 'out_of_network',
+                'network_source': 'clinic_no_insurer_contract'}
+    review = {}
+    projection = {'network_status': 'out_of_network', 'network_evidence': {'source': 'clinic_no_insurer_contract'},
+                  'place_of_service': '11', 'plan_name': 'Example Named PPO', 'plan_type': 'PPO',
+                  'financial_gaps': ['deductible', 'payer_allowance'],
+                  '_pricing_scope': {'benefits': benefits, 'comparison': {'status': 'matched',
+                                      'binding': 'fixture', 'match_version': 2},
+                                      'priced_rows': {'office': {**office, 'benefits': terms}}, 'review': review}}
+    result = {**projection, 'coverage': {'status': 'active_today'},
+              'patient_registration': {'member_id': 'SYNTHETIC'},
+              'collection': {'amount_cents': None, 'basis': 'needs_review'},
+              'financial_gaps': ['payer_allowance', 'service_coverage'],
+              'collection_blocker': 'ClinicForce could not establish coverage for every planned service.',
+              '_independent_office': projection}
+    policy = {}
+    if restriction == 'prior_payment':
+        review['payments'] = {'reference': 'same-visit-fixture', 'amount_cents': 1000}
+    if restriction in {'limit_exhausted', 'unknown_cap'}:
+        caps['in_network']['family']['remaining_cents'] = 0 if restriction == 'limit_exhausted' else None
+    if restriction == 'different_tier_copay':
+        options[0]['amount_cents'] = 2500
+    if restriction == 'protected':
+        result['deposit_protected'] = True
+    if restriction == 'office_authorization':
+        terms['authorization_signal'] = 'required'
+    if restriction == 'policy_denies':
+        policy = {'mode': 'defer_to_claim'}
+    if restriction == 'different_office':
+        projection['_pricing_scope'] = {**projection['_pricing_scope'], 'priced_rows': {'another-office': office}}
+    if restriction == 'network_conflict':
+        benefits['network_conflict'] = True
+    if restriction == 'uncertain':
+        result['_financial_recovery'] = {'uncertain_submission': True}
+    monkeypatch.setattr(prebooking_collection, 'configured_policy', lambda *_: policy)
+    monkeypatch.setattr(prebooking_reference_pricing, 'references', lambda *_: (
+        [{**office, 'amount_cents': 11156, 'source': 'fixture office reference'},
+         {**imaging, 'amount_cents': 22719, 'source': 'fixture procedure reference'}], True))
+
+    answer = prebooking_cash.finalize(result, network_participation.NMCT_PRACTICE_ID,
+        {'stediId': 'EXAMPLE', 'displayName': 'Example Commercial'}, '2026-12-18', [office, imaging])
+    assert answer['collection']['amount_cents'] == expected
+    assert answer['collection']['estimated_patient_responsibility_cents'] is None
+    assert '_independent_office' not in answer
+    if expected:
+        assert answer['collection']['basis'] == 'refundable_reference_advance'
+        assert answer['collection']['decision'] == 'deposit'
+        assert 'office' in answer['collection']['reason']
