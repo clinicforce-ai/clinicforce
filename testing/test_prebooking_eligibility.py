@@ -35,6 +35,46 @@ def test_payer_call_uses_only_payer_contact_and_names_visit_services():
         [], "2027-01-15") is None
 
 
+@pytest.mark.parametrize(("route", "payer", "gaps", "portal_name"), [
+    ("60054", "Aetna", ["cost_sharing"], "Availity Essentials"),
+    ("84980", "Blue Cross of Texas", ["deductible"], "Availity Essentials"),
+    ("62308", "Cigna", ["payer_cost_estimator"], "Cigna for Health Care Professionals"),
+    ("60054", "Aetna", ["secondary_coverage", "cost_sharing"], None),
+    ("60054", "Aetna Meritain", ["cost_sharing"], None),
+    ("60054", "Aetna Medicare", ["cost_sharing"], None),
+    ("OTHER", "Aetna", ["cost_sharing"], None),
+])
+def test_staff_portal_handoff_matches_bound_payer_and_material_gap(route, payer, gaps, portal_name):
+    from app.api.routers.patient_prebooking import _patient_view
+    from app.api.schemas.prebooking import PrebookingPayerCall
+
+    result = {"collection": {"amount_cents": 0, "decision": "deferred"},
+              "patient_registration": {"member_id": "TEST-PRIVATE-ID"}, "financial_gaps": gaps}
+    payer = {"stediId": route, "displayName": payer, "contacts": [{"phoneNumber": "800-555-0140"}]}
+    services = [{"code": "95911", "units": 2, "modifiers": ["26"]}]
+    call = prebooking_payer_call.guidance(result, payer, services, "2027-01-15", practice_id="primary", pos="11")
+    assert call["phone"] == "800-555-0140"
+    portal = PrebookingPayerCall.model_validate(call).provider_portal
+    if portal_name:
+        assert portal and portal.name == portal_name
+        assert "95911 × 2 modifiers 26 on 2027-01-15 at POS 11" in portal.instructions
+        assert "TEST-PRIVATE-ID" not in portal.model_dump_json()
+        assert "?" not in portal.url and "#" not in portal.url
+        assert "reference" in portal.evidence_to_record
+    else:
+        assert portal is None
+    if route == "62308":
+        video_call = prebooking_payer_call.guidance(
+            result, payer, services, "2027-01-15", practice_id="primary", pos="10")
+        assert "billing POS and modifier separately from the actual care setting" in video_call["script"]
+        assert "Explanation of Estimate" in portal.evidence_to_record
+    result["payer_call"] = call
+    assert "provider_portal" not in _patient_view(result, "Clinic")["payer_contact"]
+    result["patient_registration"] = None
+    assert "provider_portal" not in prebooking_payer_call.guidance(
+        result, payer, services, "2027-01-15", practice_id="primary", pos="11")
+
+
 def test_dependent_registration_uses_returned_relationship():
     details = {**PERSON, "relationship": "self"}
     payload = {"subscriber": {"memberId": "MEM123", "name": {"person": {

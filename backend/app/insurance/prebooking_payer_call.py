@@ -10,6 +10,49 @@ from app.insurance.stedi_benefits.fields import _benefit_notes, _dates_apply, _p
 _AETNA_PROVIDER = prebooking_knowledge.SOURCES["aetna_provider"]
 _BCBSTX_PROVIDER = prebooking_knowledge.SOURCES["bcbstx_provider"]
 
+_PORTAL_GAPS = {
+    "plan_product", "provider_network", "service_coverage", "cost_sharing", "deductible",
+    "out_of_pocket", "diagnosis_applicability", "payer_requirements", "payer_cost_estimator",
+}
+
+_PROVIDER_PORTALS = {
+    "60054": ("aetna", "Availity Essentials", "https://www.aetna.com/health-care-professionals/availity.html"),
+    "84980": ("blue", "Availity Essentials", "https://www.bcbstx.com/provider/claims/claims-eligibility/eligibility-and-benefits"),
+    "62308": ("cigna", "Cigna for Health Care Professionals",
+              "https://www.cigna.com/health-care-providers/cigna-for-hcp-online-portal-features"),
+}
+
+
+def _provider_portal_handoff(payer: dict, result: dict, missing: list[str], practice_id: str, services: str,
+                            service_date: str, setting: str) -> dict | None:
+    """Offer staff a documented provider portal inquiry for a bound, unresolved scope."""
+    payer_id = str(payer.get("primaryPayerId") or payer.get("stediId") or "").upper()
+    entry = _PROVIDER_PORTALS.get(payer_id)
+    registration = result.get("patient_registration") or {}
+    if (not entry or not network_participation.is_nmct_practice(practice_id) or not registration.get("member_id")
+            or not _PORTAL_GAPS.intersection(missing) or result.get("recovery_pending")
+            or result.get("cost_share_protected") or result.get("qmb_protected") or result.get("deposit_protected")
+            or result.get("original_medicare") or result.get("_medicare_advantage")
+            or set(missing) & {"billing_protection", "secondary_coverage", "payer_identity_conflict"}):
+        return None
+    brand, portal_name, url = entry
+    name = str(payer.get("displayName") or "").casefold()
+    plan = f"{name} {result.get('plan_name') or ''}".casefold()
+    if (brand not in name and not (brand == "blue" and "bcbstx" in name)
+            or any(word in plan for word in ("meritain", "administrator", "bluecard", "medicare", "medicaid", "chip"))):
+        return None
+    estimate_evidence = ("If needed for deductible or coinsurance collection, retrieve Cigna's Explanation of Estimate and provide it to the patient. "
+                         "Keep it in the secure clinic record." if brand == "cigna" else
+                         "If the payer offers a matching Patient Cost Estimator result, retain its member share and scope separately from eligibility. "
+                         "Confirm billing restrictions before collecting.")
+    return {
+        "name": portal_name,
+        "url": url,
+        "instructions": (f"With your existing staff access, check Eligibility and Benefits for {services} on {service_date}{setting}. "
+                         "Use the same member, plan group, rendering NPI and location. Use the questions below to check the missing terms."),
+        "evidence_to_record": "Keep the dated eligibility response and reference in the secure clinic record. " + estimate_evidence,
+    }
+
 
 def _phone(value: object) -> str | None:
     if not isinstance(value, str):
@@ -126,6 +169,7 @@ _QUESTIONS = {
     "billing_protection": ("Does QMB, Medicaid or another billing protection apply to this member and these covered services?",),
     "diagnosis_applicability": ("Which diagnosis qualifies the quoted copay, deductible, coinsurance and authorization terms for the planned procedure? What terms apply to the actual diagnosis?",),
     "payer_requirements": ("Is there a referral or authorization requirement, and is an active approval on file for these services and units?",),
+    "payer_cost_estimator": ("Can you provide a visit-specific Explanation of Estimate for this member, rendering provider and service setting?",),
 }
 
 
@@ -171,11 +215,11 @@ def guidance(result: dict, payer: dict, selected: list[dict], service_date: str,
     if use_secondary:
         payer, payload = secondary["payer"], secondary["payload"]
         result = {**result, "payer": payer.get("displayName"), "plan_name": None, "plan_type": None}
+    entity = _benefits_contact(payload, service_date) if payload and (use_secondary or result.get("patient_registration")) else None
     if network_participation.is_nmct_practice(practice_id) and stedi_payers.original_medicare_route(payer):
         name, phone, source = ("Novitas Medicare Part B provider services", "1-855-252-8782",
             prebooking_knowledge.SOURCES["novitas_provider"])
     else:
-        entity = _benefits_contact(payload, service_date) if payload and (use_secondary or result.get("patient_registration")) else None
         name, phone = entity or (result.get("payer") or payer.get("displayName"),
                                   payer_phone(payer, payload if use_secondary or result.get("patient_registration") else None))
         source = "Stedi 271 benefits contact" if entity else "Stedi payer directory or bound 271" if phone else None
@@ -202,8 +246,14 @@ def guidance(result: dict, payer: dict, selected: list[dict], service_date: str,
         + (" modifiers " + ", ".join(row["modifiers"]) if row.get("modifiers") else "")
         for row in selected if row.get("code"))) or "the planned services"
     setting = f" at POS {pos}" if pos else ""
+    portal = (_provider_portal_handoff(payer, result, missing, practice_id, services, service_date, setting)
+              if selected and not use_secondary and not entity else None)
+    if portal and pos == "10" and portal["name"].startswith("Cigna"):
+        questions.append("For this visit with the patient at home, confirm the billing POS and modifier separately from the actual care setting. "
+                         "Which product, provider network, virtual copay and remaining deductible apply?")
     return {"phone": phone, "name": name, "source": source if source and source.startswith("https://") else None,
             "contact_evidence": source, "missing_information": missing, "questions": questions,
+            **({"provider_portal": portal} if portal else {}),
             "script": (f"I’m calling from the clinic about {services} on {service_date}{setting}. "
                        "I can provide member and provider identifiers through your secure process. "
                        + " ".join(questions) + " May I have a call reference number?")}

@@ -347,7 +347,7 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
             "collection": _unresolved_collection(),
             "recovery_reason": ("payer_identity_conflict" if details.get("_prebooking_payer_identity_conflict") else prebooking_recovery.failure_kind(response)) if coverage["status"] != "active_today" else None,
             "offer_patient_card": (not patient_self_service and coverage["status"] != "active_today"
-                                   and (failure in {"patient_identity", "dependent_identity"} or not details["given_name"])),
+                                   and (details.get("_prebooking_payer_identity_conflict") or failure in {"patient_identity", "dependent_identity"} or not details["given_name"])),
             "patient_card_clinic_npi": details.get("patient_card_clinic_npi"),
             "patient_question": ("Which insurer and member ID are printed on your current insurance card?"
                                  if coverage["status"] != "active_today" and (not details["member_id"]
@@ -381,7 +381,7 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
             ecw_policy = await prebooking_ecw.policy(staff["practice_id"], details, service_date)
         if ecw_policy and ecw_policy.get("multiple"):
             base["deposit_protected"] = True
-        if ecw_policy and ecw_policy.get("source") and identity.normalized(
+        if not details.get("_prebooking_payer_identity_conflict") and ecw_policy and ecw_policy.get("source") and identity.normalized(
                 ecw_policy.get("member_id")) == identity.normalized(details.get("member_id")):
             saved = await prebooking_ecw.saved_coverage(ecw_policy, payer, service_date)
             if type(saved.get("active")) is bool:

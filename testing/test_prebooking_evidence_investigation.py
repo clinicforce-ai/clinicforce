@@ -496,3 +496,20 @@ def test_original_medicare_future_financial_contact_names_actual_missing_terms()
     assert call['missing_information'] == ['cost_sharing', 'deductible']
     assert all('2027-01-04' in question and 'Part B' in question for question in call['questions'])
     assert not any('family' in question for question in call['questions'])
+def test_collection_questions_search_contract_restrictions_and_exceptions_together():
+    from app.insurance import prebooking_public_plans
+    from app.insurance.prebooking_document_recovery import DocumentRecovery
+
+    recovery = DocumentRecovery("synthetic-practice", {"displayName": "Example"}, {}, "2026-12-19")
+    recovery.set_topics({"payer_cost_estimator", "cost_sharing"})
+    assert "collection_authority" in recovery.topics
+    recovery.clinic = {"doc_0": {"kind": "contract"}}
+    assert "collection_authority" in recovery.tool_inputs()["search_library_document"]["topic"]
+    contract = ("The provider shall not collect a deposit for a covered service. "
+                "This provision does not prohibit collection of documented outstanding cost sharing "
+                "under the applicable subscriber agreement. For deductible payments obtain the Explanation of Estimate.")
+    hits = prebooking_public_plans.search_pages(["No relevant provision.", contract], "collection_authority")
+    assert hits and hits[0]["page"] == 2
+    assert "shall not collect a deposit" in hits[0]["text"]
+    assert "outstanding cost sharing" in hits[0]["text"]
+    assert "Explanation of Estimate" in hits[0]["text"]

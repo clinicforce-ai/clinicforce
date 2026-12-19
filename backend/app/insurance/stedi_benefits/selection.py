@@ -170,6 +170,16 @@ def select_benefit_rows(payload: dict[str, Any], service_type_code: str,
                 return False
             clauses = [part.strip() for note in _benefit_notes([row.get('messages'), row.get('additionalInformation')])
                        for part in note.split(';') if part.strip()]
+            if (row.get('code') == 'B' and '98' in (row.get('serviceTypeCodes') or [])
+                    and _network_indicator(row) in {'N', 'NO', 'OUT_OF_NETWORK'}
+                    and office_provider_role == 'specialist'
+                    and any(re.fullmatch(r'office visits?, (?:PCP|primary care)', clause, re.I)
+                            for clause in clauses)
+                    and all(re.fullmatch(
+                        r'deductible waived|office (?:visits?, (?:.+\b)?(?:PCP|primary care)|copay (?:PCP|primary care))'
+                        r'|(?:telemedicine|telehealth) services, (?:PCP|primary care|specialist)', clause, re.I)
+                        for clause in clauses)):
+                return True
             for label, matching_role in named_roles.items():
                 if any(re.search(r'\bspecialist\s+' + re.escape(label) + r'\b', clause, re.I)
                        for clause in clauses):

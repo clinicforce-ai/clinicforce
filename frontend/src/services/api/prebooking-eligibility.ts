@@ -244,6 +244,12 @@ export type PrebookingEstimate = {
     source?: string
     contact_evidence?: string
     questions?: string[]
+    provider_portal?: {
+      name: string
+      url: string
+      instructions: string
+      evidence_to_record: string
+    } | null
     script: string
   } | null
   patient_question?: string | null

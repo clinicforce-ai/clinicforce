@@ -161,3 +161,33 @@ def test_aetna_in_person_specialist_rows_do_not_mix_with_primary_or_virtual_visi
     assert normalize_stedi_271(other_product, "98", True, procedure_code="99204",
         office_visit=True, service_date="2026-12-15", place_of_service="11",
         provider_specialties=["Neurology"])["copay_cents"] == 5000
+
+
+def test_out_of_network_office_copay_excludes_pcp_and_virtual_schedule_for_specialist():
+    def copay(amount, note):
+        return {"service": {"system": "STC", "value": "98"}, "coverageLevel": "INDIVIDUAL",
+                "network": {"indicator": "N"}, "timeQualifier": "DAY",
+                "amount": amount, "messages": [note]}
+
+    copays = [
+        copay("30", "DEDUCTIBLE WAIVED; OFFICE VISITS, SPECIALIST"),
+        copay("0", "DEDUCTIBLE WAIVED; OFFICE VISITS, PCP; OFFICE COPAY PCP; "
+              "TELEMEDICINE SERVICES, PCP; TELEMEDICINE SERVICES, SPECIALIST"),
+    ]
+    payload = {"plans": [{"name": "Example Medical PPO", "benefits": {
+        "statuses": [{"status": "ACTIVE_COVERAGE", "service": {"system": "STC", "value": "30"}}],
+        "coPayment": copays,
+    }}]}
+
+    def office(specialty):
+        return normalize_stedi_271(
+            payload, "98", False, provider_out_of_network_verified=True, procedure_code="99203",
+            office_visit=True, service_date="2026-12-18", place_of_service="11",
+            provider_specialties=[specialty],
+        )
+
+    assert office("Neurology")["copay_cents"] == 3000
+    assert office("Neurology")["copay_id"] == "plans[0].benefits.coPayment[0]"
+    assert office("Family Medicine")["copay_cents"] != 3000
+    copays[1]["messages"][0] += "; OFFICE VISITS, SPECIALIST"
+    assert office("Neurology")["copay_cents"] is None
