@@ -339,13 +339,16 @@ def _approved_oon_office_component(result: dict, component: dict, practice_id: s
     applicable = [row for row in options if row.get("kind") == "copay" and row.get("service_type_code") == "98"
                   and row.get("procedure_code") in {None, "", office[0]["code"]}
                   and str(row.get("payer_note") or "").strip().casefold() == label]
-    if (not {"IN_NETWORK", "OUT_OF_NETWORK"} <= {row.get("network") for row in applicable}
+    # Raw mirrors can corroborate the price while omitting the structured plan
+    # index. They must agree, but only same-plan, same-period rows prove both tiers.
+    tiers = {row.get("network") for row in applicable
+             if row.get("plan_index") == selected_row.get("plan_index")
+             and row.get("effective_dates") == selected_row.get("effective_dates")}
+    if (not {"IN_NETWORK", "OUT_OF_NETWORK"} <= tiers
             or any(row.get("amount_cents") != copay or row.get("time_period") not in {"VISIT", "27"}
                    or row.get("coverage_level") not in {"INDIVIDUAL", "IND"}
                    or (row.get("places_of_service") and "11" not in row["places_of_service"])
-                   or row.get("diagnosis_scoped") or row.get("quantity")
-                   or row.get("plan_index") != selected_row.get("plan_index")
-                   or row.get("effective_dates") != selected_row.get("effective_dates") for row in applicable)):
+                   or row.get("diagnosis_scoped") or row.get("quantity") for row in applicable)):
         return None
     balances = (terms.get("accumulator_evidence") or {}).get("oop") or {}
     caps = [(balances.get(tier) or {}).get(level) or {}
