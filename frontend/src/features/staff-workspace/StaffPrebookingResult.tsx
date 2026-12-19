@@ -97,7 +97,9 @@ export default function StaffPrebookingResult({
                     ? 'Conditional estimate'
                     : 'Estimate ready'
                   : 'Arrival amount ready'
-  const chosenReferences = result.deposit_lines ?? result.pricing_reference_lines ?? []
+  const chosenReferences = result.deposit_lines?.length
+    ? result.deposit_lines
+    : (result.pricing_reference_lines ?? [])
   const networkSource =
     result.network_status === 'unknown'
       ? null

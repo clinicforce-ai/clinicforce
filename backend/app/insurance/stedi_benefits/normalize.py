@@ -135,7 +135,7 @@ def normalize_stedi_271(payload: dict[str, Any], service_type_code: str, provide
     response_failed = status.response_failed
     cost_share = select_cost_share_rows(
         entries, payload, service_type_code, procedure_code,
-        accepted_networks, selected_ids,
+        accepted_networks, selected_ids, place_of_service if (visit_context or {}).get('prebooking') else None,
     )
     wanted = cost_share.wanted
     deductible = cost_share.deductible
@@ -335,9 +335,20 @@ def normalize_stedi_271(payload: dict[str, Any], service_type_code: str, provide
     focus_professional = (str(service_date or '').startswith('2026-')
         and [str(name).strip().upper() for name in plan_details(payload).get('names') or []] == ['FEP BLUE FOCUS']
         and service_type_code == '98')
+    explicit_location_copay = bool((visit_context or {}).get('prebooking') and copay and copay_cents and place_of_service and any(
+        str(pos.get('code')) == place_of_service for pos in copay.get('placesOfService') or []
+        if isinstance(pos, dict)))
+    variable = payload.get('_prebooking_variable_practitioner_copay') or {}
+    verified_variable = bool((visit_context or {}).get('prebooking') and copay and variable.get('row_id') == copay.get('evidence_path')
+                             and copay.get('_prebooking_exact_practitioner') and variable.get('npi') == provider_npi)
+    if (visit_context or {}).get('prebooking') and not verified_variable and copay and any(
+            note.strip().upper() in {'AMOUNT VARIES BY PRACTITIONER', 'AMOUNT VARIES BY LOCATION'}
+            for note in _benefit_notes([copay.get('messages'), copay.get('additionalInformation')])):
+        conditional_terms = True
     deductible_assumed = (provider_network_verified and type(deductible_cents) is int and deductible_cents > 0
         and deductible_applies is None and not deductible_conflict and not conditional_terms and not conditional_deductible
-        and not focus_professional)
+        and not focus_professional and not explicit_location_copay and not verified_variable
+        and (not (visit_context or {}).get('prebooking') or copay or coinsurance))
     if deductible_assumed:
         deductible_applies, deductible_applicability = True, 'APPLIES'
     source_errors = financial_source_errors([row for _, row in wanted if row.get('code') not in {'F', 'Y'} or unresolved_limit(row)])
@@ -449,6 +460,9 @@ def normalize_stedi_271(payload: dict[str, Any], service_type_code: str, provide
             "oop_annual_id": annual_oop.get("evidence_path") if annual_oop else None,
             "oop_id": oop.get("evidence_path") if oop else None,
             "copay_id": copay.get("evidence_path") if copay else None,
+            "resolved_copay_place_of_service": place_of_service if explicit_location_copay else None,
+            "variable_copay_evidence": {key: variable[key] for key in ('row_id', 'raw_id', 'range_ids', 'commercial_medical', 'reference')}
+                                      if verified_variable else None,
             "coinsurance_id": coinsurance.get("evidence_path") if coinsurance else None,
             "copay_remaining_cents": copay_cap,
             "copay_family_remaining_cents": next(iter(family_cap_values)) if len(family_cap_values) == 1 and None not in family_cap_values else None,

@@ -25,10 +25,26 @@ class CostShareRows:
     oop_quarantined_ids: list[str]
 
 
+def _location_independent_scope(row: dict) -> str:
+    """Compare benefit scope apart from the financial value and explicit POS."""
+    scope = {key: value for key, value in row.items() if key not in {
+        'benefitAmount', 'amount', 'benefitPercent', 'percent', 'evidence_path', 'placesOfService'}}
+    for field in ('eligibilityAdditionalInformationList', 'eligibilityAdditionalInformation'):
+        values = scope.pop(field, [])
+        if isinstance(values, dict):
+            values = [values]
+        other = [value for value in values or [] if not (isinstance(value, dict)
+            and value.get('codeListQualifierCode') == 'ZZ'
+            and re.fullmatch(r'\d{2}', str(value.get('industryCode') or '')))]
+        if other:
+            scope[field] = other
+    return json.dumps(scope, sort_keys=True)
+
+
 def select_cost_share_rows(entries: list[dict[str, Any]], payload: dict[str, Any],
                            service_type_code: str, procedure_code: str | None,
                            accepted_networks: set[str], selected_ids: list[str] | None,
-                           ) -> CostShareRows:
+                           place_of_service: str | None = None) -> CostShareRows:
     """Prefer CPT-specific terms and preserve ambiguous rows for review."""
     wanted = []
     for row in entries:
@@ -113,6 +129,9 @@ def select_cost_share_rows(entries: list[dict[str, Any]], payload: dict[str, Any
                            and anchor.get('serviceTypeCodes') == row.get('serviceTypeCodes')
                            and anchor.get('network') == row.get('network')
                            for anchor in medical_deductible_annual)]
+        if label == 'deductible_annual':
+            matches = [(score, row) for score, row in matches
+                       if not _tier_specific_deductible_anchors(row, matches)]
         if not matches:
             return None
         if selected_ids is not None and code in {"A", "B"}:
@@ -137,6 +156,15 @@ def select_cost_share_rows(entries: list[dict[str, Any]], payload: dict[str, Any
                 in {'INDIVIDUAL', 'IND'}]
             if member_rows:
                 selected = member_rows
+            if place_of_service:
+                # A payer can report a general default and an explicit
+                # encounter benefit for the same service. The explicit POS
+                # wins only when all other scope conditions agree.
+                scoped = {_location_independent_scope(row) for row in selected if any(
+                    str(pos.get('code')) == place_of_service
+                    for pos in row.get('placesOfService') or [] if isinstance(pos, dict))}
+                selected = [row for row in selected if row.get('placesOfService') or
+                            _location_independent_scope(row) not in scoped]
         # Compare every source field, including unmodelled restrictions. Only
         # evidence location differs for an actual duplicate.
         # Authorization metadata is evaluated separately for the selected
@@ -196,6 +224,32 @@ def _deductible_uncertain_message(note: str) -> bool:
         r'not all services (?:are )?subject to deductible)', text))
 
 
+def _tier_specific_deductible_anchors(row: dict, wanted: list[tuple[int, dict]]) -> list[dict]:
+    """A numeric combined-tier zero is not a service waiver over separate tier balances."""
+    if (row.get('code') != 'C' or set(row.get('serviceTypeCodes') or []) != {'30'} or _procedure(row)
+            or _network_indicator(row) not in {'W', 'IN_AND_OUT_OF_NETWORK'}
+            or _stedi_cents(row.get('benefitAmount')) != 0
+            or _benefit_notes([row.get('messages'), row.get('additionalInformation')])):
+        return []
+    periods = {'23': 'calendar_year', 'CALENDAR_YEAR': 'calendar_year',
+               '22': 'service_year', 'SERVICE_YEAR': 'service_year'}
+    period = periods.get(str(row.get('timeQualifierCode') or row.get('timeQualifier') or '').upper())
+    index = row.get('plan_index')
+    name = row.get('planCoverage') or row.get('planCoverageDescription')
+    level = str(row.get('coverageLevelCode') or row.get('coverageLevel') or '').upper()
+    if not period or not (type(index) is int or name) or not level:
+        return []
+    return [candidate for _, candidate in wanted if candidate.get('code') == 'C'
+            and set(candidate.get('serviceTypeCodes') or []) == {'30'} and not _procedure(candidate)
+            and candidate.get('plan_index') == index
+            and (candidate.get('planCoverage') or candidate.get('planCoverageDescription')) == name
+            and str(candidate.get('coverageLevelCode') or candidate.get('coverageLevel') or '').upper() == level
+            and periods.get(str(candidate.get('timeQualifierCode') or candidate.get('timeQualifier') or '').upper()) == period
+            and _network_indicator(candidate) in {'Y', 'YES', 'IN_NETWORK', 'N', 'NO', 'OUT_OF_NETWORK'}
+            and (_stedi_cents(candidate.get('benefitAmount')) or 0) > 0
+            and not _benefit_notes([candidate.get('messages'), candidate.get('additionalInformation')])]
+
+
 def deductible_applicability_signals(wanted, copay, coinsurance, procedure_code, service_type_code, office):
     """Resolve explicit applicability and uncertain conditions at their applicable scope."""
     waived_rows = [row for _, row in wanted if office and row.get('code') == 'F' and any(
@@ -206,6 +260,14 @@ def deductible_applicability_signals(wanted, copay, coinsurance, procedure_code,
     for specificity, row in wanted:
         period = str(row.get('timeQualifierCode') or row.get('timeQualifier') or '').upper()
         amount = _stedi_cents(row.get('benefitAmount')) if row.get('code') == 'C' else None
+        tier_anchors = _tier_specific_deductible_anchors(row, wanted)
+        if tier_anchors:
+            # The selected tier has its own annual deductible. Keep the combined
+            # accumulator in reported evidence but don't turn it into a waiver.
+            # A narrower explicit service waiver or requirement still wins.
+            if service_type_code != '30':
+                uncertain_deductible_rows.extend([row, *tier_anchors])
+            continue
         # A zero remaining balance means met, never waived. General positive
         # accumulators do not prove that today's service uses the deductible.
         if amount is not None and (specificity >= 2 or amount == 0) and (period in {'', '23', 'CALENDAR_YEAR', '22', 'SERVICE_YEAR'}

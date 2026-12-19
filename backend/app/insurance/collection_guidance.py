@@ -152,7 +152,7 @@ def build(result: dict, review: dict | None = None) -> dict:
         elif primary_secondary_copay:
             amount = None
     if amount is None and safe and not primary_secondary_copay:
-        amount = diagnostic_day_copay_amount(price, lines, guidance, assumptions)
+        amount = diagnostic_day_copay_amount(price, lines, guidance, assumptions, prospective=result.get("prebooking") is True)
     if amount is None and not primary_secondary_copay and (strict.get('amount_cents') is not None and safe and verified_in_network(benefits)
             and not price.get('conditional')):
         amount = strict['amount_cents']

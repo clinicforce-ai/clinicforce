@@ -6,7 +6,7 @@ from datetime import date
 
 from app.insurance import commercial, cpt_rules, fep_focus_diagnostics, identity
 from app.insurance.stedi_benefits import accumulators
-from app.insurance import published_plan_benefits, prebooking_evidence, prebooking_published_terms, prebooking_invariants
+from app.insurance import published_plan_benefits, prebooking_evidence, prebooking_published_terms, prebooking_invariants, prebooking_percentage_floor
 from app.insurance.prebooking_evidence import ESTIMATION_REFERENCE_BASES
 from app.insurance.network_participation import verified_out_of_network
 from app.insurance.stedi_benefits.linked import merge_linked_medical_oop
@@ -115,7 +115,7 @@ def price_lines(codes: list[dict], rates: list[dict], benefits: dict, rules: dic
             line_payload = prebooking_evidence.with_general_accumulators(payload, line_payload)
         visit_context = rules.get("visit_context") or {}
         if rules.get("prospective_accumulators"):
-            visit_context = {**visit_context, "diagnoses": (visit_context.get("verified_diagnoses_by_code") or {}).get(
+            visit_context = {**visit_context, "prebooking": True, "diagnoses": (visit_context.get("verified_diagnoses_by_code") or {}).get(
                 code["code"], visit_context.get("diagnoses") if len(codes) == 1 else [])}
         raw_benefits = commercial.normalize_stedi_271(line_payload, stc or ('30' if medical_line else '98'), benefits.get('network_status') == 'in_network',
             benefits.get('has_secondary', False), procedure_code=code['code'], service_date=service_date,
@@ -447,6 +447,10 @@ def price_lines(codes: list[dict], rates: list[dict], benefits: dict, rules: dic
             outcome_range = prebooking_invariants.collection_outcomes(applied, {**line, 'rate_id': rate.get('id')}, line_rules)
             if outcome_range is not None:
                 line['arrival_cost_share_range'] = outcome_range
+        if rules.get('prospective_accumulators') and not alternatives:
+            if floor := prebooking_percentage_floor.percentage_line_floor(applied, {**line, 'rate_id': rate.get('id')},
+                    line_rules, prebooking_invariants.encounter_upper(codes, rates)):
+                line['arrival_percentage_floor'] = floor
         if rules.get('prospective_accumulators') and not alternatives and len(codes) == 1 and line_payload is not None:
             if office_floor := prebooking_invariants.office_scope_floor(applied, {**line, 'rate_id': rate.get('id')},
                     line_payload, service_date, line_rules):

@@ -122,7 +122,7 @@ def test_bedrock_can_accept_independent_arrival_copay_without_resolving_final_de
     paid.assert_not_awaited()
 
 
-@pytest.mark.parametrize('restriction,expected', [(None, 7615), ('payer_policy', 0), ('secondary', 0),
+@pytest.mark.parametrize('restriction,expected', [(None, 7615), ('payer_policy', 0), ('member_estimate_required', 0), ('secondary', 0),
     ('public_program', 0), ('out_of_pocket_exhausted', 0), ('requirements', 0), ('coverage_scope', 0),
     ('different_setting', 0), ('uncertain_submission', 0), ('mismatched_identity', 0), ('multi_service', 0),
     ('verified_zero', 0), ('previous_payment', 6615)])
@@ -146,6 +146,7 @@ def test_approved_oon_office_reference_deposit(monkeypatch, restriction, expecte
             'priced_rows':{'99213:0':{'id':'99213:0','code':'99213','units':1,'benefits':terms}},'review':review}}
     policy={}
     if restriction=='payer_policy':policy={'mode':'collect_supported_advance','allow_supported_oon_advance':False}
+    if restriction=='member_estimate_required':payer={'stediId':'87726','displayName':'UnitedHealthcare'}
     if restriction=='secondary':benefits['has_secondary']=True
     if restriction=='public_program':result['deposit_protected']=True
     if restriction=='out_of_pocket_exhausted':terms['accumulator_evidence']['oop']['out_of_network']['individual']['remaining_cents']=0
@@ -222,6 +223,38 @@ def test_policy_office_advance_with_missing_ordinary_oop_is_refundable(monkeypat
              {'stediId': 'EXAMPLE'}, '2026-12-18', [service])
         assert final['collection']['decision'] == 'deposit'
         assert final['collection']['estimated_patient_responsibility_cents'] is None
+
+
+def test_office_oop_conflict_floor_is_distinct_from_percentage_advance(monkeypatch):
+    """A fixed copay's proven OOP floor must not enter the percentage proof path."""
+    comparison = {'status': 'matched', 'binding': 'synthetic', 'match_version': 2}
+    benefits = {'active': True, 'network_status': 'in_network', 'network_source': 'clinic_library_contract'}
+    service = {'id': 'office', 'code': '99203', 'units': 1}
+    reason = 'The payer returned conflicting remaining individual out-of-pocket balances.'
+    terms = {'active': True, 'network_status': 'in_network', 'copay_cents': 3000,
+             'coinsurance_percent': '0', 'copay_period': 'VISIT', 'oop_remaining_cents': None,
+             'oop_balance_scope': 'conflict', 'review_reasons': [reason],
+             'oop_nonbinding_floor': {'cents': 500000, 'evidence_ids': ['oop-one', 'oop-two']}}
+    line = {**service, 'allowed_cents': 11362, 'allowed_basis': 'payer_fee_schedule',
+            'benefits': terms, 'issues': [reason]}
+    price = {'mode': 'services', 'lines': [line], 'complete': False}
+    monkeypatch.setattr(prebooking_collection, 'configured_policy', lambda *_: {})
+
+    def guidance(evidence, _review):
+        projected = evidence['price_range']['lines'][0]
+        assert projected['benefits']['oop_remaining_cents'] == 500000
+        assert projected['issues'] == []
+        return {'basis': 'humana_specialist_copay_advance', 'reason': 'Sourced fixed office amount.'}
+
+    monkeypatch.setattr(prebooking_collection.collection_guidance, 'build', guidance)
+    monkeypatch.setattr(prebooking_collection.encounter_summary, 'build', lambda *_: {
+        'collect_today_cents': 3000, 'complete': True})
+    result = prebooking_collection._prospective_collection(network_participation.NMCT_PRACTICE_ID,
+        'EXAMPLE', benefits, comparison, price, [service], {'source': 'clinic_library_contract'},
+        False, payer_name='Humana')
+    assert (result['amount_cents'], result['basis']) == (3000, 'humana_specialist_copay_advance')
+    assert '_evidence_advance' not in result
+    assert terms['oop_remaining_cents'] is None and terms['review_reasons'] == [reason]
 
 
 @pytest.mark.parametrize('restriction,expected', [(None, True), ('medical_inactive', False),
@@ -307,3 +340,181 @@ def test_zero_component_is_not_a_resolved_estimate_without_full_liability(basis,
         assert result['collection']['estimated_patient_responsibility_cents'] is None
         assert result['financial_gaps'] == ['billing_protection', 'deductible']
         assert result['next_steps']
+
+
+@pytest.mark.parametrize('condition,expected', [('approved', 2000), ('policy_missing', None),
+    ('household_exhausted', None), ('household_missing', None), ('household_binding', None),
+    ('unapproved_reference', None), ('required_authorization', None), ('different_source', None)])
+def test_diagnostic_reference_advance_uses_nonbinding_common_household_caps(monkeypatch, condition, expected):
+    """The same sourced daily copay applies to both diagnostic lines only once."""
+    comparison, benefits, services, price = diagnostic_case()
+    monkeypatch.setattr(prebooking_collection, 'configured_policy',
+                        lambda *_: {} if condition == 'policy_missing' else ADVANCE_POLICY)
+    for row in price['lines']:
+        row['allowed_basis'] = 'tic_published_reference' if condition == 'unapproved_reference' else 'bcbstx_rate_fallback'
+        terms = row['benefits']
+        terms.update(oop_remaining_cents=None, oop_balance_scope='family_rule_unverified',
+                     accumulator_evidence={'oop': {'in_network': {
+                         'individual': {'remaining_cents': 300000, 'conflict': False},
+                         'family': {'remaining_cents': 700000, 'conflict': False}}}})
+        if condition == 'household_exhausted':
+            terms['accumulator_evidence']['oop']['in_network']['family']['remaining_cents'] = 0
+        elif condition == 'household_missing':
+            terms['accumulator_evidence']['oop']['in_network'].pop('family')
+        elif condition == 'household_binding':
+            terms['accumulator_evidence']['oop']['in_network']['family']['remaining_cents'] = 1000
+        elif condition == 'required_authorization':
+            terms['authorization_signal'] = 'required'
+    if condition == 'different_source':
+        price['lines'][1]['benefits']['copay_id'] = 'another-payer-row'
+    answer = prebooking_collection._prospective_collection(network_participation.NMCT_PRACTICE_ID,
+        'EXAMPLE', benefits, comparison, price, services, {'source': 'clinic_library_contract'}, False)
+    assert answer['amount_cents'] == expected
+    if expected:
+        assert answer['basis'] == 'refundable_reference_advance'
+        assert all(row['benefits']['oop_remaining_cents'] is None for row in price['lines'])
+        final = prebooking_cash.finalize({'collection': answer, 'coverage': {'status': 'active_today'},
+            'financial_gaps': ['deductible']}, network_participation.NMCT_PRACTICE_ID,
+            {'stediId': 'EXAMPLE'}, '2026-12-18', services)
+        assert final['collection']['decision'] == 'deposit'
+        assert final['collection']['estimated_patient_responsibility_cents'] is None
+
+
+@pytest.mark.parametrize('condition,expected', [('approved_general_policy', 2000), ('previous_payment', 1500),
+    ('payer_prohibition', 0), ('secondary', 0), ('qmb', 0), ('authorization', 0), ('uncertain_submission', 0)])
+def test_clinic_deposit_prefers_sourced_daily_copay_to_full_reference(monkeypatch, condition, expected):
+    """The clinic's general deposit approval already permits a bounded advance."""
+    from app.insurance import prebooking_reference_pricing
+    comparison, benefits, services, price = diagnostic_case()
+    for row in price['lines']:
+        row['allowed_basis'] = 'bcbstx_rate_fallback'
+    policy = {'mode': 'defer_to_claim'} if condition == 'payer_prohibition' else {}
+    monkeypatch.setattr(prebooking_collection, 'configured_policy', lambda *_: policy)
+    review = {'payments': {'amount_cents': 500, 'reference': 'synthetic-payment'}} if condition == 'previous_payment' else {}
+    answer = prebooking_collection._prospective_collection(network_participation.NMCT_PRACTICE_ID,
+        'EXAMPLE', benefits, comparison, price, services, {'source': 'clinic_library_contract'}, False, review=review)
+    result = {'collection': answer, 'coverage': {'status': 'active_today'}, 'place_of_service': '11',
+              'network_status': 'in_network', 'network_evidence': {'source': 'clinic_library_contract'},
+              'patient_registration': {'member_id': 'SYNTHETIC'}, 'financial_gaps': ['deductible']}
+    if condition == 'secondary': result['financial_gaps'].append('secondary_coverage')
+    if condition == 'qmb': result['qmb_protected'] = True
+    if condition == 'authorization': result['financial_gaps'].append('authorization')
+    if condition == 'uncertain_submission': result['_financial_recovery'] = {'uncertain_submission': True}
+    monkeypatch.setattr(prebooking_reference_pricing, 'references', lambda *_: (
+        [{'code': row['code'], 'units': row['units'], 'amount_cents': row['allowed_cents'],
+          'basis': 'bcbstx_rate_fallback', 'source': 'library:fixture'} for row in price['lines']], True))
+    final = prebooking_cash.finalize(result, network_participation.NMCT_PRACTICE_ID,
+        {'stediId': 'EXAMPLE', 'displayName': 'Example Commercial'}, '2026-12-18', services)
+    assert final['collection']['amount_cents'] == expected
+    assert final['collection']['estimated_patient_responsibility_cents'] is None
+    assert '_evidence_advance' not in final['collection']
+    if expected:
+        assert final['collection']['basis'] == 'refundable_reference_advance'
+        assert final['collection']['decision'] == 'deposit'
+        assert len(final['pricing_reference_lines']) == 2
+        assert not final.get('deposit_lines')
+
+
+@pytest.mark.parametrize('code,protected', [('MC', True), ('QM', True), ('HN', True), ('MA', True),
+                                             ('MB', True), ('E', True), ('MH', True), ('C1', False), ('PR', False)])
+def test_public_program_flags_recognize_x12_medical_insurance_codes(code, protected):
+    payload = {'plans': [{'benefits': {'statuses': [{'insuranceTypeCode': code}]}}]}
+    assert prebooking_cash.public_program_reported(payload, {'names': ['Example Plan']}) is protected
+
+
+@pytest.mark.parametrize('route,name,amount', [('87726', 'Example Payer', 0), ('KMQTZ', 'Example Payer', 0),
+    ('OTHER-UHC', 'UnitedHealthcare Commercial', 0), ('60054', 'Example Payer', 0),
+    ('OTHER-AETNA', 'Aetna Commercial', 0), ('OTHER-COMMERCIAL', 'Example Payer', 10000)])
+def test_member_responsibility_estimate_required_before_fee_only_deposit(monkeypatch, route, name, amount):
+    from app.insurance import prebooking_reference_pricing
+    monkeypatch.setattr(prebooking_collection, 'configured_policy', lambda *_: {})
+    monkeypatch.setattr(prebooking_reference_pricing, 'references', lambda *_: (
+        [{'code': '99213', 'units': 1, 'amount_cents': 10000, 'basis': 'bcbstx_rate_fallback',
+          'source': 'library:fixture'}], True))
+    result = {'collection': {'amount_cents': None}, 'coverage': {'status': 'active_today'},
+              'place_of_service': '11', 'network_status': 'in_network', 'plan_name': 'Example PPO',
+              'network_evidence': {'source': 'clinic_library_contract'}, 'financial_gaps': ['deductible'],
+              'patient_registration': {'member_id': 'SYNTHETIC'}}
+    answer = prebooking_cash.finalize(result, network_participation.NMCT_PRACTICE_ID,
+        {'stediId': route, 'displayName': name}, '2026-12-18', [{'id': 'office', 'code': '99213', 'units': 1}])
+    assert answer['collection']['amount_cents'] == amount
+    assert answer['collection']['decision'] == ('deposit' if amount else 'deferred')
+    assert answer['collection']['estimated_patient_responsibility_cents'] is None
+
+
+@pytest.mark.parametrize('restriction, expected', [(None, 2835), ('previous_payment', 1835),
+    ('payer_prohibition', 0), ('secondary', 0), ('unbounded_oop', 0)])
+def test_conservative_percentage_floor_survives_refundable_policy_gate(monkeypatch, restriction, expected):
+    from app.insurance import prebooking_percentage_floor, prebooking_reference_pricing
+    comparison, benefits, services, price = diagnostic_case()
+    upper = sum(row['allowed_cents'] for row in price['lines'])
+    policy = {'mode': 'defer_to_claim'} if restriction == 'payer_prohibition' else {}
+    monkeypatch.setattr(prebooking_collection, 'configured_policy', lambda *_: policy)
+    for row in price['lines']:
+        row.update(allowed_basis='bcbstx_rate_fallback', rate_id='synthetic-rate',
+                   unit_allowed_cents=row['allowed_cents'] // row['units'], rate_source='library:fixture')
+        terms = row['benefits']
+        terms.update(coverage_level='individual', copay_cents=0, coinsurance_percent='10', coinsurance_id='payer-row-2',
+                     oop_remaining_cents=upper + 100, oop_id='payer-row-3')
+        if restriction == 'unbounded_oop': terms['oop_remaining_cents'] = None
+        row['arrival_percentage_floor'] = prebooking_percentage_floor.percentage_line_floor(
+            terms, row, {'cost_share': 'payer_returned', 'prospective_accumulators': True}, upper)
+    review = {'payments': {'amount_cents': 1000, 'reference': 'synthetic-payment'}} if restriction == 'previous_payment' else {}
+    collection = prebooking_collection._prospective_collection(network_participation.NMCT_PRACTICE_ID,
+        '87726', benefits, comparison, price, services, {'source': 'clinic_library_contract'}, False, review=review)
+    result = {'collection': collection, 'coverage': {'status': 'active_today'}, 'place_of_service': '11',
+              'network_status': 'in_network', 'network_evidence': {'source': 'clinic_library_contract'},
+              'plan_name': 'Example PPO', 'patient_registration': {'member_id': 'SYNTHETIC'},
+              'financial_gaps': ['deductible']}
+    if restriction == 'secondary': result['financial_gaps'].append('secondary_coverage')
+    monkeypatch.setattr(prebooking_reference_pricing, 'references', lambda *_: (
+        [{'code': row['code'], 'units': row['units'], 'amount_cents': row['allowed_cents'],
+          'basis': 'bcbstx_rate_fallback', 'source': 'library:fixture'} for row in price['lines']], True))
+    final = prebooking_cash.finalize(result, network_participation.NMCT_PRACTICE_ID,
+        {'stediId': '87726', 'displayName': 'Example Commercial'}, '2026-12-18', services)
+    assert final['collection']['amount_cents'] == expected
+    assert final['collection']['estimated_patient_responsibility_cents'] is None
+    assert final['collection']['decision'] == ('deposit' if expected else 'deferred')
+    assert '_evidence_advance' not in final['collection']
+
+
+@pytest.mark.parametrize('insurance_type,expected', [(None, False), ('PR', False), ('C1', True), ('COMMERCIAL', True), ('MC', False)])
+def test_generic_deposit_requires_evidence_of_commercial_family_when_product_unknown(monkeypatch, insurance_type, expected):
+    monkeypatch.setattr(prebooking_collection, 'configured_policy', lambda *_: {})
+    result = {'coverage': {'status': 'active_today'}, 'place_of_service': '11', 'network_status': 'in_network',
+              'network_evidence': {'source': 'clinic_library_contract'}, 'patient_registration': {'member_id': 'SYNTHETIC'},
+              'financial_gaps': ['plan_product', 'cost_sharing']}
+    payload = {'benefitsInformation': [{'code': '1', 'serviceTypeCodes': ['30'], 'insuranceTypeCode': insurance_type}]}
+    assert prebooking_cash._deposit_permitted(result, network_participation.NMCT_PRACTICE_ID,
+        {'stediId': 'EXAMPLE'}, {}, [{'code': '99213'}], payload) is expected
+
+
+def test_unresolved_variable_copay_contact_identifies_exact_practitioner():
+    from app.insurance import prebooking_payer_call
+    result = {'collection': {'amount_cents': 0, 'decision': 'deferred'}, 'financial_gaps': ['cost_sharing'],
+              'patient_registration': {'member_id': 'SYNTHETIC'}, 'payer': 'UnitedHealthcare'}
+    payload = {'benefitsInformation': [{'code': 'B', 'serviceTypeCodes': ['BY'],
+        'benefitAmount': '50', 'messages': ['AMOUNT VARIES BY PRACTITIONER']}]}
+    guidance = prebooking_payer_call.guidance(result, {'stediId': '87726', 'displayName': 'UnitedHealthcare'},
+        [{'code': '99213', 'units': 1}], '2026-12-18', payload, pos='11')
+    assert any('rendering practitioner' in question and 'minimum and maximum' in question for question in guidance['questions'])
+    assert guidance['phone']
+
+
+def test_cigna_covered_service_deposit_prohibition_preserves_fee_reference(monkeypatch):
+    from app.insurance import prebooking_reference_pricing
+    reference = [{'code': '99213', 'units': 1, 'amount_cents': 7615,
+                  'basis': 'bcbstx_rate_fallback', 'source': 'library:fixture'}]
+    monkeypatch.setattr(prebooking_reference_pricing, 'cigna_no_value_deposit', lambda *_: {
+        'amount_cents': 7615, 'deposit_lines': reference})
+    result = {'collection': {'amount_cents': None}, 'coverage': {'status': 'active_today'},
+              'place_of_service': '10', 'network_status': 'unknown',
+              'patient_registration': {'member_id': 'SYNTHETIC'}, 'financial_gaps': ['cost_sharing', 'plan_product']}
+    answer = prebooking_cash.finalize(result, network_participation.NMCT_PRACTICE_ID,
+        {'stediId': '62308', 'displayName': 'Cigna'}, '2026-12-18', [{'id': 'office', 'code': '99213', 'units': 1}], {'payerId': '62308'})
+    assert answer['collection']['amount_cents'] == 0
+    assert answer['collection']['decision'] == 'deferred'
+    assert answer['collection']['estimated_patient_responsibility_cents'] is None
+    assert answer['pricing_reference_lines'] == reference
+    assert not answer.get('deposit_lines')
+    assert 'prohibits covered-service deposits' in answer['collection']['reason']

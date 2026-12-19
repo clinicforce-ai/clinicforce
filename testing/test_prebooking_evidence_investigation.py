@@ -140,6 +140,68 @@ def test_bound_document_rule_is_source_scoped():
     assert prebooking_document_rules._explicit_rule("In-network specialist visits $35 copay or $50 copay per visit, deductible waived.") is None
 
 
+def test_public_program_sbc_resolves_family_deductible_without_inventing_individual_balance():
+    from app.insurance import commercial, prebooking_document_rules, prebooking_public_programs, visit_estimate
+    from app.insurance.prebooking_document_recovery import DocumentRecovery
+
+    day = "2026-12-17"
+    payer = {"stediId": "84980", "displayName": "Blue Cross Blue Shield of Texas"}
+
+    def row(kind, stc, amount, period, level="IND"):
+        return {"code": kind, "serviceTypeCodes": [stc], "coverageLevelCode": level,
+                "inPlanNetworkIndicatorCode": "Y", "benefitAmount" if kind != "A" else "benefitPercent": amount,
+                "timeQualifierCode": period, "placesOfService": [{"code": "11"}]}
+
+    payload = {"payerId": "84980", "subscriber": {"memberId": "T3XSYNTHETIC000", "groupNumber": "485000"},
+               "plans": [{"name": "Generic Eligible Medical Plan"}],
+               "benefitsInformation": [row("1", "30", "", ""), row("1", "73", "", ""),
+                   row("C", "30", "3400", "23", "FAM"), row("C", "30", "0", "29", "FAM"),
+                   row("G", "30", "5650", "23"), row("G", "30", "5441.75", "29"),
+                   row("G", "30", "11300", "23", "FAM"), row("G", "30", "5441.75", "29", "FAM"),
+                   row("A", "73", "0.20", "27")]}
+    catalog = prebooking_public_programs.documents(payload, payer, day)
+    document, = catalog.values()
+    cover = ("Summary of Benefits and Coverage: Coverage Period: 01/01/2026 – 12/31/2026 TRS Care: Standard Plan. "
+             "What is the overall deductible? In-Network: $1,700 Individual / $3,400 Family "
+             "Out-of-Network: $3,400 Individual / $6,800 Family. The overall family deductible must be met before the plan begins to pay. "
+             "Are there services covered before you meet your deductible? Yes. "
+             "Are there other deductibles for specific services? No. "
+             "What is the out-of-pocket limit for this plan? In-Network: $5,650 Individual / $11,300 Family. "
+             "They have to meet their own out-of-pocket limits until the overall family out-of-pocket limit has been met. "
+             "What is not included in the out-of-pocket limit?")
+    document = {**document, "status": "read", "sha256": "a" * 64, "cover": cover, "first_page": cover}
+    lines = [{"code": code, "id": code, "units": 1, "modifiers": []} for code in ("95908", "95885")]
+    rates = [{"code": code, "allowed_cents": amount, "basis": "bcbstx_rate_fallback", "modifier": "", "id": code}
+             for code, amount in (("95908", 10511), ("95885", 5701))]
+    recovery = DocumentRecovery("synthetic", payer, payload, day)
+    recovery.results = {"public:program_0:deductible:general": document}
+    rules = recovery.validated_rules(payload, None, lines, {"roles": ["Neurology"]}, "11", "in_network")
+    assert {rule["accumulator"] for rule in rules.values()} == {"deductible", "oop"}
+    for handle, rule in rules.items():
+        assert rule["sources"][0]["identity_sources"] and rule["annual_evidence_ids"]
+        payload = recovery.select_rule(handle, payload)
+    terms = commercial.normalize_stedi_271(payload, "30", True, service_date=day)
+    terms.update(network_status="in_network", network_source="clinic_library_contract")
+    result = visit_estimate.price_lines(lines, rates, terms,
+        {"prospective_accumulators": True, "cost_share": "payer_returned", "place_of_service": "11",
+         "provider_specialties": ["Neurology"], "nmct_visit_copay": True}, payload=payload, service_date=day)
+    assert result["complete"] is True
+    assert result["patient_min_cents"] == 3242
+    assert [item["calculation"]["patient_cents"] for item in result["lines"]] == [2102, 1140]
+    false_group = {**payload, "subscriber": {**payload["subscriber"], "groupNumber": "OTHER"}}
+    false_prefix = {**payload, "subscriber": {**payload["subscriber"], "memberId": "OTHER"}}
+    assert not prebooking_public_programs.documents(false_group, payer, day)
+    assert not prebooking_public_programs.documents(false_prefix, payer, day)
+    assert not prebooking_public_programs.documents(payload, payer, "2027-01-01")
+    assert not prebooking_document_rules.candidates({"doc": document}, false_group, None, day, lines, {}, "11")
+    assert not prebooking_document_rules.candidates({"doc": document}, false_prefix, None, day, lines, {}, "11")
+    assert not prebooking_document_rules.candidates({"doc": document}, {**payload, "payerId": "OTHER"}, None, day, lines, {}, "11")
+    assert not prebooking_document_rules.candidates({"doc": document}, payload, None, day, lines, {}, "22")
+    changed = {**document, "first_page": cover.replace("$3,400 Family", "$5,400 Family", 1)}
+    mismatched = prebooking_document_rules.candidates({"doc": changed}, payload, None, day, lines, {}, "11")
+    assert not any(rule.get("accumulator") == "deductible" for rule in mismatched.values())
+
+
 @pytest.mark.parametrize("include_office, expected", [(False, 30499), (True, 34499)])
 def test_exact_plan_rules_and_shared_deductible_reconcile_multiple_lines(include_office, expected):
     from app.insurance import commercial, visit_estimate
@@ -375,3 +437,62 @@ def test_runtime_retains_latest_tool_exchange_and_cumulative_evidence(monkeypatc
     assert last_result['toolResult']['toolUseId'] == 'call_3'
     assert last_result['toolResult']['content'][0]['json']['evidence'] == [0, 1, 2]
     assert json.loads(latest_facts['text'])['evidence'] == [0, 1, 2]
+
+
+@pytest.mark.parametrize('eligibility_start,service_end,echo,expected', [
+    ('2027-01-04', None, None, True),
+    ('2026-01-04', None, None, False),
+    ('2027-01-05', None, None, False),
+    ('2027-01-04', '2027-01-03', None, False),
+    ('2027-01-04', None, '2026-12-18', False),
+])
+def test_exact_payer_eligibility_date_is_valid_across_calendar_years(monkeypatch, eligibility_start, service_end, echo, expected):
+    from app.insurance import prebooking_bootstrap
+    from testing.test_prebooking_financial_agent import NPI, OFFICE, payer_response
+    monkeypatch.setattr(prebooking_bootstrap, 'today', lambda: '2026-12-18')
+    payload = payer_response('30')
+    payload['subscriber']['dates'] = {'eligibility': {'start': eligibility_start}}
+    if service_end:
+        payload['subscriber']['dates']['eligibility']['end'] = service_end
+    if echo:
+        payload['subscriber']['dates']['service'] = {'start': echo}
+    payload['plans'][0].pop('dates', None)
+    for status in payload['plans'][0]['benefits']['statuses']:
+        status.pop('dates', None)
+        status['insuranceType'] = 'MEDICARE_PART_B'
+    assert prebooking.confirmed_service_category(payload, '30', '2027-01-04', [{'code': '99213'}],
+                                                {'npi': NPI, 'roles': ['Neurology']}, OFFICE,
+                                                explicit_date=True) is expected
+
+
+@pytest.mark.parametrize('office_status,expected', [('ACTIVE_COVERAGE', True), ('INACTIVE_COVERAGE', False), ('EXCLUDED', False), (None, False)])
+@pytest.mark.parametrize('visit_day', ['2026-12-18', '2027-01-04'])
+def test_hets_general_receipt_with_explicit_part_b_office_status_needs_no_repeat(monkeypatch, office_status, expected, visit_day):
+    from app.insurance import prebooking_bootstrap
+    from testing.test_prebooking_financial_agent import NPI, OFFICE, payer_response
+    monkeypatch.setattr(prebooking_bootstrap, 'today', lambda: '2026-12-18')
+    payload = payer_response('30')
+    payload['payerId'] = 'CMS'
+    payload['subscriber']['dates'] = {'eligibility': {'start': visit_day}}
+    payload['plans'][0].pop('dates', None)
+    active = {'service': {'system': 'STC', 'value': '30'}, 'insuranceType': 'MEDICARE_PART_B',
+              'status': 'ACTIVE_COVERAGE'}
+    benefits = payload['plans'][0]['benefits'] = {'statuses': [active]}
+    if office_status:
+        benefits['statuses'].append({**active, 'status': 'ACTIVE_COVERAGE' if office_status == 'EXCLUDED' else office_status, 'service': {'system': 'STC', 'value': '98'}})
+    if office_status == 'EXCLUDED':
+        benefits['nonCovered'] = [{'service': {'system': 'STC', 'value': '98'}, 'insuranceType': 'MEDICARE_PART_B'}]
+    assert prebooking.explicit_service_benefits(payload, '98', visit_day, [{'code': '99213', 'units': 1}],
+                                                {'npi': NPI, 'roles': ['Neurology']}, OFFICE) is expected
+
+
+def test_original_medicare_future_financial_contact_names_actual_missing_terms():
+    from app.insurance import prebooking_payer_call, network_participation
+    result = {'collection': {'amount_cents': 0, 'decision': 'deferred'}, 'original_medicare': True,
+              'financial_gaps': ['cost_sharing', 'deductible']}
+    call = prebooking_payer_call.guidance(result, {'stediId': 'CMS', 'displayName': 'Medicare'},
+        [{'code': '99213'}], '2027-01-04', practice_id=network_participation.NMCT_PRACTICE_ID, pos='11')
+    assert call['phone'] == '1-855-252-8782'
+    assert call['missing_information'] == ['cost_sharing', 'deductible']
+    assert all('2027-01-04' in question and 'Part B' in question for question in call['questions'])
+    assert not any('family' in question for question in call['questions'])

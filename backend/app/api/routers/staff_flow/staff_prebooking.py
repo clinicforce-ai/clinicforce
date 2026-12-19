@@ -48,8 +48,9 @@ async def prebooking_estimate_plan(value: PrebookingPlanRequest, request: Reques
              "The interactive flow uses the current coverage date and recovers patient and policyholder details "
              "from retained 271, clinic records and eCW before querying a payer that requires names. Bedrock reviews applicable "
              "gaps before and after pricing, including exact service and QMB evidence, and uses explicit remote POS with verified provider identity. Collection is a nonnegative amount with its insured, refundable deposit, "
-             "self-pay, billing protection or claim-first basis. Bedrock can accept an independently supported copay or invariant service share while final claim-liability facts remain unresolved. "
+             "self-pay, billing protection or claim-first basis. Bedrock can accept independently supported cost sharing while final claim-liability facts remain unresolved. Applicable signed payer collection restrictions control fee-only deposits. "
              "A bound Aetna commercial office inquiry with an earlier payer date echo and applicable plan period can support a refundable fixed copay using the actual snapshot. "
+             "An active enrollment starting on the exact requested date confirms coverage across calendar years. Missing next-year financial terms remain a recovery dependency. "
              "When recovery continues beyond the interactive window, poll the returned recovery_job_id for the completed decision. An unresolved Medicare identity can include "
              "a private one-use card upload link and a staff-only continuation ID. "
              "Send Accept: application/x-ndjson for phase events and a terminal result or error. "
@@ -397,9 +398,14 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
         return JSONResponse(await run_in_threadpool(prebooking_cash.finalize, answer, staff["practice_id"], payer, service_date, lines, payload), headers=_staff.NO_STORE)
     lines = await prebooking_office_history.adjust(details, staff["practice_id"], service_date, context, ecw_policy, lines)
     prebooking_progress.publish("checking_benefits")
-    specialty = await provider_specialty.lookup(provider["npi"])
+    from app.insurance import prebooking_variable_copay
+    practitioner_recovery = ((context or {}).get("place_of_service") == "11" and any(visit_estimate.clinical_group(row["code"]) == "visit" for row in lines)
+        and prebooking_variable_copay.needs_proof(payload) and not payload.get("_prebooking_variable_practitioner_copay"))
+    specialty = await provider_specialty.lookup(provider["npi"], include_name=True) if practitioner_recovery else await provider_specialty.lookup(provider["npi"])
     if specialty.get("npi") == provider["npi"]:
         provider["roles"] = specialty.get("roles") or []
+        if practitioner_recovery and specialty.get("person_name"):
+            provider.update(person_name=specialty["person_name"], prebooking_pos="11")
     categories = list(dict.fromkeys(visit_estimate.service_type(row["code"], {}) for row in lines))
     issues = []
     unresolved_categories = set()
@@ -414,9 +420,10 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
             issues.append("A selected procedure has no supported benefit category. Verify its procedure-specific benefits with the payer.")
             unresolved_categories.add(category)
             continue
-        if category == "30" or category in (payload.get("_service_payloads") or {}):
+        enriched_practitioner = practitioner_recovery and category == "98" and provider.get("person_name") and not ((payload.get("_service_payloads") or {}).get(category, {}) or {}).get("_prebooking_variable_practitioner_copay")
+        if category == "30" or category in (payload.get("_service_payloads") or {}) and not enriched_practitioner:
             continue
-        if prebooking.explicit_service_benefits(payload, category, service_date, lines, provider, context):
+        if prebooking.explicit_service_benefits(payload, category, service_date, lines, provider, context) and not enriched_practitioner:
             continue
         reply = await prebooking_recovery.check(client, details, administrator or payer, provider,
                                                 inquiry_date, check_ids, category, retry=True)

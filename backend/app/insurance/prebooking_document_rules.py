@@ -13,7 +13,7 @@ from app.insurance import commercial, cpt_rules
 from app.insurance.provider_specialty import office_role
 
 
-def _bound(document: dict, product: dict, plan_identifier: str | None, day: str) -> bool:
+def _bound(document: dict, product: dict, plan_identifier: str | None, day: str, payload: dict | None = None) -> bool:
     cover = str(document.get("cover") or "")
     key = commercial._key(cover)
     if day[:4] not in cover or not document.get("sha256"):
@@ -30,6 +30,9 @@ def _bound(document: dict, product: dict, plan_identifier: str | None, day: str)
         return False
     if not applicable:
         return False
+    from app.insurance.prebooking_public_programs import binding
+    if document.get("official_program"):
+        return bool(binding(document, product, day, payload))
     names = [name for name in product.get("names") or [] if len(commercial._key(name)) >= 5]
     identifiers = [str(product.get(field) or "") for field in ("group_number", "plan_number")]
     # Commercial products can use many employer-specific benefit designs.
@@ -91,14 +94,96 @@ def _family_rule(statement: str) -> dict | None:
             "network": "in_network" if network[0].startswith("in") else "out_of_network"}
 
 
+def _matching_household_annual(payload: dict, kind: str, network: str, day: str, pos: str | None,
+                               individual_cents: int, family_cents: int) -> list[str] | None:
+    """Require the document's annual amounts to reconcile to the member's payer evidence."""
+    from app.insurance.stedi_benefits.accumulator_evidence import LEVELS, IN_NETWORK, OUT_OF_NETWORK, balance
+    from app.insurance.stedi_benefits.fields import _network_indicator, _procedure, _stedi_entries, coverage_kind
+    from app.insurance.stedi_benefits.status import dated_rows
+
+    indicator = IN_NETWORK if network == "in_network" else OUT_OF_NETWORK
+    groups = {"individual": [], "family": []}
+    candidates = []
+    for row in _stedi_entries(payload):
+        level = LEVELS.get(str(row.get("coverageLevelCode") or row.get("coverageLevel") or "").upper())
+        positions = row.get("placesOfService") or []
+        applicable_pos = not positions or bool(pos and any(
+            str(place.get("code") or "") == pos for place in positions if isinstance(place, dict)))
+        if (row.get("code") == ("C" if kind == "deductible" else "G") and level in groups
+                and set(row.get("serviceTypeCodes") or []) == {"30"} and not _procedure(row)
+                and _network_indicator(row) in indicator and applicable_pos
+                and coverage_kind(row, payload) != "supplementary"):
+            candidates.append(row)
+    rows, invalid = dated_rows(payload, candidates, day)
+    if invalid:
+        return None
+    for row in rows:
+        groups[LEVELS[str(row.get("coverageLevelCode") or row.get("coverageLevel")).upper()]].append(row)
+    family, individual = balance(groups["family"]), balance(groups["individual"])
+    if (family.get("conflict") or individual.get("conflict") or family.get("annual_cents") != family_cents
+            or individual.get("annual_cents") not in {None, individual_cents}):
+        return None
+    return list(filter(None, (family.get("annual_source_id"), individual.get("annual_source_id"))))
+
+
+def _sbc_household_rules(document: dict, payload: dict, day: str, pos: str | None) -> list[dict]:
+    """Read explicit household instructions from the standard SBC accumulator rows."""
+    text = " ".join(str(document.get("first_page") or "").lower().split())
+    text = re.sub(r"out-\s+of-pocket", "out-of-pocket", text)
+    if "summary of benefits and coverage" not in text:
+        return []
+    sections = {
+        "deductible": re.search(r"what is the overall deductible\? (.*?) are there services covered", text),
+        "oop": re.search(r"what is the out-of-pocket limit for this plan\? (.*?) what is not included", text),
+    }
+    rules = []
+    for kind, match in sections.items():
+        if not match:
+            continue
+        section = match[1]
+        if kind == "deductible":
+            # The overall deductible rule must not override a distinct
+            # service-specific deductible defined elsewhere in the same plan.
+            if not re.search(r"are there other deductibles for specific services\? no[.]", text):
+                continue
+            aggregate = r"\b(?:the )?(?:overall )?family deductible must be met before (?:the )?plan begins to pay\b"
+            embedded = r"\beach family member (?:must|has to) meet (?:their|his or her) own (?:individual )?deductible\b[^.]*?\buntil\b[^.]*?\boverall family deductible\b"
+        else:
+            aggregate = r"\b(?:the )?(?:overall )?family out-of-pocket limit must be met before (?:the )?plan pays all\b"
+            embedded = r"\b(?:they have to|each family member must) meet (?:their|his or her) own (?:individual )?out-of-pocket limits? until (?:the )?overall family out-of-pocket limit has been met\b"
+        modes = [mode for mode, pattern in (("aggregate", aggregate), ("embedded", embedded)) if re.search(pattern, section)]
+        if len(modes) != 1:
+            continue
+        amount_pattern = r"\b(in-network|out-of-network):\s*\$([\d,]+(?:\.\d{2})?)\s+individual\s*/\s*\$([\d,]+(?:\.\d{2})?)\s+family\b"
+        for label, individual, family in re.findall(amount_pattern, section):
+            network = "in_network" if label == "in-network" else "out_of_network"
+            individual_cents, family_cents = (commercial._stedi_cents(value.replace(",", "")) for value in (individual, family))
+            if individual_cents is None or family_cents is None:
+                continue
+            sources = _matching_household_annual(payload, kind, network, day, pos, individual_cents, family_cents)
+            if sources:
+                rules.append({"kind": "accumulator_scope", "accumulator": kind, "mode": modes[0],
+                              "network": network, "annual_evidence_ids": sources})
+    return rules
+
+
 def candidates(documents: dict, payload: dict, plan_id: str | None, day: str, lines: list[dict],
                provider: dict, pos: str | None, *, product: dict | None = None) -> dict:
     product = product or commercial.plan_details(payload)
     role = office_role(provider.get("roles") or [])
     rules = {}
     for handle, document in documents.items():
-        if document.get("status") != "read" or not _bound(document, product, plan_id, day):
+        if document.get("status") != "read" or not _bound(document, product, plan_id, day, payload):
             continue
+        from app.insurance.prebooking_public_programs import binding
+        proof = binding(document, product, day, payload) or {}
+        for rule in _sbc_household_rules(document, payload, day, pos):
+            source = {"sha256": document["sha256"], "url": document.get("url"), "page": 1,
+                      "document_handle": handle, **proof}
+            for line in lines:
+                code = line["code"]
+                rules[f"rule_{len(rules)}"] = {**rule, "code": code, "category": code, "pos": pos,
+                                              "year": day[:4], "sources": [source]}
         for passage in document.get("passages") or []:
             # Individual sentences or table rows must establish all relevant
             # conditions together. Never combine terms from separate rows.
@@ -128,7 +213,7 @@ def candidates(documents: dict, payload: dict, plan_id: str | None, day: str, li
                     elif pos != "11" or remote or re.search(r"\b(?:hospital|facility|urgent care)\b", sentence, re.I):
                         continue
                     source = {"sha256": document["sha256"], "url": document.get("url"),
-                              "page": passage.get("page"), "document_handle": handle}
+                              "page": passage.get("page"), "document_handle": handle, **proof}
                     key = f"rule_{len(rules)}"
                     rules[key] = {**rule, "code": code, "category": category, "pos": pos,
                                   "year": day[:4], "sources": [source]}

@@ -43,7 +43,7 @@ def original_medicare_271(payload: dict | None) -> bool:
                for row in benefits.get('statuses') or [] if isinstance(row, dict))
 
 
-def active_part_b_271(payload: dict | None, service_date: str) -> bool:
+def active_part_b_271(payload: dict | None, service_date: str, service_category: str = "30") -> bool:
     """Require an explicit current Part B medical status before pricing an office visit."""
     from app.insurance.stedi_benefits.fields import _dates_apply, _stedi_entries
 
@@ -65,7 +65,7 @@ def active_part_b_271(payload: dict | None, service_date: str) -> bool:
     part_b = [row for row in statuses
               if str(row.get('insuranceType') or row.get('insuranceTypeCode') or '').upper()
                   in {'MEDICARE_PART_B', 'MB'}
-              and '30' in [str(code) for code in row.get('serviceTypeCodes') or []]
+              and service_category in [str(code) for code in row.get('serviceTypeCodes') or []]
               and current(row)]
     return bool(part_b) and all(
         row.get('status') in {None, 'ACTIVE', 'ACTIVE_COVERAGE'} and row.get('code') != '6'

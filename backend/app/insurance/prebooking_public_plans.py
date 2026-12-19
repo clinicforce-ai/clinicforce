@@ -35,6 +35,8 @@ PUBLISHERS = {
     "cigna": ("cigna.com", "https://www.cigna.com/individuals-families"),
     "bcbstx": ("bcbstx.com", "https://www.bcbstx.com/medicare"),
     "bluecrossandblueshieldoftexas": ("bcbstx.com", "https://www.bcbstx.com/medicare"),
+    "bluecrossblueshieldoftexas": ("bcbstx.com", "https://www.bcbstx.com/medicare"),
+    "bluecrossblueshieldtexas": ("bcbstx.com", "https://www.bcbstx.com/medicare"),
     "bluecrossblueshieldtx": ("bcbstx.com", "https://www.bcbstx.com/medicare"),
     "anthem": ("anthem.com", "https://www.anthem.com/medicare"),
     "wellcare": ("wellcare.com", "https://www.wellcare.com/"),
@@ -472,6 +474,7 @@ def read_document(payer: str, document: dict, topic: str, section: str = "genera
     pending = sum(page is None for page in pages)
     if not pending and not any(page and page.strip() for page in pages):
         return {"status": "document_no_extractable_text", "url": url, "sha256": digest}
-    return {"status": "read", "url": url, "sha256": digest,
+    return {"status": "read", "url": url, "sha256": digest, "official_program": document.get("official_program"),
             "passages": search_pages(pages, topic, section), "cover": " ".join(page or "" for page in pages[:3])[:10000],
+            "first_page": (pages[0] or "")[:10000] if pages else "",
             "ocr_pages_pending": pending}

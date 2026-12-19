@@ -280,7 +280,10 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
         collection = _unresolved_collection()
     collection_gap = collection["reason"] if collection["amount_cents"] is None else ""
     if collection["amount_cents"] is None:
+        advance_proof = collection.get("_evidence_advance")
         collection = {**_unresolved_collection(), **({"reason": collection_gap} if ready and not operational_blocker else {})}
+        if advance_proof:
+            collection["_evidence_advance"] = advance_proof
     priced_lines = []
     for selected in lines:
         row = priced_rows.get(selected["id"]) or {}
@@ -448,7 +451,7 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
             "patient_max_cents": 0 if direct_zero else price.get("patient_max_cents") if ready or reference_ready else None,
             "collection": collection,
             "collection_blocker": operational_blocker,
-            "estimate_status": "conditional" if snapshot_accepted or reference_ready or ready and (price.get("conditional") or "diagnosis_applicability" in gaps or original_medicare and not assigned) else "priced" if ready else "needs_review",
+            "estimate_status": "conditional" if snapshot_accepted or reference_ready or ready and (price.get("conditional") or collection.get("basis") == "refundable_reference_advance" or "diagnosis_applicability" in gaps or original_medicare and not assigned) else "priced" if ready else "needs_review",
             "issues": issues[:20]}
     if collection.get("amount_cents") is None:
         apply_independent_office_component(estimate, practice_id, details, context, payer, provider,

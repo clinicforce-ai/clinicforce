@@ -307,6 +307,7 @@ def pricing_facts(result: dict | None) -> list[dict]:
                       "allowed_cents": line.get("allowed_cents"), "patient_cents": line.get("patient_cents"),
                       "rate_basis": line.get("rate_basis"), "issues": line.get("issues") or [],
                       "arrival_cost_share_range": matched.get("arrival_cost_share_range"),
+                      "arrival_percentage_floor": matched.get("arrival_percentage_floor"),
                       "arrival_office_scope_floor": matched.get("arrival_office_scope_floor"),
                       "terms": {key: terms.get(key) for key in (
                           "copay_cents", "coinsurance_percent", "deductible_annual_cents",
@@ -354,7 +355,7 @@ def bind_cpt(reply: dict, primary: dict, details: dict, payer: dict,
         return None
     terms = commercial.normalize_stedi_271(fresh, visit_estimate.service_type(code, {}) or "30",
         False, service_date=day, procedure_code=code, place_of_service=pos, provider_npi=npi,
-        visit_context={"diagnoses": (details.get("verified_diagnoses_by_code") or {}).get(code, details.get("verified_diagnoses") or [])})
+        visit_context={"prebooking": True, "diagnoses": (details.get("verified_diagnoses_by_code") or {}).get(code, details.get("verified_diagnoses") or [])})
     if (terms.get("active") is not True or (terms.get("service_date_matches") is not True and
                 (terms.get("service_date_matches") is False or day != prebooking_bootstrap.today()))
             or any(terms.get(key) for key in ("coverage_status_conflict", "coverage_dates_invalid", "source_errors"))):
