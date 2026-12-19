@@ -28,8 +28,9 @@ def _provider_portal_handoff(payer: dict, result: dict, missing: list[str], prac
     """Offer staff a documented provider portal inquiry for a bound, unresolved scope."""
     payer_id = str(payer.get("primaryPayerId") or payer.get("stediId") or "").upper()
     entry = _PROVIDER_PORTALS.get(payer_id)
-    registration = result.get("patient_registration") or {}
-    if (not entry or not network_participation.is_nmct_practice(practice_id) or not registration.get("member_id")
+    registration = result.get("patient_registration")
+    if (not entry or not network_participation.is_nmct_practice(practice_id)
+            or not isinstance(registration, dict) or not registration.get("member_id")
             or not _PORTAL_GAPS.intersection(missing) or result.get("recovery_pending")
             or result.get("cost_share_protected") or result.get("qmb_protected") or result.get("deposit_protected")
             or result.get("original_medicare") or result.get("_medicare_advantage")
