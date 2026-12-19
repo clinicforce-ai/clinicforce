@@ -460,11 +460,11 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
                                            provisional=prebooking.provisional_scope(details["reason"], details.get("planning_source")))
     return estimate
 
-
 def apply_independent_office_component(estimate: dict, practice_id: str, details: dict, context: dict | None,
                                        payer: dict, provider: dict, payload: dict, service_date: str,
                                        lines: list[dict], *, provisional: bool, unresolved: set[str] | None = None) -> None:
     """Reuse the standalone office decision for a separately selected visit component."""
+    estimate.pop("_independent_office", None)
     office = [line for line in lines if visit_estimate.clinical_group(line["code"]) == "visit"]
     if (not context or not estimate.get("_pricing_scope") or len(lines) <= 1 or len(office) != 1
             or office[0].get("units") != 1 or office[0].get("modifiers")
@@ -472,7 +472,7 @@ def apply_independent_office_component(estimate: dict, practice_id: str, details
             or "98" in (unresolved or set()) or provisional or estimate.get("deposit_protected") or details.get("collection_blocker")
             or estimate.get("qmb_protected") or estimate.get("cost_share_protected")
             or estimate.get("collection_blocker") not in (None, "ClinicForce could not establish coverage for every planned service.",
-                prebooking_collection.POTENTIAL_OOP_ZERO_BLOCKER)
+                prebooking_collection.POTENTIAL_OOP_ZERO_BLOCKER, prebooking_collection.UNRESOLVED_SERVICE_LIMIT_BLOCKER)
             or set(estimate.get("financial_gaps") or []) & {"billing_protection", "secondary_coverage", "provider_network", "network_tier"}):
         return
     scoped = estimate.get("_pricing_scope") or {}
@@ -481,6 +481,8 @@ def apply_independent_office_component(estimate: dict, practice_id: str, details
                                          office, component_review=scoped.get("review"))
     except (ValueError, TypeError, KeyError, AttributeError, IndexError, RuntimeError, DatabaseError):
         return
+    if component.get("network_status") == "out_of_network" and not component.get("collection_blocker"):
+        estimate["_independent_office"] = component
     collection = component["collection"]
     if (collection.get("basis") == "office_copay" and type(collection.get("amount_cents")) is int
             and collection["amount_cents"] > 0 and not component.get("collection_blocker")):
