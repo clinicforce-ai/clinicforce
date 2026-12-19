@@ -215,7 +215,19 @@ def reconcile_profile_and_card(payload: dict, found: dict, diagnostics: dict) ->
         diagnostics.pop("plan_research", None)
     if found.get("card_financial_conflict"):
         candidate["_prebooking_card_financial_conflict"] = True
+        previous = candidate.pop("_prebooking_card_specialist_copay_cents", None)
+        copay = found.get("bound_specialist_copay_cents")
+        if (not conflict and type(copay) is int and
+                (not payload.get("_prebooking_card_financial_conflict") or previous == copay)):
+            candidate["_prebooking_card_specialist_copay_cents"] = copay
     return candidate, conflict
+
+
+def corroborated_specialist_card(payload: dict | None, copay: int) -> dict | None:
+    """Clear the printed-terms hold only for this corroborated specialist copay."""
+    if payload and payload.get("_prebooking_card_specialist_copay_cents") == copay:
+        return {**payload, "_prebooking_card_financial_conflict": False}
+    return payload
 
 
 def _bound_card(card: dict, details: dict, payer: dict) -> dict:
@@ -234,9 +246,13 @@ def _bound_card(card: dict, details: dict, payer: dict) -> dict:
             or not member_match or not payer_match or not dob_match):
         return {"status": "card_binding_failed", "card_financial_conflict": financial_conflict}
     identifier = cms_plan_id(fields.get("cms_plan_id"))
-    return {"status": "matched" if identifier else "card_plan_identifier_missing",
-            "cms_plan_id": identifier, "source": card.get("source") or "card",
-            "card_financial_conflict": financial_conflict}
+    specialist = re.fullmatch(r"\$?\s*(\d{1,4})(?:\.(\d{2}))?", str(fields.get("specialist_copay") or "").strip())
+    result = {"status": "matched" if identifier else "card_plan_identifier_missing",
+              "cms_plan_id": identifier, "source": card.get("source") or "card",
+              "card_financial_conflict": financial_conflict}
+    if specialist and not any(fields.get(key) for key in ("coinsurance", "deductible")):
+        result["bound_specialist_copay_cents"] = int(specialist[1]) * 100 + int(specialist[2] or 0)
+    return result
 
 
 def _card_financial_conflict(fields: dict, member: bool, name: bool, payer: bool, dob: bool) -> bool:

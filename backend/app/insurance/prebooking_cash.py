@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from app.insurance import practice_prices, prebooking_library
-from app.insurance import insurance_product, network_participation, prebooking_collection, prebooking_payer_call, stedi_payers
+from app.insurance import insurance_product, network_participation, prebooking_collection, prebooking_payer_call, prebooking_plan_identity, stedi_payers
 from app.logs.collection_audit import collection_event
 from psycopg import Error as DatabaseError
 
@@ -367,8 +367,8 @@ def _approved_oon_office_component(result: dict, component: dict, practice_id: s
                   "recovery_pending": result.get("recovery_pending"), "recovery_reason": result.get("recovery_reason"),
                   "financial_gaps": [gap for gap in component.get("financial_gaps") or [] if gap != "out_of_pocket"]}
     cap = min(copay, fee["amount_cents"], line["allowed_cents"] if type(line.get("allowed_cents")) is int else copay)
-    return _approved_oon_office_reference(projection, practice_id, payer, recovery, office,
-                                          [{**fee, "amount_cents": cap}], payload)
+    return _approved_oon_office_reference(projection, practice_id, payer, recovery, office, [{**fee, "amount_cents": cap}],
+                                          prebooking_plan_identity.corroborated_specialist_card(payload, copay))
 
 
 def _approved_oon_office_reference(result: dict, practice_id: str, payer: dict, recovery: dict,

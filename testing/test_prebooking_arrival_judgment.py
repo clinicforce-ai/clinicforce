@@ -525,7 +525,8 @@ def test_cigna_covered_service_deposit_prohibition_preserves_fee_reference(monke
     ('unbound_second_tier', 0), ('family_only_second_tier', 0), ('selected_raw_mirror', 4500), ('limit_exhausted', 0),
     ('unknown_cap', 0), ('different_tier_copay', 0), ('protected', 0),
     ('office_authorization', 0), ('policy_denies', 0), ('different_office', 0),
-    ('network_conflict', 0), ('uncertain', 0),
+    ('network_conflict', 0), ('uncertain', 0), ('matching_card', 4500),
+    ('different_card', 0), ('unbound_card', 0), ('matching_card_raw_conflict', 0),
 ])
 def test_refundable_oon_office_component_keeps_bundle_liability_unknown(monkeypatch, restriction, expected):
     from app.insurance import prebooking_reference_pricing
@@ -601,8 +602,22 @@ def test_refundable_oon_office_component_keeps_bundle_liability_unknown(monkeypa
         [{**office, 'amount_cents': 11156, 'source': 'fixture office reference'},
          {**imaging, 'amount_cents': 22719, 'source': 'fixture procedure reference'}], True))
 
+    payer = {'stediId': 'EXAMPLE', 'displayName': 'Example Commercial'}
+    payload = {}
+    if restriction in {'matching_card', 'different_card', 'unbound_card', 'matching_card_raw_conflict'}:
+        from app.insurance import prebooking_plan_identity
+        details = {'member_id': 'SYNTHETIC', 'given_name': 'Example', 'family_name': 'Patient', 'birth_date': '1980-01-01'}
+        fields = {'member_id': 'SYNTHETIC', 'member_name': 'Example Patient', 'payer': 'Example Commercial',
+                  'specialist_copay': '$40.00' if restriction == 'different_card' else '$45.00'}
+        if restriction == 'unbound_card':
+            fields['member_name'] = 'Different Patient'
+        found = prebooking_plan_identity._bound_card({'fields': fields}, details, payer)
+        payload, _ = prebooking_plan_identity.reconcile_profile_and_card(payload, found, {})
+        assert payload['_prebooking_card_financial_conflict'] is True
+        if restriction == 'matching_card_raw_conflict':
+            payload['_prebooking_raw_conflicts'] = [{'serviceTypeCodes': ['98']}]
     answer = prebooking_cash.finalize(result, network_participation.NMCT_PRACTICE_ID,
-        {'stediId': 'EXAMPLE', 'displayName': 'Example Commercial'}, '2026-12-18', [office, imaging])
+        payer, '2026-12-18', [office, imaging], payload)
     assert answer['collection']['amount_cents'] == expected
     assert answer['collection']['estimated_patient_responsibility_cents'] is None
     assert '_independent_office' not in answer
