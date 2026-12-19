@@ -370,6 +370,24 @@ def cigna_refundable_office_copay(result: dict, benefits: dict, price: dict,
     return copay
 
 
+def diagnostic_copay_scope(rows: list[dict]) -> bool:
+    for row in rows:
+        terms = row.get("benefits") or {}
+        if (terms.get("active") is not True or terms.get("network_status") != "in_network"
+                or terms.get("copay_period") not in {"DAY", "VISIT", "7", "27"}
+                or str(terms.get("coinsurance_percent")) not in {"0", "0.0", "0.00"}):
+            return False
+        selected = [item for item in terms.get("reported_options") or []
+                    if item.get("id") == terms.get("copay_id") and item.get("kind") == "copay"]
+        if len(selected) != 1:
+            return False
+        source = selected[0]
+        if (source.get("network") not in {"IN_NETWORK", "Y"} or source.get("diagnosis_scoped")
+                or source.get("procedure_code") and source["procedure_code"] != row.get("code")):
+            return False
+    return bool(rows)
+
+
 def diagnostic_day_copay_amount(price: dict, lines: list[dict], guidance: dict,
                                 assumptions: list[str], *, prospective: bool = False) -> int | None:
     """Collect one diagnostic copay when all planned testing shares its payer row."""

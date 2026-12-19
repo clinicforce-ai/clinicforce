@@ -263,16 +263,21 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
             method = advance_proof.get("method")
             reasons = {"diagnostic_day_copay": "Collect one payer-reported diagnostic copay",
                        "percentage_reference_floor": "Collect the conservative coinsurance estimate using the sourced amounts for the selected services"}
-            if type(advance) is int and 0 <= advance <= reference_total and method in reasons:
-                collection.update(amount_cents=advance, basis="refundable_reference_advance", components=None,
-                    reason=f"{reasons[method]}, less verified prior payments, as a refundable advance. Apply it to the processed claim and refund any excess.")
+            from app.insurance import prebooking_knowledge
+            blue_cross_member_share = prebooking_knowledge.nmct_blue_cross_member_share(payer, practice_id, result.get("network_status"))
+            if (type(advance) is int and 0 <= advance <= reference_total and method in reasons
+                    and (not blue_cross_member_share or method == "diagnostic_day_copay")):
+                basis = "diagnostic_day_copay" if blue_cross_member_share else "refundable_reference_advance"
+                reason = ("Collect one independently supported diagnostic copay, less verified prior payments. Reconcile the remaining share after claim processing."
+                          if blue_cross_member_share else f"{reasons[method]}, less verified prior payments, as a refundable advance. Apply it to the processed claim and refund any excess.")
+                collection.update(amount_cents=advance, basis=basis, components=None, reason=reason)
                 collection_event("prebooking_arrival_rule", stage="prebooking", source="clinic_policy", outcome="accepted",
                     reason_code=method, amount_cents=advance, evidence_paths=advance_proof.get("evidence_ids") or [])
             else:
-                from app.insurance.prebooking_knowledge import member_estimate_source
-                if member_estimate_source(payer):
+                if blue_cross_member_share or prebooking_knowledge.member_estimate_source(payer):
                     collection.update(basis="clinic_claim_deferral", components=None,
-                        reason="The applicable payer requires a supported estimate of member responsibility and verification of the out-of-pocket limit before collecting beyond a copay. The fee reference alone does not establish that amount.")
+                        reason=("The clinic’s signed Blue Cross agreement limits covered-service collection to outstanding member cost sharing. The approved fee is available for planning."
+                                if blue_cross_member_share else "The applicable payer requires a supported estimate of member responsibility and verification of the out-of-pocket limit before collecting beyond a copay. The fee reference alone does not establish that amount."))
                     collection_event("prebooking_arrival_rule", stage="prebooking", source="payer_collection_guide",
                         outcome="rejected", reason_code="member_estimate_required_for_fee_only_advance")
                 else:

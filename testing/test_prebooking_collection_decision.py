@@ -5,6 +5,34 @@ import pytest
 from app.insurance import prebooking_cash
 
 
+@pytest.mark.parametrize('method,expected_cents,decision', [
+    (None, 0, 'deferred'), ('percentage_reference_floor', 0, 'deferred'), ('diagnostic_day_copay', 5000, 'partial'),
+])
+def test_signed_blue_cross_policy_keeps_reference_and_only_collects_supported_copay(monkeypatch, method,
+                                                                                    expected_cents, decision):
+    from app.insurance import network_participation, prebooking_collection, prebooking_reference_pricing
+    from testing.synthetic_policy import ADVANCE_POLICY
+
+    code = '95886' if method == 'diagnostic_day_copay' else '99214'
+    lines = [{'id': 'line', 'code': code, 'units': 1}]
+    estimated_fee = [{'code': code, 'units': 1, 'amount_cents': 11156, 'basis': 'bcbstx_rate_fallback', 'source': 'library:fixture'}]
+    monkeypatch.setattr(prebooking_reference_pricing, 'references', lambda *_: (estimated_fee, True))
+    monkeypatch.setattr(prebooking_collection, 'configured_policy', lambda *_: ADVANCE_POLICY)
+    collection = {'amount_cents': None, 'basis': 'needs_review'}
+    if method:
+        collection['_evidence_advance'] = {'amount_cents': 5000, 'method': method, 'evidence_ids': ['plans[0].benefits.coPayment[0]']}
+    result = prebooking_cash.finalize({'coverage': {'status': 'active_today'}, 'collection': collection,
+        'network_status': 'in_network', 'network_evidence': {'source': 'clinic_library_contract'},
+        'patient_registration': True, 'place_of_service': '11', 'financial_gaps': ['cost_sharing']},
+        network_participation.NMCT_PRACTICE_ID, {'stediId': '84980', 'displayName': 'Blue Cross and Blue Shield of Texas'},
+        '2026-12-18', lines)
+    assert result['collection']['amount_cents'] == expected_cents
+    assert result['collection']['decision'] == decision
+    assert result['collection']['estimated_patient_responsibility_cents'] is None
+    assert result['pricing_reference_lines'] == estimated_fee
+    assert not result.get('deposit_lines')
+
+
 @pytest.mark.parametrize("reason,basis", [
     ("identity_not_found", "clinic_identity_deferral"),
     ("identity_conflict", "clinic_identity_deferral"),
