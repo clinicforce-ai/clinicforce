@@ -1,5 +1,5 @@
 """Versioned payer and gateway guidance shipped with the runtime."""
-VERSION = "2026-12-18.1"
+VERSION = "2026-12-18.5"
 
 # Every linked financial or operational claim has a narrow production rule.
 # These source URLs do not authorize patient disclosure to a public endpoint.
@@ -10,11 +10,15 @@ SOURCES = {
     "texas_balances": "https://www.tdi.texas.gov/medical-billing/index.html",
     "stedi_aaa": "https://www.stedi.com/docs/healthcare/eligibility-troubleshooting",
     "stedi_discovery": "https://www.stedi.com/docs/healthcare/insurance-discovery",
-    "cms_hets": "https://www.cms.gov/files/document/hets2026-2-hets-270-271-companion-guide-v15-1.pdf#page=33",
+    "cms_hets": "https://www.cms.gov/files/document/hets2026-4-hets-270-271-companion-guide-v16-0.pdf",
     "cms_qmb": "https://www.cms.gov/medicare/medicaid-coordination/about/qualified-medicare-beneficiary-program",
     "novitas_provider": "https://www.novitas-solutions.com/SupportFiles/webFiles/NovExternal/forms/GI-Request-Part-B.html",
     "bcbstx_provider": "https://www.bcbstx.com/provider/claims/claims-eligibility/ivr",
     "wellcare_tx_medicare_provider": "https://tag.wellcare.com/-/media/pdfs/texas/provider/tx_care_provider_qrg_2026_r.ashx",
+    "uhc_variable_copay": "https://www.surest.com/resources/variablecopay-edicompanionguide.pdf#page=3",
+    "uhc_member_collection": "https://www.uhcprovider.com/content/dam/provider/docs/public/admin-guides/2026-UHC-Administrative-Guide.pdf#page=170",
+    "cigna_member_collection": "https://static.cigna.com/assets/chcp/resourceLibrary/medicalResourcesList/medicalPlansAndProduct/medicalPlansProductsOpenAccessPlusOapInNetwork.html",
+    "aetna_member_collection": "https://www.aetna.com/content/dam/aetna/pdfs/aetnacom/health-care-professionals/office_manual_hcp.pdf#page=22",
     "aetna_provider": "https://www.aetna.com/health-care-professionals/claims-payment-reimbursement/electronic-transaction-tools.html",
 }
 
@@ -25,6 +29,36 @@ _RULES = {
     "provider_access": ("stedi_aaa",),
     "billing_protection": ("cms_qmb",),
 }
+
+
+# Versioned provider obligations, corroborated by the clinic's current signed
+# agreements and the published provider guidance.
+_MEMBER_ESTIMATE_ROUTES = {"87726": "uhc_member_collection", "KMQTZ": "uhc_member_collection",
+                           "60054": "aetna_member_collection", "62308": "cigna_member_collection"}
+_MEMBER_ESTIMATE_RULES = {
+    "uhc_member_collection": "At service, collect verified copays or a supported good-faith estimate of member responsibility. Verify the applicable out-of-pocket limit. Reconcile and refund any excess after the claim.",
+    "aetna_member_collection": "The applicable clinic agreement limits covered-service member charges to the member's copays, coinsurance and deductibles. Establish the applicable cost sharing before collecting. Reconcile and refund any excess after the claim.",
+    "cigna_member_collection": "The current clinic Cigna agreement prohibits deposits for covered services and limits participant charges to applicable cost sharing under its administrative guidelines. Confirm the applicable plan and cost sharing and obtain an Explanation of Estimate where required. Retain other approved fee information for planning.",
+}
+
+
+def _member_estimate_rule(payer: dict) -> str | None:
+    from app.insurance import aetna_fees, payer_fees
+    for route in (payer.get("primaryPayerId"), payer.get("stediId")):
+        if source := _MEMBER_ESTIMATE_ROUTES.get(str(route or "").upper()):
+            return source
+    name = str(payer.get("displayName") or "")
+    family = payer_fees.payer_key(name)
+    if family in {"uhc", "cigna"}:
+        return family + "_member_collection"
+    if aetna_fees.is_aetna_payer(name):
+        return "aetna_member_collection"
+    return None
+
+
+def member_estimate_source(payer: dict) -> str | None:
+    """Require a supported member-responsibility estimate before a fee-only advance."""
+    return SOURCES.get(_member_estimate_rule(payer))
 
 
 def facts(reason: str | None, *, original_medicare: bool = False) -> dict:
@@ -42,6 +76,10 @@ def for_scope(payer: dict, payload: dict, gaps: set[str]) -> list[dict]:
     product = commercial.plan_details(payload)
     names = " ".join(product.get("names") or []).casefold()
     rules = []
+    if stedi_payers.original_medicare_route(payer) and gaps & {"visit_date", "deductible", "cost_sharing"}:
+        rules.append(("cms_hets", "HETS can confirm entitlement for a future service date before CMS publishes that year's financial data. "
+                      "An active Part B status on the requested date does not establish a remaining deductible or coinsurance. "
+                      "If the future-year financial rows are absent, preserve the coverage and exact financial gaps, and recheck when applicable annual terms are available."))
     if "secondary_coverage" in gaps:
         rules.append(("stedi_cob", "Verify payer order and recheck the identified secondary policy for the exact service. Stedi COB primacy does not determine residual patient liability. Ignore secondary rows ending before the visit."))
         if stedi_payers.original_medicare_route(payer):
@@ -55,6 +93,12 @@ def for_scope(payer: dict, payload: dict, gaps: set[str]) -> list[dict]:
         rules.append(("bcbstx_provider", "A covered office specialist visit does not establish MRI benefits. Request the diagnostic service category and exact CPT/POS. Keep any BlueCard reference fee designated as an estimate."))
     if route == "60054" and ("payer_requirements" in gaps or "provider_network" in gaps):
         rules.append(("aetna_provider", "Verify exact Aetna medical product and specialty POS. Apply applicable clinic contract referral requirements before quoting or collecting a copay."))
+    if (collection_rule := _member_estimate_rule(payer)) and gaps & {"deductible", "out_of_pocket", "cost_sharing", "clinic_collection_policy", "plan_product", "payer_cost_estimator"}:
+        rules.append((collection_rule, _MEMBER_ESTIMATE_RULES[collection_rule]))
+    if "cost_sharing" in gaps:
+        from app.insurance import prebooking_variable_copay
+        if prebooking_variable_copay.needs_proof(payload):
+            rules.append(("uhc_variable_copay", "This documented variable-copay protocol distinguishes an exact practitioner-specific ordinary copay from minimum and maximum ranges. Verify the exact individual practitioner request and response, service scope, network, date and raw quantity qualifiers before choosing an amount."))
     if route == "87726" and "choice plus" in names and gaps & {"deductible", "out_of_pocket", "cost_sharing"}:
         rules.append(("stedi_aaa", "Choice Plus may return household accumulators in the medical response and different diagnostic cost sharing in a service response. Tie both to the same group, provider and visit date."))
     return [{"source": source, "rule": text} for source, text in rules]

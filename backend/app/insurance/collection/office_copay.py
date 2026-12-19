@@ -2,11 +2,47 @@
 
 import re
 
+from app.insurance import identity
 from app.insurance.benefit_review import annual_oop_conflict_with_known_remaining
 from app.insurance.cpt_rules import EMG_ADD_ONS, NCS_CODES
 from app.insurance.library_network_exclusions import product_kind
 from app.insurance.network_participation import verified_in_network
 from app.insurance.provider_specialty import office_role
+
+
+def _prebooking_location_copay(result: dict, terms: dict, names: list[str], source: dict) -> bool:
+    """An exact office POS benefit can support one independently collectible copay."""
+    policy = result.get('collection_policy') or {}
+    approved = (policy.get('mode') in {'collect_verified_copay', 'collect_supported_advance'}
+                and all(policy.get(key) for key in ('approved_by', 'approved_at', 'reference')))
+    # The current UnitedHealthcare provider guide permits collecting the
+    # member's copay and independently confirmed Choice Plus is commercial.
+    uhc_guide = (re.sub(r'[^a-z]', '', str(result.get('payer') or '').casefold()) == 'unitedhealthcare'
+                 and [re.sub(r'[^a-z]', '', name.casefold()) for name in names] == ['choiceplus'])
+    pos = terms.get('resolved_copay_place_of_service')
+    return bool(result.get('prebooking') is True and (approved or uhc_guide)
+                and identity.patient_benefits_bound(result.get('identity') or {})
+                and pos in {'02', '10', '11'} and pos in (source.get('places_of_service') or [])
+                and source.get('service_type_code') == '98' and not source.get('diagnosis_scoped')
+                and not source.get('procedure_code') and not source.get('payer_note')
+                and not terms.get('has_secondary') and not (result.get('benefits') or {}).get('has_secondary')
+                and not terms.get('diagnosis_unverified_ids') and not terms.get('unresolved_limit_ids')
+                and not any(terms.get(f'{name}_signal') == 'required' for name in ('authorization', 'referral')))
+
+
+def _prebooking_variable_office_copay(result: dict, terms: dict, source: dict) -> bool:
+    proof = terms.get('variable_copay_evidence') or {}
+    return bool(result.get('prebooking') is True and proof.get('commercial_medical')
+                and proof.get('row_id') == source.get('id') == terms.get('copay_id')
+                and proof.get('raw_id') and len(proof.get('range_ids') or []) == 4
+                and identity.patient_benefits_bound(result.get('identity') or {})
+                and source.get('service_type_code') == 'BY' and not source.get('quantity')
+                and str(source.get('payer_note') or '').upper() in {
+                    'OFFICE VISIT AMOUNT VARIES BY PRACTITIONER', 'AMOUNT VARIES BY PRACTITIONER OFFICE VISIT'}
+                and terms.get('network_source') == 'clinic_library_contract' and verified_in_network(terms)
+                and not terms.get('has_secondary') and not (result.get('benefits') or {}).get('has_secondary')
+                and not terms.get('diagnosis_unverified_ids') and not terms.get('unresolved_limit_ids')
+                and not any(terms.get(f'{name}_signal') == 'required' for name in ('authorization', 'referral')))
 
 
 def _nmct_fixed_office_copay(result: dict, benefits: dict, price: dict,
@@ -30,6 +66,21 @@ def _nmct_fixed_office_copay(result: dict, benefits: dict, price: dict,
     line = lines[0]
     terms = line.get('benefits') or {}
     copay = terms.get('copay_cents')
+    source = [row for row in terms.get('reported_options') or []
+              if row.get('id') == terms.get('copay_id') and row.get('kind') == 'copay']
+    if len(source) != 1:
+        return False
+    row = source[0]
+    exact_location = _prebooking_location_copay(result, terms, names, row)
+    exact_variable = _prebooking_variable_office_copay(result, terms, row)
+    permitted_issues = {
+        'Verify the active clinic contract rate and exact plan mapping for this code, modifier and visit.',
+        'Verify the payer plan category and active database fee for this code, modifier and visit.',
+        'Confirm the remaining individual deductible that applies to this visit.',
+        "Confirm the plan's referral requirement and, if required, that a referral is on file.",
+    }
+    if exact_location or exact_variable:
+        permitted_issues.add('Payer did not confirm whether the office-visit copay is subject to the remaining deductible.')
     if (line.get('code') not in {str(n) for n in (*range(99202, 99206), *range(99212, 99216))}
             or line.get('units') != 1 or line.get('modifiers') or line.get('conditions')
             or not (line.get('allowed_cents') is None
@@ -45,32 +96,23 @@ def _nmct_fixed_office_copay(result: dict, benefits: dict, price: dict,
             or aetna_office and terms.get('deductible_remaining_cents') != 0
                 and terms.get('deductible_applies') is not False
             or str(terms.get('coinsurance_percent')) not in {'0', '0.0', '0.00'}
+                and not (exact_variable and terms.get('coinsurance_percent') is None)
             or type(terms.get('oop_remaining_cents')) is not int
             or terms['oop_remaining_cents'] < copay or terms.get('source_errors')
-            or any(issue not in {
-                'Verify the active clinic contract rate and exact plan mapping for this code, modifier and visit.',
-                'Verify the payer plan category and active database fee for this code, modifier and visit.',
-                'Confirm the remaining individual deductible that applies to this visit.',
-                "Confirm the plan's referral requirement and, if required, that a referral is on file.",
-            } for issue in line.get('issues') or [])):
+            or any(issue not in permitted_issues for issue in line.get('issues') or [])):
         return False
-    source = [row for row in terms.get('reported_options') or []
-              if row.get('id') == terms.get('copay_id') and row.get('kind') == 'copay']
-    if len(source) != 1:
-        return False
-    row = source[0]
     note = str(row.get('payer_note') or '')
     return (row.get('amount_cents') == copay
-            and row.get('service_type_code') == '98'
+            and (row.get('service_type_code') == '98' or exact_variable)
             and row.get('network') in {'IN_NETWORK', 'Y'}
             and row.get('time_period') in {'', 'VISIT', '27', 'DAY', '7', 'SERVICE', 'PROCEDURE'}
             and (row.get('coverage_level') in {'INDIVIDUAL', 'IND'}
                  or aetna_office and row.get('coverage_level') in {'FAMILY', 'FAM'})
             and not row.get('diagnosis_scoped')
-            and (row.get('places_of_service') == ['11'] if aetna_office else
+            and (exact_location or (row.get('places_of_service') == ['11'] if aetna_office else
                  not row.get('places_of_service') or '11' in row['places_of_service'])
-            and bool(re.search(r'\bSpecialist Visit or Evaluation\b', note, re.I) if aetna_office
-                     else re.search(r'\boffice\b.*\b(?:specialist|primary care|pcp)\b', note, re.I))
+            ) and (exact_location or exact_variable or bool(re.search(r'\bSpecialist Visit or Evaluation\b', note, re.I) if aetna_office
+                     else re.search(r'\boffice\b.*\b(?:specialist|primary care|pcp)\b', note, re.I)))
             and not re.search(r'\b(?:virtual|telehealth|telemedicine|on.demand|remote)\b', note, re.I))
 
 
@@ -253,6 +295,12 @@ def office_copay_amount(result: dict, benefits: dict, price: dict, lines: list[d
         if not oop_met and _nmct_fixed_office_copay(result, benefits, price, lines, amount):
             guidance['collection_rule'] = {'mode': 'nmct_fixed_office_copay_advance',
                 'reference': 'Current member-bound Stedi office copay and NMCT Clinical Library contract'}
+            if (result.get('prebooking') is True and terms[0].get('resolved_copay_place_of_service')
+                    and re.sub(r'[^a-z]', '', str(result.get('payer') or '').casefold()) == 'unitedhealthcare'):
+                guidance['collection_rule']['reference'] += ('; 2026 UnitedHealthcare Administrative Guide, chapter 11'
+                    ' https://www.uhcprovider.com/content/dam/provider/docs/public/admin-guides/2026-UHC-Administrative-Guide.pdf#page=170')
+            if result.get('prebooking') is True and terms[0].get('variable_copay_evidence'):
+                guidance['collection_rule']['reference'] += ' ' + terms[0]['variable_copay_evidence']['reference']
     if amount is not None and not result.get('collection_policy'):
         refundable = cigna_refundable_office_copay(
             result, benefits, price, lines, guidance, assumptions)
@@ -323,16 +371,22 @@ def cigna_refundable_office_copay(result: dict, benefits: dict, price: dict,
 
 
 def diagnostic_day_copay_amount(price: dict, lines: list[dict], guidance: dict,
-                                assumptions: list[str]) -> int | None:
+                                assumptions: list[str], *, prospective: bool = False) -> int | None:
     """Collect one diagnostic copay when all planned testing shares its payer row."""
+    from app.insurance.prebooking_evidence import ESTIMATION_REFERENCE_BASES, nonbinding_family_bound, nonbinding_oop_conflict
+    allowed_bases = {'clinic_contract'}
+    if prospective:
+        allowed_bases |= (ESTIMATION_REFERENCE_BASES - {'tic_published_reference'}) | {'payer_fee_schedule', 'aetna_fee_schedule'}
     if price.get('mode') != 'services' or not lines or not all(
             line.get('code') in NCS_CODES | EMG_ADD_ONS
-            and line.get('allowed_basis') == 'clinic_contract'
+            and line.get('allowed_basis') in allowed_bases
             and (line.get('rate_resolution') or {}).get('status') == 'RESOLVED'
             and type(line.get('allowed_cents')) is int and line['allowed_cents'] > 0
             for line in lines):
         return None
+    encounter_upper = sum(line['allowed_cents'] for line in lines)
     terms = [line.get('benefits') or {} for line in lines]
+    proven_caps = []
     amounts = {term.get('copay_cents') for term in terms}
     sources = {term.get('copay_id') for term in terms}
     periods = {term.get('copay_period') for term in terms}
@@ -348,6 +402,27 @@ def diagnostic_day_copay_amount(price: dict, lines: list[dict], guidance: dict,
         payer_row = next((row for row in term.get('reported_options') or []
                           if row.get('id') == source_id and row.get('kind') == 'copay'), None)
         note = str((payer_row or {}).get('payer_note') or '')
+        irrelevant_reasons = []
+        if prospective:
+            if (term.get('network_status') != 'in_network' or term.get('separate_copay_limit')
+                    or term.get('source_errors') or term.get('unresolved_limit_ids') or term.get('diagnosis_unverified_ids')
+                    or any(term.get(key) == 'required' for key in ('authorization_signal', 'referral_signal'))):
+                return None
+            cap = term.get('oop_remaining_cents')
+            scope = term.get('oop_balance_scope')
+            if scope == 'family_rule_unverified':
+                cap = nonbinding_family_bound(term, 'oop', encounter_upper)
+                if cap is not None:
+                    irrelevant_reasons = ["Confirm whether the family or individual out of pocket controls this service.",
+                                          "Confirm which family out of pocket rule applies to this service.",
+                                          "Confirm the remaining individual out-of-pocket maximum."]
+            elif scope == 'conflict':
+                cap, irrelevant_reasons = nonbinding_oop_conflict(term, encounter_upper)
+            elif scope == 'family_fallback':
+                return None
+            if type(cap) is not int or cap <= 0:
+                return None
+            proven_caps.append(cap)
         if (not payer_row or payer_row.get('amount_cents') != term['copay_cents']
                 or not re.search(r'\b(?:diagnostic medical(?: procedure)?|nerve conduction|electrodiagnostic|EMG|NCS)\b', note, re.I)
                 or term.get('active') is not True
@@ -358,10 +433,10 @@ def diagnostic_day_copay_amount(price: dict, lines: list[dict], guidance: dict,
                 or any(not annual_oop_conflict_with_known_remaining(reason, term)
                        and 'unassigned out-of-pocket rows are retained' not in reason.lower()
                        and any(word in reason.lower() for word in ('conflict', 'conditional', 'limit', 'date', 'identity', 'evidence'))
-                       for reason in term.get('review_reasons') or [])):
+                       for reason in term.get('review_reasons') or [] if reason not in irrelevant_reasons)):
             return None
-    amount = min(next(iter(amounts)), sum(line['allowed_cents'] for line in lines))
-    known_caps = [term['oop_remaining_cents'] for term in terms
+    amount = min(next(iter(amounts)), encounter_upper)
+    known_caps = proven_caps if prospective else [term['oop_remaining_cents'] for term in terms
                   if type(term.get('oop_remaining_cents')) is int]
     if known_caps:
         amount = min(amount, *known_caps)

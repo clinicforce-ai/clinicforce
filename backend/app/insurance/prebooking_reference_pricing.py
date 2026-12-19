@@ -162,7 +162,7 @@ def no_value_reply_disqualifies(reply: dict, provider_npi: str) -> bool:
 
 def cigna_no_value_deposit(result: dict, practice_id: str, payer: dict, day: str, selected: list[dict],
                            payload: dict | None, recovery: dict) -> dict | None:
-    """The clinic-approved missing-values policy used by the booked Cigna workflow."""
+    """Build the clinic-approved missing-values fee reference for policy review."""
     from app.insurance import prebooking_collection
     from app.insurance.collection.refundable_advance import eligible_amount
     from app.api.routers.commercial_flow.commercial_previsit_rate_reference import _attach_temporary_blue_cross_rates

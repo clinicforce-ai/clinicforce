@@ -149,6 +149,13 @@ async def check(client, details: dict, payer: dict, provider: dict, inquiry_date
             from app.insurance import prebooking_aetna_snapshot
             payload = prebooking_aetna_snapshot.bind_request(payload, details, payer, provider["npi"], inquiry_date)
             reply = {**reply, "payload": payload}
+        if reply.get("outcome") == "complete":
+            from app.insurance import prebooking_bootstrap, prebooking_variable_copay, provider_specialty
+            if prebooking_variable_copay.needs_proof(payload):
+                payload = prebooking_variable_copay.bind_request(payload, body, details, provider["npi"],
+                    inquiry_date or prebooking_bootstrap.today(), implicit_current_day=not inquiry_date, payer_route=payer,
+                    provider_role=provider_specialty.office_role(provider.get("roles") or []))
+                reply = {**reply, "payload": payload}
         if (category == "30" and reply.get("outcome") == "complete" and stedi_payers.original_medicare_route(payer)
                 and not commercial.eligibility_errors(payload)
                 and not prebooking_requirements.same_payer(payload, payer)):

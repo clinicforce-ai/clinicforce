@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 
 from app.insurance import network_participation, prebooking_knowledge, stedi_payers
-from app.insurance.stedi_benefits.fields import _dates_apply, _stedi_entries
+from app.insurance.stedi_benefits.fields import _benefit_notes, _dates_apply, _procedure, _stedi_entries
 
 _AETNA_PROVIDER = prebooking_knowledge.SOURCES["aetna_provider"]
 _BCBSTX_PROVIDER = prebooking_knowledge.SOURCES["bcbstx_provider"]
@@ -141,7 +141,27 @@ def guidance(result: dict, payer: dict, selected: list[dict], service_date: str,
                                            *(result.get("financial_gaps") or [])]) if key in _QUESTIONS]
     if not missing:
         return None
-    questions = [question for key in missing for question in _QUESTIONS[key]]
+    question_set = _QUESTIONS
+    if result.get("original_medicare") or stedi_payers.original_medicare_route(payer):
+        question_set = {**_QUESTIONS,
+            "deductible": (f"What is the member's Part B deductible remaining on {service_date}, and does it apply to these covered services?",),
+            "cost_sharing": (f"What Part B coinsurance or other applicable cost sharing applies on {service_date}? Have the financial terms for that benefit year been published?",)}
+    questions = [question for key in missing for question in question_set[key]]
+    if payload and "cost_sharing" in missing:
+        from app.insurance import visit_estimate
+        codes = {row["code"] for row in selected}
+        categories = {visit_estimate.service_type(code, {}) for code in codes}
+        if any(visit_estimate.clinical_group(code) == "visit" for code in codes):
+            categories.update({"98", "9", "96", "BY", "BZ"})
+        replies = [payload, *(payload.get("_service_payloads") or {}).values(), *(payload.get("_procedure_payloads") or {}).values()]
+        notes = {note.strip().upper() for reply in replies if isinstance(reply, dict) for row in _stedi_entries(reply)
+                 if row.get("code") == "B" and (_procedure(row) in codes or not _procedure(row)
+                     and set(row.get("serviceTypeCodes") or []) & categories)
+                 for note in _benefit_notes([row.get("messages"), row.get("additionalInformation")])}
+        if "AMOUNT VARIES BY PRACTITIONER" in notes:
+            questions.append("What exact copay within the reported minimum and maximum applies to the rendering practitioner's NPI on this service date?")
+        if "AMOUNT VARIES BY LOCATION" in notes:
+            questions.append("What exact copay within the reported minimum and maximum applies to the clinic's billing TIN and service location?")
     if "service_coverage" in missing and "benefit limit" in str(result.get("collection_blocker") or "").casefold():
         questions.append("For each planned CPT, does the reported benefit dollar or visit limit restrict the base covered service, "
                          "or only an additional allowance? If the limit is zero, does that mean no base coverage or no extra allowance? "

@@ -21,6 +21,15 @@ def calculation(result):
                 outcome='invariant' if outcome_range.get('invariant') else 'range', basis=outcome_range.get('rate_basis'),
                 evidence_paths=paths, tool_arguments={'line': row.get('id')},
                 financial_values={key: outcome_range.get(key) for key in ('minimum_cents', 'maximum_cents')}, **context)
+        if percentage_floor := row.get('arrival_percentage_floor'):
+            paths = [part for value in percentage_floor.get('benefit_evidence_ids') or []
+                     if isinstance(value, str) for part in value.split('+')]
+            collection_event('prebooking_percentage_reference_floor', stage='financial_evidence', source='calculator',
+                outcome='bounded', basis=percentage_floor['rate_basis'], evidence_paths=paths,
+                tool_arguments={'line': row.get('id')}, financial_values={
+                    'minimum_cents': percentage_floor['amount_cents'], 'allowed_cents': percentage_floor['allowed_cents'],
+                    'coinsurance_percent': percentage_floor['percent'], 'oop_floor_cents': percentage_floor['oop_floor_cents'],
+                    'encounter_upper_cents': percentage_floor['encounter_upper_cents']}, **context)
         if office_floor := row.get('arrival_office_scope_floor'):
             collection_event('prebooking_office_scope_range', stage='financial_evidence', source='calculator',
                 outcome='invariant' if office_floor['minimum_cents'] == office_floor['maximum_cents'] else 'range',

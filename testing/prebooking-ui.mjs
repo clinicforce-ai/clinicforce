@@ -138,6 +138,14 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
         collection: { amount_cents: 0, decision: 'deferred', basis: 'recovery_in_progress',
           reason: 'ClinicForce is continuing this estimate in the background.' } }
     }
+    if (inquiry.member_id === 'SYNTHETIC-REFERENCE-DEPOSIT') {
+      body = { ...body, estimate_status: 'needs_review', patient_min_cents: null, patient_max_cents: null,
+        plan_total_cents: null, allowed_total_cents: null, deposit_lines: [],
+        pricing_reference_lines: [{ code: '99204', units: 1, amount_cents: 13895,
+          source: 'Approved clinic fee reference', basis: 'bcbstx_rate_fallback' }],
+        collection: { amount_cents: 2500, decision: 'deposit', basis: 'refundable_reference_advance',
+          estimated_patient_responsibility_cents: null, reason: 'One supported copay; reconcile and refund any excess.' } }
+    }
     if (protectedVisit || verifiedZero) {
       body.collection = { ...body.collection, amount_cents: 0,
         decision: protectedVisit ? 'protected' : 'insured',
@@ -297,6 +305,11 @@ try {
   await page.getByRole('button', { name: 'Use answer and recheck' }).click()
   await page.getByText('Pat Example · Example Health', { exact: false }).waitFor()
   assert.equal(checks, beforeInsurer + 1)
+  await page.getByLabel('Member ID').fill('SYNTHETIC-REFERENCE-DEPOSIT')
+  await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
+  await page.getByText('Refundable clinic deposit', { exact: true }).waitFor()
+  assert.match(await page.getByText('Refundable deposit', { exact: true }).locator('..').innerText(), /\$25\.00/)
+  await page.getByText('CPT 99204 × 1: $138.95 · Approved clinic fee reference', { exact: true }).waitFor()
   verifiedZero = true
   await page.getByLabel('Member ID').fill('SYNTHETIC-VERIFIED-ZERO')
   await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()

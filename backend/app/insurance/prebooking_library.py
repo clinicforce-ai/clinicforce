@@ -127,4 +127,5 @@ def search_document(practice_id: str, document: dict, topic: str, section: str =
             passages[(passage["page"], passage["text"])] = passage
     return {"status": "read", "sha256": document["sha256"], "kind": document["kind"],
             "passages": list(passages.values()), "searched_scopes": scopes,
-            "cover": " ".join(text_pages[:3])[:10000]}
+            "cover": " ".join(text_pages[:3])[:10000],
+            "first_page": text_pages[0][:10000] if text_pages else ""}

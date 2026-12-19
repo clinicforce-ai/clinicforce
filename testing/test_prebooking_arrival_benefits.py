@@ -434,3 +434,66 @@ def test_one_exhausted_service_does_not_suppress_independently_calculated_other_
     positive = {'benefits': {'oop_remaining_cents': 10000}, 'calculation': {'patient_cents': 2500}}
     assert prebooking_collection.operational_blocker({}, {'lines': [zero, positive]},
                                                       {'amount_cents': 2500}) is None
+
+
+@pytest.mark.parametrize('specific_deductible, expected', [(None, None), ('0', False), ('500', True)])
+@pytest.mark.parametrize('in_network', [True, False])
+def test_combined_network_zero_is_not_a_service_deductible_waiver(specific_deductible, expected, in_network):
+    from test_prebooking_financial_agent import payer_response, DAY, NPI
+
+    payload = payer_response('73')
+    benefits = payload['plans'][0]['benefits']
+    tier = 'IN_NETWORK' if in_network else 'OUT_OF_NETWORK'
+    benefits.pop('limitations', None)
+    network = {'indicator': tier}
+    general = {'coverageLevel': 'INDIVIDUAL', 'service': {'system': 'STC', 'value': '30'}}
+    diagnostic = {'coverageLevel': 'INDIVIDUAL', 'service': {'system': 'STC', 'value': '73'},
+                  'network': network, 'timePeriod': 'VISIT'}
+    benefits.update(coPayment=[{**diagnostic, 'amount': '0'}],
+                    coInsurance=[{**diagnostic, 'percent': '0.1'}],
+                    outOfPocket=[{**general, 'network': network, 'amount': '1500', 'timePeriod': 'CALENDAR_YEAR'},
+                                 {**general, 'network': network, 'amount': '1160.16', 'timePeriod': 'REMAINING'}],
+                    deductible=[{**general, 'network': network, 'amount': '500', 'timePeriod': 'CALENDAR_YEAR'},
+                                {**general, 'network': network, 'amount': '500', 'timePeriod': 'REMAINING'},
+                                {**general, 'network': {'indicator': 'IN_AND_OUT_OF_NETWORK'},
+                                 'amount': '0', 'timePeriod': 'CALENDAR_YEAR'}])
+    if specific_deductible is not None:
+        benefits['deductible'].append({**diagnostic, 'amount': specific_deductible, 'timePeriod': 'CALENDAR_YEAR'})
+    terms = commercial.normalize_stedi_271(payload, '73', in_network, procedure_code='95886',
+        provider_out_of_network_verified=not in_network, service_date=DAY, place_of_service='11', provider_npi=NPI, provider_specialties=['Neurology'])
+    assert terms.get('deductible_applies') is expected
+    assert terms['deductible_remaining_cents'] == 50000
+    assert terms['deductible_annual_cents'] == 50000
+    assert terms['copay_cents'] == 0
+    assert terms['coinsurance_percent'] == '10.0'
+    if expected is None:
+        assert 'Confirm whether the deductible applies to this service.' in terms['review_reasons']
+        assert not terms.get('deductible_waiver_ids')
+        assert set(terms['deductible_applicability_ids']) == {
+            'plans[0].benefits.deductible[0]', 'plans[0].benefits.deductible[2]'}
+    if in_network:
+        from app.insurance import visit_estimate
+
+        codes = [{'code': '95908', 'units': 1}, {'code': '95886', 'units': 1}]
+        rates = [{'code': '95908', 'allowed_cents': 10511}, {'code': '95886', 'allowed_cents': 8628}]
+        result = visit_estimate.price_lines(codes, rates, terms,
+            {'cost_share': 'payer_returned', 'prospective_accumulators': True})
+        if expected is None:
+            assert not result['complete']
+        else:
+            assert result['complete'], result
+            assert result['patient_max_cents'] == (19139 if expected else 1914)
+
+
+def test_same_tier_annual_zero_and_positive_deductible_conflict_remains():
+    from test_prebooking_financial_agent import payer_response, DAY, NPI
+
+    payload = payer_response('73')
+    benefits = payload['plans'][0]['benefits']
+    general = {'coverageLevel': 'INDIVIDUAL', 'service': {'system': 'STC', 'value': '30'},
+               'network': {'indicator': 'IN_NETWORK'}, 'timePeriod': 'CALENDAR_YEAR'}
+    benefits['deductible'] = [{**general, 'amount': '500'}, {**general, 'amount': '0'}]
+    terms = commercial.normalize_stedi_271(payload, '30', True, procedure_code=None,
+        service_date=DAY, place_of_service='11', provider_npi=NPI, provider_specialties=['Neurology'])
+    assert terms.get('deductible_applies') is None
+    assert 'Conflicting deductible applicability evidence requires review before calculation.' in terms['review_reasons']

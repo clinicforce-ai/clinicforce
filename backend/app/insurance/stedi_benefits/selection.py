@@ -98,6 +98,20 @@ def select_benefit_rows(payload: dict[str, Any], service_type_code: str,
     if office:
         # Part A hospital coverage cannot establish another payer or cost share for a physician office visit.
         entries = [row for row in entries if row.get('insuranceType') != 'MEDICARE_PART_A']
+    variable = payload.get('_prebooking_variable_practitioner_copay') or {}
+    if (office and (visit_context or {}).get('prebooking') and place_of_service == '11'
+            and (office_role(provider_specialties or []) == 'specialist' or variable.get('provider_role') == 'specialist')
+            and variable.get('npi') == provider_npi
+            and variable.get('service_date') == service_date and variable.get('row_id')):
+        # This exact office-practitioner response is already verified against
+        # the original 270 and the payer's documented raw quantity protocol.
+        from app.insurance.prebooking_variable_copay import superseded_office_row
+        exact = next((row for row in entries if row.get('evidence_path') == variable['row_id']), None)
+        if exact:
+            rejected = [row for row in entries if superseded_office_row(row, exact)]
+            excluded_service_ids.extend(row['evidence_path'] for row in rejected)
+            entries = [{**row, '_prebooking_exact_practitioner': True} if row is exact else row for row in entries if row not in rejected]
+            priorities = ['BY', *[stc for stc in priorities if stc != 'BY']]
     # Choice Plus labels its specialist physician-office copay "Provider Role
     # OTHER" under BY. The generic 98 schedule includes other provider roles.
     if (office and place_of_service == '10' and str(payload.get('payerId') or '') in {'87726', 'KMQTZ'}

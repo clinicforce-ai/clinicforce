@@ -81,7 +81,7 @@ def test_patient_bound_collection_policy_uses_independent_evidence(monkeypatch, 
     monkeypatch.setattr(prebooking_reference_pricing, "references", references)
     answer = prebooking_cash.finalize({**scoped, "collection": {"amount_cents": number,
         "basis": basis, "reason": "Bound benefit or identified evidence gap."}},
-        "primary", {"stediId": "60054", "displayName": "Aetna"}, "2026-12-17",
+        "primary", {"stediId": "SYNTHETIC-COMMERCIAL", "displayName": "Example Commercial"}, "2026-12-17",
         [{"id": "office", "code": "99204", "units": 1}])
     assert tuple(answer["collection"][field] for field in ("amount_cents", "basis", "decision")) == expected
     assert answer["collection"]["estimated_patient_responsibility_cents"] == (7900 if scenario == "verified_commercial_share" else None)
@@ -94,6 +94,7 @@ def test_patient_bound_collection_policy_uses_independent_evidence(monkeypatch, 
 
 
 def test_reference_hierarchy_keeps_scoped_rates_and_modifiers(monkeypatch):
+    from app.api.routers import commercial_estimator as _api  # Initialize the normal commercial facade first.
     from app.api.routers.commercial_flow import commercial_previsit_rate_reference as blue
     from app.insurance import prebooking_reference_pricing as pricing
 

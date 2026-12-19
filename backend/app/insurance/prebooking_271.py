@@ -64,7 +64,22 @@ def rejection_rows(payload: dict) -> list[dict]:
     return rows
 
 
-def _raw_rows(payload: dict, details: dict, provider_npi: str) -> list[dict]:
+def _related_entity_metadata(segments: list[list[str]], start: int) -> bool:
+    """Recognize only a bounded 2120 benefit-related entity metadata loop."""
+    entity = False
+    for segment in segments[start + 1:]:
+        if segment[0] == 'LE':
+            return entity and segment[1:] == ['2120']
+        if segment[0] == 'NM1':
+            if entity or len(segment) < 3 or segment[1] in {'IL', '03'}:
+                return False
+            entity = True
+        elif not entity or segment[0] not in {'N3', 'N4', 'PER', 'PRV'}:
+            return False
+    return False
+
+
+def _raw_rows(payload: dict, details: dict, provider_npi: str, *, variable_ranges: bool = False) -> list[dict]:
     segments, component, repeat = _segments(payload.get("x12"))
     if [segment[:2] for segment in segments if segment[0] == "ST"] != [["ST", "271"]]:
         return []
@@ -139,6 +154,8 @@ def _raw_rows(payload: dict, details: dict, provider_npi: str) -> list[dict]:
                     continue
                 row = {"code": "status", "status": _COVERAGE[fields[0]], "serviceTypeCodes": services,
                        "evidence_path": f"x12:EB:{index}"}
+                if variable_ranges and fields[3]:
+                    row["insuranceTypeCode"] = fields[3]
                 if fields[12]:
                     qualifier, *procedure = fields[12].split(component)
                     if qualifier not in {"HC", "AD"} or len(procedure) != 1:
@@ -168,7 +185,10 @@ def _raw_rows(payload: dict, details: dict, provider_npi: str) -> list[dict]:
                 row["benefitAmount"] = str(value)
             if fields[10]:
                 row["authOrCertIndicator"] = fields[10]
-            if fields[8] or fields[9] or fields[4]:
+            if (variable_ranges and fields[0] == "B" and fields[8] in {"8H", "M2"}
+                    and fields[9] == fields[6] and not fields[4]):
+                row["variable_quantity_qualifier"] = fields[8]
+            elif fields[8] or fields[9] or fields[4]:
                 # Quantity restrictions and named plan descriptions require scoped interpretation.
                 row = None
                 continue
@@ -186,6 +206,16 @@ def _raw_rows(payload: dict, details: dict, provider_npi: str) -> list[dict]:
             candidate.append(row)
         elif row is not None and tag == "III" and fields[0] == "ZZ" and re.fullmatch(r"\d{2}", fields[1]):
             row.setdefault("placesOfService", []).append({"code": fields[1]})
+        elif (variable_ranges and row is not None and row.get("code") == "status"
+                and tag == "REF" and fields[0] in {"1L", "6P", "18", "IG"} and fields[1]):
+            # Plan/group references do not change the active medical class.
+            # Do not relax reference handling for financially scoped EB rows.
+            continue
+        elif (variable_ranges and row is not None and row.get('code') == 'status'
+                and tag == 'LS' and fields[0] == '2120' and _related_entity_metadata(segments, index)):
+            # Only the already parsed medical class is retained. No related
+            # entity's network, contact, or financial terms are inferred.
+            row = None
         elif row is not None and tag in {"DTP", "HSD", "LS", "REF", "III"}:
             # Keep rows with unhandled date, site, references, or limit qualifiers out of pricing.
             candidate.pop()

@@ -27,7 +27,9 @@ def request_body(details: dict, payer: dict, provider: dict, *, service_type: st
         "subscriber": subscriber,
         "encounter": {"services": [{"system": "STC", "value": service_type}]},
     }
-    if provider.get("name"):
+    if provider.get("person_name"):
+        body["provider"]["name"] = {"person": provider["person_name"]}
+    elif provider.get("name"):
         body["provider"]["name"] = {"organization": provider["name"]}
     if details.get("member_id"):
         body["subscriber"]["memberId"] = details["member_id"]
@@ -37,7 +39,7 @@ def request_body(details: dict, payer: dict, provider: dict, *, service_type: st
                              "dateOfBirth": details["birth_date"]}
     if service_date:
         body["encounter"]["dates"] = {"service": {"start": service_date}}
-    if provider.get("prebooking_pos") in {"02", "10"}:
+    if provider.get("prebooking_pos") in {"02", "10"} or provider.get("person_name") and provider.get("prebooking_pos") == "11":
         body["encounter"]["placeOfService"] = {"code": provider["prebooking_pos"]}
     return body
 
@@ -78,7 +80,17 @@ def explicit_service_benefits(payload: dict, category: str, service_date: str,
     roles = provider.get("roles") or []
     role = provider_specialty.office_role(roles)
     if (category != "98" or len(office) != 1 or visit_estimate.clinical_group(office[0]["code"]) != "visit"
-            or role != "specialist" or (context or {}).get("place_of_service") != "11"):
+            or (context or {}).get("place_of_service") != "11"):
+        return False
+    from app.insurance import stedi_payers
+    # HETS returns Part B plan-level financials on the general inquiry and
+    # omits unannounced future-year financials. A dated, explicit Part B
+    # office status establishes the service scope without another inquiry.
+    if (stedi_payers.original_medicare_271(payload)
+            and stedi_payers.active_part_b_271(payload, service_date, category)
+            and confirmed_service_category(payload, category, service_date, lines, provider, context, explicit_date=True)):
+        return True
+    if role != "specialist":
         return False
     rows = [row for row in _stedi_entries(payload)
             if category in {str(code) for code in row.get("serviceTypeCodes") or []}]
@@ -129,12 +141,14 @@ def confirmed_service_category(payload: dict, category: str, service_date: str,
     period = terms.get("coverage_evidence") or {}
     # An exact dated request may be answered without a service-date echo.
     # Accept it only when the payer explicitly supplies a plan/eligibility
-    # window through the date, including an active open-ended period for a
-    # visit within the current benefit year. A contradictory echo still fails.
+    # window through the date, including an active period that begins on the
+    # requested date or remains open within the current benefit year. A prior
+    # open-ended period alone cannot establish next-year coverage or balances.
     from app.insurance.prebooking_bootstrap import today
     period_covers_date = bool(period.get("start") and period["start"] <= service_date
                               and (period.get("end") and service_date <= period["end"]
-                                   or not period.get("end") and service_date[:4] == today()[:4]))
+                                   or not period.get("end") and (period["start"] == service_date
+                                                                  or service_date[:4] == today()[:4])))
     from app.insurance import prebooking_aetna_snapshot
     snapshot = category in {"30", "98"} and prebooking_aetna_snapshot.valid(payload, terms, service_date)
     return (terms.get("active") is True and (terms.get("service_date_matches") is not False or snapshot)

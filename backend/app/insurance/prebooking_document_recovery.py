@@ -12,6 +12,7 @@ class DocumentRecovery:
         self.practice, self.payer, self.payload, self.day = practice, payer, payload, day
         self.clinic: dict | None = None
         self.public: dict | None = None
+        self.public_general_searched = False
         self.searched: dict[str, set] = {"clinic": set(), "public": set()}
         self.results: dict = {}
         self.rules: dict = {}
@@ -36,8 +37,16 @@ class DocumentRecovery:
         return None
 
     async def catalog_public(self):
-        self.public = await run_in_threadpool(prebooking_public_plans.discover_documents,
-            self.payer["displayName"], self.product.get("names") or [], self.day[:4], self.payer)
+        from app.insurance import prebooking_public_programs
+        exact = prebooking_public_programs.documents(self.payload, self.payer, self.day)
+        if self.public is None and exact:
+            self.public = exact
+        else:
+            discovered = await run_in_threadpool(prebooking_public_plans.discover_documents,
+                self.payer["displayName"], self.product.get("names") or [], self.day[:4], self.payer)
+            self.public = {**exact, **{handle: document for handle, document in discovered.items()
+                                       if document.get("url") not in {row["url"] for row in exact.values()}}}
+            self.public_general_searched = True
         collection_event("prebooking_document_catalog", stage="financial_evidence", source="public_publisher",
                          outcome="catalog_read", count=len(self.public))
         return None
@@ -149,6 +158,7 @@ class DocumentRecovery:
         self.product = commercial.plan_details(self.payload)
         if self.public == {} and previous_names != self.product.get("names"):
             self.public = None
+            self.public_general_searched = False
         # A current chart-bound policy may fill a missing group/plan identifier
         # for document matching, but cannot replace a conflicting payer value.
         from app.insurance import identity, prebooking_ecw
@@ -201,7 +211,7 @@ class DocumentRecovery:
             tools["find_library_documents"] = self.catalog_clinic
         elif self.pending("clinic"):
             tools["search_library_document"] = lambda: self.read("clinic")
-        if self.public is None:
+        if self.public is None or not self.pending("public") and not self.public_general_searched:
             tools["find_public_documents"] = self.catalog_public
         elif self.pending("public"):
             tools["read_public_document"] = lambda: self.read("public")
@@ -220,16 +230,17 @@ class DocumentRecovery:
         return {"public_rate_research": self.rate_status, "public_rate_evidence": self.rate_evidence, "historical_claim_evidence": self.claim_evidence, "clinic_documents": {key: {"kind": row["kind"], "effective_from": row.get("effective_from")}
                                      for key, row in (self.clinic or {}).items()},
                 "public_documents": self.public or {}, "validated_document_rules": self.rules, "document_evidence": {handle: {key: value for key, value in result.items()
-                    if key != "cover"} for handle, result in self.results.items()}}
+                    if key not in {"cover", "first_page"}} for handle, result in self.results.items()}}
 
     def snapshot(self) -> dict:
-        return {"clinic": self.clinic, "public": self.public, "results": self.results,
+        return {"clinic": self.clinic, "public": self.public, "public_general_searched": self.public_general_searched, "results": self.results,
                 "searched": {source: sorted(handles) for source, handles in self.searched.items()}, "applied": self.applied,
                 "rate_status": self.rate_status, "rate_evidence": self.rate_evidence, "rate_key": self.rate_key,
                 "claim_evidence": self.claim_evidence, "claim_key": self.claim_key}
 
     def restore(self, prior: dict) -> None:
         self.clinic, self.public = prior.get("clinic"), prior.get("public")
+        self.public_general_searched = prior.get("public_general_searched", self.public is not None)
         self.results = prior.get("results") or {}
         self.applied = prior.get("applied") or []
         self.rate_status = prior.get("rate_status")
@@ -241,6 +252,8 @@ class DocumentRecovery:
                          for source in ("clinic", "public")}
 
     def revision(self, name: str) -> str:
+        if name == "find_public_documents":
+            return str((self.public is not None, self.public_general_searched))
         if name == "read_historical_claim_evidence":
             return self.claim_key or ""
         if name == "research_public_rates":

@@ -11,6 +11,7 @@ from app.core import staff_store
 from app.insurance import (collection_guidance, commercial_store, contract_requirements, encounter_summary,
                            identity, network_participation, visit_estimate)
 from app.insurance.collection.requirements import _cleared_with_source
+from app.insurance.prebooking_evidence import ESTIMATION_REFERENCE_BASES
 from app.insurance.stedi_benefits.fields import _stedi_entries, _dates_apply, _procedure
 from app.insurance.stedi_benefits.status import dated_rows
 
@@ -84,27 +85,29 @@ def _prospective_collection(practice_id: str, payer_id: str, benefits: dict, com
         and len(price.get("lines") or []) == 1
         and price["lines"][0].get("id") == lines[0]["id"]
         and visit_estimate.clinical_group(lines[0]["code"]) == "visit")
-    # Use the same service-bound daily copay proof as booked visits. The
-    # prospective path must independently establish the applicable OOP cap.
+    # Prospective daily copays require an independently established OOP cap.
     from app.insurance.collection.office_copay import diagnostic_day_copay_amount
+    from app.insurance.benefit_review import selected_service_blocker
     diagnostic_rows = price.get("lines") or []
+    diagnostic_amount = diagnostic_day_copay_amount(price, diagnostic_rows, {}, [], prospective=True)
     diagnostic_copay_candidate = (network_participation.is_nmct_practice(practice_id)
         and benefits.get("active") is True and identity.patient_benefits_bound(comparison)
         and in_network and not price.get("conditional") and not price.get("service_issues")
         and bool(lines) and [row.get("id") for row in diagnostic_rows] == [row["id"] for row in lines]
         and _diagnostic_copay_scope(diagnostic_rows)
-        and all(not row.get("conditions") and not (row.get("benefits") or {}).get("diagnosis_unverified_ids")
-                and type((row.get("benefits") or {}).get("oop_remaining_cents")) is int
-                and not (row.get("benefits") or {}).get("separate_copay_limit")
-                and (row.get("benefits") or {}).get("oop_balance_scope") not in
-                    {"family_rule_unverified", "family_fallback", "conflict"} for row in diagnostic_rows)
-        and bool(diagnostic_day_copay_amount(price, diagnostic_rows, {}, [])))
+        and selected_service_blocker("in_network", comparison, diagnostic_rows) is None
+        and all(not row.get("conditions") for row in diagnostic_rows)
+        and bool(diagnostic_amount))
     from app.insurance.prebooking_invariants import invariant_single_service
     invariant = (invariant_single_service(price) if not ready and network_participation.is_nmct_practice(practice_id)
         and benefits.get("active") is True and identity.patient_benefits_bound(comparison)
         and (in_network or out_of_network) and len(lines) == 1 and len(diagnostic_rows) == 1
         and diagnostic_rows[0].get("id") == lines[0]["id"] else None)
-    if not ready and not office_copay_candidate and not diagnostic_copay_candidate and not invariant:
+    from app.insurance.prebooking_percentage_floor import percentage_reference_floor
+    percentage_floor = (percentage_reference_floor(price) if not ready and in_network and benefits.get("active") is True
+                        and identity.patient_benefits_bound(comparison) and [row.get("id") for row in diagnostic_rows] == [row["id"] for row in lines]
+                        and selected_service_blocker("in_network", comparison, diagnostic_rows) is None else None)
+    if not ready and not office_copay_candidate and not diagnostic_copay_candidate and not invariant and not percentage_floor:
         return missing
     if office_copay_candidate:
         from app.insurance.prebooking_evidence import nonbinding_family_bound, nonbinding_oop_conflict
@@ -127,9 +130,7 @@ def _prospective_collection(practice_id: str, payer_id: str, benefits: dict, com
                            "review_reasons": [reason for reason in terms.get("review_reasons") or [] if reason not in immaterial]},
                        "issues": [issue for issue in row.get("issues") or [] if issue not in immaterial]}
                 price = {**price, "lines": [row]}
-    # The selected-service calculator proved that a separate copay bucket
-    # controls these charges. Keep the general medical limit in the returned
-    # payer facts, but prevent it from triggering a zero-collection override.
+    # Keep reported medical limits, while projecting the proven separate copay bucket.
     priced_rows = price.get("lines") or []
     if priced_rows and all(type((row.get("calculation") or {}).get("separate_copay_calculation_balance")) is int
                            for row in priced_rows):
@@ -149,6 +150,19 @@ def _prospective_collection(practice_id: str, payer_id: str, benefits: dict, com
         return {**missing, "reason": "The approved clinic collection policy could not be read."}
     office_copay_candidate = office_copay_candidate and (
         in_network or policy.get("allow_supported_oon_advance") is True)
+    if percentage_floor:
+        payment = (review or {}).get("payments") or {}
+        paid = payment.get("amount_cents") if payment.get("reference") else 0
+        if type(paid) is int and paid >= 0:
+            missing["_evidence_advance"] = {"amount_cents": max(0, percentage_floor["amount_cents"] - paid),
+                "method": "percentage_reference_floor", "evidence_ids": percentage_floor["benefit_evidence_ids"]}
+    if diagnostic_copay_candidate and not policy:
+        # Preserve the sourced cap for the later clinic-wide deposit safeguards.
+        payment = (review or {}).get("payments") or {}
+        paid = payment.get("amount_cents") if payment.get("reference") else 0
+        if type(paid) is int and paid >= 0:
+            missing["_evidence_advance"] = {"amount_cents": max(0, diagnostic_amount - paid),
+                "method": "diagnostic_day_copay", "evidence_ids": [(diagnostic_rows[0].get("benefits") or {}).get("copay_id")]}
     diagnostic_copay_candidate = diagnostic_copay_candidate and policy.get("mode") in {
         "collect_verified_copay", "collect_supported_advance"}
     invariant = invariant if invariant and (in_network or policy.get("allow_supported_oon_advance") is True) else None
@@ -240,8 +254,16 @@ def _prospective_collection(practice_id: str, payer_id: str, benefits: dict, com
         reason = ("Collect the reported fixed office copay as a refundable advance under the approved clinic policy. "
                   "The applicable out-of-pocket balance is unverified. Apply the advance to the processed claim and refund any excess.")
         complete_components = False
+    elif type(amount) is int and amount > 0 and basis == "diagnostic_day_copay":
+        if any(row.get("allowed_basis") in ESTIMATION_REFERENCE_BASES for row in diagnostic_rows):
+            basis = "refundable_reference_advance"
+            reason = ("Collect one payer-reported diagnostic copay as a refundable advance. The clinic approved pricing "
+                      "reference applies to the planned services. Reconcile the processed claim and refund any excess.")
+            complete_components = False
     elif (type(amount) is int and amount > 0 and basis in {"patient_obligations", "anticipated_services"}
-            and any(row.get("allowed_basis") == "prior_contract_reference" for row in price.get("lines") or [])):
+            and any(row.get("allowed_basis") in ESTIMATION_REFERENCE_BASES for row in price.get("lines") or [])
+            and (components.get("deductible_cents") != 0 or components.get("coinsurance_cents") != 0
+                 or any(row.get("allowed_basis") == "prior_contract_reference" for row in price.get("lines") or []))):
         basis = "refundable_reference_advance"
         reason = "Collect the calculated share as a refundable advance. An approved fee reference was used. Reconcile the advance after claim processing."
     return {"amount_cents": amount, "basis": basis, "reason": reason,

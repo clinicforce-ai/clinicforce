@@ -240,8 +240,7 @@ def retained_ordered_policy(source: dict, details: dict, day: str) -> dict | Non
 
 
 def replay(case: dict, practice: str, *, baseline: bool = False, agent: bool = False, live_scope=None) -> dict:
-    receipts = []
-    original_ask = None
+    receipts, original_ask = [], None
     archive_trace, other_receipts = {}, []
     if "saved_case" in case:
         primary, visit = retained_case(practice, case["saved_case"])
@@ -330,9 +329,9 @@ def replay(case: dict, practice: str, *, baseline: bool = False, agent: bool = F
             npi = next(iter(candidates))
             primary = {**primary, "provider": {**(primary.get("provider") or {}), "npi": npi}}
             scope_recovery = "raw_provider_verified"
-    from app.insurance import prebooking_aetna_snapshot
+    from app.insurance import prebooking_aetna_snapshot, prebooking_variable_copay
     snapshot_scope = "saved_case" in case and prebooking_aetna_snapshot.needs_retained_request(practice, payer_name, selected, pos, primary, day)
-    if "saved_case" in case and (not npi or agent or snapshot_scope):
+    if "saved_case" in case and (not npi or agent or snapshot_scope or prebooking_variable_copay.needs_proof(primary)):
         original_ask = original_ask or original_request(practice, primary)
         if original_ask:
             if not any(asked == original_ask and response.get("x12") == primary.get("x12") for asked, response in receipts):
@@ -378,6 +377,7 @@ def replay(case: dict, practice: str, *, baseline: bool = False, agent: bool = F
         scope_recovery = "verified_historical_encounter_context"
     else:
         return {"status": "historical_provider_scope_unresolved", **archive_trace}
+    primary = asyncio.run(prebooking_variable_copay.bind_retained_request(primary, original_ask, details, rendering, day, payer_name, stedi_financial.credentials(practice))) if original_ask and prebooking_variable_copay.needs_proof(primary) else primary
     payload = prebooking_271.recover(primary, details, npi) or dict(primary)
     payload["_service_payloads"] = {scope: prebooking_271.recover(item, details, npi) or item
                                     for scope, item in service.items()}
