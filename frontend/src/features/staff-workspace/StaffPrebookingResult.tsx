@@ -1,6 +1,6 @@
 import type { PrebookingEstimate, PrebookingPlan } from '../../services/api/prebooking-eligibility'
-import InsuranceCards from '../insurance-card/InsuranceCards'
-import { BenefitTerms } from './PrebookingAmount'
+import type { ReactNode } from 'react'
+import PrebookingAmount, { BenefitTerms } from './PrebookingAmount'
 import { isPrebookingRateReference } from './prebookingHints'
 import PrebookingPayerAnswers from './PrebookingPayerAnswers'
 
@@ -26,25 +26,17 @@ function issueText(issue: string) {
 export default function StaffPrebookingResult({
   result,
   plan,
-  ecwIntakeId,
-  ecwStatus,
-  cardRefresh,
+  safety,
   onEstimate,
 }: {
   result: PrebookingEstimate
   plan: PrebookingPlan
-  ecwIntakeId?: string | null
-  ecwStatus?: 'loading' | 'found' | 'unavailable'
-  cardRefresh?: number
+  safety?: ReactNode
   onEstimate: (estimate: PrebookingEstimate) => void
 }) {
-  const address = result.patient_address
-  const registration = result.patient_registration
   const labels = new Map(
     plan.groups.flatMap((group) => group.codes.map((item) => [item.code, item.label] as const)),
   )
-  const locality = [address?.city, address?.state].filter(Boolean).join(', ')
-  const localityAndPostal = [locality, address?.postal_code].filter(Boolean).join(' ')
   const patient =
     result.patient_min_cents != null && result.patient_max_cents != null
       ? result.patient_min_cents === result.patient_max_cents
@@ -83,23 +75,25 @@ export default function StaffPrebookingResult({
             ? 'Insurer rejected inquiry'
             : 'Insurer gave no coverage answer'
   const resultLabel =
-    result.collection.decision === 'protected'
-      ? 'Billing protection applies'
-      : result.collection.decision === 'deferred'
-        ? 'Claim-first collection'
-        : result.collection.decision === 'partial'
-          ? 'Partial collection'
-          : result.collection.decision === 'self_pay'
-            ? 'Self-pay estimate'
-            : result.collection.amount_cents == null
-              ? 'Collection amount not calculated'
-              : result.collection.decision === 'deposit'
-                ? 'Refundable clinic deposit'
-                : priced
-                  ? result.estimate_status === 'conditional'
-                    ? 'Conditional estimate'
-                    : 'Estimate ready'
-                  : 'Arrival amount ready'
+    result.collection.basis === 'verified_zero_share'
+      ? 'Verified $0 patient responsibility'
+      : result.collection.decision === 'protected'
+        ? 'Billing protection applies'
+        : result.collection.decision === 'deferred'
+          ? 'Claim-first collection'
+          : result.collection.decision === 'partial'
+            ? 'Partial collection'
+            : result.collection.decision === 'self_pay'
+              ? 'Self-pay estimate'
+              : result.collection.amount_cents == null
+                ? 'Collection amount not calculated'
+                : result.collection.decision === 'deposit'
+                  ? 'Refundable clinic deposit'
+                  : priced
+                    ? result.estimate_status === 'conditional'
+                      ? 'Conditional estimate'
+                      : 'Estimate ready'
+                    : 'Arrival amount ready'
   const chosenReferences = result.deposit_lines?.length
     ? result.deposit_lines
     : (result.pricing_reference_lines ?? [])
@@ -118,64 +112,26 @@ export default function StaffPrebookingResult({
               : null
 
   return (
-    <section
-      className="staff-panel prebooking-result"
-      role="status"
-      aria-live="polite"
-      aria-labelledby="prebooking-result-title"
-    >
-      <section className="prebooking-registration" aria-label="Patient registration details">
-        <p className="staff-eyebrow">Patient registration details</p>
-        {registration && result.patient_given_name && result.patient_family_name ? (
-          <>
-            <h2>
-              {result.patient_family_name}, {result.patient_given_name}
-            </h2>
-            {address && (
-              <address className="prebooking-patient-address">
-                {address.line1 && <span>{address.line1}</span>}
-                {address.line2 && <span>{address.line2}</span>}
-                {localityAndPostal && <span>{localityAndPostal}</span>}
-                {address.country && <span>{address.country}</span>}
-              </address>
-            )}
-            <dl className="prebooking-registration-fields">
-              <div>
-                <dt>Member status</dt>
-                <dd>{coverageLabel}</dd>
-              </div>
-              <div>
-                <dt>Date of birth</dt>
-                <dd>{result.patient_birth_date}</dd>
-              </div>
-              <div>
-                <dt>Gender</dt>
-                <dd>{registration.gender || 'Not provided'}</dd>
-              </div>
-              <div>
-                <dt>Relationship to subscriber</dt>
-                <dd>{registration.relationship || 'Not provided'}</dd>
-              </div>
-              <div>
-                <dt>Member ID</dt>
-                <dd>{registration.member_id || 'Not provided'}</dd>
-              </div>
-              <div>
-                <dt>Email</dt>
-                <dd>{registration.email || 'Not provided by insurer'}</dd>
-              </div>
-            </dl>
-            <p className="staff-small staff-muted">
-              ClinicForce used these payer details for this decision.
-            </p>
-          </>
-        ) : (
-          <p>
-            The insurer did not return one patient matching this member ID and birth date.
-            Registration details are unavailable.
+    <section className="staff-panel prebooking-result" aria-labelledby="prebooking-result-title">
+      <header className="prebooking-result-header">
+        <div>
+          <h2 id="prebooking-result-title">Financial results</h2>
+          <p className="staff-small staff-muted">
+            {result.payer}
+            {result.plan_name ? ` · ${result.plan_name}` : ''} · Checked for {result.checked_on}
           </p>
-        )}
-      </section>
+        </div>
+      </header>
+      <PrebookingAmount
+        staffDecisionLabel={resultLabel}
+        amount={result.collection.amount_cents}
+        message={result.collection.reason}
+        decision={result.collection.decision}
+        scenario={result.collection.scenario}
+        responsibility={result.collection.estimated_patient_responsibility_cents}
+        collectionBasis={result.collection.basis}
+      />
+      {safety}
       {result.planning_provisional && (
         <p className="staff-alert" role="note">
           ClinicForce used an assumed EMG/NCS scope to explore this visit. The displayed patient
@@ -183,41 +139,36 @@ export default function StaffPrebookingResult({
           details are confirmed and the insurer is checked again.
         </p>
       )}
-      <section className="prebooking-card-result" aria-label="Insurance card preview">
-        {ecwStatus === 'loading' && (
-          <p role="status">Checking NMCT eCW for an existing insurance card…</p>
-        )}
-        {ecwIntakeId && (
-          <InsuranceCards
-            key={`${ecwIntakeId}:${cardRefresh || 0}`}
-            intakeId={ecwIntakeId}
-            background
-            inline
-          />
-        )}
-        {ecwStatus === 'unavailable' && (
-          <p className="staff-small staff-muted">
-            No matching NMCT eCW card is available. Staff can request a card from the caller below.
-          </p>
-        )}
-      </section>
-      <header className="prebooking-result-header">
-        <div>
-          <p className="staff-eyebrow">Check before booking</p>
-          <h2 id="prebooking-result-title">Prospective visit estimate</h2>
-          <p className="staff-small staff-muted">
-            {result.patient_given_name && result.patient_family_name
-              ? `${result.patient_given_name} ${result.patient_family_name}`
-              : 'Name not retrieved'}
-            {' · '}
-            {result.payer}
-            {result.plan_name ? ` · ${result.plan_name}` : ''} · Checked for {result.checked_on}
-          </p>
+      <div className="prebooking-cost-grid">
+        <div className="prebooking-cost-card">
+          <span>Total estimated visit cost</span>
+          <strong>{money(result.allowed_total_cents)}</strong>
+          <small>
+            {!allowedCostAvailable
+              ? 'Applicable allowed cost could not be calculated.'
+              : result.network_status === 'out_of_network'
+                ? 'Payer allowance for selected services'
+                : result.lines.some((line) => isPrebookingRateReference(line.rate_basis))
+                  ? 'Estimated cost includes approved fee references'
+                  : 'Allowed cost for selected services'}
+          </small>
         </div>
-        <span className={`prebooking-result-badge ${priced ? 'is-ready' : 'needs-review'}`}>
-          {resultLabel}
-        </span>
-      </header>
+        <div className="prebooking-cost-card is-patient">
+          <span>Estimated patient responsibility</span>
+          <strong>{patient || 'Not calculated'}</strong>
+          <small>
+            {patient
+              ? 'Estimated insured share before verified payments.'
+              : 'Complete member cost sharing is undetermined.'}
+          </small>
+        </div>
+      </div>
+      {!priced && result.issues[0] && result.issues[0] !== result.coverage.message && (
+        <div className="prebooking-unavailable" role="note">
+          <strong>Remaining estimate limitation</strong>
+          <span>{issueText(result.issues[0])}</span>
+        </div>
+      )}
       <div className="prebooking-status-row">
         <div>
           <span>Coverage</span>
@@ -295,9 +246,16 @@ export default function StaffPrebookingResult({
           <p>
             <strong>What to say:</strong> “{result.payer_call.script}”
           </p>
-          <p className="staff-small staff-muted">
-            Use the payer’s response to reconcile the patient balance.
-          </p>
+          {result.payer_call.question_impacts?.length ? (
+            <ol className="prebooking-question-impacts">
+              {result.payer_call.question_impacts.map(({ question, impact }, index) => (
+                <li key={`${index}:${question}`}>
+                  <strong>{question}</strong>
+                  <p>{impact}</p>
+                </li>
+              ))}
+            </ol>
+          ) : null}
           {result.payer_answer_verification && !result.recovery_pending && (
             <PrebookingPayerAnswers
               key={result.payer_answer_verification.verification_token}
@@ -347,40 +305,6 @@ export default function StaffPrebookingResult({
             ))}
           </ol>
         </section>
-      )}
-      {allowedCostAvailable ? (
-        <div className="prebooking-cost-grid">
-          <div className="prebooking-cost-card">
-            <span>Total estimated visit cost</span>
-            <strong>{money(result.allowed_total_cents)}</strong>
-            <small>
-              {result.network_status === 'out_of_network'
-                ? 'Payer allowance for selected services'
-                : result.lines.some((line) => isPrebookingRateReference(line.rate_basis))
-                  ? 'Estimated cost includes approved fee references'
-                  : 'Allowed cost for selected services'}
-            </small>
-          </div>
-          <div className="prebooking-cost-card is-patient">
-            <span>Estimated patient share</span>
-            <strong>{patient || 'Not calculated'}</strong>
-            <small>
-              {patient
-                ? 'See the collection decision above for the amount due at the visit.'
-                : 'The selected service has a clinic rate, but member cost sharing could not be calculated.'}
-            </small>
-          </div>
-        </div>
-      ) : null}
-      {!priced && (
-        <div className="prebooking-unavailable" role="note">
-          <strong>
-            {allowedCostAvailable
-              ? 'Estimated patient share not calculated.'
-              : 'Total insured visit cost not calculated.'}
-          </strong>
-          <span>{issueText(result.issues[0] || result.coverage.message)}</span>
-        </div>
       )}
       {priced && result.plan_total_cents != null && (
         <div className="prebooking-share">

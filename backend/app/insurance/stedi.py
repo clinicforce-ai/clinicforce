@@ -102,8 +102,12 @@ class Client:
         if not isinstance(payload, dict):
             payload = {}
         if response.is_error:
+            # A server/gateway failure without a payer response cannot prove
+            # the eligibility submission never reached Stedi or the payer.
+            uncertain = (response.status_code == 504 or response.status_code >= 500
+                         and not (payload.get("errors") or payload.get("x12")))
             return {"outcome": "payer_error" if response.status_code < 500 else "unavailable", "http_status": response.status_code,
-                    "submission_state": "uncertain" if response.status_code == 504 else "confirmed_failure",
+                    "submission_state": "uncertain" if uncertain else "confirmed_failure",
                     "payload": payload, "message": str(payload.get("message") or "Stedi could not complete this eligibility check.")}
         return {"outcome": "complete", "http_status": response.status_code, "payload": payload,
                 "check_id": payload.get("id") if isinstance(payload.get("id"), str) else None,

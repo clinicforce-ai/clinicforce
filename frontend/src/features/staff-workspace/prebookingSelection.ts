@@ -1,4 +1,7 @@
-import type { PrebookingPlan } from '../../services/api/prebooking-eligibility'
+import type {
+  PrebookingPlan,
+  PrebookingVisitClassification,
+} from '../../services/api/prebooking-eligibility'
 import { nerveCodeForStudyCount } from '../commercial-estimate/service-code'
 
 export function defaultSelection(plan: PrebookingPlan): Record<string, number> {
@@ -33,4 +36,57 @@ export function withStudyCount(
     ),
     ...(code ? { [code]: 1 } : {}),
   }
+}
+
+export function reconciledPlan(
+  plan: PrebookingPlan,
+  scope: PrebookingVisitClassification,
+): PrebookingPlan {
+  const effective = Object.fromEntries(
+    scope.selected_services.map(({ code, units }) => [code, units]),
+  )
+  const officeFamily = scope.effective === 'new' ? /^9920[2-5]$/ : /^9921[2-5]$/
+  const groups = plan.groups
+    .map((group) => ({
+      ...group,
+      codes: group.codes
+        .filter(
+          (row) =>
+            !/^992(?:0[2-5]|1[2-5])$/.test(row.code) ||
+            scope.effective === 'unknown' ||
+            officeFamily.test(row.code),
+        )
+        .map((row) => ({
+          ...row,
+          selected_by_default: row.code in effective,
+          default_units: effective[row.code] ?? row.default_units,
+        })),
+    }))
+    .filter((group) => group.codes.length || !group.label.startsWith('Office visit'))
+  const missing = scope.selected_services.filter(
+    ({ code }) => !groups.some((group) => group.codes.some((row) => row.code === code)),
+  )
+  for (const { code, units } of missing) {
+    const isOffice = /^992(?:0[2-5]|1[2-5])$/.test(code)
+    groups.unshift({
+      label: isOffice ? 'Office visit included in estimate' : 'Confirmed planned service',
+      description: 'Service scope used in the completed estimate.',
+      selection_mode: 'single',
+      codes: [
+        {
+          code,
+          label: isOffice ? 'Office visit' : 'Planned service',
+          reason:
+            isOffice && scope.correction
+              ? 'Returning-patient office baseline supported by eCW visit history.'
+              : 'Service scope used in this estimate.',
+          role: isOffice ? 'consultation' : 'procedure',
+          service_type: isOffice ? '98' : null,
+          selected_by_default: true,
+          default_units: units,
+        },
+      ],
+    })
+  }
+  return { ...plan, groups }
 }

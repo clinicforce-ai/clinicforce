@@ -163,6 +163,7 @@ def test_prebooking_agent_recovers_raw_office_copay_and_reference(monkeypatch):
     assert result["collection"]["amount_cents"] == 500
     assert result["collection"]["estimated_patient_responsibility_cents"] == 500
     assert result["payer_call"] is None
+    assert ["confirm_calculated_arrival"] in model_calls
 
 
 @pytest.mark.parametrize("request_more_evidence", [False, True, "historical"])
@@ -718,3 +719,19 @@ def test_raw_271_route_alias_can_restore_omitted_financial_rows():
     assert enriched and any(row.get("code") == "B" for row in enriched["_prebooking_raw_rows"])
     unverified = {**payload, "x12": payload["x12"].replace("PI*QDTRP", "PI*UNRELATED")}
     assert prebooking_271.recover(unverified, PERSON, NPI) is None
+
+
+def test_calculator_failure_is_explicitly_unavailable_not_claim_first(monkeypatch):
+    app, _, _ = fixture_app(monkeypatch)
+    monkeypatch.setattr(staff_prebooking, "reprice", AsyncMock(return_value=(None, payer_response("98"), set())))
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post("/api/staff/prebooking-estimate/check", json=REQUEST)
+        assert response.status_code == 200
+        return response.json()
+
+    result = asyncio.run(run())
+    assert result["collection"]["decision"] == "unavailable"
+    assert result["collection"]["amount_cents"] is None
+    assert result["recovery_reason"] == "calculation_evidence"

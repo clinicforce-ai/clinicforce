@@ -8,6 +8,8 @@ import hashlib
 import json
 import os
 
+import httpx
+
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from psycopg import Error as DatabaseError
@@ -48,6 +50,17 @@ async def fallback(value: PrebookingEstimateRequest, actor: dict, *, pending: st
     }
 
 
+async def calculation_unavailable(value: PrebookingEstimateRequest, actor: dict) -> dict:
+    from app.insurance import prebooking_runtime
+    body = await fallback(value, actor)
+    message = "ClinicForce could not calculate the visit estimate. Contact clinic support to restore the calculation and review existing Stedi activity before starting another check."
+    body["coverage"]["message"] = body["collection"]["reason"] = message
+    body["recovery_reason"] = "calculation_evidence"
+    if (execution := prebooking_runtime.current.get()) and execution.job_id and execution.job_attempt < 4:
+        body["_recovery_restartable"] = True
+    return body
+
+
 async def _execute(job: dict, *, reclaimed: bool = False) -> JSONResponse:
     from app.api.routers.staff_flow.staff_prebooking import execute_prebooking
 
@@ -64,6 +77,10 @@ async def _execute(job: dict, *, reclaimed: bool = False) -> JSONResponse:
             result = await execute_prebooking(value, {**verified_actor, "_recovery_attempt": job["attempts"],
                 "_recovery_checkpoint": job.get("checkpoint") or {}}, job_id=job["id"])
             body = json.loads(result.body)
+    except (DatabaseError, httpx.RequestError, TimeoutError):
+        collection_event("prebooking_job_stopped", stage="prebooking", reason_code="retryable_source_failure")
+        body = await fallback(value, actor)
+        body["_recovery_restartable"] = job["attempts"] < 4
     except Exception:
         collection_event("prebooking_job_stopped", stage="prebooking", reason_code="source_failure")
         body = await fallback(value, actor)
@@ -72,13 +89,15 @@ async def _execute(job: dict, *, reclaimed: bool = False) -> JSONResponse:
     answer_scope = body.pop("_payer_answer_scope", None)
     if actor.get("patient_self_service"):
         body["clinic_name"] = actor["practice_name"]
-    continuable = body.pop("_recovery_continuable", False) or (body.get("benefit_review") or {}).get("stop_reason") in {
+    restartable = body.pop("_recovery_restartable", False)
+    continuable = body.pop("_recovery_continuable", False) or restartable or (body.get("benefit_review") or {}).get("stop_reason") in {
         "request_deadline", "tool_budget_exhausted"}
     if continuable and job["attempts"] < 4:
         pending = await fallback(value, actor, pending=job["id"])
         if actor.get("patient_self_service"):
             pending["clinic_name"] = actor["practice_name"]
-        if await run_in_threadpool(store.defer, job, pending):
+        defer_options = {"allow_restart": True} if restartable else {}
+        if await run_in_threadpool(store.defer, job, pending, **defer_options):
             deferred_trace = request_id.set(actor.get("audit_request_id") or request_id.get())
             try:
                 collection_event("prebooking_job_deferred", stage="prebooking", reason_code="recovery_continues")

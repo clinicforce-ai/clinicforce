@@ -74,7 +74,7 @@ async def execute_prebooking(value: PrebookingEstimateRequest, staff: dict, *, j
         "member_identifier_supplied": bool(value.member_id), "insurer_supplied": bool(value.insurer_text or value.payer_id),
         "explicit_service_date": bool(value.service_date), "selected_service_count": len(value.selected_services),
         "patient_portal": staff.get("patient_self_service") is True,
-    }, job_id=job_id, budget_seconds=140 if job_id else 42,
+    }, role="eligibility_identity_specialist", job_id=job_id, budget_seconds=140 if job_id else 42,
         checkpoint=staff.get("_recovery_checkpoint") or {}, job_attempt=staff.get("_recovery_attempt", 1))
     token = prebooking_runtime.current.set(execution)
     try:
@@ -124,7 +124,7 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
                         prebooking_card_resume.begin, staff, config[0], value, chosen)
                 except (DatabaseError, intake_links_store.UploadLinkError, KeyError):
                     collection_event("prebooking_card_resume", stage="link_creation", outcome="source_unavailable")
-        return JSONResponse(answer, headers=_staff.NO_STORE)
+        return JSONResponse({**answer, "visit_classification": prebooking_office_history.classification(value.visit_type, details, lines)}, headers=_staff.NO_STORE)
     if details.get("payment_preference") == "self_pay":
         known_policy = ecw_policy or await prebooking_ecw.policy(
             staff["practice_id"], details, service_date, portal_patient_id=portal_patient_id)
@@ -350,7 +350,7 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
             "patient_question": ("Which insurer and member ID are printed on your current insurance card?"
                                  if coverage["status"] != "active_today" and (not details["member_id"]
                                      or prebooking_recovery.codes(payload) & prebooking_recovery.IDENTITY_CODES) else None),
-            "issues": []}
+            "issues": [], "visit_classification": prebooking_office_history.classification(value.visit_type, details, lines)}
     if coverage["status"] == "payer_rejected" and coverage["message"] in {
             "The insurer rejected the submitted member details. Check the insurance card and try again.",
             "The insurer rejected this inquiry. Check the card details and try again."}:
@@ -394,7 +394,7 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
         base["collection"]["reason"] += " " + coverage["message"]
         answer = {**base, "issues": [coverage["message"]]}
         return JSONResponse(await run_in_threadpool(prebooking_cash.finalize, answer, staff["practice_id"], payer, service_date, lines, payload), headers=_staff.NO_STORE)
-    lines = await prebooking_office_history.adjust(details, staff["practice_id"], service_date, context, ecw_policy, lines)
+    lines, base["visit_classification"] = await prebooking_office_history.resolve(value.visit_type, details, staff["practice_id"], service_date, context, ecw_policy, lines)
     prebooking_progress.publish("checking_benefits")
     from app.insurance import prebooking_variable_copay
     practitioner_recovery = ((context or {}).get("place_of_service") == "11" and any(visit_estimate.clinical_group(row["code"]) == "visit" for row in lines)
@@ -474,11 +474,7 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
         payload=payload, service_date=service_date, lines=lines, client=client, check_ids=check_ids,
         unresolved=unresolved_categories, provisional=planning_provisional, uncertain=uncertain_service, inquiry_date=inquiry_date, ecw_policy=ecw_policy, portal=patient_self_service)
     if estimate is None:
-        reason = "ClinicForce could not calculate an insured price from the returned service evidence."
-        base["collection"]["reason"] += " " + reason
-        base["collection_blocker"] = reason
-        answer = {**base, "issues": [reason], "financial_gaps": ["calculation_evidence"]}
-        return JSONResponse(await run_in_threadpool(prebooking_cash.finalize, answer, staff["practice_id"], payer, service_date, lines, payload), headers=_staff.NO_STORE)
+        return JSONResponse(await prebooking_jobs.calculation_unavailable(value, staff), headers=_staff.NO_STORE)
     if unresolved_categories:
         estimate["_unresolved_service_categories"] = sorted(unresolved_categories, key=lambda value: value or "")
         estimate.setdefault("financial_gaps", []).append("service_coverage")
@@ -496,5 +492,5 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
     append_estimate_issues(estimate, issues)
     answer = {**base, **estimate}
     answer["collection_blocker"] = estimate.get("collection_blocker") or base.get("collection_blocker")
-    await prebooking_scenario_decision.review(answer, staff["practice_id"], payer, lines, payload)
-    return JSONResponse(await run_in_threadpool(prebooking_cash.finalize, answer, staff["practice_id"], payer, service_date, lines, payload), headers=_staff.NO_STORE)
+    return JSONResponse(await prebooking_scenario_decision.finalize_with_review(
+        answer, staff["practice_id"], payer, service_date, lines, payload), headers=_staff.NO_STORE)

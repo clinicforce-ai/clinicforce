@@ -12,12 +12,18 @@ from app.insurance.stedi_request_scope import same_request
 ROOT = 'https://manager.us.stedi.com/2024-04-01/eligibility-manager/eligibility-checks'
 
 
-async def reconcile(client, body):
-    """No POST. Require a unique original request and an actual manager reply."""
+async def reconcile(client, body, *, reserved_at: str, aliases: dict | None = None):
+    """No POST. Require a unique exact manager receipt within this submission window."""
     settings = getattr(client, 'settings', None)
     if not settings or settings.mode != 'production' or not settings.api_key or client.transport is not None:
         return None
-    cutoff = datetime.now(timezone.utc) - timedelta(minutes=15)
+    try:
+        cutoff = datetime.fromisoformat(reserved_at.replace('Z', '+00:00'))
+        if cutoff.tzinfo is None:
+            return None
+    except (ValueError, TypeError, AttributeError):
+        return None
+    latest = cutoff + timedelta(minutes=15)
     params, found, seen = {'pageSize': 100}, [], set()
     subscriber = body.get('subscriber') or {}
     try:
@@ -34,22 +40,29 @@ async def reconcile(client, body):
                             or identity.birth_date(row.get('subscriberDateOfBirth')) != identity.birth_date(subscriber.get('dateOfBirth'))):
                         continue
                     seen.add(receipt)
-                    submitted = datetime.fromisoformat(str(row.get('submittedAt') or row.get('createdAt') or '').replace('Z', '+00:00'))
-                    if submitted < cutoff:
+                    try:
+                        submitted = datetime.fromisoformat(str(row.get('submittedAt') or row.get('createdAt') or '').replace('Z', '+00:00'))
+                        if not submitted.tzinfo or not cutoff <= submitted <= latest:
+                            continue
+                    except (ValueError, TypeError):
                         continue
                     original = await reader.get(f'{ROOT}/{receipt}/v4/request')
                     original.raise_for_status()
-                    if not same_request(original.json()['document'], body):
+                    if not same_request(original.json()['document'], body, aliases):
                         continue
                     response = await reader.get(f'{ROOT}/{receipt}/v4/response')
                     response.raise_for_status()
                     payload = response.json()['document']
-                    if isinstance(payload, dict):
-                        found.append(payload)
+                    if isinstance(payload, dict) and payload.get('id') in (None, receipt):
+                        found.append({**payload, 'id': receipt})
                 token = data.get('nextPageToken')
-                if not token or token == params.get('pageToken'):
+                if not token:
                     break
+                if token == params.get('pageToken'):
+                    return None
                 params['pageToken'] = token
+            else:
+                return None  # A partial history scan cannot establish receipt uniqueness.
     except (httpx.HTTPError, ValueError, TypeError, KeyError):
         return None
     if len(found) == 1:

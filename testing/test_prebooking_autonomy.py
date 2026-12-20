@@ -520,3 +520,86 @@ def test_ecw_coverage_class_preserves_public_plan_identifier(monkeypatch):
     recovered = asyncio.run(prebooking_ecw._coverage_record(None, "", "", patient, details, coverage))
     assert recovered["plan_classes"][0]["type"] == "plan"
     assert prebooking_plan_identity.from_coverage(recovered)["cms_plan_id"] == "H9999-001"
+
+
+def test_uncertain_submission_is_not_retried_even_with_retryable_http_status():
+    # A transport failure may expose 503 from a proxy after the transaction was submitted.
+    reply = {"outcome": "unavailable", "http_status": 503, "submission_state": "uncertain", "payload": {}}
+    assert not prebooking_recovery._retryable(reply)
+    reply["payload"] = {"errors": [{"code": "42", "followupAction": "Resubmission Allowed"}]}
+    assert not prebooking_recovery._retryable(reply)
+
+
+def test_member_first_recovers_single_bound_raw_subscriber_without_another_paid_request():
+    from app.insurance import prebooking
+    from testing.test_prebooking_financial_agent import DAY, NPI, PERSON, PAYER, RAW, payer_response
+    details = {**PERSON, "given_name": "", "family_name": ""}
+    payload = payer_response("30", x12=RAW)
+    payload["subscriber"] = {"dateOfBirth": PERSON["birth_date"], "memberId": PERSON["member_id"]}
+    gateway = SimpleNamespace(check=AsyncMock(return_value={"outcome": "complete", "payload": payload}))
+    result = asyncio.run(prebooking_recovery.check(gateway, details, PAYER,
+        {"npi": NPI}, DAY, [], retry=True))
+    recovered = prebooking.fill_payer_name(result["payload"], details)
+    assert prebooking.matches_identity(result["payload"], recovered)
+    assert recovered["given_name"].casefold() == PERSON["given_name"].casefold()
+    assert set(result["payload"]["subscriber"]["name"]["person"]) == {"firstName", "lastName"}
+    assert prebooking.evaluate(result["payload"], recovered, DAY)["status"] == "active_today"
+    gateway.check.assert_awaited_once()
+
+
+def test_conflicting_structured_and_raw_patient_names_do_not_authorize_collection():
+    from app.insurance import prebooking
+    from testing.test_prebooking_financial_agent import DAY, NPI, PERSON, PAYER, RAW, payer_response
+    details = {**PERSON, "given_name": "", "family_name": ""}
+    payload = payer_response("30", x12=RAW.replace("EXAMPLE*PAT", "DIFFERENT*OTHER"))
+    gateway = SimpleNamespace(check=AsyncMock(return_value={"outcome": "complete", "payload": payload}))
+    reply = asyncio.run(prebooking_recovery.check(gateway, details, PAYER, {"npi": NPI}, DAY, []))
+    recovered = prebooking.fill_payer_name(reply["payload"], details)
+    assert not prebooking.matches_identity(reply["payload"], recovered)
+    assert prebooking.evaluate(reply["payload"], recovered, DAY)["status"] == "needs_review"
+    assert prebooking_recovery.failure_kind(reply) == "patient_identity"
+
+
+def test_completed_nameless_member_reply_can_recover_identity_with_materially_corrected_request(monkeypatch):
+    import httpx
+    from app.api.routers.staff_flow import staff_prebooking
+    from testing.test_prebooking_financial_agent import fixture_app, PERSON, REQUEST, payer_response
+    from app.insurance import stedi
+
+    app, _, _ = fixture_app(monkeypatch)
+    original = stedi.Client.check
+    attempts = []
+
+    async def submit(body):
+        attempts.append(body)
+        if len(attempts) == 1:
+            payload = payer_response("30")
+            payload["subscriber"].pop("name")
+            return {"outcome": "complete", "payload": payload}
+        return await original(body)
+
+    lookup = AsyncMock(return_value=staff_prebooking.prebooking_identity.Resolution("matched", {**PERSON, "relationship": "self"}))
+    monkeypatch.setattr(staff_prebooking.prebooking_identity_recovery, "discover", lookup)
+    monkeypatch.setattr(stedi.Client, "check", AsyncMock(side_effect=submit))
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            return await client.post("/api/staff/prebooking-estimate/check", json=REQUEST)
+
+    reply = asyncio.run(run())
+    assert reply.status_code == 200
+    result = reply.json()
+    assert result["coverage"]["status"] == "active_today" and result["collection"]["amount_cents"] == 500
+    assert len(attempts) == 3 and "name" not in attempts[0]["subscriber"]
+    assert attempts[1]["subscriber"]["name"]["person"]["firstName"] == PERSON["given_name"]
+    lookup.assert_awaited_once()
+
+
+def test_raw_aaa_do_not_resubmit_overrides_permission_in_structured_error():
+    from testing.test_prebooking_financial_agent import DAY, NPI, PERSON, PAYER, RAW
+    body = {"errors": [{"code": "42", "location": "SUBSCRIBER_BENEFITS", "followupAction": "Resubmission Allowed"}],
+            "x12": RAW.replace("SE*", "AAA*N**42*N~SE*")}
+    gateway = SimpleNamespace(check=AsyncMock(return_value={"outcome": "payer_error", "payload": body}))
+    reply = asyncio.run(prebooking_recovery.check(gateway, PERSON, PAYER, {"npi": NPI}, DAY, [], retry=True))
+    gateway.check.assert_awaited_once()
+    assert not prebooking_recovery._retryable(reply)

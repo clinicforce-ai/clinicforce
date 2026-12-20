@@ -333,8 +333,8 @@ def _same_percent(left, right) -> bool:
         return False
 
 
-def medicare_subscriber_identity(payload: dict, details: dict) -> dict | None:
-    """Read one exact self subscriber from a trusted retained Medicare 271."""
+def _raw_self_subscriber(payload: dict) -> dict | None:
+    """Read one unambiguous self subscriber from its own payer 271."""
     segments, _, _ = _segments(payload.get("x12"))
     if ([row[:2] for row in segments if row[0] == "ST"] != [["ST", "271"]]
             or any(row[0] == "AAA" and len(row) > 1 and row[1] == "N" for row in segments)):
@@ -353,20 +353,64 @@ def medicare_subscriber_identity(payload: dict, details: dict) -> dict | None:
         elif row[:2] == ["DMG", "D8"] and loop == "22" and len(row) > 2:
             dates.append(identity.birth_date(row[2]))
     payer = payload.get("payer") or {}
+    from app.insurance.prebooking_requirements import bound_route_ids
     payer_ids = {identity.normalized(payload.get("payerId")), identity.normalized(payer.get("identification"))}
-    if (len(payers) != 1 or not payers[0] or payers[0] not in payer_ids or len(subscribers) != 1
-            or dates != [details["birth_date"]]):
+    if (len(payers) != 1 or not payers[0] or payers[0] not in payer_ids | bound_route_ids(payload)
+            or len(subscribers) != 1 or len(dates) != 1 or not dates[0]):
         return None
     first, last, member = subscribers[0]
-    saved = payload.get("subscriber") or {}
+    if not identity.normalized(member) or any(not value.strip() or len(value) > 100
+            or any(ord(char) < 32 for char in value) for value in (first, last)):
+        return None
+    return {"memberId": member, "dateOfBirth": dates[0],
+            "name": {"person": {"firstName": first.strip(), "lastName": last.strip()}}}
+
+
+def _subscriber_conflict(saved: dict, raw: dict) -> bool:
     from app.insurance import commercial
     name = commercial.payer_person(saved)
-    if (identity.normalized(member) != identity.normalized(details.get("member_id"))
-            or (saved.get("memberId") and identity.normalized(saved["memberId"]) != identity.normalized(member))
-            or (saved.get("dateOfBirth") and identity.birth_date(saved["dateOfBirth"]) != dates[0])
-            or any(name.get(field) and identity.normalized(name[field]) != identity.normalized(value)
-                   for field, value in (("firstName", first), ("lastName", last)))
-            or any(not value.strip() or len(value) > 100 or any(ord(char) < 32 for char in value)
-                   for value in (first, last))):
+    return bool((saved.get("memberId") and identity.normalized(saved["memberId"]) != identity.normalized(raw["memberId"]))
+            or (saved.get("dateOfBirth") and identity.birth_date(saved["dateOfBirth"]) != raw["dateOfBirth"])
+            or any(name.get(field) and identity.normalized(name[field]) != identity.normalized(raw["name"]["person"][field])
+                   for field in ("firstName", "lastName")))
+
+
+def medicare_subscriber_identity(payload: dict, details: dict) -> dict | None:
+    """Read one exact self subscriber from a trusted retained Medicare 271."""
+    raw = _raw_self_subscriber(payload)
+    if not raw or raw["dateOfBirth"] != details["birth_date"] or identity.normalized(raw["memberId"]) != identity.normalized(details.get("member_id")):
         return None
-    return {**details, "given_name": first.strip(), "family_name": last.strip(), "relationship": "self"}
+    if _subscriber_conflict(payload.get("subscriber") or {}, raw):
+        return None
+    return {**details, "given_name": raw["name"]["person"]["firstName"],
+            "family_name": raw["name"]["person"]["lastName"], "relationship": "self"}
+
+
+def recover_self_subscriber(payload: dict, details: dict, provider_npi: str) -> dict:
+    """Merge only missing structured identity from the current independently bound 271."""
+    from app.insurance import commercial
+    if (details.get("relationship") == "dependent" or payload.get("dependent") or payload.get("dependents")
+            or not details.get("member_id") or not details.get("birth_date")
+            or raw_provider_npis(payload) != {provider_npi}):
+        return payload
+    raw = _raw_self_subscriber(payload)
+    if not raw:
+        return payload
+    saved = payload.get("subscriber") or {}
+    if not isinstance(saved, dict):
+        return payload
+    entered = {"memberId": details["member_id"], "dateOfBirth": details["birth_date"],
+               "name": {"person": {"firstName": details.get("given_name"), "lastName": details.get("family_name")}}}
+    if _subscriber_conflict(saved, raw) or _subscriber_conflict(entered, raw):
+        return {**payload, "_prebooking_identity_conflict": True}
+    name = commercial.payer_person(saved)
+    if all(saved.get(key) for key in ("memberId", "dateOfBirth")) and all(name.get(key) for key in ("firstName", "lastName")):
+        return payload
+    source_name = saved.get("name") if isinstance(saved.get("name"), dict) else {}
+    existing_person = source_name.get("person") if isinstance(source_name.get("person"), dict) else {}
+    person_name = {**raw["name"]["person"], **{key: name[key] for key in ("firstName", "lastName", "middleName") if name.get(key)},
+                   **{key: existing_person[key] for key in ("prefix", "suffix") if existing_person.get(key)}}
+    subscriber = {**saved, "memberId": saved.get("memberId") or raw["memberId"],
+                  "dateOfBirth": saved.get("dateOfBirth") or raw["dateOfBirth"],
+                  "name": {**source_name, "person": person_name}}
+    return {**payload, "subscriber": subscriber, "_prebooking_identity_source": "raw_271"}

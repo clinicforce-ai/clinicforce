@@ -91,8 +91,10 @@ try {
   await registration.getByText('Example, Pat').waitFor()
   assert.match(await registration.innerText(), /100 Example Ave.*Albany, NY 12207/s)
   assert.match(await registration.innerText(), /SYNTHETIC123.*pat@example.invalid/s)
-  const amount = page.getByText('Amount to pay at the visit').locator('..')
-  assert.equal(await amount.evaluate((el) => el.nextElementSibling?.tagName), 'FORM')
+  const amount = page.getByText('Amount to collect at the visit').locator('..')
+  assert.equal(await amount.evaluate((el) => Boolean(document.querySelector('form')?.compareDocumentPosition(
+    el,
+  ) & Node.DOCUMENT_POSITION_FOLLOWING)), true)
   assert.equal(await amount.evaluate((el) => Boolean(el.compareDocumentPosition(
     document.querySelector('[aria-label="Patient registration details"]'),
   ) & Node.DOCUMENT_POSITION_FOLLOWING)), true)

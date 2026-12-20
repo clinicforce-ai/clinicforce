@@ -81,12 +81,12 @@ def checkpoint(job_id: str, attempt: int, state: dict) -> bool:
             (Jsonb(state), job_id, attempt)).rowcount == 1
 
 
-def defer(job: dict, result: dict) -> bool:
-    """Release a recoverable job for another authorized background execution."""
+def defer(job: dict, result: dict, *, allow_restart: bool = False) -> bool:
+    """Release recoverable work; explicit transient failures can restart from frozen inputs and the journal."""
     with patient_store._connection() as db:
         return db.execute("""UPDATE prebooking_recovery_jobs SET result=%s,lease_until=now()
-            WHERE id=%s AND attempts=%s AND state='running' AND checkpoint<>'{}'::jsonb""",
-            (Jsonb(result), job["id"], job["attempts"])).rowcount == 1
+            WHERE id=%s AND attempts=%s AND state='running' AND (checkpoint<>'{}'::jsonb OR %s)""",
+            (Jsonb(result), job["id"], job["attempts"], allow_restart)).rowcount == 1
 
 
 def read(job_id: str, owner: str, portal: bool, practice: str | None = None) -> dict | None:
@@ -112,10 +112,11 @@ def confirm_insurance(job_id: str, owner: str, practice: str, checklist: dict) -
 
 def begin_transaction(job_id: str, fingerprint: str) -> tuple[bool, dict | None]:
     with patient_store._connection() as db:
-        new = db.execute("""INSERT INTO prebooking_recovery_transactions(job_id,fingerprint)
-            VALUES (%s,%s) ON CONFLICT DO NOTHING RETURNING fingerprint""", (job_id, fingerprint)).fetchone()
+        new = db.execute("""INSERT INTO prebooking_recovery_transactions(job_id,fingerprint,reply)
+            VALUES (%s,%s,jsonb_build_object('submission_state','uncertain','_reserved_at',now()))
+            ON CONFLICT DO NOTHING RETURNING reply""", (job_id, fingerprint)).fetchone()
         if new:
-            return True, None
+            return True, new["reply"]
         row = db.execute("""SELECT reply FROM prebooking_recovery_transactions WHERE job_id=%s AND fingerprint=%s""",
                          (job_id, fingerprint)).fetchone()
         return False, row["reply"] if row else None

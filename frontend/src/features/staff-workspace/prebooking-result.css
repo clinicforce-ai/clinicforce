@@ -317,3 +317,59 @@
   font-style: normal;
   line-height: 1.5;
 }
+
+/* Arrival is the primary staff decision; remaining insured figures are subordinate. */
+.prebooking-arrival-card {
+  margin: 18px 0;
+  border-inline-start: 5px solid var(--staff-blue);
+  padding: clamp(18px, 3vw, 26px);
+  gap: 10px;
+}
+
+.prebooking-arrival-card.is-patient {
+  border-inline-start-color: var(--staff-green);
+}
+
+.prebooking-arrival-card > span:first-child {
+  color: var(--staff-ink);
+  font-size: 16px;
+}
+
+.prebooking-arrival-card > strong {
+  font-size: clamp(38px, 6vw, 56px);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.prebooking-arrival-card > .prebooking-result-badge {
+  align-self: flex-start;
+  font-size: 14px;
+}
+
+.prebooking-patient-details .prebooking-registration {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  margin-bottom: 14px;
+}
+
+.prebooking-patient-details .prebooking-registration h2 {
+  font-size: 21px;
+}
+
+.prebooking-patient-details .prebooking-registration h3 {
+  font-size: 20px;
+}
+
+.prebooking-question-impacts {
+  padding-left: 20px;
+}
+
+.prebooking-question-impacts li {
+  margin-bottom: 12px;
+}
+
+.prebooking-question-impacts li p {
+  margin: 4px 0 0;
+  color: var(--staff-muted);
+}

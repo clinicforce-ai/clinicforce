@@ -5,7 +5,7 @@ from fastapi.concurrency import run_in_threadpool
 from psycopg import Error as DatabaseError
 
 from app.insurance import identity, network_participation, prebooking_cash, prebooking_collection
-from app.insurance import prebooking_knowledge, prebooking_runtime, visit_estimate
+from app.insurance import prebooking_benefit_review, prebooking_evidence, prebooking_knowledge, prebooking_runtime, visit_estimate
 from app.logs.collection_audit import collection_event
 
 _FINANCIAL_GAPS = {"deductible", "out_of_pocket", "cost_sharing", "clinic_rate", "calculation_evidence"}
@@ -74,7 +74,8 @@ def _component_projection(result: dict, selected: list[dict], candidate: dict) -
 def _eligible(result: dict, practice_id: str, payer: dict, selected: list[dict], payload: dict) -> list[dict]:
     scope = result.get("_pricing_scope") or {}
     candidates = scope.get("arrival_scenarios") or []
-    if not (candidates or scope.get("payer_answer_scope")) or (result.get("collection") or {}).get("amount_cents") is not None:
+    has_arrival_amount = (result.get("collection") or {}).get("amount_cents") is not None
+    if not scope.get("payer_answer_scope") and (has_arrival_amount or not candidates):
         return []
     paid = _permitted_payments(result, practice_id, payer, selected, payload)
     execution = prebooking_runtime.current.get()
@@ -82,6 +83,8 @@ def _eligible(result: dict, practice_id: str, payer: dict, selected: list[dict],
             and set(result.get("financial_gaps") or []) <= {"deductible", "out_of_pocket", "calculation_evidence", "cost_sharing"}
             and (verification := scope.get("payer_answer_scope"))):
         result["_payer_answer_scope"] = {**verification, "paid_cents": paid, "payer_id": payer["stediId"]}
+    if has_arrival_amount:
+        return []  # Keep a supported arrival amount while allowing scoped answers to resolve remaining liability.
     eligible = []
     for candidate in candidates:
         component = _component_projection(result, selected, candidate)
@@ -139,6 +142,7 @@ async def request_additional_evidence(estimate: dict | None, rule: str | None, a
     tool, reference = await analyst.select(["request_financial_evidence", "continue_financial_review"], {
         "research_proposal": rule, "candidates": proposals(estimate),
         "remaining_liability_gaps": sorted(gaps), "attempts": attempts,
+        **decision_facts(estimate),
         "available_source_checks": {name: prebooking_runtime.TOOLS[name] for name in eligible},
         "tool_inputs": {"request_financial_evidence": {"topic": eligible}},
     })
@@ -151,14 +155,14 @@ async def request_additional_evidence(estimate: dict | None, rule: str | None, a
     return None
 
 
-async def review(result: dict, practice_id: str, payer: dict, selected: list[dict], payload: dict) -> None:
+async def review(result: dict, practice_id: str, payer: dict, selected: list[dict], payload: dict) -> bool:
     """Give a second native session a choice among validated financial candidates."""
     try:
         candidates = await run_in_threadpool(_eligible, result, practice_id, payer, selected, payload)
     except (DatabaseError, RuntimeError):
-        return
+        return False
     if not candidates:
-        return
+        return False
     candidates.sort(key=lambda item: (item["amount_cents"], item["basis"] == "contracted", len(item["service_ids"])), reverse=True)
     choices = {f"rule_{index}": item for index, item in enumerate(candidates, 1)}
     selected_rule = "rule_1"
@@ -173,6 +177,7 @@ async def review(result: dict, practice_id: str, payer: dict, selected: list[dic
         tool, reference = await analyst.select(["choose_financial_scenario"], {
             "research_proposal": research_rule,
             "remaining_liability_gaps": result.get("financial_gaps") or [],
+            **decision_facts(result),
             "candidates": {rule: {key: value for key, value in candidate.items() if key != "benefit_evidence_ids"}
                            for rule, candidate in choices.items()},
             "tool_inputs": {"choose_financial_scenario": {"rule": list(choices)}},
@@ -189,3 +194,60 @@ async def review(result: dict, practice_id: str, payer: dict, selected: list[dic
                      basis=candidate["basis"], amount_cents=candidate["amount_cents"], count=len(choices),
                      tool_arguments={"rule": selected_rule},
                      evidence_paths=candidate["benefit_evidence_ids"], financial_values=candidate)
+    return source == "billing_decision_specialist"
+
+
+def decision_facts(estimate: dict | None) -> dict:
+    """Share actual calculation evidence without patient or raw 271 identifiers."""
+    estimate = estimate or {}
+    collection = estimate.get("collection") or {}
+    scope = estimate.get("_pricing_scope") or {}
+    return {"financial_state": prebooking_evidence.pricing_facts(estimate),
+            "coverage": (estimate.get("coverage") or {}).get("status"),
+            "network": estimate.get("network_status"),
+            "protected": bool(estimate.get("qmb_protected") or estimate.get("cost_share_protected")),
+            "collection_blocked": bool(estimate.get("collection_blocker")),
+            "prior_payment_cents": ((scope.get("review") or {}).get("payments") or {}).get("amount_cents"),
+            "calculated_collection": {key: collection.get(key) for key in ("basis", "decision", "amount_cents")},
+            **prebooking_benefit_review.completeness(estimate)}
+
+
+async def finalize_with_review(result: dict, practice_id: str, payer: dict, service_date: str,
+                               selected: list[dict], payload: dict) -> dict:
+    researcher = prebooking_runtime.current.get()
+    evidence_facts = {**decision_facts(result), "remaining_liability_gaps": result.get("financial_gaps") or [],
+                      "electronic_recovery_outcomes": (result.get("_financial_recovery") or {}).get("attempts") or {}}
+    recovery_pending = (result.get("benefit_review") or {}).get("stop_reason") in {"request_deadline", "tool_budget_exhausted"}
+    if (researcher and evidence_facts["financial_state"] and not recovery_pending
+            and not researcher.financial_research_selected and researcher.seconds_left() > 11.2):
+        tool, ref = await researcher.select(["review_calculated_evidence"], evidence_facts)
+        researcher.record(ref, "evidence_reviewed" if tool else "source_unavailable")
+    native_candidate = await review(result, practice_id, payer, selected, payload)
+    completed = await run_in_threadpool(prebooking_cash.finalize, result, practice_id, payer, service_date, selected, payload)
+    if not researcher or not (completed.get("collection") or {}).get("decision"):
+        return completed
+    benefit_review = completed.setdefault("benefit_review", {}) or {}
+    completed["benefit_review"] = benefit_review
+    if recovery_pending:
+        return completed  # The next authorized lease resumes the source checks.
+    facts = {**evidence_facts, "final_decision": {key: completed["collection"].get(key)
+                      for key in ("basis", "decision", "amount_cents", "estimated_patient_responsibility_cents")},
+             "remaining_liability_gaps": completed.get("financial_gaps") or []}
+    if native_candidate and (result.get("_selected_arrival_scenario") or {}).get("amount_cents") == completed["collection"]["amount_cents"]:
+        benefit_review["billing_review"] = "native_scenario_selected"
+    elif researcher.seconds_left() > 5.6:
+        analyst = prebooking_runtime.Execution({"role": "billing_decision_specialist"},
+            role="billing_decision_specialist", trace_step=researcher.trace_step + 1, job_attempt=researcher.job_attempt)
+        options = {"decision": [completed["collection"]["decision"]],
+                   "dependency": facts["remaining_liability_gaps"] or ["none"]}
+        tool, ref = await analyst.select(["confirm_calculated_arrival"],
+            {**facts, "tool_inputs": {"confirm_calculated_arrival": options}})
+        analyst.record(ref, "decision_reviewed" if tool else "source_unavailable")
+        benefit_review["billing_review"] = "native_confirmed" if tool else "calculator_fallback"
+        if tool:
+            benefit_review["reviewed_dependency"] = analyst.arguments["dependency"]
+    else:
+        benefit_review["billing_review"] = "calculator_fallback"
+        if researcher.job_id and researcher.job_attempt < 4:
+            benefit_review["stop_reason"] = "request_deadline"
+    return completed

@@ -178,7 +178,7 @@ def _payer_name(person: dict) -> tuple[str, str] | None:
 
 def fill_payer_name(payload: dict, details: dict) -> dict:
     """Resolve one patient and subscriber from the returned member ID and birth date."""
-    if (details.get("relationship") == "dependent"
+    if (details.get("relationship") == "dependent" or payload.get("_prebooking_identity_conflict")
             or str(payload.get("status") or "").upper() in {"ERROR", "FAILED", "REJECTED"}
             or commercial.eligibility_errors(payload)):
         return details
@@ -228,6 +228,8 @@ def explain_missing_name(payload: dict, details: dict, outcome: str | None, cove
 
 def matches_identity(payload: dict, details: dict) -> bool:
     """Bind every paid response to the entered person and policy."""
+    if payload.get("_prebooking_identity_conflict"):
+        return False
     subscriber = payload.get("subscriber") if isinstance(payload.get("subscriber"), dict) else {}
     dependent = payload.get("dependent") if isinstance(payload.get("dependent"), dict) else {}
     person = dependent if dependent else subscriber

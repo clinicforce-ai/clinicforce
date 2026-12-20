@@ -434,3 +434,65 @@ def test_hets_clearance_contains_verification_timestamp(monkeypatch):
     assert proof["status"] == "not_qmb" and proof["service_date"] == DAY
     assert proof["reference"] == secondary["id"]
     assert datetime.fromisoformat(proof["verified_at"]).tzinfo is not None
+
+
+def test_independent_billing_review_reassesses_evidence_before_new_inquiry(monkeypatch):
+    from app.insurance import prebooking_runtime
+    import json
+
+    recovery = staff_prebooking_financial_recovery
+    primary = payer_response("98")
+    targeted = payer_response("98")
+    targeted["subscriber"]["dates"] = {"service": {"start": DAY}}
+    targeted["plans"][0]["benefits"]["coPayment"] = [{
+        "amount": "27", "service": {"system": "CPT", "value": "99204"}, "timePeriod": "VISIT",
+        "coverageLevel": "INDIVIDUAL", "network": {"indicator": "IN_NETWORK"}}]
+    line = {"id": "office", "code": "99204", "units": 1}
+    reviews, menus, library_reads = [], [], []
+
+    def price(*args):
+        evidence = args[-3]
+        if evidence.get("_procedure_payloads"):
+            return {"collection": {"amount_cents": 2700}, "financial_gaps": []}
+        return {"collection": {"amount_cents": None}, "financial_gaps": ["cost_sharing"],
+                "lines": [{"code": "99204", "units": 1, "allowed_cents": 10000, "benefits": {"copay_cents": None}}]}
+
+    def model(messages, names):
+        facts = json.loads(messages[-1]["content"][-1]["text"])
+        menus.append(names)
+        if "request_financial_evidence" in names:
+            reviews.append(facts)
+            name = "request_financial_evidence"
+            choice = {"topic": "read_clinical_library" if not library_reads else "targeted_service_inquiry"}
+        else:
+            name = "review_financial_evidence" if "review_financial_evidence" in names else "targeted_service_inquiry"
+            assert name in names
+            choice = {key: values[0] for key, values in facts.get("tool_inputs", {}).get(name, {}).items()}
+        return {"stopReason": "tool_use", "output": {"message": {"content": [
+            {"toolUse": {"name": name, "toolUseId": f"choice-{len(menus)}", "input": choice}}]}}}
+
+    def library(*_):
+        library_reads.append(True)
+        return {"applicable_rates": 1}
+
+    monkeypatch.setattr(prebooking_runtime, "_converse", model)
+    monkeypatch.setattr(recovery.prebooking_library, "inspect", library)
+    inquiry = AsyncMock(return_value={"outcome": "complete", "payload": targeted})
+    monkeypatch.setattr(recovery.prebooking_recovery, "check", inquiry)
+
+    async def run():
+        token = prebooking_runtime.current.set(prebooking_runtime.Execution({}))
+        try:
+            return await recovery.reprice(price, practice_id="synthetic-practice", details=PERSON.copy(),
+                context=OFFICE, payer=PAYER, provider={"npi": NPI}, payload=primary, service_date=DAY,
+                lines=[line], client=None, check_ids=[], unresolved=set(), provisional=False, uncertain=False)
+        finally:
+            prebooking_runtime.current.reset(token)
+
+    result, _, _ = asyncio.run(run())
+    assert result["collection"]["amount_cents"] == 2700
+    assert len(reviews) == 2
+    assert reviews[1]["attempts"]["read_clinical_library"] == "gaps_remain"
+    assert reviews[1]["financial_state"][0]["allowed_cents"] == 10000
+    assert all("discover_provider_contact" not in names for names in menus)
+    inquiry.assert_awaited_once()
