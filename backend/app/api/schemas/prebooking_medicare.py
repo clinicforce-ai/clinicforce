@@ -50,3 +50,7 @@ class PrebookingPayerAnswerVerification(Model):
     verification_token: str = Field(description="Opaque reference to the completed staff estimate")
     deductible: bool
     out_of_pocket: bool
+    deductible_applies: bool = False
+    copay: bool = False
+    coinsurance: bool = False
+    cost_share_sequence: bool = False

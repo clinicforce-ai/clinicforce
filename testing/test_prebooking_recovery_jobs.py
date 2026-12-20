@@ -227,3 +227,62 @@ def test_payer_answers_recalculate_only_the_bound_staff_estimate(monkeypatch, is
             assert store.read(staff_job["id"], owner["id"], False, owner["practice_id"])["result"] == result
 
     asyncio.run(check())
+
+
+def test_durable_staff_job_offers_and_records_confirmed_cost_sharing(monkeypatch, isolated):
+    import json
+    import httpx
+    from fastapi import FastAPI
+    from app.api.routers import staff
+    from app.insurance import prebooking_collection, prebooking_verified_answers
+    from testing.synthetic_policy import ADVANCE_POLICY
+
+    actor = {"practice_id": "example-clinic", "id": "operator", "practice_name": "Example"}
+    terms = {"active": True, "coverage_level": "individual", "network_status": "in_network",
+             "service_coverage_confirmed": True, "deductible_applies": False, "oop_id": "medical-cap",
+             "oop_remaining_cents": 9000, "copay_cents": 0, "copay_id": "verified-no-copay",
+             "coinsurance_percent": None}
+    line = {"id": "single", "code": "99213", "units": 1, "unit_allowed_cents": 10000,
+            "allowed_basis": "clinic_contract", "rate_resolution": {"status": "RESOLVED"},
+            "rate_id": "exact-fee", "benefits": terms, "_arrival_scenario_rules": {"cost_share": "payer_returned"}}
+    scope = prebooking_verified_answers.scope([line])
+    assert scope and scope["fields"] == ["coinsurance_basis_points"]
+    scope.update(payer_id="example", paid_cents=500)
+    calculate_calls = []
+
+    async def calculate(_value, _actor, *, job_id):
+        calculate_calls.append(job_id)
+        return JSONResponse({"coverage": {"status": "active_today"}, "network_status": "in_network",
+            "lines": [{"code": "99213", "units": 1, "benefits": terms}], "financial_gaps": ["cost_sharing"],
+            "collection": {"amount_cents": 0, "decision": "deferred"}, "payer_call": {"script": "Verify the applicable percentage."},
+            "_payer_answer_scope": scope})
+
+    async def authenticate(_request):
+        return actor
+
+    monkeypatch.setattr(staff_prebooking, "execute_prebooking", calculate)
+    monkeypatch.setattr(staff, "require_staff", authenticate)
+    monkeypatch.setattr(prebooking_collection, "configured_policy", lambda *_: ADVANCE_POLICY)
+    app = FastAPI()
+    app.include_router(staff.router)
+
+    async def run():
+        prepared = json.loads((await prebooking_jobs.start(PrebookingEstimateRequest(
+            birth_date="1980-01-01", payer_id="example", insurer_text="Example"), actor)).body)
+        verification = prepared["payer_answer_verification"]
+        assert verification["coinsurance"] and not verification["copay"]
+        assert not verification["deductible"] and "_payer_answer_scope" not in prepared
+        body = {"verification_token": verification["verification_token"], "reference": "synthetic-provider-quote",
+                "coinsurance_basis_points": 2000}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post("/api/staff/prebooking-estimate/payer-answers", json=body)
+            assert response.status_code == 200, response.text
+            recalculated = response.json()
+            assert recalculated["collection"]["estimated_patient_responsibility_cents"] == 2000
+            assert recalculated["collection"]["amount_cents"] == 1500
+            assert recalculated["lines"][0]["benefits"]["coinsurance_percent"] == "20"
+            assert body["reference"] not in response.text
+            assert (await client.post("/api/staff/prebooking-estimate/payer-answers", json=body)).json() == recalculated
+        assert calculate_calls == [verification["verification_token"]]
+
+    asyncio.run(run())

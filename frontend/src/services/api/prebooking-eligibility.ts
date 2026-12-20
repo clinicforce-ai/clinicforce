@@ -311,6 +311,10 @@ export type PrebookingEstimate = {
     verification_token: string
     deductible: boolean
     out_of_pocket: boolean
+    deductible_applies?: boolean
+    copay?: boolean
+    coinsurance?: boolean
+    cost_share_sequence?: boolean
   } | null
   patient_question?: string | null
   cash_reference?: {
@@ -355,6 +359,10 @@ export const verifyPrebookingPayerAnswers = (answers: {
   reference: string
   deductible_remaining_cents?: number
   oop_remaining_cents?: number
+  deductible_applies?: boolean
+  copay_cents?: number
+  coinsurance_basis_points?: number
+  cost_share_sequence?: 'deductible_first' | 'copay_first'
 }) => request<PrebookingEstimate>('/api/staff/prebooking-estimate/payer-answers', json(answers))
 
 export type PrebookingCardEmailResult = {

@@ -86,7 +86,10 @@ async def _execute(job: dict, *, reclaimed: bool = False) -> JSONResponse:
     if answer_scope and body.get("payer_call") and not actor.get("patient_self_service"):
         fields = answer_scope["fields"]
         body["payer_answer_verification"] = {"verification_token": job["id"],
-            "deductible": "deductible_remaining_cents" in fields, "out_of_pocket": "oop_remaining_cents" in fields}
+            "deductible": "deductible_remaining_cents" in fields, "out_of_pocket": "oop_remaining_cents" in fields,
+            "deductible_applies": "deductible_applies" in fields, "copay": "copay_cents" in fields,
+            "coinsurance": "coinsurance_basis_points" in fields,
+            "cost_share_sequence": bool(answer_scope.get("sequence_allowed"))}
         job = {**job, "payer_answer_scope": answer_scope}
     await run_in_threadpool(store.finish, job, body)
     if link_id := actor.get("prebooking_resume_link"):

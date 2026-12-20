@@ -220,6 +220,18 @@ def guidance(result: dict, payer: dict, selected: list[dict], service_date: str,
             "cost_sharing": (f"What Part B coinsurance or other applicable cost sharing applies on {service_date}? Have the financial terms for that benefit year been published?",)}
     questions = [question for key in missing for question in (
         _scoped_financial_questions(result, key) if question_set is _QUESTIONS else []) or question_set[key]]
+    answer_scope = result.get("_payer_answer_scope") or {}
+    if answer_scope and len(selected) == 1:
+        fields = set(answer_scope.get("fields") or [])
+        code = selected[0]["code"]
+        new_questions = {
+            "copay_cents": f"For CPT {code}: What fixed copay applies to this exact visit, including zero if none?",
+            "coinsurance_basis_points": f"For CPT {code}: What coinsurance percentage applies, including zero if none?",
+            "deductible_applies": f"For CPT {code}: Does the deductible apply to this service?",
+        }
+        questions.extend(question for field, question in new_questions.items() if field in fields)
+        if answer_scope.get("sequence_allowed"):
+            questions.append("If both copay and coinsurance apply, does the payer apply the copay before or after deductible and coinsurance?")
     if payload and "cost_sharing" in missing:
         from app.insurance import visit_estimate
         codes = {row["code"] for row in selected}

@@ -1,7 +1,8 @@
-"""Record confirmed payer balances for one exact staff estimate."""
+"""Record confirmed payer financial terms for one exact staff estimate."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from typing import Literal
 
 from fastapi import HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
@@ -21,6 +22,10 @@ class PayerAnswers(BaseModel, extra="forbid"):
     reference: str = Field(min_length=1, max_length=120, description="Payer call reference number. Do not enter member identifiers.")
     deductible_remaining_cents: int | None = Field(default=None, ge=0, le=100_000_000, strict=True)
     oop_remaining_cents: int | None = Field(default=None, ge=0, le=100_000_000, strict=True)
+    deductible_applies: bool | None = Field(default=None, strict=True)
+    copay_cents: int | None = Field(default=None, ge=0, le=100_000_000, strict=True)
+    coinsurance_basis_points: int | None = Field(default=None, ge=0, le=10_000, strict=True, description="Percentage in hundredths, e.g. 2000 represents 20%.")
+    cost_share_sequence: Literal["deductible_first", "copay_first"] | None = None
 
     @field_validator("reference")
     @classmethod
@@ -31,8 +36,10 @@ class PayerAnswers(BaseModel, extra="forbid"):
 
 
 def _recalculate(result: dict, scope: dict, answers: dict, practice_id: str) -> dict:
-    if set(answers) != set(scope.get("fields") or []):
-        raise HTTPException(422, "Enter each applicable remaining balance requested for this visit.")
+    required = set(scope.get("fields") or [])
+    supplied = set(answers) - ({"cost_share_sequence"} if scope.get("sequence_allowed") else set())
+    if supplied != required:
+        raise HTTPException(422, "Enter each applicable financial term requested for this visit.")
     if (result.get("collection_blocker") or result.get("qmb_protected") or result.get("cost_share_protected")
             or result.get("medicare_scheduling") or result.get("network_status") != "in_network"
             or (result.get("coverage") or {}).get("status") != "active_today"
@@ -40,24 +47,27 @@ def _recalculate(result: dict, scope: dict, answers: dict, practice_id: str) -> 
         raise HTTPException(409, "Collection is on hold under the applicable coverage or clinic policy. Recheck the estimate.")
     rows = prebooking_verified_answers.calculate(scope, answers)
     if not rows or len(rows) != len(result.get("lines") or []):
-        raise HTTPException(409, "The recorded terms do not complete the scoped calculator inputs. Recheck the estimate.")
+        raise HTTPException(409, "The recorded terms do not complete the scoped calculator inputs. Verify the order of positive copay and coinsurance or recheck the estimate.")
     share = sum(row["patient_cents"] for row in rows)
     allowed = sum(row["allowed_cents"] for row in rows)
     if not 0 <= share <= allowed <= 100_000_000:
         raise HTTPException(409, "The updated amounts do not reconcile with the applicable fees.")
+    basis = "payer_verified_terms" if set(answers) - {"deductible_remaining_cents", "oop_remaining_cents"} else "payer_verified_balances"
     collection = {"amount_cents": max(0, share - scope["paid_cents"]), "decision": "insured", "components": None,
-                  "basis": "payer_verified_balances" if share else "verified_zero_share",
+                  "basis": basis if share else "verified_zero_share",
                   "estimated_patient_responsibility_cents": share,
-                  "reason": ("The clinic recalculated the visit estimate from the payer-confirmed balances and applicable fees. "
+                  "reason": ("The clinic recalculated the visit estimate from the payer-confirmed financial terms and applicable fees. "
                              "Verified prior payments have been deducted. Reconcile the final amount after claim processing."
-                             if share else "The payer-confirmed balances and applicable benefits establish a zero patient share for the planned services.")}
+                             if share else "The payer-confirmed financial terms and applicable benefits establish a zero patient share for the planned services.")}
+    display = {key: value for key, value in prebooking_verified_answers.display_answers(answers).items()
+               if key not in {"deductible_applies", "cost_share_sequence"}}
     updated = {**result, "collection": collection, "patient_min_cents": share, "patient_max_cents": share,
             "allowed_total_cents": allowed, "plan_total_cents": allowed - share, "estimate_status": "priced",
             "lines": [{**line, "allowed_cents": row["allowed_cents"], "patient_cents": row["patient_cents"],
                        "issues": [issue for issue in line.get("issues") or [] if not prebooking_verified_answers.resolved_balance_issue(issue)],
-                       "benefits": {**(line.get("benefits") or {}), **answers}}
+                       "benefits": {**(line.get("benefits") or {}), **display}}
                       for line, row in zip(result.get("lines") or [], rows, strict=True)],
-            "benefits": {**(result.get("benefits") or {}), **answers}, "financial_gaps": [],
+            "benefits": {**(result.get("benefits") or {}), **display}, "financial_gaps": [],
             "payer_answer_verification": None, "payer_call": None, "next_steps": [], "deposit_lines": [],
             "provider_verified_financial_answers": True}
     updated["issues"] = [issue for issue in result.get("issues") or []
@@ -68,7 +78,7 @@ def _recalculate(result: dict, scope: dict, answers: dict, practice_id: str) -> 
 
 
 @staff.router.post("/prebooking-estimate/payer-answers", response_model=PrebookingEstimateResponse,
-    description="Record the exact visit's missing remaining balances from a referenced payer call. The completed "
+    description="Record the exact visit's missing applicable financial terms from a referenced payer call. The completed "
     "estimate must belong to the current staff member and clinic. ClinicForce validates the scope and collection "
     "policy, recalculates from the stored benefits and fees, and returns the updated arrival decision without a payer submission.")
 async def prebooking_payer_answers(value: PayerAnswers, request: Request):
