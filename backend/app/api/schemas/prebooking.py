@@ -365,7 +365,7 @@ class PrebookingDepositLine(Model):
     basis: Literal["clinic_cash_schedule", "medicare_fee_benchmark", "payer_fee_benchmark", "bcbstx_rate_fallback",
                    "prior_contract_reference", "clinic_contract", "payer_fee_schedule", "aetna_fee_schedule",
                    "medicare_fee_schedule", "payer_out_of_network", "bcbstx_published_reference",
-                   "clinic_cash_schedule_reference", "tic_published_reference"]
+                   "clinic_cash_schedule_reference", "tic_published_reference", "historical_adjudicated_reference"]
     source: str
 
 

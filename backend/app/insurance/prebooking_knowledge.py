@@ -69,11 +69,11 @@ def reference_member_estimate_allowed(payer: dict, rate_bases: list[str]) -> boo
     rule = _member_estimate_rule(payer)
     if rule is None:
         return True
-    # Only the current member-plan/provider-matched negotiated public rate
-    # can supplement the exact amounts for this good-faith calculation.
+    # Current matched negotiated public rates and recent comparable adjudicated
+    # allowances can supplement the exact amounts for this good-faith calculation.
     # General Medicare or cash schedules are comparable fee references.
     if rule == "uhc_member_collection":
-        return bool(rate_bases and set(rate_bases) <= _EXACT_RATE_BASES | {"tic_published_reference"})
+        return bool(rate_bases and set(rate_bases) <= _EXACT_RATE_BASES | {"tic_published_reference", "historical_adjudicated_reference"})
     return False
 
 

@@ -165,7 +165,7 @@ def test_prebooking_agent_recovers_raw_office_copay_and_reference(monkeypatch):
     assert result["payer_call"] is None
 
 
-@pytest.mark.parametrize("request_more_evidence", [False, True])
+@pytest.mark.parametrize("request_more_evidence", [False, True, "historical"])
 def test_unfamiliar_commercial_plan_with_missing_deductible_supports_refundable_amount(monkeypatch, request_more_evidence):
     from app.insurance import prebooking_collection
     from testing.synthetic_policy import ADVANCE_POLICY
@@ -179,7 +179,10 @@ def test_unfamiliar_commercial_plan_with_missing_deductible_supports_refundable_
     checked_services = []
 
     def observe_model(messages, names):
-        if request_more_evidence and "request_financial_evidence" in names:
+        if request_more_evidence == "historical" and "read_historical_claim_evidence" in names:
+            return {"stopReason": "tool_use", "output": {"message": {"content": [
+                {"toolUse": {"toolUseId": "historical-source", "name": "read_historical_claim_evidence", "input": {}}}]}}}
+        if request_more_evidence is True and "request_financial_evidence" in names:
             snapshot = json.loads(messages[-1]["content"][-1]["text"])
             assert snapshot["research_proposal"] == "rule_1"
             options = snapshot["tool_inputs"]["request_financial_evidence"]["topic"]
@@ -202,6 +205,20 @@ def test_unfamiliar_commercial_plan_with_missing_deductible_supports_refundable_
                  "source_reference": "Synthetic dated employer PPO clinic rate"}], []
 
     monkeypatch.setattr(commercial_previsit_pricing.payer_fees, "visit_rates", rates)
+    if request_more_evidence == "historical":
+        from app.insurance import payer_allowance, prebooking_claim_evidence, prebooking_reference_pricing
+        monkeypatch.setattr(commercial_previsit_pricing.payer_fees, "visit_rates", lambda *_: ([], []))
+        monkeypatch.setattr(commercial_previsit_rate_fallback, "_attach_temporary_blue_cross_rates", lambda *_: None)
+        monkeypatch.setattr("app.insurance.prebooking_public_rates.cached_rates", lambda *_: {})
+        monkeypatch.setattr(prebooking_reference_pricing.medicare_fees, "benchmark", lambda *_: None)
+        monkeypatch.setattr(prebooking_reference_pricing.prebooking_cash, "quote", lambda *_, **__: None)
+        async def history(_practice, _details, _registered, _payer, _context, lines, _day, *, product, **_):
+            return {"status": "historical_allowance_evidence", "matched_references": [
+                {"id": line["id"], "code": line["code"], "modifiers": line.get("modifiers") or [],
+                 "units": line["units"], "unit_allowed_cents": 10000,
+                 "source": "Matched prior adjudicated allowance (2026-11-15)",
+                 "product_binding": payer_allowance.product_binding(product)} for line in lines]}
+        monkeypatch.setattr(prebooking_claim_evidence, "read", history)
     member = {"coverageLevel": "INDIVIDUAL", "network": {"indicator": "IN_NETWORK"}}
     office = {**member, "service": {"system": "STC", "value": "98"},
               "messages": ["PHYSICIAN OFFICE VISIT SPECIALIST", "No referral required"]}
@@ -216,7 +233,7 @@ def test_unfamiliar_commercial_plan_with_missing_deductible_supports_refundable_
         rows["coInsurance"] = [{**office, "percent": "0.20", "priorAuthIndicator": "NOT_REQUIRED"}]
         rows["outOfPocket"] = [{**member, "service": {"system": "STC", "value": "30"},
                                "amount": "90", "timePeriod": "REMAINING"}]
-        if request_more_evidence and request_service["system"] == "CPT":
+        if request_more_evidence is True and request_service["system"] == "CPT":
             payload["subscriber"]["dates"] = {"service": {"start": DAY}}
             for field in ("coPayment", "coInsurance"):
                 rows[field][0]["service"] = request_service
@@ -236,7 +253,7 @@ def test_unfamiliar_commercial_plan_with_missing_deductible_supports_refundable_
 
     result, observed = asyncio.run(check())
     collection = result["collection"]
-    if request_more_evidence:
+    if request_more_evidence is True:
         assert checked_services.count("99204") == 1
         assert collection["amount_cents"] == collection["estimated_patient_responsibility_cents"] == 5200
         assert "deductible" not in result["financial_gaps"]
@@ -247,7 +264,10 @@ def test_unfamiliar_commercial_plan_with_missing_deductible_supports_refundable_
     assert "deductible" in result["financial_gaps"]
     scenario = collection["scenario"]
     assert scenario["services"] == [{"code": "99204", "units": 1}]
-    assert (scenario["minimum_cents"], scenario["maximum_cents"], scenario["rate_basis"]) == (2000, 9000, "contracted")
+    expected_basis = "reference" if request_more_evidence == "historical" else "contracted"
+    assert (scenario["minimum_cents"], scenario["maximum_cents"], scenario["rate_basis"]) == (2000, 9000, expected_basis)
+    if request_more_evidence == "historical":
+        assert result["lines"][0]["rate_basis"] == "historical_adjudicated_reference"
     assert any("propose_financial_scenario" in offered for offered in model_calls)
     assert "choose_financial_scenario" in observed["model_tools"]
     if not live_model or "propose_financial_scenario" in observed["model_tools"]:

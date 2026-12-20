@@ -16,6 +16,11 @@ def apply_missing_commercial_rates(selected: list[dict], rates: list[dict], rule
             or benefits.get('network_status') != 'in_network' and not oon_reference
             or source.get('payer_plan_bound') is not True or rules['provider_npi_conflict']):
         return issues
+    if source.get("prebooking") and not oon_reference:
+        from app.insurance.prebooking_reference_pricing import append_estimation_references
+        append_estimation_references(selected, rates, practice_id, inputs.get("service_date", ""),
+            inputs.get("place_of_service"), source=source, inputs=inputs,
+            product=source.get("_prebooking_rate_product") or benefits.get("plan_details") or {}, scoped_only=True)
     missing = [line for line in selected if not any(
         rate.get('code') == line.get('code')
         and (rate.get('modifier') or '') == ','.join(line.get('modifiers') or [])
@@ -53,7 +58,7 @@ def apply_missing_commercial_rates(selected: list[dict], rates: list[dict], rule
                                      product=(source.get("_prebooking_rate_product") or benefits.get("plan_details") or {}) if not oon_reference else {})
     unresolved = [line for line in missing if not any(
         rate.get('line_id') == line.get('id') and rate.get('basis') in {
-            'bcbstx_rate_fallback', 'bcbstx_published_reference', 'medicare_fee_benchmark', 'clinic_cash_schedule_reference', 'tic_published_reference'}
+            'bcbstx_rate_fallback', 'bcbstx_published_reference', 'medicare_fee_benchmark', 'clinic_cash_schedule_reference', 'tic_published_reference', 'historical_adjudicated_reference'}
         for rate in rates)]
     if not unresolved:
         issues = [issue for issue in issues if 'fee schedule has no' not in issue.lower()]

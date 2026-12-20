@@ -14,7 +14,7 @@ _APPROVED_LINE_BASES = {
     "clinic_contract", "payer_fee_schedule", "aetna_fee_schedule", "prior_contract_reference",
     "bcbstx_rate_fallback", "medicare_fee_schedule", "payer_out_of_network",
     "medicare_fee_benchmark", "clinic_cash_schedule_reference", "tic_published_reference",
-    "bcbstx_published_reference",
+    "bcbstx_published_reference", "historical_adjudicated_reference",
 }
 
 
@@ -263,7 +263,7 @@ def cigna_no_value_deposit(result: dict, practice_id: str, payer: dict, day: str
 
 def append_estimation_references(selected: list[dict], rates: list[dict], practice_id: str,
                                  day: str, pos: str | None, *, source: dict | None = None, inputs: dict | None = None,
-                                 product: dict | None = None) -> None:
+                                 product: dict | None = None, scoped_only: bool = False) -> None:
     """Fill otherwise unpriced lines with approved, explicitly conditional references."""
     if not network_participation.is_nmct_practice(practice_id):
         return
@@ -275,14 +275,19 @@ def append_estimation_references(selected: list[dict], rates: list[dict], practi
                and (not rate.get("line_id") or rate["line_id"] == line["id"]) for rate in rates):
             continue
         published = public.get(line["code"]) if not line.get("modifiers") else None
+        historical = historical_reference(line, source or {}, product or {})
+        if scoped_only and not (published or historical):
+            continue
         fee = _read_reference("medicare_benchmark", medicare_fees.benchmark,
-                              line["code"], line.get("modifiers") or [], day, pos) if not published else None
+                              line["code"], line.get("modifiers") or [], day, pos) if not (published or historical) else None
         if published:
             amount, basis = published["cents"], "tic_published_reference"
             evidence = published["sources"][0] if published["sources"] else {}
-            source = f"Public Transparency in Coverage file {evidence.get('url', '')} ({evidence.get('retrieved', '')})"
+            reference_source = f"Public Transparency in Coverage file {evidence.get('url', '')} ({evidence.get('retrieved', '')})"
+        elif historical:
+            amount, basis, reference_source = historical["unit_allowed_cents"], "historical_adjudicated_reference", historical["source"]
         elif fee:
-            amount, basis, source = fee["allowed_cents"], "medicare_fee_benchmark", fee["source_reference"]
+            amount, basis, reference_source = fee["allowed_cents"], "medicare_fee_benchmark", fee["source_reference"]
         else:
             # A cash package or alternate code cannot establish a per-unit rate.
             unit = {**line, "units": 1}
@@ -291,8 +296,19 @@ def append_estimation_references(selected: list[dict], rates: list[dict], practi
             items = (cash or {}).get("items") or []
             if len(items) != 1 or items[0].get("code") != line["code"] or items[0].get("units") != 1:
                 continue
-            amount, basis, source = items[0]["amount_cents"], "clinic_cash_schedule_reference", cash["source"]
+            amount, basis, reference_source = items[0]["amount_cents"], "clinic_cash_schedule_reference", cash["source"]
         if type(amount) is int and amount > 0:
             rates.append({"id": f"{basis}:{line['id']}", "line_id": line["id"], "code": line["code"],
                           "units": line["units"], "modifier": ",".join(line.get("modifiers") or []),
-                          "allowed_cents": amount, "basis": basis, "source_reference": source})
+                          "allowed_cents": amount, "basis": basis, "source_reference": reference_source})
+
+
+def historical_reference(line: dict, source: dict, product: dict) -> dict | None:
+    from app.insurance import payer_allowance
+
+    matches = [record for record in source.get("_prebooking_historical_rate_references") or []
+               if record.get("id") == line["id"] and record.get("code") == line["code"]
+               and record.get("modifiers") == (line.get("modifiers") or [])
+               and record.get("units") == line["units"]
+               and record.get("product_binding") == payer_allowance.product_binding(product)]
+    return matches[0] if len(matches) == 1 else None

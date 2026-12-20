@@ -27,7 +27,7 @@ def _library_lines(practice: str, claim_ids: list[str], codes: set[str]) -> list
 
 
 async def read(practice: str, details: dict, registered: dict, payer: dict, context: dict,
-               lines: list[dict], day: str, *, transport=None) -> dict:
+               lines: list[dict], day: str, *, product: dict | None = None, transport=None) -> dict:
     policy = registered or await prebooking_ecw.corroborate(practice, details, payer, day) or {}
     source = policy.get("source") or {}
     claim_ids = await ecw_backend.fetch_claim_identifiers(source) if source.get("_patient_id") else []
@@ -39,10 +39,12 @@ async def read(practice: str, details: dict, registered: dict, payer: dict, cont
     codes = {line["code"] for line in lines}
     files = await run_in_threadpool(_library_lines, practice, claim_ids, codes)
     result = await stedi_financial.fetch_patient_financials(practice, identity, transport=transport)
-    # Historical 835 amounts do not include a current plan/POS guarantee. They
-    # are evidence for investigation only until that linkage is established.
+    from app.insurance import prebooking_historical_rates
+    references = await run_in_threadpool(prebooking_historical_rates.scoped_references, practice, details, policy,
+        payer, product or {}, context, lines, day, result.get("lines") or [])
+    # Keep private receipt identifiers out of the model's evidence summary.
     remittances = [{key: row.get(key) for key in ("code", "modifiers", "allowed_cents", "service_date", "claim_status")}
                    for row in result.get("lines") or [] if row.get("code") in codes and row.get("allowed_cents") is not None]
     return {"status": "historical_allowance_evidence" if files or remittances else result.get("status"),
-            "library_allowances": files, "stedi_allowances": remittances,
+            "library_allowances": files, "stedi_allowances": remittances, "matched_references": references,
             "transactions_checked": result.get("transactions_checked"), "current_allowance_verified": False}

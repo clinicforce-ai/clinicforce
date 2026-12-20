@@ -82,6 +82,8 @@ def patient_lines(payload: dict, identity: dict, transaction_id: str, received_a
                         'claim_reference': claim.get('payerClaimControlNumber'), 'line_index': index,
                         'claim_status': claim.get('claimStatusCode'),
                         'code': service.get('adjudicatedProcedureCode'),
+                        'paid_units': service.get('unitsOfServicePaidCount', '1'),
+                        'place_of_service': claim.get('facilityTypeCode'),
                         'modifiers': service.get('adjudicatedProcedureModifierCodes') or [],
                         'service_date': line.get('serviceDate'),
                         'payer': (transaction.get('payer') or {}).get('name'),

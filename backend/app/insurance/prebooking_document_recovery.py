@@ -180,7 +180,7 @@ class DocumentRecovery:
             self.rate_key, self.rate_status, self.rate_evidence = key, None, None
         import hashlib
         chart = (registered.get("source") or {}).get("_patient_id")
-        claim_key = hashlib.sha256(str(chart or "unmatched").encode()).hexdigest()
+        claim_key = hashlib.sha256(repr((chart, self.product, context, lines, self.day)).encode()).hexdigest()
         if claim_key != self.claim_key:
             self.claim_key, self.claim_evidence = claim_key, None
 
@@ -199,15 +199,25 @@ class DocumentRecovery:
         from app.insurance import prebooking_claim_evidence
         details, registered, context, lines, transport = self.claim_scope
         self.claim_evidence = await prebooking_claim_evidence.read(self.practice, details, registered,
-            self.payer, context, lines, self.day, transport=transport)
+            self.payer, context, lines, self.day, product=self.product, transport=transport)
         collection_event("prebooking_historical_claim_evidence", stage="financial_evidence", source="historical_claims",
                          outcome=self.claim_evidence.get("status"), count=self.claim_evidence.get("transactions_checked"))
         return None
 
-    def actions(self) -> dict:
+    def restore_historical_rates(self, details: dict) -> bool:
+        details["_prebooking_historical_rate_references"] = (self.claim_evidence or {}).get("matched_references") or []
+        return bool(details["_prebooking_historical_rate_references"])
+
+    async def historical_claims_and_reprice(self, details, reprice):
+        await self.historical_claims()
+        if self.restore_historical_rates(details):
+            return await reprice()
+        return None
+
+    def actions(self, *, historical_claims=None) -> dict:
         tools = {}
         if self.claim_scope and self.claim_evidence is None:
-            tools["read_historical_claim_evidence"] = self.historical_claims
+            tools["read_historical_claim_evidence"] = historical_claims or self.historical_claims
         if self.rate_query and self.rate_status in {None, "pending"}:
             tools["research_public_rates"] = self.research_rates
         if self.clinic is None:
