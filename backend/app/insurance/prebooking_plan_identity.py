@@ -40,7 +40,10 @@ def from_payer(payload: dict) -> dict:
 def discovery_relevant(payload: dict, estimate: dict, gaps: set[str]) -> bool:
     """Card/CMS plan research must address a material unresolved plan fact."""
     from app.insurance.prebooking_cash import public_program_reported
+    terms = [row.get("benefits") or {} for row in estimate.get("lines") or []]
+    no_cost_share = bool(terms) and all(row.get("copay_cents") is None and row.get("coinsurance_percent") is None for row in terms)
     return (not estimate.get("plan_name") or estimate.get("network_status") not in {"in_network", "out_of_network"}
+            or no_cost_share
             or bool(gaps & {"plan_product", "provider_network", "network_tier", "billing_protection", "secondary_coverage"})
             or public_program_reported(payload, commercial.plan_details(payload)))
 

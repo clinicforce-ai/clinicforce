@@ -75,7 +75,7 @@ def prioritize_exact_service(tools: dict, estimate: dict | None, gaps: set[str])
     result = estimate or {}
     scope = result.get("_pricing_scope") or {}
     benefits = scope.get("benefits") or {}
-    if ("targeted_service_inquiry" not in tools or result.get("collection_blocker")
+    if ("targeted_service_inquiry" not in tools
             or prebooking_benefit_review.supported_collection(result) or scope.get("arrival_scenarios")
             or not gaps & {"cost_sharing", "deductible", "out_of_pocket", "service_coverage", "calculation_evidence"}
             or gaps & {"billing_protection", "secondary_coverage", "provider_network", "plan_product", "network_tier"}
