@@ -53,10 +53,10 @@ def _eligible(result: dict, practice_id: str, payer: dict, selected: list[dict],
             and set(result.get("financial_gaps") or []) <= {"deductible", "out_of_pocket", "calculation_evidence"}
             and (verification := scope.get("payer_answer_scope"))):
         result["_payer_answer_scope"] = {**verification, "paid_cents": paid, "payer_id": payer["stediId"]}
-    requires_member_estimate = prebooking_knowledge.member_estimate_source(payer)
     return [{**candidate, "amount_cents": candidate["minimum_cents"] - paid}
             for candidate in candidates if candidate["minimum_cents"] > paid
-            and (candidate["basis"] == "contracted" or not requires_member_estimate)]
+            and (candidate["basis"] == "contracted" or prebooking_knowledge.reference_member_estimate_allowed(
+                payer, candidate.get("rate_bases") or []))]
 
 
 def proposals(estimate: dict | None) -> dict:

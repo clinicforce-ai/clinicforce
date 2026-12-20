@@ -62,6 +62,7 @@ def _scenario(lines: list[dict], minimum: int, maximum: int, proofs: list[dict])
             "basis": ("contracted" if all(line["allowed_basis"] in prebooking_invariants._EXACT_RATE_BASES
                                         for line in lines) else "reference"),
             "service_ids": [line["id"] for line in lines],
+            "rate_bases": sorted({line["allowed_basis"] for line in lines}),
             "benefit_evidence_ids": list(dict.fromkeys(
                 evidence for proof in proofs for evidence in proof["benefit_evidence_ids"]))}
 
@@ -135,7 +136,8 @@ def attach_line_proofs(line, rate, rules, prior_lines, codes, rates, payload, se
 
 def record_alternatives(price: dict, rules: dict) -> None:
     lines = price["lines"]
-    if not price["complete"]:
+    if not price["complete"] or any(line.get("allowed_basis") not in prebooking_invariants._EXACT_RATE_BASES
+                                    for line in lines):
         rated_lines = [{**line, "rate_id": line.get("_arrival_scenario_rate")} for line in lines]
         price["_arrival_scenarios"] = alternatives({**price, "lines": rated_lines}, rules)
         if not price.get("service_issues") and not price.get("conditional"):

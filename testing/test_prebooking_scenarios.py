@@ -187,3 +187,46 @@ def test_billing_specialist_cannot_request_unavailable_source(monkeypatch):
         prebooking_runtime.current.reset(token)
     assert requested is None
     assert context.financial_cross_review_done
+
+
+@pytest.mark.parametrize(("basis", "permitted"), [
+    ("tic_published_reference", True),
+    ("medicare_fee_benchmark", False),
+    ("clinic_cash_schedule_reference", False),
+])
+def test_good_faith_member_estimate_can_use_exact_scoped_negotiated_public_reference(monkeypatch, basis, permitted):
+    service = line(basis=basis)
+    practice = network_participation.NMCT_PRACTICE_ID
+    payer = {"stediId": "87726", "displayName": "UnitedHealthcare"}
+    monkeypatch.setattr(prebooking_collection, "configured_policy", lambda *_: ADVANCE_POLICY)
+    estimate = {"network_status": "in_network", "network_evidence": {"source": "clinic_library_contract"},
+                "plan_name": "Example Plan", "coverage": {"status": "active_today"},
+                "patient_registration": {"source": "clinic"}, "place_of_service": "11",
+                "financial_gaps": ["deductible"], "collection": {"amount_cents": None},
+                "_pricing_scope": {"comparison": {"status": "matched", "binding": "synthetic", "match_version": 2},
+                    "inputs": {"service_date": "2026-12-20"},
+                    "benefits": {**service["benefits"], "network_source": "clinic_library_contract"},
+                    "review": {}, "arrival_scenarios": alternatives(service)}}
+    candidates = prebooking_scenario_decision._eligible(estimate, practice, payer, [service], {})
+    assert bool(candidates) is permitted
+    if permitted:
+        assert candidates[0]["amount_cents"] == 2000
+        assert candidates[0]["basis"] == "reference"
+        from app.insurance import prebooking_reference_pricing
+        monkeypatch.setattr(prebooking_reference_pricing, "references", lambda *_: ([], False))
+        asyncio.run(prebooking_scenario_decision.review(estimate, practice, payer, [service], {}))
+        response = prebooking_cash.finalize(estimate, practice, payer, "2026-12-20", [service], {})
+        assert response["collection"]["amount_cents"] == 2000
+        assert response["collection"]["decision"] == "deposit"
+        assert response["collection"]["estimated_patient_responsibility_cents"] is None
+
+
+def test_complete_reference_price_still_supplies_supported_financial_scenario():
+    service = line(basis="tic_published_reference")
+    service["benefits"].update(deductible_applies=False, deductible_remaining_cents=0)
+    service["_arrival_scenario_rate"] = service["rate_id"]
+    price = {"mode": "services", "complete": True, "lines": [service]}
+    prebooking_scenarios.record_alternatives(price, {"cost_share": "payer_returned"})
+    [scenario] = price["_arrival_scenarios"]
+    assert (scenario["minimum_cents"], scenario["maximum_cents"]) == (2000, 2000)
+    assert scenario["basis"] == "reference"
