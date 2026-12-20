@@ -142,3 +142,29 @@ def test_call_script_targets_unverified_terms_for_the_actual_service():
     assert "For 99213: What coinsurance applies" in call["questions"][0]
     assert "For 99213: What applicable deductible balance remains" in call["questions"][1]
     assert "Which benefit tier" not in call["script"]
+
+
+@pytest.mark.parametrize("review", [
+    {"billing_note": {"kind": "no_collection"}},
+    {"billing_note": {"kind": "self_pay"}},
+    {"card_check": {"status": "mismatch"}},
+    {"coordination": {"status": "primacy_conflict"}},
+])
+def test_verified_visit_collection_hold_blocks_fee_only_fallback(monkeypatch, review):
+    from app.insurance import prebooking_reference_pricing, prebooking_saved_financials
+
+    service = line()
+    practice = network_participation.NMCT_PRACTICE_ID
+    payer = {"stediId": "EXAMPLE", "displayName": "Example Commercial"}
+    monkeypatch.setattr(prebooking_collection, "configured_policy", lambda *_: ADVANCE_POLICY)
+    monkeypatch.setattr(prebooking_reference_pricing, "references", lambda *_: (
+        [{"code": service["code"], "units": 1, "amount_cents": 10000, "source": "Example contract"}], True))
+    blocker = prebooking_saved_financials.collection_hold(review)
+    result = prebooking_cash.finalize({"network_status": "in_network", "place_of_service": "11",
+        "network_evidence": {"source": "clinic_library_contract"}, "plan_name": "Example Plan",
+        "coverage": {"status": "active_today"}, "patient_registration": {"source": "clinic"},
+        "financial_gaps": ["deductible"], "collection_blocker": blocker,
+        "collection": prebooking_collection._unresolved_collection()}, practice, payer, "2026-12-19", [service], {})
+    assert blocker
+    assert (result["collection"]["amount_cents"], result["collection"]["decision"]) == (0, "deferred")
+    assert result["collection"]["estimated_patient_responsibility_cents"] is None
