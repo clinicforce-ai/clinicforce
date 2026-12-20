@@ -272,3 +272,66 @@ def test_verified_procedure_can_fund_partial_advance_with_other_service_unresolv
     assert final["collection"]["amount_cents"] == 1500
     assert final["collection"]["scenario"]["services"] == [{"code": "95909", "units": 1}]
     assert final["collection"]["estimated_patient_responsibility_cents"] is None
+
+
+def test_staff_verified_single_service_cost_sharing_uses_the_bound_calculator(monkeypatch):
+    from fastapi import HTTPException
+    from app.api.routers import staff
+    from app.api.routers.staff_flow import staff_prebooking_answers
+    from app.insurance import prebooking_verified_answers
+
+    service = line()
+    terms = service["benefits"]
+    terms.update(service_coverage_confirmed=True, deductible_applies=None, deductible_remaining_cents=None,
+                 copay_cents=None, coinsurance_percent=None, copay_id=None, coinsurance_id=None)
+    service["issues"] = ["Confirm which copay or coinsurance term applies, including any visit-count conditions."]
+    service["_arrival_scenario_rules"] = {"cost_share": "payer_returned"}
+    scope = prebooking_verified_answers.scope([service])
+    assert scope and scope["sequence_allowed"]
+    assert set(scope["fields"]) == {"deductible_applies", "deductible_remaining_cents", "copay_cents", "coinsurance_basis_points"}
+    practice = network_participation.NMCT_PRACTICE_ID
+    payer = {"stediId": "EXAMPLE", "displayName": "Example Commercial"}
+    monkeypatch.setattr(prebooking_collection, "configured_policy", lambda *_: ADVANCE_POLICY)
+    arrival = {"place_of_service": "11", "patient_registration": {"source": "clinic"},
+               "network_status": "in_network", "coverage": {"status": "active_today"},
+               "network_evidence": {"source": "clinic_library_contract"},
+               "collection": {"amount_cents": None}, "financial_gaps": ["cost_sharing", "deductible"],
+               "_pricing_scope": {"comparison": {"status": "matched", "binding": "synthetic", "match_version": 2},
+                   "inputs": {"service_date": "2026-12-20"}, "benefits": {**terms, "network_source": "clinic_library_contract"},
+                   "review": {"payments": {"reference": "synthetic-payment", "amount_cents": 500}},
+                   "payer_answer_scope": scope}}
+    token = prebooking_runtime.current.set(prebooking_runtime.Execution({}, job_id="synthetic-job"))
+    try:
+        assert prebooking_scenario_decision._eligible(arrival, practice, payer, [service], {}) == []
+        assert arrival["_payer_answer_scope"]["paid_cents"] == 500
+        scope = arrival["_payer_answer_scope"]
+        protected = {key: value for key, value in arrival.items() if key != "_payer_answer_scope"}
+        protected["qmb_protected"] = True
+        assert not prebooking_scenario_decision._eligible(protected, practice, payer, [service], {})
+        assert "_payer_answer_scope" not in protected
+    finally:
+        prebooking_runtime.current.reset(token)
+    result = {"network_status": "in_network", "coverage": {"status": "active_today"},
+              "lines": [{"code": service["code"], "benefits": {}}], "collection": {"amount_cents": 0},
+              "financial_gaps": ["cost_sharing", "deductible"]}
+    answers = {"deductible_applies": True, "deductible_remaining_cents": 3000, "copay_cents": 1000,
+               "coinsurance_basis_points": 2000}
+    # Both sequencing alternatives produce different results for this scope.
+    with pytest.raises(HTTPException) as missing_order:
+        staff_prebooking_answers._recalculate(result, scope, answers, "example")
+    assert missing_order.value.status_code == 409
+    updated = staff_prebooking_answers._recalculate(result, scope,
+        {**answers, "cost_share_sequence": "copay_first"}, "example")
+    assert updated["collection"]["estimated_patient_responsibility_cents"] == 5200
+    assert updated["collection"]["amount_cents"] == 4700
+    assert updated["lines"][0]["benefits"]["coinsurance_percent"] == "20"
+    assert updated["collection"]["basis"] == "payer_verified_terms"
+    with pytest.raises(HTTPException) as extra:
+        staff_prebooking_answers._recalculate(result, scope, {**answers, "oop_remaining_cents": 100000}, "example")
+    assert extra.value.status_code == 422
+    # Unresolved applicability and plan restrictions are not a payer-answer scope.
+    service["benefits"]["service_coverage_confirmed"] = False
+    assert prebooking_verified_answers.scope([service]) is None
+    service["benefits"]["service_coverage_confirmed"] = True
+    service["benefits"]["separate_copay_limit"] = True
+    assert prebooking_verified_answers.scope([service]) is None

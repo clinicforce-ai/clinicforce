@@ -79,7 +79,7 @@ def _eligible(result: dict, practice_id: str, payer: dict, selected: list[dict],
     paid = _permitted_payments(result, practice_id, payer, selected, payload)
     execution = prebooking_runtime.current.get()
     if (paid is not None and execution and execution.job_id and not execution.context.get("patient_portal")
-            and set(result.get("financial_gaps") or []) <= {"deductible", "out_of_pocket", "calculation_evidence"}
+            and set(result.get("financial_gaps") or []) <= {"deductible", "out_of_pocket", "calculation_evidence", "cost_sharing"}
             and (verification := scope.get("payer_answer_scope"))):
         result["_payer_answer_scope"] = {**verification, "paid_cents": paid, "payer_id": payer["stediId"]}
     eligible = []

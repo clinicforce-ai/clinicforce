@@ -18,6 +18,7 @@ let recoveredResult
 let recoveryPolls = 0
 const confirmations = []
 let payerAnswerEstimate
+let verifyCosts = false
 
 await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
   const url = new URL(route.request().url())
@@ -65,12 +66,16 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
     confirmations.push(route.request().postDataJSON())
     body = { status: 'verified' }
   } else if (url.pathname === '/api/staff/prebooking-estimate/payer-answers') {
-    assert.deepEqual(route.request().postDataJSON(), {
+    assert.deepEqual(route.request().postDataJSON(), verifyCosts ? {
+      verification_token: 'synthetic-cost-receipt', reference: 'COST-123', deductible_remaining_cents: 3000,
+      deductible_applies: true, copay_cents: 1000, coinsurance_basis_points: 2000, cost_share_sequence: 'copay_first',
+    } : {
       verification_token: 'synthetic-balance-receipt', reference: 'ABC-123', deductible_remaining_cents: 1234,
     })
+    const recalculated = verifyCosts ? 4700 : 3734
     body = { ...payerAnswerEstimate, payer_call: null, payer_answer_verification: null,
-      next_steps: [], estimate_status: 'priced', patient_min_cents: 3734, patient_max_cents: 3734,
-      collection: { amount_cents: 3734, decision: 'insured', basis: 'anticipated_services',
+      next_steps: [], estimate_status: 'priced', patient_min_cents: recalculated, patient_max_cents: recalculated,
+      collection: { amount_cents: recalculated, decision: 'insured', basis: 'anticipated_services',
         reason: 'Recalculated using the verified remaining deductible.', components: null } }
   } else if (url.pathname === '/api/staff/prebooking-estimate/check') {
     checks++
@@ -189,6 +194,11 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
     }
     if (partial) {
       body.payer_answer_verification = { verification_token: 'synthetic-balance-receipt', deductible: true, out_of_pocket: false }
+      if (verifyCosts) {
+        body.payer_answer_verification = { verification_token: 'synthetic-cost-receipt', deductible: true, out_of_pocket: false,
+          deductible_applies: true, copay: true, coinsurance: true, cost_share_sequence: true }
+        body.lines[0].benefits = { copay_cents: null, coinsurance_percent: null }
+      }
       payerAnswerEstimate = body
     }
   } else if (url.pathname === '/api/staff/intakes/search') {
@@ -286,6 +296,21 @@ try {
   await page.getByRole('button', { name: 'Recalculate arrival amount' }).click()
   await page.getByText('$37.34', { exact: true }).first().waitFor()
   assert.equal(checks, beforeAnswer)
+  verifyCosts = true
+  await page.getByLabel('Member ID').fill('SYNTHETIC-COST-TERMS')
+  await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
+  await page.getByText('Record verified payer answers').click()
+  await page.getByLabel('Does the deductible apply to this service?').selectOption('yes')
+  await page.getByLabel('Applicable copay for this service ($)').fill('10')
+  await page.getByLabel('Applicable coinsurance (%)').fill('20')
+  await page.getByLabel('Payer-confirmed order of cost sharing').selectOption('copay_first')
+  await page.getByLabel('Applicable deductible remaining ($)').fill('30')
+  await page.getByLabel('Payer call reference').fill('COST-123')
+  const beforeCostAnswer = checks
+  await page.getByRole('button', { name: 'Recalculate arrival amount' }).click()
+  await page.getByText('$47.00', { exact: true }).first().waitFor()
+  assert.equal(checks, beforeCostAnswer)
+  verifyCosts = false
   partial = false
   copayOnly = true
   await page.getByLabel('Member ID').fill('SYNTHETIC-COPAY')
@@ -300,14 +325,14 @@ try {
   await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
   await page.getByText('Synthetic EMG rate').waitFor()
   assert.equal(plans, 2)
-  assert.equal(checks, 6)
+  assert.equal(checks, 7)
   assert.equal(await page.locator('.prebooking-baseline').count(), 0)
   assert.match(await page.getByText('Amount to pay at the visit').locator('..').innerText(), /\$0\.00/)
   assert.match(await page.locator('.nerve-study-ruler').innerText(), /95907/)
   await page.getByLabel('Number of nerve conduction studies').fill('5')
   await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
   await page.getByText('Synthetic EMG rate').waitFor()
-  assert.equal(checks, 7)
+  assert.equal(checks, 8)
   assert.equal(plans, 3)
   assert.match(await page.locator('.nerve-study-ruler').innerText(), /95909/)
   assert.match(await page.locator('.prebooking-cost-grid').innerText(), /\$300\.00/)
