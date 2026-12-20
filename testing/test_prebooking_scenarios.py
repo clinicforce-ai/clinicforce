@@ -1,4 +1,5 @@
 """Independently calculated examples for the prospective scenario evaluator."""
+import asyncio
 from copy import deepcopy
 
 import pytest
@@ -84,8 +85,7 @@ def test_unproved_caps_or_coverage_conditions_supply_no_candidate(terms):
     assert alternatives(service) == []
 
 
-@pytest.mark.asyncio
-async def test_specialist_selects_supported_advance_less_prior_payments(monkeypatch):
+def test_specialist_selects_supported_advance_less_prior_payments(monkeypatch):
     service = line()
     practice = network_participation.NMCT_PRACTICE_ID
     payer = {"stediId": "EXAMPLE", "displayName": "Example Commercial"}
@@ -110,7 +110,7 @@ async def test_specialist_selects_supported_advance_less_prior_payments(monkeypa
     token = prebooking_runtime.current.set(prebooking_runtime.Execution({}))
     try:
         prebooking_scenario_decision.research_proposal(estimate, "rule_1")
-        await prebooking_scenario_decision.review(estimate, practice, payer, [service], {})
+        asyncio.run(prebooking_scenario_decision.review(estimate, practice, payer, [service], {}))
     finally:
         prebooking_runtime.current.reset(token)
     assert calls[0][1] == ["choose_financial_scenario"]
