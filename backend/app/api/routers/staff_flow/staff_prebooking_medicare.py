@@ -6,7 +6,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
 from app.api.routers import staff
-from app.api.schemas.prebooking import PrebookingInsuranceConfirmation, PrebookingInsuranceConfirmed
+from app.api.schemas.prebooking_medicare import PrebookingInsuranceConfirmation, PrebookingInsuranceConfirmed
 from app.core import prebooking_recovery_store
 
 
@@ -20,7 +20,9 @@ def _validate_confirmation(value: PrebookingInsuranceConfirmation, result: dict)
         raise HTTPException(422, "Verify active coverage for the exact plan before confirming insurance.")
     if ma and (not ma.get("can_confirm") or not value.verified_in_network):
         raise HTTPException(422, "Confirm this provider is in network for the patient's exact Medicare Advantage plan.")
-    if scheduling.get("medicare_secondary"):
+    if secondary := scheduling.get("medicare_secondary"):
+        if secondary.get("primary_network_status") == "out_of_network":
+            raise HTTPException(422, "The checked primary plan is out of network. Resolve participation before confirming insurance.")
         if not value.msp_reason or not value.verified_coordination:
             raise HTTPException(422, "Record the Medicare secondary reason and verify current coordination.")
         if value.msp_reason == "working" and not (value.verified_primary_card and value.verified_primary_network):

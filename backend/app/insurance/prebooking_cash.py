@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from app.insurance import practice_prices, prebooking_library, prebooking_medicare, prebooking_scenarios
+from app.insurance import practice_prices, prebooking_booking, prebooking_library, prebooking_medicare, prebooking_scenarios
 from app.insurance import insurance_product, network_participation, prebooking_collection, prebooking_payer_call, prebooking_plan_identity, stedi_payers
 from app.logs.collection_audit import collection_event
 from psycopg import Error as DatabaseError
@@ -85,7 +85,7 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
     result.pop("_research_arrival_rule", None)
     scenario = result.pop("_selected_arrival_scenario", None)
     def finish() -> dict:
-        result.pop("_pricing_scope", None)
+        result["booking_readiness"] = prebooking_booking.assess(result, result.pop("_pricing_scope", {}), payment_preference, selected, payload or {}, service_date)
         basis = collection["basis"]
         if (basis == "claim_after_service" and collection.get("amount_cents") == 0
                 and result.get("patient_min_cents") == result.get("patient_max_cents") == 0

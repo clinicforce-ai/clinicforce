@@ -12,6 +12,7 @@ import PrebookingCardRecovery from './PrebookingCardRecovery'
 import PrebookingOutcome from './PrebookingOutcome'
 import PrebookingAmount from './PrebookingAmount'
 import PrebookingMedicareCoverage from './PrebookingMedicareCoverage'
+import PrebookingBookingReadiness from './PrebookingBookingReadiness'
 import { checkEstimate } from './prebookingCheck'
 import { usePrebookingEcwLookup } from './usePrebookingEcwLookup'
 import { usePrebookingRecovery } from './usePrebookingRecovery'
@@ -251,8 +252,24 @@ export default function StaffPrebookingScreen({
         />
       )}
       {result?.medicare_scheduling && (
-        <PrebookingMedicareCoverage key={cardSession} coverage={result.medicare_scheduling} />
+        <PrebookingMedicareCoverage
+          key={cardSession}
+          coverage={result.medicare_scheduling}
+          onConfirmed={() => {
+            setResult((current) =>
+              current?.medicare_scheduling?.confirmation_token &&
+              current.medicare_scheduling.confirmation_token ===
+                result.medicare_scheduling?.confirmation_token
+                ? {
+                    ...current,
+                    medicare_scheduling: { ...current.medicare_scheduling, status: 'verified' },
+                  }
+                : current,
+            )
+          }}
+        />
       )}
+      {result && <PrebookingBookingReadiness result={result} />}
       {(busy === 'checking' || result?.recovery_pending) && (
         <p role="status">{prebookingPhases[phase]}</p>
       )}

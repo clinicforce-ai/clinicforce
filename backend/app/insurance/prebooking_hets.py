@@ -90,6 +90,8 @@ def _raw_rows(payload: dict, details: dict, npi: str) -> list[dict]:
                 row.update(plan_number=fields[1], plan_name=fields[2])
             elif tag == "REF" and row["code"] == "U" and fields[0] == "18":
                 row["contract_number"] = fields[1]
+            elif tag == "REF" and row["code"] == "R" and fields[0] == "IG":
+                row["policy_number"] = fields[1].strip()
             elif tag == "LS" and fields[0] == "2120":
                 in_entity = True
             elif tag == "LE":
@@ -144,7 +146,8 @@ def enrollment(payload: dict, details: dict, payer: dict, npi: str, day: str,
                        "plan_number": row.get("plan_number") or person_plan.get("number"),
                        "contract_number": row.get("contract_number"), "bill_option": option})
         if row["code"] == "R" and (reason := _MSP_CODES.get(kind) or _MSP_TYPES.get(kind)):
-            msp.append({"primary_payer": insurer, "reason": reason, "phone": phone})
+            msp.append({"primary_payer": insurer, "reason": reason, "phone": phone,
+                        "dated": window is not None, "policy_number": row.get("policy_number")})
     answer = {}
     if ma:
         choices = {key: {identity.normalized(value): value for row in ma
@@ -160,4 +163,10 @@ def enrollment(payload: dict, details: dict, payer: dict, npi: str, day: str,
         answer["medicare_secondary"] = {"primary_payer": next(iter(payers)) if len(payers) == 1 else None,
                                        "reason": next(iter(reasons)) if len(reasons) == 1 else "unknown",
                                        "phone": next(iter(phones)) if len(payers) == len(phones) == 1 else None}
+        confirmed = answer["medicare_secondary"]
+        references = {identity.normalized(row["policy_number"]) for row in msp if row["policy_number"]}
+        if (confirmed["reason"] in {"working_aged", "disability"} and confirmed["primary_payer"]
+                and any(row["dated"] and row["primary_payer"] == confirmed["primary_payer"] for row in msp)
+                and len(references) <= 1):
+            confirmed.update(dated_employer_group=True, policy_number=next(iter(references), None))
     return answer

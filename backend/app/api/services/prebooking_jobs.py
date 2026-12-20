@@ -78,9 +78,10 @@ async def _execute(job: dict, *, reclaimed: bool = False) -> JSONResponse:
             return JSONResponse(pending, headers={"Cache-Control": "no-store"})
     scheduling = body.get("medicare_scheduling") or {}
     ma = scheduling.get("medicare_advantage")
+    msp = scheduling.get("medicare_secondary") or {}
     if (not actor.get("patient_self_service") and scheduling.get("status") == "verification_required"
             and (body.get("coverage") or {}).get("status") == "active_today"
-            and (not ma or ma.get("can_confirm"))):
+            and msp.get("primary_network_status") != "out_of_network" and (not ma or ma.get("can_confirm"))):
         scheduling["confirmation_token"] = job["id"]
     if answer_scope and body.get("payer_call") and not actor.get("patient_self_service"):
         fields = answer_scope["fields"]

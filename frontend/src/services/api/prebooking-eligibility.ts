@@ -111,6 +111,9 @@ export type MedicareScheduling = {
   } | null
   medicare_secondary?: {
     primary_payer: string | null
+    primary_plan_name?: string | null
+    primary_network_status?: 'in_network' | 'out_of_network' | 'unknown' | null
+    primary_order_corroborated?: boolean | null
     reason:
       | 'working_aged'
       | 'disability'
@@ -233,6 +236,10 @@ export type PrebookingEstimate = {
   network_status: 'in_network' | 'out_of_network' | 'unknown'
   original_medicare?: boolean
   medicare_scheduling?: MedicareScheduling | null
+  booking_readiness?: {
+    status: 'ready' | 'verification_required' | 'do_not_schedule'
+    reasons: string[]
+  } | null
   qmb_protected?: boolean
   deposit_protected?: boolean
   network_evidence: {

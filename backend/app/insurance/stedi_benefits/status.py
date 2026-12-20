@@ -26,6 +26,28 @@ class CoverageStatus:
     response_failed: bool
 
 
+def scoped_service_coverage(entries: list[dict], service_type_code: str, procedure_code: str | None,
+                            selected_tier: str, accepted_networks: set[str], unverified_ids: list[str]) -> bool | None:
+    """Separate applicable service coverage from the presence of a financial value."""
+    if not procedure_code:
+        return None
+    scoped = [row for row in entries if row.get('evidence_path') not in unverified_ids
+              and (_network_indicator(row) in accepted_networks or not _network_indicator(row))
+              and (_procedure(row) == procedure_code or not _procedure(row)
+                   and service_type_code != '30' and service_type_code in (row.get('serviceTypeCodes') or []))]
+    if any(row.get('code') in {'6', '7', '8', 'I'} or row.get('code') == 'status'
+           and str(row.get('status') or '').upper() in {'INACTIVE', 'INACTIVE_COVERAGE', 'NON_COVERED', 'PENDING'}
+           for row in scoped):
+        return False
+    for row in scoped:
+        positive = (row.get('code') in {'1', '2', '3', '4', '5', 'A', 'B'} or row.get('code') == 'status'
+                    and str(row.get('status') or '').upper() in {'ACTIVE', 'ACTIVE_COVERAGE'})
+        if positive and (_network_indicator(row) in accepted_networks
+                         or selected_tier == 'in_network' and not _network_indicator(row)):
+            return True
+    return None
+
+
 def resolve_coverage_status(payload: dict[str, Any], entries: list[dict[str, Any]],
                             service_date: str | None, service_type_code: str,
                             selected_tier: str, office: bool,

@@ -4,11 +4,11 @@ from __future__ import annotations
 import re
 from datetime import date, datetime
 from typing import Any, Literal
-from uuid import UUID
 
 from pydantic import Field, field_validator, model_validator
 
 from app.api.schemas.commercial import BillingProtectionInput
+from app.api.schemas.prebooking_medicare import PrebookingMedicareScheduling, PrebookingPayerAnswerVerification
 from app.api.schemas.staff import Model
 
 
@@ -392,45 +392,9 @@ class PrebookingCardRecovery(Model):
     url: str = Field(description="Private write-only card upload link. Share only with the intended patient.")
 
 
-class PrebookingMedicareAdvantage(Model):
-    insurer: str
-    plan_type: str | None = None
-    plan_name: str | None = None
-    network_status: Literal["in_network", "out_of_network", "unknown"]
-    can_confirm: bool
-
-
-class PrebookingMedicareSecondary(Model):
-    primary_payer: str | None = None
-    reason: Literal["working_aged", "disability", "esrd", "workers_compensation", "liability", "other", "unknown"]
-
-
-class PrebookingMedicareScheduling(Model):
-    status: Literal["do_not_schedule", "verification_required", "verified"]
-    medicare_advantage: PrebookingMedicareAdvantage | None = None
-    medicare_secondary: PrebookingMedicareSecondary | None = None
-    confirmation_token: UUID | None = Field(default=None, description="Owner-scoped, expiring completed estimate receipt. A hard stop never has a confirmation receipt.")
-
-
-class PrebookingInsuranceConfirmation(Model):
-    confirmation_token: UUID
-    verified_in_network: bool = False
-    msp_reason: Literal["working", "retired", "other_or_unknown"] | None = None
-    msp_other_reason: Literal["esrd", "disability", "workers_compensation", "liability", "other", "unknown"] | None = None
-    retirement_date: date | None = None
-    verified_primary_card: bool = False
-    verified_coordination: bool = False
-    verified_primary_network: bool = False
-
-
-class PrebookingInsuranceConfirmed(Model):
-    status: Literal["verified"]
-
-
-class PrebookingPayerAnswerVerification(Model):
-    verification_token: str = Field(description="Opaque reference to the completed staff estimate")
-    deductible: bool
-    out_of_pocket: bool
+class PrebookingBookingReadiness(Model):
+    status: Literal["ready", "verification_required", "do_not_schedule"]
+    reasons: list[str]
 
 
 class PrebookingEstimateResponse(Model):
@@ -459,6 +423,7 @@ class PrebookingEstimateResponse(Model):
         description="Matched payer member ID, gender, relationship and optional patient email; null when the payer identity is unverified. Email may be absent from 271 responses.")
     network_status: Literal["in_network", "out_of_network", "unknown"]
     medicare_scheduling: PrebookingMedicareScheduling | None = Field(default=None, description="Evidence-based Medicare Advantage and secondary-payer checks for staff insurance confirmation, independent of collection.")
+    booking_readiness: PrebookingBookingReadiness | None = Field(default=None, description="Coverage and service prerequisites for scheduling. A ready status expresses evidence for the selected services and still requires any separate Medicare insurance confirmation.")
     original_medicare: bool = Field(default=False, description="The payer response identifies a CMS Original Medicare route; a separately verified current Part B status is required for office pricing, and commercial network participation does not apply")
     qmb_protected: bool = Field(default=False, description="Payer evidence identified QMB billing protection; the arrival collection policy is $0")
     deposit_protected: bool = Field(default=False, description="The returned payer evidence identifies a QMB billing protection or another payer that blocks the generic refundable clinic deposit")

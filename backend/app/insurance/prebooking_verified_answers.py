@@ -10,6 +10,13 @@ _MISSING_BALANCES = {"Remaining individual deductible and out-of-pocket values a
                      "Resolve the preceding service before allocating the remaining visit balances."}
 
 
+def resolved_balance_issue(reason: str) -> bool:
+    return (reason in _MISSING_BALANCES or reason.startswith((
+        "Confirm the remaining individual deductible", "Confirm the remaining individual out-of-pocket",
+        "The insurer did not return enough applicable benefit terms", "ClinicForce did not complete the selected service price calculation"
+    )))
+
+
 def scope(lines: list[dict]) -> dict | None:
     """Retain the bound calculator inputs for a completed staff estimate."""
     if not lines or len(lines) > 30:

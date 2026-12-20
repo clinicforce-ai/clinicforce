@@ -15,7 +15,13 @@ const mspReasons = {
   unknown: 'Reason needs verification',
 }
 
-export default function PrebookingMedicareCoverage({ coverage }: { coverage: MedicareScheduling }) {
+export default function PrebookingMedicareCoverage({
+  coverage,
+  onConfirmed,
+}: {
+  coverage: MedicareScheduling
+  onConfirmed?: () => void
+}) {
   const advantage = coverage.medicare_advantage
   const secondary = coverage.medicare_secondary
   const blocked =
@@ -31,7 +37,10 @@ export default function PrebookingMedicareCoverage({ coverage }: { coverage: Med
   const [primaryCard, setPrimaryCard] = useState(false)
   const [coordination, setCoordination] = useState(false)
   const [primaryNetwork, setPrimaryNetwork] = useState(false)
-  const token = advantage && !advantage.can_confirm ? null : coverage.confirmation_token
+  const token =
+    (advantage && !advantage.can_confirm) || secondary?.primary_network_status === 'out_of_network'
+      ? null
+      : coverage.confirmation_token
   const ready =
     Boolean(token) &&
     (!advantage || network) &&
@@ -71,6 +80,7 @@ export default function PrebookingMedicareCoverage({ coverage }: { coverage: Med
         }),
       })
       setConfirmed(true)
+      onConfirmed?.()
     } catch (cause) {
       setError(
         cause instanceof Error ? cause.message : 'Insurance confirmation could not be completed.',
@@ -106,16 +116,32 @@ export default function PrebookingMedicareCoverage({ coverage }: { coverage: Med
               ? secondary.primary_payer || 'Primary plan needs verification'
               : advantage?.insurer}
           </span>
+          {secondary?.primary_plan_name && (
+            <p>Stedi verified active primary coverage for {secondary.primary_plan_name}.</p>
+          )}
+          {secondary?.primary_network_status === 'in_network' && <p>Primary plan is in network.</p>}
+          {secondary?.primary_network_status === 'out_of_network' && (
+            <p>
+              Primary plan is out of network. Resolve participation before confirming insurance.
+            </p>
+          )}
+          {secondary?.primary_network_status === 'unknown' && (
+            <p>Primary plan participation still needs verification.</p>
+          )}
         </div>
       )}
       {secondary && (
         <div className="staff-alert staff-warning prebooking-msp-alert" role="alert">
           <h2>MEDICARE IS SECONDARY — VERIFY EMPLOYMENT &amp; PRIMARY PLAN</h2>
           <p>{mspReasons[secondary.reason]}</p>
-          <p>
-            Verify which policy pays first for this visit. Employment or retirement alone does not
-            establish payer order.
-          </p>
+          {secondary.primary_order_corroborated ? (
+            <p>The primary payer also reported Medicare Part B as secondary for this visit.</p>
+          ) : (
+            <p>
+              Verify which policy pays first for this visit. Employment or retirement alone does not
+              establish payer order.
+            </p>
+          )}
         </div>
       )}
       {blocked ? (
