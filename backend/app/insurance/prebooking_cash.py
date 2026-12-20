@@ -84,6 +84,7 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
     advance_proof = collection.pop("_evidence_advance", None) or {}
     result.pop("_research_arrival_rule", None)
     scenario = result.pop("_selected_arrival_scenario", None)
+    result.pop("_unresolved_service_categories", None)
     def finish() -> dict:
         result["booking_readiness"] = prebooking_booking.assess(result, result.pop("_pricing_scope", {}), payment_preference, selected, payload or {}, service_date)
         basis = collection["basis"]
@@ -268,7 +269,8 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
                 collection.update(amount_cents=oon_deposit, basis="refundable_clinic_deposit", components=None,
                     reason="Collect the clinic-approved refundable reference advance for this planned out-of-network physician-office visit. Disclose the nonparticipating status to the patient before payment. Apply the deposit to the processed claim and refund any excess.")
                 return finish()
-        if scenario and not (protected or payer_protected or blocker or met_oop or advance_proof):
+        if scenario and not (protected or payer_protected or met_oop or advance_proof) and (
+                not blocker or scenario.get("partial_service_coverage") and blocker == "ClinicForce could not establish coverage for every planned service."):
             if decision := prebooking_scenarios.collection_amount(scenario, selected):
                 collection.update(decision)
                 return finish()
@@ -370,7 +372,6 @@ def _approved_oon_office_component(result: dict, component: dict, practice_id: s
     cap = min(copay, fee["amount_cents"], line["allowed_cents"] if type(line.get("allowed_cents")) is int else copay)
     return _approved_oon_office_reference(projection, practice_id, payer, recovery, office, [{**fee, "amount_cents": cap}],
                                           prebooking_plan_identity.corroborated_specialist_card(payload, copay))
-
 def _approved_oon_office_reference(result: dict, practice_id: str, payer: dict, recovery: dict,
                                    selected: list[dict], reference: list[dict], payload: dict | None) -> int | None:
     """NMCT's 2026-12-18 limited prospective commercial office deposit approval.
@@ -453,7 +454,6 @@ def _approved_oon_office_reference(result: dict, practice_id: str, payer: dict, 
     payment = review.get("payments") or {}
     paid = payment.get("amount_cents") if payment.get("reference") else 0
     return max(0, amount - paid) if type(paid) is int and paid >= 0 else None
-
 def _explicit_commercial_status(payload: dict | None, service_date: str | None = None) -> bool:
     """A missing marketing name does not negate an explicit commercial medical type."""
     from app.insurance.stedi_benefits.fields import _stedi_entries

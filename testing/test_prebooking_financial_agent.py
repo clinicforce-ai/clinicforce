@@ -573,3 +573,56 @@ def test_self_pay_uses_verified_final_word_table_when_rds_schedule_is_missing(mo
     assert quote["amount_cents"] == 15160 and quote["items"] == [{"code": "99204", "units": 1, "amount_cents": 15160}]
     monkeypatch.setattr(prebooking_library.object_store, "get_object_bytes", lambda *_: data + b"changed")
     assert prebooking_cash.quote("synthetic-practice", DAY, lines, include_items=True) is None
+
+
+def test_supported_diagnostic_advance_when_office_coverage_remains_unresolved(monkeypatch):
+    from app.insurance import prebooking_collection
+    from testing.synthetic_policy import ADVANCE_POLICY
+
+    payer = {**PAYER, "stediId": "EXAMPLE", "displayName": "Example Commercial"}
+    monkeypatch.setitem(globals(), "PAYER", payer)
+    app, _, _ = fixture_app(monkeypatch, live_model=os.getenv("CLINICFORCE_TEST_LIVE_BEDROCK") == "1")
+    monkeypatch.setattr(prebooking_collection, "configured_policy", lambda *_: ADVANCE_POLICY)
+    monkeypatch.setattr(commercial_previsit_pricing.payer_fees, "schedule_for_service", lambda *_: ("example", "commercial"))
+
+    def rates(_schedule, _source, _benefits, _inputs, selected, _rules):
+        return [{"id": f"example-{line['code']}", "line_id": line["id"], "code": line["code"], "units": 1,
+                 "allowed_cents": 10000, "basis": "payer_fee_schedule", "source_reference": "Synthetic fee"}
+                for line in selected], []
+
+    monkeypatch.setattr(commercial_previsit_pricing.payer_fees, "visit_rates", rates)
+    member = {"coverageLevel": "INDIVIDUAL", "network": {"indicator": "IN_NETWORK"}}
+    diagnostic = {**member, "service": {"system": "STC", "value": "73"}, "messages": ["No referral required"]}
+
+    async def submit(body):
+        service, = body["encounter"]["services"]
+        if service["value"] in {"98", "99213"}:
+            return {"outcome": "failed", "payload": {}}
+        payload = payer_response("73")
+        payload["plans"][0]["name"] = "Example Employer PPO"
+        rows = payload["plans"][0]["benefits"]
+        rows["coPayment"] = [{**diagnostic, "amount": "0", "timePeriod": "PROCEDURE"}]
+        rows["coInsurance"] = [{**diagnostic, "percent": "0.20", "priorAuthIndicator": "NOT_REQUIRED"}]
+        rows["outOfPocket"] = [{**member, "service": {"system": "STC", "value": "30"},
+                               "amount": "90", "timePeriod": "REMAINING"}]
+        return {"outcome": "complete", "payload": payload}
+
+    monkeypatch.setattr(stedi.Client, "check", AsyncMock(side_effect=submit))
+
+    async def check():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            reply = await client.post("/api/staff/prebooking-estimate/check", json={**REQUEST,
+                "payer_id": payer["stediId"], "insurer_text": payer["displayName"], "visit_type": "established",
+                "reason": "Nerve conduction studies CPT 95909 with established office visit CPT 99213",
+                "selected_services": [{"code": "95909", "units": 1}, {"code": "99213", "units": 1}]})
+            assert reply.status_code == 200, reply.text
+            return reply.json()
+
+    result = asyncio.run(check())
+    collection = result["collection"]
+    assert collection["amount_cents"] == 2000, result
+    assert collection["scenario"]["services"] == [{"code": "95909", "units": 1}]
+    assert collection["estimated_patient_responsibility_cents"] is None
+    assert "service_coverage" in result["financial_gaps"]
+    assert result["booking_readiness"]["status"] == "verification_required"
+    assert result["payer_call"] is not None
