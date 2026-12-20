@@ -37,6 +37,17 @@ def from_payer(payload: dict) -> dict:
     return {**reconcile_identifiers(candidates), "source": "stedi"}
 
 
+def discovery_relevant(payload: dict, estimate: dict, gaps: set[str]) -> bool:
+    """Card/CMS plan research must address a material unresolved plan fact."""
+    from app.insurance.prebooking_cash import public_program_reported
+    terms = [row.get("benefits") or {} for row in estimate.get("lines") or []]
+    no_cost_share = bool(terms) and all(row.get("copay_cents") is None and row.get("coinsurance_percent") is None for row in terms)
+    return (not estimate.get("plan_name") or estimate.get("network_status") not in {"in_network", "out_of_network"}
+            or no_cost_share
+            or bool(gaps & {"plan_product", "provider_network", "network_tier", "billing_protection", "secondary_coverage"})
+            or public_program_reported(payload, commercial.plan_details(payload)))
+
+
 def from_coverage(policy: dict) -> dict:
     identifiers = {identifier for row in policy.get("plan_classes") or []
                    if row.get("type") == "plan" or isinstance(row.get("type"), list) and "plan" in row["type"]
@@ -334,6 +345,7 @@ async def from_card(practice_id: str, details: dict, payer: dict, service_date: 
     """Read alternate exact-chart card sources when the first lacks the plan."""
     from app.api.routers.commercial_flow import commercial_previsit_card_hints
     from app.insurance import ecw_backend
+    from app.insurance.ecw.ecw_card_packets import CARD_INSPECTION_LOCK
 
     found = {"status": "card_not_found"}
     if network_participation.is_nmct_practice(practice_id):
@@ -344,7 +356,10 @@ async def from_card(practice_id: str, details: dict, payer: dict, service_date: 
                 await ecw_backend.insurance_cards(chart, include_bytes=True))
             contents = [item.get("_content") for item in cards]
             if 1 <= len(contents) <= 2 and all(isinstance(content, bytes) and len(content) <= 10_000_000 for content in contents):
-                found = await run_in_threadpool(_visible_plan, contents, details, payer)
+                def inspect_visible_plan():
+                    with CARD_INSPECTION_LOCK:
+                        return _visible_plan(contents, details, payer)
+                found = await run_in_threadpool(inspect_visible_plan)
                 if found.get("cms_plan_id") or found.get("card_financial_conflict"):
                     return {**found, "policy": policy}
                 found = {**found, "policy": policy}

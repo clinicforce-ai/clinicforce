@@ -1,6 +1,7 @@
 """Bind separate Stedi inquiries before sharing plan-wide medical limits."""
 from __future__ import annotations
 
+from app.insurance.prebooking_requirements import same_bound_response_payer
 from app.insurance.stedi_benefits.fields import plan_details
 from app.insurance.stedi_benefits.normalize import normalize_stedi_271
 
@@ -28,7 +29,8 @@ def same_member_and_medical_plan(primary: dict, additional: dict) -> bool:
     if ((primary.get('provider') or {}).get('npi') and (additional.get('provider') or {}).get('npi')
             and primary['provider']['npi'] != additional['provider']['npi']):
         return False
-    if primary.get('payerId') and additional.get('payerId') and primary['payerId'] != additional['payerId']:
+    if (primary.get('payerId') and additional.get('payerId') and primary['payerId'] != additional['payerId']
+            and not same_bound_response_payer(primary, additional)):
         return False
     first, second = plan_details(primary), plan_details(additional)
     if any(first.get(key) and second.get(key) and first[key] != second[key]

@@ -23,22 +23,19 @@ export default function PrebookingAmount({
   eligibility,
   scenario,
   collectionBasis,
-  recoveryPending,
 }: {
-  amount: number
+  amount: number | null
   message: string
   decision?: CollectionDecision
   responsibility?: number | null
   eligibility?: EligibilityVerification
   scenario?: PrebookingEstimate['collection']['scenario']
   collectionBasis?: string
-  recoveryPending?: boolean
 }) {
   const card = useRef<HTMLDivElement>(null)
   const deferred = decision === 'deferred'
-  const status = recoveryPending
-    ? 'Collection check in progress'
-    : collectionBasis === 'verified_zero_share'
+  const status =
+    collectionBasis === 'verified_zero_share'
       ? 'Verified $0 patient responsibility'
       : decision === 'deferred'
         ? 'Collect $0 now · Final responsibility pending'
@@ -72,7 +69,7 @@ export default function PrebookingAmount({
     >
       <span>{label}</span>
       <strong>
-        {Number.isFinite(amount)
+        {amount != null && Number.isFinite(amount)
           ? currency.format(amount / 100)
           : 'Check did not return a collection decision'}
       </strong>

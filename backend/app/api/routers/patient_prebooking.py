@@ -42,14 +42,14 @@ class PatientPrebookingContact(BaseModel):
 
 class PatientPrebookingResult(BaseModel):
     clinic: str
-    amount_cents: int = Field(ge=0, description="Nonnegative upfront collection amount in cents.")
+    amount_cents: int | None = Field(ge=0, description="Nonnegative upfront collection amount in cents, or null during unfinished or failed technical recovery.")
     basis: str = Field(description="Calculation or clinic collection policy supporting the upfront amount.")
     recovery_job_id: str | None = None
     recovery_pending: bool = False
     estimated_patient_responsibility_cents: int | None = Field(default=None, ge=0,
         description="Complete supported patient estimate. Null when responsibility is undetermined.")
     eligibility_verification: Literal["verified_active", "verified_inactive", "rejected", "unverified"] = "unverified"
-    decision: Literal["insured", "partial", "deposit", "self_pay", "protected", "deferred"]
+    decision: Literal["insured", "partial", "deposit", "self_pay", "protected", "deferred", "pending", "unavailable"]
     message: str
     question: str | None = None
     question_kind: Literal["visit", "card"] | None = None
@@ -169,6 +169,11 @@ async def _check(value: PatientPrebookingRequest, profile, clinic: dict, chain: 
 
 def _patient_view(result: dict, clinic_name: str) -> dict:
     collection = result["collection"]
+    if result.get("recovery_pending") or collection.get("decision") in {"pending", "unavailable"}:
+        return {"clinic": clinic_name, "amount_cents": None, "decision": "pending" if result.get("recovery_pending") else "unavailable",
+                "basis": "recovery_in_progress" if result.get("recovery_pending") else "recovery_unavailable",
+                "recovery_job_id": result.get("recovery_job_id"), "recovery_pending": result.get("recovery_pending", False),
+                "message": "ClinicForce is continuing this estimate in the background." if result.get("recovery_pending") else collection.get("reason")}
     messages = {
         "insured": "ClinicForce calculated your upfront amount from the applicable insurance benefits.",
         "partial": "ClinicForce found an amount for one part of your visit. Other services may have a separate balance.",

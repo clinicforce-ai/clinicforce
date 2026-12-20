@@ -9,13 +9,14 @@ import {
 } from '../../services/api/prebooking-eligibility'
 import PrebookingAmount from '../staff-workspace/PrebookingAmount'
 import { usePrebookingRecovery } from '../staff-workspace/usePrebookingRecovery'
+import PrebookingRecoveryStatus from '../staff-workspace/PrebookingRecoveryStatus'
 import '../staff-workspace/StaffWorkspace.css'
 
 type Decision = {
   recovery_job_id?: string | null
   recovery_pending?: boolean
   clinic: string
-  amount_cents: number
+  amount_cents: number | null
   decision: CollectionDecision
   estimated_patient_responsibility_cents?: number | null
   eligibility_verification?: EligibilityVerification
@@ -36,7 +37,15 @@ export default function PatientPrebooking({ clinicNpi }: { clinicNpi: string }) 
   const [reason, setReason] = useState('')
   const [answer, setAnswer] = useState('')
   const [result, setResult] = useState<Decision | null>(null)
-  usePrebookingRecovery(result?.recovery_job_id, true, setResult, setPhase)
+  const recoveryPending = Boolean(result?.recovery_pending)
+  const recovery = usePrebookingRecovery(
+    recoveryPending ? result?.recovery_job_id : null,
+    true,
+    setResult,
+    setPhase,
+  )
+  const estimateUnavailable = result?.decision === 'unavailable'
+  const completedResult = recoveryPending || estimateUnavailable ? null : result
   const [error, setError] = useState('')
   const [signIn, setSignIn] = useState(false)
 
@@ -65,7 +74,7 @@ export default function PatientPrebooking({ clinicNpi }: { clinicNpi: string }) 
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (running.current) return
+    if (running.current || recoveryPending) return
     const fields = new FormData(event.currentTarget)
     const field = (key: string) => String(fields.get(key) || '').trim()
     const visitReason = [reason.trim(), answer.trim()].filter(Boolean).join('\n')
@@ -112,42 +121,62 @@ export default function PatientPrebooking({ clinicNpi }: { clinicNpi: string }) 
       <header className="staff-header">
         <h1>Check your visit cost before booking</h1>
       </header>
-      {result && (
+      {completedResult && (
         <PrebookingAmount
-          amount={result.amount_cents}
-          message={result.message}
-          decision={result.decision}
-          responsibility={result.estimated_patient_responsibility_cents}
-          eligibility={result.eligibility_verification}
+          amount={completedResult.amount_cents}
+          message={completedResult.message}
+          decision={completedResult.decision}
+          responsibility={completedResult.estimated_patient_responsibility_cents}
+          eligibility={completedResult.eligibility_verification}
         />
       )}
-      {result?.payer_contact && (
+      {completedResult?.payer_contact && (
         <section className="staff-panel" aria-label="Insurance follow-up">
           <h2>Insurance follow-up</h2>
           <p>
             Share these questions with the clinic.
-            {result.payer_contact.phone && (
+            {completedResult.payer_contact.phone && (
               <>
                 {' '}
-                Provider services for {result.payer_contact.name || 'your insurer'} can be reached
-                at <a href={`tel:${result.payer_contact.phone}`}>{result.payer_contact.phone}</a>.
+                Provider services for {completedResult.payer_contact.name || 'your insurer'} can be
+                reached at{' '}
+                <a href={`tel:${completedResult.payer_contact.phone}`}>
+                  {completedResult.payer_contact.phone}
+                </a>
+                .
               </>
             )}
           </p>
           <ul>
-            {result.payer_contact.questions.map((question) => (
+            {completedResult.payer_contact.questions.map((question) => (
               <li key={question}>{question}</li>
             ))}
           </ul>
         </section>
       )}
-      {(busy || result?.recovery_pending) && <p role="status">{prebookingPhases[phase]}</p>}
+      {busy && <p role="status">{prebookingPhases[phase]}</p>}
+      {recoveryPending && (
+        <PrebookingRecoveryStatus
+          phase={phase}
+          error={recovery.error}
+          retry={recovery.retry}
+          onClose={() => {
+            setResult(null)
+            setError('Contact the clinic before repeating this estimate.')
+          }}
+        />
+      )}
+      {estimateUnavailable && (
+        <p role="alert" className="staff-alert staff-error">
+          {result?.message}
+        </p>
+      )}
       <form
         className="staff-panel print:hidden"
         onSubmit={(event) => void submit(event)}
         autoComplete="off"
       >
-        <fieldset disabled={busy || readingCard}>
+        <fieldset disabled={busy || readingCard || recoveryPending}>
           <div className="staff-two-columns">
             <label className="staff-field">
               Clinic NPI
@@ -216,20 +245,23 @@ export default function PatientPrebooking({ clinicNpi }: { clinicNpi: string }) 
               onChange={(event) => setReason(event.target.value)}
             />
           </label>
-          {result?.question && (!result.question_kind || result.question_kind === 'visit') && (
-            <label className="staff-field">
-              <span>ClinicForce asks: {result.question}</span>
-              <textarea
-                value={answer}
-                maxLength={500}
-                rows={2}
-                onChange={(event) => setAnswer(event.target.value)}
-              />
-            </label>
-          )}
-          {result?.question && result.question_kind && result.question_kind !== 'visit' && (
-            <p role="status">{result.question}</p>
-          )}
+          {completedResult?.question &&
+            (!completedResult.question_kind || completedResult.question_kind === 'visit') && (
+              <label className="staff-field">
+                <span>ClinicForce asks: {completedResult.question}</span>
+                <textarea
+                  value={answer}
+                  maxLength={500}
+                  rows={2}
+                  onChange={(event) => setAnswer(event.target.value)}
+                />
+              </label>
+            )}
+          {completedResult?.question &&
+            completedResult.question_kind &&
+            completedResult.question_kind !== 'visit' && (
+              <p role="status">{completedResult.question}</p>
+            )}
           <button className="staff-primary">
             {busy ? 'Checking…' : result ? 'Update estimate' : 'Get estimate'}
           </button>

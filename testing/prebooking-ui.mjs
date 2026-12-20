@@ -16,6 +16,7 @@ let multipleContexts = false
 let newOfficeCode = '99204'
 let recoveredResult
 let recoveryPolls = 0
+let recoveryHttpError = null
 const confirmations = []
 let payerAnswerEstimate
 let verifyCosts = false
@@ -61,6 +62,10 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
       planning: isEmg ? { kind: 'emg_ncs', source: 'bedrock_provisional', question: 'Do you know the study count?', assumptions: ['Provisional testing scope.'] } : { kind: 'other', source: 'reason', question: '', assumptions: [] } }
   } else if (url.pathname === '/api/staff/prebooking-estimate/recovery/synthetic-job') {
     recoveryPolls++
+    if (recoveryHttpError) {
+      await route.fulfill({ status: recoveryHttpError, json: { detail: "Synthetic recovery unavailable" } })
+      return
+    }
     body = recoveryPolls === 1 ? { state: 'running', result: null } : { state: 'complete', result: recoveredResult }
   } else if (url.pathname === '/api/staff/prebooking-estimate/confirm-insurance') {
     confirmations.push(route.request().postDataJSON())
@@ -158,11 +163,15 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
       collection: { amount_cents: 0, basis: 'clinic_claim_deferral', decision: 'deferred', reason: unexplained ? 'The amount to collect has not been calculated. Likely explanation (AI inference): the payer could not match the submitted policy.' : 'The amount to collect has not been calculated.', components: null },
       estimate_status: 'needs_review', issues: [unexplained ? 'Likely explanation (AI inference): the payer could not match the submitted policy.' : 'The insurer rejected the birth date.'],
       next_steps: [{ why: 'Coverage is not confirmed.', action: 'Check the exact member details in Stedi.', value_to_check: 'Active coverage for the planned office visit.' }] }
-    if (inquiry.member_id === 'SYNTHETIC-BACKGROUND') {
+    if (inquiry.member_id.startsWith('SYNTHETIC-BACKGROUND')) {
+      recoveryPolls = 0
       recoveredResult = { ...body, collection: { ...body.collection, amount_cents: 1390, decision: 'insured',
         basis: 'anticipated_services', reason: 'Recovered in-network coinsurance.' } }
       body = { ...body, recovery_job_id: 'synthetic-job', recovery_pending: true,
-        collection: { amount_cents: 0, decision: 'deferred', basis: 'recovery_in_progress',
+        coverage: { status: 'needs_review', message: 'Checking coverage.', coverage_start: null, coverage_end: null },
+        patient_given_name: '', patient_family_name: '', eligibility_verification: 'unverified',
+        collection: { amount_cents: inquiry.member_id === 'SYNTHETIC-BACKGROUND' ? 0 : null,
+          decision: inquiry.member_id === 'SYNTHETIC-BACKGROUND' ? 'deferred' : 'pending', basis: 'recovery_in_progress',
           reason: 'ClinicForce is continuing this estimate in the background.' } }
     }
     if (inquiry.member_id === 'SYNTHETIC-REFERENCE-DEPOSIT') {
@@ -209,6 +218,33 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
   await route.fulfill({ json: body })
 })
 
+async function checkRecovery() {
+  await page.getByLabel('Member ID').fill('SYNTHETIC-BACKGROUND')
+  const beforeRecovery = checks
+  await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
+  await page.getByText('ClinicForce is continuing this estimate in the background.').waitFor()
+  // No numeric or terminal result should be visible while the worker owns the estimate.
+  assert.equal(await page.locator('.prebooking-cost-card').count(), 0, 'pending estimate showed an arrival amount')
+  assert.equal(await page.locator('.prebooking-result').count(), 0, 'pending estimate showed unverified coverage or identity')
+  assert.equal(await page.getByRole('button', { name: 'Estimate in progress…' }).isDisabled(), true)
+  await page.getByText('$13.90', { exact: true }).waitFor()
+  assert.equal(checks, beforeRecovery + 1)
+  assert.equal(recoveryPolls, 2)
+  for (const status of [401, 403, 404]) {
+    recoveryHttpError = status
+    await page.getByLabel('Member ID').fill(`SYNTHETIC-BACKGROUND-${status}`)
+    const beforeError = checks
+    await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
+    await page.getByText('Could not retrieve the estimate status.', { exact: true }).waitFor({ timeout: 3000 })
+    assert.equal(await page.locator('.prebooking-result').count(), 0)
+    assert.equal(await page.locator('.prebooking-cost-card').count(), 0)
+    recoveryHttpError = null
+    await page.getByRole('button', { name: 'Retry estimate status' }).click()
+    await page.getByText('$13.90', { exact: true }).waitFor()
+    assert.equal(checks, beforeError + 1, 'status retry made an extra eligibility inquiry')
+  }
+}
+
 try {
   await page.goto(process.env.UI_URL || 'http://127.0.0.1:5182/?staff')
   await page.getByRole('button', { name: 'Check before booking' }).click()
@@ -219,6 +255,11 @@ try {
   await page.getByLabel('Reason for visit').fill('headache')
   assert.equal(checks, 0)
   await page.getByRole('option', { name: 'Example Health (EXAMPLE)' }).click()
+  if (process.env.PREBOOKING_RECOVERY_ONLY === '1') {
+    priced = true
+    await checkRecovery()
+    console.log('PASS: Pending estimate neutral, terminal polling failures visible and same-job status retry')
+  } else {
   await page.getByLabel('Member ID').fill('SYNTHETIC')
   await page.getByLabel('Member ID').focus()
   assert.equal(await page.getByLabel('Member ID').evaluate((input) => document.activeElement === input), true)
@@ -402,15 +443,7 @@ try {
   await protectedCard.getByText('$0.00', { exact: true }).waitFor()
   assert.match(await protectedCard.innerText(), /QMB protection/)
   protectedVisit = false
-  await page.getByLabel('Member ID').fill('SYNTHETIC-BACKGROUND')
-  const beforeRecovery = checks
-  await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
-  const recoveryCard = page.getByText('Amount to pay at the visit', { exact: true }).locator('..')
-  await recoveryCard.getByText('$0.00', { exact: true }).waitFor()
-  await recoveryCard.getByText('ClinicForce is continuing this estimate in the background.').waitFor()
-  await recoveryCard.getByText('$13.90', { exact: true }).waitFor()
-  assert.equal(checks, beforeRecovery + 1)
-  assert.equal(recoveryPolls, 2)
+  await checkRecovery()
   const coverage = page.getByLabel('Medicare coverage and scheduling')
   const confirm = coverage.getByRole('button', { name: 'Confirm insurance for scheduling' })
   const coordination = coverage.getByLabel('Verified the coordination record and applicable primary payer')
@@ -476,6 +509,7 @@ try {
   await patientAmount.getByText('$30.00', { exact: true }).waitFor()
   assert.equal(await patientAmount.evaluate((el) => el.nextElementSibling?.tagName), 'FORM')
   console.log('PASS: arrival decisions, payer call guide, Medicare scheduling safeguards and patient pre-booking')
+  }
 } finally {
   await browser.close()
 }

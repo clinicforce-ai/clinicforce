@@ -190,3 +190,15 @@ def test_calculation_audit_links_line_handles_without_private_payload():
     assert rejected['reason_code'] == 'diagnosis_mismatch'
     assert rejected['evidence_paths'] == ['plans[0].benefits.coPayment[3]']
     assert 'private-member-identifier' not in json.dumps(events)
+
+
+def test_bound_commercial_scope_prioritizes_exact_service_reply_without_discarding_other_sources():
+    from app.insurance import prebooking_financial_tools
+    tools = dict.fromkeys(('targeted_service_inquiry', 'inspect_raw_271', 'find_public_documents', 'read_clinical_library'))
+    current = {'_pricing_scope': {'benefits': {'active': True, 'network_status': 'in_network',
+        'network_source': 'clinic_library_contract'}, 'comparison': {'status': 'matched', 'binding': 'synthetic', 'match_version': 2}}}
+    current["collection_blocker"] = "The payer reported a potentially controlling out-of-pocket balance."
+    assert set(prebooking_financial_tools.prioritize_exact_service(tools, current, {'deductible', 'out_of_pocket'})) == {'targeted_service_inquiry', 'inspect_raw_271'}
+    assert prebooking_financial_tools.prioritize_exact_service(tools, current, {'cost_sharing', 'billing_protection'}) == tools
+    current['_pricing_scope']['arrival_scenarios'] = [{'minimum_cents': 1000}]
+    assert prebooking_financial_tools.prioritize_exact_service(tools, current, {'cost_sharing'}) == tools

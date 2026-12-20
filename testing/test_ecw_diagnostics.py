@@ -944,3 +944,40 @@ def test_commercial_appointment_support_reference_is_logged_on_failure():
     assert completed["stage"] == "appointment_list"
     assert completed["http_status"] == response.status_code
     assert completed["request_id"] == response.headers["X-ClinicForce-Request-ID"]
+
+
+def test_concurrent_card_discovery_serializes_memory_intensive_inspections():
+    import threading
+    import time
+    from app.insurance.ecw import ecw_insurance_evidence
+
+    lock = threading.Lock()
+    active = maximum_active = 0
+
+    def inspect(_mime, data):
+        nonlocal active, maximum_active
+        with lock:
+            active += 1
+            maximum_active = max(maximum_active, active)
+        time.sleep(.04)
+        with lock:
+            active -= 1
+        return [(None, data)]
+
+    def handler(request):
+        patient = request.url.params['patient']
+        documents = [{'resourceType': 'DocumentReference', 'id': f'doc-{i}', 'status': 'current',
+                      'subject': {'reference': f'Patient/{patient}'}, 'description': 'Insurance information',
+                      'content': [{'attachment': {'contentType': 'image/png', 'data': base64.b64encode(b'synthetic').decode()}}]}
+                     for i in range(2)] if request.url.params.get('type') != '64290-0' else []
+        return httpx.Response(200, json={'resourceType': 'Bundle', 'entry': [{'resource': row} for row in documents]})
+
+    async def run():
+        with patch.object(ecw, 'settings', return_value=('client', 'https://ehr.example.test/fhir')), \
+             patch.object(ecw, '_access_token', AsyncMock(return_value='synthetic-token')), \
+             patch.object(ecw_insurance_evidence, 'visual_card_pages', side_effect=inspect):
+            results = await asyncio.gather(*(ecw.insurance_cards(patient, transport=httpx.MockTransport(handler))
+                                             for patient in ('synthetic-a', 'synthetic-b')))
+        assert all(len(cards) == 2 for cards in results)
+        assert maximum_active == 1
+    asyncio.run(run())

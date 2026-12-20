@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -14,7 +15,7 @@ from psycopg import Error as DatabaseError
 from app.api.routers.staff_flow import prebooking_progress
 from app.api.schemas.prebooking import PrebookingEstimateRequest
 from app.core import prebooking_recovery_store as store
-from app.insurance import prebooking_bootstrap, prebooking_unavailable
+from app.insurance import prebooking_bootstrap
 from app.logs.collection_audit import collection_event, request_id
 
 INTERACTIVE_SECONDS = 20
@@ -26,19 +27,25 @@ def enabled() -> bool:
 
 
 async def fallback(value: PrebookingEstimateRequest, actor: dict, *, pending: str | None = None) -> dict:
+    """Represent the worker's state without running a financial calculation."""
     day = value.service_date.isoformat() if value.service_date else prebooking_bootstrap.today()
     message = ("ClinicForce is continuing this estimate in the background." if pending else
-               "Review any existing payer transaction before retrying this check.")
-    reason = "recovery_in_progress" if pending else "uncertain_submission"
-    result = await run_in_threadpool(prebooking_unavailable.result, actor["practice_id"],
-        {**value.model_dump(mode="json"), "collection_blocker": message, "offer_patient_card": False},
-        {"stediId": value.payer_id, "displayName": value.insurer_text or value.payer_id or "No insurer entered"},
-        day, [row.model_dump() for row in value.selected_services], message, None, False, reason)
-    if pending:
-        result["recovery_job_id"] = pending
-        result["recovery_pending"] = True
-        result["collection"]["basis"] = "recovery_in_progress"
-    return result
+               "The estimate could not be completed. Review existing Stedi activity before retrying this check.")
+    return {
+        "coverage": {"status": "needs_review", "message": message, "coverage_start": None, "coverage_end": None},
+        "payer": value.insurer_text or value.payer_id or "No insurer entered",
+        "checked_at": datetime.now(timezone.utc).isoformat(), "checked_on": day, "check_ids": [],
+        "patient_given_name": value.given_name, "patient_family_name": value.family_name,
+        "patient_birth_date": value.birth_date.isoformat(), "patient_address": None,
+        "network_status": "unknown", "network_evidence": None, "plan_name": None, "plan_type": None,
+        "benefits": None, "lines": [], "allowed_total_cents": None, "plan_total_cents": None,
+        "patient_min_cents": None, "patient_max_cents": None, "estimate_status": "needs_review", "issues": [],
+        "recovery_job_id": pending, "recovery_pending": pending is not None,
+        "recovery_reason": "recovery_in_progress" if pending else "uncertain_submission",
+        "collection": {"amount_cents": None, "decision": "pending" if pending else "unavailable",
+                       "basis": "recovery_in_progress" if pending else "recovery_unavailable",
+                       "reason": message, "components": None, "estimated_patient_responsibility_cents": None},
+    }
 
 
 async def _execute(job: dict, *, reclaimed: bool = False) -> JSONResponse:
@@ -68,7 +75,9 @@ async def _execute(job: dict, *, reclaimed: bool = False) -> JSONResponse:
     continuable = body.pop("_recovery_continuable", False) or (body.get("benefit_review") or {}).get("stop_reason") in {
         "request_deadline", "tool_budget_exhausted"}
     if continuable and job["attempts"] < 4:
-        pending = {**body, "recovery_job_id": job["id"], "recovery_pending": True}
+        pending = await fallback(value, actor, pending=job["id"])
+        if actor.get("patient_self_service"):
+            pending["clinic_name"] = actor["practice_name"]
         if await run_in_threadpool(store.defer, job, pending):
             deferred_trace = request_id.set(actor.get("audit_request_id") or request_id.get())
             try:
@@ -76,6 +85,14 @@ async def _execute(job: dict, *, reclaimed: bool = False) -> JSONResponse:
             finally:
                 request_id.reset(deferred_trace)
             return JSONResponse(pending, headers={"Cache-Control": "no-store"})
+    # A deadline with no resumable lease does not turn an unresolved collection
+    # into a final claim-first decision. Keep independently supported amounts.
+    if continuable and (body.get("collection") or {}).get("decision") not in {"insured", "partial", "deposit", "self_pay", "protected"}:
+        unavailable = await fallback(value, actor)
+        body = {**unavailable, **body, "collection": unavailable["collection"], "recovery_pending": False,
+                "recovery_job_id": None, "recovery_reason": unavailable["recovery_reason"],
+                "booking_readiness": None, "medicare_scheduling": None}
+        answer_scope = None
     scheduling = body.get("medicare_scheduling") or {}
     ma = scheduling.get("medicare_advantage")
     msp = scheduling.get("medicare_secondary") or {}
@@ -111,7 +128,7 @@ async def start(value: PrebookingEstimateRequest, actor: dict) -> JSONResponse:
         job, created = await run_in_threadpool(store.reserve, inputs, {**actor, "audit_request_id": request_id.get()}, fingerprint)
     except (DatabaseError, RuntimeError):
         body = await fallback(value, actor)
-        body["collection"]["reason"] = "Collect $0 upfront. ClinicForce could not safely persist eligibility recovery."
+        body["collection"]["reason"] = "ClinicForce could not safely persist eligibility recovery. Check Stedi activity before retrying."
         return JSONResponse(body, headers={"Cache-Control": "no-store"})
     if created:
         async def run():

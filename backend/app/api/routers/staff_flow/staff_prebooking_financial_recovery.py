@@ -265,7 +265,6 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
         if facts := await run_in_threadpool(prebooking_diagnostics.read):
             diagnostic_facts.update(facts)
         return None  # Diagnostics never supply an amount or override a payer response.
-
     async def refresh_library():
         prebooking_progress.publish("checking_clinic_pricing")
         try:
@@ -402,7 +401,8 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
         if gaps & (_PAYER_GAPS | {"clinic_rate"}):
             tools["read_payer_knowledge"] = read_payer_knowledge
             if (not portal and not stedi_payers.original_medicare_route(payer)
-                    and not plan_identity.get("cms_plan_id") and not plan_identity.get("conflict")):
+                    and not plan_identity.get("cms_plan_id") and not plan_identity.get("conflict")
+                    and prebooking_plan_identity.discovery_relevant(evidence, current or {}, gaps)):
                 tools["discover_plan_identity"] = discover_plan
             if plan_identity.get("cms_plan_id") and not plan_identity.get("conflict") and "all" not in research_topics_attempted:
                 tools["research_plan_documents"] = research_plan
@@ -435,13 +435,13 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
             tools["accept_supported_arrival"] = accept_supported_arrival
         if requested_evidence in tools and (requested_evidence, revision(requested_evidence)) not in recovery.scopes:
             check = tools[requested_evidence]
-
             async def answer_billing_review():
                 nonlocal requested_evidence
                 requested_evidence = None
                 return await check()
-
             return {requested_evidence: answer_billing_review}
+        if ("targeted_service_inquiry", revision("targeted_service_inquiry")) not in recovery.scopes:
+            tools = prebooking_financial_tools.prioritize_exact_service(tools, current, gaps)
         if (prebooking_scenario_decision.can_review_sources(tools) and gaps & _PAYER_GAPS
                 and "propose_financial_scenario" not in tools):
             tools["review_financial_evidence"] = propose_financial_scenario

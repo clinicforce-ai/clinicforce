@@ -161,6 +161,7 @@ def _image_text(content: bytes, *, local_mode: str | None = None, max_dimension:
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "card.png"
         _write_ocr_image(image, path, max_dimension=max_dimension)
+        image.close()  # The following OCR/network call needs only the bounded PNG.
         if local_mode is not None:
             return _tesseract(path, local_mode)
         if not os.getenv("ECS_CONTAINER_METADATA_URI_V4") and os.getenv("INSURANCE_CARD_OCR") != "textract":
@@ -179,25 +180,27 @@ def _image_text(content: bytes, *, local_mode: str | None = None, max_dimension:
 
 def _pdf_text(content: bytes) -> str:
     try:
-        document = fitz.open(stream=content, filetype="pdf")
-        if document.needs_pass or not 1 <= document.page_count <= MAX_PDF_PAGES:
-            raise GoldenCaseError("Insurance-card PDFs must contain one or two unlocked pages")
-        parts = [page.get_text(sort=True) for page in document]
-        with tempfile.TemporaryDirectory() as directory:
-            paths = []
-            for number, page in enumerate(document):
-                images = [item for item in page.get_image_info(xrefs=True) if fitz.Rect(item["bbox"]).get_area() >= page.rect.get_area() * MIN_OCR_IMAGE_COVERAGE]
-                if not images:
-                    continue
-                pixmap = fitz.Pixmap(document, max(images, key=lambda item: fitz.Rect(item["bbox"]).get_area())["xref"])
-                if pixmap.width * pixmap.height > MAX_PIXELS:
-                    raise GoldenCaseError("The insurance-card PDF pages are too large")
-                if pixmap.alpha:
-                    pixmap = fitz.Pixmap(pixmap, 0)
-                path = Path(directory) / f"card-{number}.png"
-                _write_ocr_image(Image.frombytes("RGB", (pixmap.width, pixmap.height), pixmap.samples), path)
-                paths.append(path)
-            return _ocr_images(paths, parts)
+        with fitz.open(stream=content, filetype="pdf") as document:
+            if document.needs_pass or not 1 <= document.page_count <= MAX_PDF_PAGES:
+                raise GoldenCaseError("Insurance-card PDFs must contain one or two unlocked pages")
+            parts = [page.get_text(sort=True) for page in document]
+            with tempfile.TemporaryDirectory() as directory:
+                paths = []
+                for number, page in enumerate(document):
+                    images = [item for item in page.get_image_info(xrefs=True) if fitz.Rect(item["bbox"]).get_area() >= page.rect.get_area() * MIN_OCR_IMAGE_COVERAGE]
+                    if not images:
+                        continue
+                    image = max(images, key=lambda item: fitz.Rect(item["bbox"]).get_area())
+                    if image["width"] * image["height"] > MAX_PIXELS:
+                        raise GoldenCaseError("The insurance-card PDF pages are too large")
+                    pixmap = fitz.Pixmap(document, image["xref"])
+                    if pixmap.alpha:
+                        pixmap = fitz.Pixmap(pixmap, 0)
+                    path = Path(directory) / f"card-{number}.png"
+                    _write_ocr_image(Image.frombytes("RGB", (pixmap.width, pixmap.height), pixmap.samples), path)
+                    del pixmap
+                    paths.append(path)
+                return _ocr_images(paths, parts)
     except (GoldenCaseError, OCRServiceError):
         raise
     except Exception as exc:

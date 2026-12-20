@@ -97,7 +97,14 @@ export type PrebookingTerms = {
 }
 
 export type CollectionDecision =
-  'insured' | 'partial' | 'deposit' | 'self_pay' | 'protected' | 'deferred'
+  | 'insured'
+  | 'partial'
+  | 'deposit'
+  | 'self_pay'
+  | 'protected'
+  | 'deferred'
+  | 'pending'
+  | 'unavailable'
 export type EligibilityVerification =
   'verified_active' | 'verified_inactive' | 'rejected' | 'unverified'
 
@@ -270,7 +277,7 @@ export type PrebookingEstimate = {
   patient_min_cents: number | null
   patient_max_cents: number | null
   collection: {
-    amount_cents: number
+    amount_cents: number | null
     scenario?: {
       services: Array<{ code: string; units: number }>
       rate_basis: 'contracted' | 'reference'
@@ -406,4 +413,6 @@ export const getPrebookingCardRecovery = (linkId: string) =>
 export const getPrebookingRecovery = <T>(jobId: string, portal: boolean) =>
   request<{ state: 'running' | 'complete'; result: T | null; phase?: PrebookingPhase | null }>(
     `/api/${portal ? 'patient/prebooking' : 'staff/prebooking-estimate'}/recovery/${encodeURIComponent(jobId)}`,
+    {},
+    { timeoutMs: 15_000 },
   )
