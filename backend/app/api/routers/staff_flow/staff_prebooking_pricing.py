@@ -436,7 +436,7 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
     secondary_evidence = ({key: coordination.get(key) for key in ("mode", "check_id", "evidence_ids", "rule_source", "percent", "plan")}
                           if benefits.get("resolved_secondary") else None)
     estimate = {"_pricing_scope": {"inputs": inputs, "source": source, "priced_rows": priced_rows, "review": review,
-                                  "benefits": benefits, "comparison": comparison},
+                                  "benefits": benefits, "comparison": comparison, "arrival_scenarios": price.get("_arrival_scenarios"), "payer_answer_scope": price.get("_payer_answer_scope")},
             "financial_gaps": list(dict.fromkeys(gaps)), "place_of_service": (context or {}).get("place_of_service"),
             "network_status": network if verified else "unknown",
             "secondary_evidence": secondary_evidence,

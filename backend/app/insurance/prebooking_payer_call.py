@@ -166,6 +166,8 @@ _QUESTIONS = {
     "deductible": ("Does the deductible apply to each service? What balances remain, and which individual or family accumulator controls?",),
     "out_of_pocket": ("Which out-of-pocket cap applies to each charge, what remains, and are the individual and family thresholds embedded?",),
     "payer_allowance": ("What is the applicable out-of-network allowance per CPT, modifier, POS and unit, and may the provider balance bill?",),
+    "medicare_advantage_eligibility": ("Which active Medicare Advantage product, member ID, effective dates and provider network apply to this visit?",
+                                      "What cost sharing or remaining deductible and out-of-pocket balance applies, and is a referral or authorization required?"),
     "secondary_coverage": ("Which policy pays first? What responsibility may remain after the secondary policy, and are there billing protections?",),
     "billing_protection": ("Does QMB, Medicaid or another billing protection apply to this member and these covered services?",),
     "diagnosis_applicability": ("Which diagnosis qualifies the quoted copay, deductible, coinsurance and authorization terms for the planned procedure? What terms apply to the actual diagnosis?",),
@@ -174,9 +176,34 @@ _QUESTIONS = {
 }
 
 
+def _scoped_financial_questions(result: dict, key: str) -> list[str]:
+    rows = [row for row in result.get("lines") or [] if row.get("code") and row.get("benefits")]
+    if key not in {"cost_sharing", "deductible", "out_of_pocket"} or not rows:
+        return []
+    questions = {}
+    for row in rows:
+        terms = row["benefits"]
+        text = None
+        if key == "cost_sharing":
+            if terms.get("copay_cents") is not None and terms.get("coinsurance_percent") is None:
+                text = "What coinsurance applies, and is it charged in addition to the reported copay?"
+            elif terms.get("coinsurance_percent") is not None and terms.get("copay_cents") is None:
+                text = "Does a copay apply in addition to the reported coinsurance, and is it per visit or per procedure?"
+        elif key == "deductible":
+            if terms.get("deductible_applicability") == "APPLIES" and terms.get("deductible_remaining_cents") is None:
+                text = "What applicable deductible balance remains, and does the individual or family balance control?"
+            elif type(terms.get("deductible_remaining_cents")) is int and terms.get("deductible_applicability") == "UNKNOWN":
+                text = "Does the reported remaining deductible apply to the selected service?"
+        elif terms.get("oop_remaining_cents") is None and terms.get("oop_annual_cents") is not None:
+            text = "What amount remains under the applicable out-of-pocket limit for these charges?"
+        if text:
+            questions.setdefault(text, []).append(row["code"])
+    return [f"For {', '.join(dict.fromkeys(codes))}: {question}" for question, codes in questions.items()]
+
+
 def guidance(result: dict, payer: dict, selected: list[dict], service_date: str,
              payload: dict | None = None, *, practice_id: str = "",
-             secondary: dict | None = None, pos: str | None = None) -> dict | None:
+             secondary: dict | None = None, pos: str | None = None, medicare: dict | None = None) -> dict | None:
     collection = result.get("collection") or {}
     if (collection.get("amount_cents") is not None and collection.get("decision") not in {"deferred", "deposit", "partial"}
             or result.get("planning_provisional")
@@ -191,7 +218,8 @@ def guidance(result: dict, payer: dict, selected: list[dict], service_date: str,
         question_set = {**_QUESTIONS,
             "deductible": (f"What is the member's Part B deductible remaining on {service_date}, and does it apply to these covered services?",),
             "cost_sharing": (f"What Part B coinsurance or other applicable cost sharing applies on {service_date}? Have the financial terms for that benefit year been published?",)}
-    questions = [question for key in missing for question in question_set[key]]
+    questions = [question for key in missing for question in (
+        _scoped_financial_questions(result, key) if question_set is _QUESTIONS else []) or question_set[key]]
     if payload and "cost_sharing" in missing:
         from app.insurance import visit_estimate
         codes = {row["code"] for row in selected}
@@ -217,7 +245,18 @@ def guidance(result: dict, payer: dict, selected: list[dict], service_date: str,
         payer, payload = secondary["payer"], secondary["payload"]
         result = {**result, "payer": payer.get("displayName"), "plan_name": None, "plan_type": None}
     entity = _benefits_contact(payload, service_date) if payload and (use_secondary or result.get("patient_registration")) else None
-    if network_participation.is_nmct_practice(practice_id) and stedi_payers.original_medicare_route(payer):
+    ma, msp = (medicare or {}).get("medicare_advantage") or {}, (medicare or {}).get("medicare_secondary") or {}
+    if "medicare_advantage_eligibility" in missing and ma.get("insurer"):
+        name, phone = ma["insurer"], _phone(ma.get("phone"))
+        source = (ma.get("phone_source") or "CMS HETS member-matched Medicare Advantage plan contact") if phone else None
+    elif "secondary_coverage" in missing and (medicare or {}).get("hets_msp") and msp.get("primary_payer"):
+        name, phone = msp["primary_payer"], _phone(msp.get("phone"))
+        source = "CMS HETS member-matched primary-payer contact" if phone else None
+        questions = ["Does your policy pay first for the planned services on this date, and is the rendering provider "
+                     "covered at this location? What member cost sharing remains after Medicare coordination?"]
+        if msp["reason"] in {"liability", "workers_compensation"}:
+            questions.append("Does the claim's ongoing responsibility for medicals apply to these services?")
+    elif network_participation.is_nmct_practice(practice_id) and stedi_payers.original_medicare_route(payer):
         name, phone, source = ("Novitas Medicare Part B provider services", "1-855-252-8782",
             prebooking_knowledge.SOURCES["novitas_provider"])
     else:

@@ -1,0 +1,165 @@
+"""Synthetic 271 and ordinary staff workflow regressions for Medicare scheduling."""
+from __future__ import annotations
+
+import asyncio
+from unittest.mock import AsyncMock
+from uuid import uuid4
+
+import httpx
+import pytest
+from fastapi import FastAPI
+
+from app.api.routers import staff
+from app.api.routers.staff_flow import staff_prebooking, staff_prebooking_medicare
+from app.insurance import prebooking_hets, stedi
+
+DAY = "2026-12-18"
+NPI = "1234567893"
+RENDERING_NPI = "1720615453"
+MBI = "1AC2DE3FG45"
+CMS = {"stediId": "JDNSN", "primaryPayerId": "CMS", "displayName": "CMS"}
+PRIVATE = {"stediId": "TESTMA", "displayName": "Example Medicare Plans"}
+DETAILS = {"given_name": "Pat", "family_name": "Example", "birth_date": "1980-01-01", "member_id": MBI}
+PERSON = {"memberId": MBI, "dateOfBirth": DETAILS["birth_date"],
+          "name": {"person": {"firstName": "Pat", "lastName": "Example"}}}
+CONTEXT = {"id": "office", "status": "verified", "billing_npi": NPI, "rendering_npi": RENDERING_NPI,
+           "location_id": "office", "place_of_service": "11"}
+ACTOR = {"id": "synthetic-user", "practice_id": "synthetic-clinic", "practice_name": "Example Clinic"}
+RAW_START = (
+    "ST*271*0001~HL*1**20*1~NM1*PR*2*CMS*****PI*CMS~"
+    f"HL*2*1*21*1~NM1*1P*2*EXAMPLE CLINIC*****XX*{NPI}~"
+    f"HL*3*2*22*0~NM1*IL*1*EXAMPLE*PAT****MI*{MBI}~DMG*D8*19800101~")
+MA = ("EB*U**30*PR~REF*18*H1234~REF*N6*001*Example Medicare Advantage PPO~DTP*290*D8*20260101~"
+      "MSG*MA Bill Option Code - C~LS*2120~NM1*PRP*2*Example Medicare Plans~LE*2120~")
+
+
+def cms_payload(*rows: str) -> dict:
+    return {"payerId": "CMS", "payer": {"identification": "CMS"}, "provider": {"npi": NPI},
+            "subscriber": PERSON, "id": "ec_synthetic-cms",
+            "plans": [{"name": "Original Medicare Part B", "benefits": {
+                "statuses": [{"status": "ACTIVE_COVERAGE", "insuranceType": "MEDICARE_PART_B",
+                              "service": {"system": "STC", "value": "30"}}]}}],
+            "x12": RAW_START + "".join(rows) + "SE*20*0001~"}
+
+
+def test_hets_reads_active_ma_and_msp_but_ignores_pharmacy_and_expired_primary():
+    msp = "EB*R**30*13~DTP*290*RD8*20260101-20261231~LS*2120~NM1*PRP*2*Synthetic Employer Plan~LE*2120~"
+    expired = "EB*R**30*15~DTP*290*RD8*20240101-20241231~LS*2120~NM1*PRP*2*Expired Plan~LE*2120~"
+    part_d = "EB*U**30*OT~DTP*290*D8*20260101~LS*2120~NM1*PRP*2*Synthetic Part D~LE*2120~"
+    payload = cms_payload(MA, msp, expired, part_d)
+    result = prebooking_hets.enrollment(payload, DETAILS, CMS, NPI, DAY, current_inquiry=False)
+    assert result["medicare_advantage"] == {
+        "insurer": "Example Medicare Plans", "plan_type": "PPO", "plan_name": "Example Medicare Advantage PPO",
+        "plan_number": "001", "contract_number": "H1234", "bill_option": "C", "conflicting": False, "phone": None,
+    }
+    assert result["medicare_secondary"] == {"primary_payer": "Synthetic Employer Plan", "reason": "esrd", "phone": None}
+    payload["x12"] = payload["x12"].replace("MI*" + MBI, "MI*9AC2DE3FG45")
+    assert prebooking_hets.enrollment(payload, DETAILS, CMS, NPI, DAY, current_inquiry=False) == {}
+
+
+def test_hets_accepts_structured_bill_option_without_inference_from_other_payer():
+    payload = cms_payload()
+    benefits = payload["plans"][0]["benefits"]
+    contact = {"service": {"system": "STC", "value": "30"}, "insuranceType": "PR",
+               "relatedEntities": [{"type": "PRIMARY_PAYER", "name": {"organization": "Example Medicare Plans"}}]}
+    benefits["otherOrAdditionalPayer"] = [contact]
+    assert prebooking_hets.enrollment(payload, DETAILS, CMS, NPI, DAY, current_inquiry=True) == {}
+    benefits["contactFollowingEntityForInformation"] = [{**contact, "messages": ["MA Bill Option Code - B"]}]
+    evidence = prebooking_hets.enrollment(payload, DETAILS, CMS, NPI, DAY, current_inquiry=True)
+    assert evidence["medicare_advantage"]["bill_option"] == "B"
+    assert not prebooking_hets.enrollment(payload, DETAILS, CMS, NPI, DAY, current_inquiry=False)
+
+
+@pytest.mark.parametrize("network", ["in_network", "out_of_network"])
+def test_staff_uses_private_current_policy_through_stedi_before_medicare_advantage_confirmation(monkeypatch, network):
+    async def run():
+        app = FastAPI()
+        app.include_router(staff.router)
+        private_member = "SYNTHETIC-PRIVATE"
+        private_payload = {
+            "id": "ec_synthetic-ma", "payerId": PRIVATE["stediId"], "provider": {"npi": RENDERING_NPI},
+            "subscriber": {**PERSON, "memberId": private_member},
+            "plans": [{"name": "Example Medicare Advantage PPO", "benefits": {"statuses": [
+                {"status": "ACTIVE_COVERAGE", "service": {"system": "STC", "value": category}}
+                for category in ("30", "98")]}}],
+        }
+        check = AsyncMock(side_effect=[
+            {"outcome": "complete", "payload": cms_payload(MA)},
+            {"outcome": "complete", "payload": private_payload},
+        ])
+
+        async def reprice(calculator, **kwargs):
+            assert kwargs["payload"]["id"] == "ec_synthetic-ma"
+            assert kwargs["payer"] == PRIVATE and kwargs["details"]["member_id"] == private_member
+            return {"network_status": network, "lines": [], "issues": [],
+                    "collection": {"basis": "insured_benefits", "amount_cents": 3500, "reason": "Synthetic benefit."}}, kwargs["payload"], set()
+
+        monkeypatch.setattr(staff, "require_staff", AsyncMock(return_value=ACTOR))
+        monkeypatch.setattr(staff_prebooking, "origin_ip_chain", lambda _: "192.0.2.42")
+        monkeypatch.setattr(staff_prebooking, "_today", lambda: DAY)
+        monkeypatch.setattr(staff_prebooking.prebooking_jobs, "enabled", lambda: False)
+        monkeypatch.setattr(staff_prebooking.clinic_store, "get_for_practice", lambda *_: {"npi": NPI})
+        monkeypatch.setattr(staff_prebooking.prebooking_runtime, "_converse", lambda *_, **__: {})
+        monkeypatch.setattr(staff_prebooking.commercial_store, "list_networks", lambda _: [CONTEXT])
+        monkeypatch.setattr(staff_prebooking.stedi_financial, "credentials", lambda _: "synthetic-key")
+        monkeypatch.setattr(staff_prebooking.stedi_payers, "search_payer", AsyncMock(side_effect=[CMS, PRIVATE]))
+        monkeypatch.setattr(staff_prebooking.stedi_payers, "eligibility_enrolled", AsyncMock(return_value=True))
+        monkeypatch.setattr(staff_prebooking.prebooking_ecw, "policy", AsyncMock(return_value={
+            **DETAILS, "relationship": "self", "other_policies": [
+                {**DETAILS, "member_id": private_member, "relationship": "self", "insurer_text": PRIVATE["displayName"]}],
+        }))
+        monkeypatch.setattr(staff_prebooking.prebooking, "explicit_service_benefits", lambda *_: True)
+        monkeypatch.setattr(staff_prebooking.provider_specialty, "lookup", AsyncMock(return_value={}))
+        monkeypatch.setattr(staff_prebooking.prebooking_identity, "retain", AsyncMock())
+        monkeypatch.setattr(staff_prebooking, "reprice", reprice)
+        monkeypatch.setattr(stedi.Client, "check", check)
+        monkeypatch.setenv("STEDI_EXECUTION_MODE", "commercial_pilot")
+        monkeypatch.setenv("STEDI_LIVE_ELIGIBILITY_ENABLED", "true")
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post("/api/staff/prebooking-estimate/check", json={
+                **DETAILS, "payer_id": "JDNSN", "reason": "Office consultation", "visit_type": "new",
+                "network_context_id": "office", "selected_services": [{"code": "99204", "units": 1}],
+            })
+        assert response.status_code == 200, response.text
+        first, second = [call.args[0] for call in check.await_args_list]
+        assert first["provider"]["npi"] == NPI and first["subscriber"]["memberId"] == MBI
+        assert second["provider"]["npi"] == RENDERING_NPI and second["subscriber"]["memberId"] == private_member
+        body = response.json()
+        assert body["medicare_scheduling"]["medicare_advantage"]["plan_type"] == "PPO"
+        assert body["medicare_scheduling"]["status"] == (
+            "do_not_schedule" if network == "out_of_network" else "verification_required")
+        assert body["collection"]["amount_cents"] == (0 if network == "out_of_network" else 3500)
+
+    asyncio.run(run())
+
+
+def test_confirm_insurance_rejects_out_of_network_override_and_validates_msp(monkeypatch):
+    async def run():
+        app = FastAPI()
+        app.include_router(staff.router)
+        receipt = str(uuid4())
+        network = {"network_status": "out_of_network", "can_confirm": True}
+        result = {"coverage": {"status": "active_today"}, "medicare_scheduling": {
+            "status": "verification_required", "confirmation_token": receipt, "medicare_advantage": network,
+            "medicare_secondary": {"primary_payer": "Example Employer Plan", "reason": "working_aged"}}}
+        store = staff_prebooking_medicare.prebooking_recovery_store
+        checks = []
+        monkeypatch.setattr(staff, "require_staff", AsyncMock(return_value=ACTOR))
+        monkeypatch.setattr(store, "read", lambda *scope: {"state": "complete", "result": result})
+        monkeypatch.setattr(store, "confirm_insurance", lambda *args: checks.append(args) or True)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            path = "/api/staff/prebooking-estimate/confirm-insurance"
+            data = {"confirmation_token": receipt, "verified_in_network": True, "msp_reason": "working",
+                    "verified_primary_card": True, "verified_primary_network": True, "verified_coordination": True}
+            assert (await client.post(path, json=data)).status_code == 422
+            network["network_status"] = "unknown"
+            assert (await client.post(path, json={**data, "verified_primary_card": False})).status_code == 422
+            assert (await client.post(path, json={**data, "msp_reason": "retired"})).status_code == 422
+            assert (await client.post(path, json={**data, "msp_reason": "other_or_unknown"})).status_code == 422
+            verified = await client.post(path, json={**data, "msp_reason": "other_or_unknown",
+                                                      "msp_other_reason": "esrd"})
+            assert verified.json() == {"status": "verified"}
+            assert verified.headers["cache-control"] == "no-store"
+            assert len(checks) == 1 and checks[0][:3] == (receipt, ACTOR["id"], ACTOR["practice_id"])
+
+    asyncio.run(run())

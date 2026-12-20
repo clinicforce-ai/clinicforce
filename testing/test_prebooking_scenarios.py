@@ -1,0 +1,144 @@
+"""Independently calculated examples for the prospective scenario evaluator."""
+from copy import deepcopy
+
+import pytest
+
+from app.api.routers.staff_flow import prebooking_scenario_decision
+from app.insurance import network_participation, prebooking_cash, prebooking_collection, prebooking_reference_pricing, prebooking_runtime, prebooking_scenarios
+from testing.synthetic_policy import ADVANCE_POLICY
+
+
+def line(code="99213", *, units=1, rate=10000, copay=0, percent="20", period="PROCEDURE", basis="clinic_contract"):
+    return {"id": f"{code}:0", "code": code, "units": units, "unit_allowed_cents": rate,
+            "allowed_cents": rate * units, "rate_id": f"example-{code}", "rate_source": "Synthetic dated rates",
+            "allowed_basis": basis, "rate_resolution": {"status": "RESOLVED"}, "benefits": {
+                "active": True, "coverage_level": "individual", "network_status": "in_network",
+                "copay_cents": copay, "copay_id": f"copay-{code}", "copay_period": period,
+                "coinsurance_percent": percent, "coinsurance_id": f"coinsurance-{code}",
+                "deductible_applies": True, "oop_id": "member-oop", "oop_remaining_cents": 9000}}
+
+
+def alternatives(*lines):
+    return prebooking_scenarios.alternatives({"mode": "services", "lines": lines}, {"cost_share": "payer_returned"})
+
+
+def test_missing_deductible_bounds_positive_cost_sharing_without_inventing_a_balance():
+    service = line(units=2, rate=6000, basis="medicare_fee_benchmark")
+    snapshot = deepcopy(service)
+    [estimate] = alternatives(service)
+    # 20% of $120 at one extreme. At the other the $90 OOP cap limits the charge.
+    assert (estimate["minimum_cents"], estimate["maximum_cents"], estimate["basis"]) == (2400, 9000, "reference")
+    assert service == snapshot
+
+
+def test_shared_visit_copay_is_counted_once_alongside_procedure_cost_sharing():
+    office = line(copay=2400, percent="0", period="VISIT")
+    procedure = line("11102", rate=5000, copay=2400, percent="0", period="DAY")
+    imaging = line("70553", rate=15000, percent="20")
+    component, bundle = alternatives(office, procedure, imaging)
+    assert (component["service_ids"], component["minimum_cents"]) == (["70553:0"], 3000)
+    assert (bundle["minimum_cents"], bundle["maximum_cents"]) == (5400, 9000)
+    assert bundle["service_ids"] == ["99213:0", "11102:0", "70553:0"]
+
+
+def test_household_deductible_options_preserve_the_estimated_range():
+    service = line()
+    service["benefits"].update(
+        deductible_balance_scope="family_rule_unverified",
+        accumulator_evidence={"deductible": {"in_network": {
+            "individual": {"remaining_cents": 1000, "evidence_ids": ["member-deductible"]},
+            "family": {"remaining_cents": 3000, "evidence_ids": ["household-deductible"]},
+        }}},
+    )
+    [estimate] = alternatives(service)
+    # $10 + 20% of $90 versus $30 + 20% of $70.
+    assert (estimate["minimum_cents"], estimate["maximum_cents"], estimate["basis"]) == (2800, 4400, "contracted")
+    assert {"member-deductible", "household-deductible"} <= set(estimate["benefit_evidence_ids"])
+
+
+def test_procedure_copay_applies_per_unit_and_shares_member_cap():
+    procedure = line("95908", units=2, copay=2200, percent="0")
+    imaging = line("70553", rate=25000, percent="20")
+    for service in (procedure, imaging):
+        service["benefits"]["deductible_applies"] = False
+    first, second, bundle = alternatives(procedure, imaging)
+    assert (first["minimum_cents"], second["minimum_cents"]) == (4400, 5000)
+    # The applicable common $90 limit caps the otherwise $94 charge.
+    assert (bundle["minimum_cents"], bundle["maximum_cents"]) == (9000, 9000)
+
+
+def test_unproved_shared_cap_does_not_combine_incompatible_accumulators():
+    other = line("70553")
+    other["benefits"]["oop_id"] = "alternative-tier-oop"
+    assert alternatives(line(), other) == []
+
+
+@pytest.mark.parametrize("terms", [
+    {"oop_remaining_cents": None}, {"oop_remaining_cents": 0}, {"oop_balance_scope": "family_rule_unverified"},
+    {"qmb_status": "protected"}, {"has_secondary": True}, {"diagnosis_unverified_ids": ["qualifier"]},
+    {"requirements": {"authorization": {"status": "denied"}}},
+])
+def test_unproved_caps_or_coverage_conditions_supply_no_candidate(terms):
+    service = line()
+    service["benefits"].update(terms)
+    assert alternatives(service) == []
+
+
+@pytest.mark.asyncio
+async def test_specialist_selects_supported_advance_less_prior_payments(monkeypatch):
+    service = line()
+    practice = network_participation.NMCT_PRACTICE_ID
+    payer = {"stediId": "EXAMPLE", "displayName": "Example Commercial"}
+    monkeypatch.setattr(prebooking_collection, "configured_policy", lambda *_: ADVANCE_POLICY)
+    monkeypatch.setattr(prebooking_reference_pricing, "references", lambda *_: ([], False))
+    comparison = {"status": "matched", "binding": "synthetic", "match_version": 2}
+    estimate = {"network_status": "in_network", "network_evidence": {"source": "clinic_library_contract"},
+                "plan_name": "Example Plan", "coverage": {"status": "active_today"}, "patient_registration": {"source": "clinic"},
+                "place_of_service": "11", "financial_gaps": ["deductible"], "collection": {"amount_cents": None},
+                "_pricing_scope": {"comparison": comparison, "inputs": {"service_date": "2026-12-19"},
+                    "benefits": {**service["benefits"], "network_source": "clinic_library_contract"},
+                    "review": {"payments": {"amount_cents": 500, "reference": "ledger"}},
+                    "arrival_scenarios": alternatives(service)}}
+    calls = []
+
+    def choose(messages, names):
+        calls.append((messages, names))
+        return {"stopReason": "tool_use", "output": {"message": {"content": [
+            {"toolUse": {"toolUseId": "choice_1", "name": names[0], "input": {"rule": "rule_1"}}}]}}}
+
+    monkeypatch.setattr(prebooking_runtime, "_converse", choose)
+    token = prebooking_runtime.current.set(prebooking_runtime.Execution({}))
+    try:
+        prebooking_scenario_decision.research_proposal(estimate, "rule_1")
+        await prebooking_scenario_decision.review(estimate, practice, payer, [service], {})
+    finally:
+        prebooking_runtime.current.reset(token)
+    assert calls[0][1] == ["choose_financial_scenario"]
+    assert '"research_proposal": "rule_1"' in calls[0][0][0]["content"][0]["text"]
+    finalized = prebooking_cash.finalize(estimate, practice, payer, "2026-12-19", [service], {})
+    collection = finalized["collection"]
+    assert (collection["decision"], collection["amount_cents"]) == ("deposit", 1500)
+    assert collection["scenario"]["services"] == [{"code": "99213", "units": 1}]
+    assert collection["estimated_patient_responsibility_cents"] is None
+
+
+def test_missing_second_rate_preserves_independently_evidenced_component():
+    office = line()
+    unpriced = line("70553")
+    unpriced.update(allowed_cents=None, rate_resolution={"status": "RATE_UNAVAILABLE"})
+    [estimate] = alternatives(office, unpriced)
+    assert estimate["service_ids"] == ["99213:0"]
+    assert estimate["minimum_cents"] == 2000
+
+
+def test_call_script_targets_unverified_terms_for_the_actual_service():
+    from app.insurance import prebooking_payer_call
+    result = {"collection": {"amount_cents": 0, "decision": "deferred"},
+              "financial_gaps": ["cost_sharing", "deductible"], "lines": [{
+                  "code": "99213", "benefits": {"copay_cents": 2000, "coinsurance_percent": None,
+                      "deductible_applicability": "APPLIES", "deductible_remaining_cents": None}}]}
+    call = prebooking_payer_call.guidance(result, {"displayName": "Example", "phone": "800-555-0100"},
+        [{"code": "99213", "units": 1}], "2026-12-19", pos="11")
+    assert "For 99213: What coinsurance applies" in call["questions"][0]
+    assert "For 99213: What applicable deductible balance remains" in call["questions"][1]
+    assert "Which benefit tier" not in call["script"]

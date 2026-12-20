@@ -2,14 +2,11 @@
 
 from __future__ import annotations
 
-from app.insurance import practice_prices, prebooking_library
+from app.insurance import practice_prices, prebooking_library, prebooking_medicare, prebooking_scenarios
 from app.insurance import insurance_product, network_participation, prebooking_collection, prebooking_payer_call, prebooking_plan_identity, stedi_payers
 from app.logs.collection_audit import collection_event
 from psycopg import Error as DatabaseError
-
-
 _OFFICE_CODES = {str(code) for code in (*range(99202, 99206), *range(99212, 99216))}
-
 
 def public_program_reported(payload: dict, product: dict) -> bool:
     """Detect Medicare/Medicaid medical statuses even under a commercial payer brand."""
@@ -82,10 +79,11 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
     independent_office = result.pop("_independent_office", None)
     pos = result.get("place_of_service")
     payment_preference = result.pop("payment_preference", "insurance")
-    collection = dict(result.get("collection") or {})
-    result["collection"] = collection
+    collection = result["collection"] = dict(result.get("collection") or {})
+    medicare_evidence = prebooking_medicare.apply_scheduling(result)
     advance_proof = collection.pop("_evidence_advance", None) or {}
-
+    result.pop("_research_arrival_rule", None)
+    scenario = result.pop("_selected_arrival_scenario", None)
     def finish() -> dict:
         result.pop("_pricing_scope", None)
         basis = collection["basis"]
@@ -128,7 +126,7 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
         needs_reconciliation = collection["decision"] in {"deferred", "deposit"} or (
             collection["decision"] == "partial" and bool(result.get("financial_gaps")))
         result["payer_call"] = (prebooking_payer_call.guidance(result, payer, selected, service_date, payload,
-            practice_id=practice_id, secondary=secondary, pos=pos)
+            practice_id=practice_id, secondary=secondary, pos=pos, medicare=medicare_evidence)
             if needs_reconciliation else None)
         result["next_steps"] = (prebooking_payer_call.next_steps(result, result["payer_call"],
             uncertain=bool(recovery.get("uncertain_submission"))) if needs_reconciliation else [])
@@ -138,7 +136,6 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
                          outcome=collection["decision"], basis=basis,
                          reason_code=result.get("recovery_reason"), amount_cents=collection["amount_cents"], count=len(result.get("check_ids") or []))
         return result
-
     if type(collection.get("amount_cents")) is not int or not 0 <= collection["amount_cents"] <= 100_000_000:
         collection["amount_cents"] = None
     unresolved_reason = str(collection.get("reason") or "").strip()
@@ -162,6 +159,8 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
                           lines=[{**line, "patient_cents": None} for line in result.get("lines") or []])
         collection.update(amount_cents=0, basis="qmb_protection", components=None,
             reason="The payer reports QMB protection. Medicare cost sharing cannot be collected for the protected services.")
+        return finish()
+    if prebooking_medicare.hold_collection(result, collection, medicare_evidence):
         return finish()
     met_oop = (collection.get("amount_cents") is None
                and (result.get("coverage") or {}).get("status") == "active_today"
@@ -269,6 +268,10 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
                 collection.update(amount_cents=oon_deposit, basis="refundable_clinic_deposit", components=None,
                     reason="Collect the clinic-approved refundable reference advance for this planned out-of-network physician-office visit. Disclose the nonparticipating status to the patient before payment. Apply the deposit to the processed claim and refund any excess.")
                 return finish()
+        if scenario and not (protected or payer_protected or blocker or met_oop or advance_proof):
+            if decision := prebooking_scenarios.collection_amount(scenario, selected):
+                collection.update(decision)
+                return finish()
         if (complete and reference and all(line["amount_cents"] > 0 for line in reference)
                 and sum(line["amount_cents"] for line in reference) <= 100_000_000
                 and not (protected or payer_protected or met_oop or blocker)
@@ -304,8 +307,6 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
                 reason=blocker or unresolved_reason or "The applicable patient share remains unverified.")
     collection.setdefault("basis", "insured_benefits")
     return finish()
-
-
 def _approved_oon_office_component(result: dict, component: dict, practice_id: str, payer: dict,
                                    recovery: dict, selected: list[dict], reference: list[dict],
                                    payload: dict | None) -> int | None:
@@ -369,7 +370,6 @@ def _approved_oon_office_component(result: dict, component: dict, practice_id: s
     cap = min(copay, fee["amount_cents"], line["allowed_cents"] if type(line.get("allowed_cents")) is int else copay)
     return _approved_oon_office_reference(projection, practice_id, payer, recovery, office, [{**fee, "amount_cents": cap}],
                                           prebooking_plan_identity.corroborated_specialist_card(payload, copay))
-
 
 def _approved_oon_office_reference(result: dict, practice_id: str, payer: dict, recovery: dict,
                                    selected: list[dict], reference: list[dict], payload: dict | None) -> int | None:

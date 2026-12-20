@@ -254,11 +254,12 @@ def manual_card_fields(full_name: str, member_id: str, birth_date: str) -> dict:
         fields["birth_date"] = parsed.isoformat()
     return fields
 
-
 from app.api.routers.staff_flow.staff_cards import create_ecw_lookup, upload_cards
 from app.api.routers.staff_flow.staff_prebooking_eligibility import prebooking_options, prebooking_check
 from app.api.routers.staff_flow.staff_prebooking_discovery import prebooking_estimate_discover
 from app.api.routers.staff_flow.staff_prebooking_recovery import prebooking_recovery_check
+from app.api.routers.staff_flow.staff_prebooking_medicare import prebooking_confirm_insurance
+from app.api.routers.staff_flow.staff_prebooking_answers import prebooking_payer_answers
 from app.api.routers.staff_flow import staff_issues as _staff_issues, staff_prebooking as _staff_prebooking
 
 
@@ -495,6 +496,5 @@ async def saved_insurance_checks(intake_id: str, request: Request):
         'visit_type': case.get('previsit_context', {}).get('result', {}).get('visit_type'),
         "label": labels.get(case.get("source_mode"), "Insurance check"),
         "pending": staff_deletions._pending(case)} for record in records for case in [record['case']]]}, headers=NO_STORE)
-
 
 from app.api.routers.staff_flow.staff_appointments import patient_appointments, saved_insurance_check, owned_saved_check, saved_insurance_check_financials

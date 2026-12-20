@@ -149,3 +149,81 @@ def test_public_price_job_and_versioned_document_cache(isolated):
     rules = {'status': 'rules_recovered', 'sources': [{'sha256': 'example-digest'}]}
     prebooking_public_intelligence.remember_plan('H1234-001-000', '2026', 'Example', 'all', rules)
     assert prebooking_public_intelligence.plan_rules('H1234-001-000', '2026', 'Example', 'all') == rules
+
+
+def test_payer_answers_recalculate_only_the_bound_staff_estimate(monkeypatch, isolated):
+    import httpx
+    from fastapi import FastAPI
+
+    from app.api.routers import staff
+    from app.insurance import prebooking_collection, prebooking_verified_answers
+    from testing.synthetic_policy import ADVANCE_POLICY
+
+    owner = {"practice_id": "example-clinic", "id": "operator", "practice_name": "Example"}
+    current_actor = dict(owner)
+
+    async def actor(_request):
+        return current_actor
+
+    monkeypatch.setattr(staff, "require_staff", actor)
+    monkeypatch.setattr(prebooking_collection, "configured_policy", lambda *_: ADVANCE_POLICY)
+    terms = {"active": True, "coverage_level": "individual", "network_status": "in_network",
+             "deductible_applies": True, "deductible_pool": "member-deductible", "oop_pool": "member-oop",
+             "copay_id": "member-zero-copay", "copay_cents": 0, "coinsurance_id": "member-20-percent",
+             "coinsurance_percent": "20", "cost_share_sequence": "deductible_first"}
+    lines = [{"id": code, "code": code, "units": 1, "unit_allowed_cents": 10000,
+              "allowed_basis": "clinic_contract", "rate_resolution": {"status": "RESOLVED"},
+              "rate_id": "exact-fee-" + code, "benefits": terms,
+              "_arrival_scenario_rules": {"cost_share": "payer_returned"}} for code in ("99213", "11102")]
+    financial_scope = prebooking_verified_answers.scope(lines)
+    assert financial_scope and set(financial_scope["fields"]) == {"deductible_remaining_cents", "oop_remaining_cents"}
+    financial_scope.update(payer_id="synthetic-payer", paid_cents=1000)
+
+    def completed_job(as_actor, fingerprint):
+        job, created = store.reserve({}, as_actor, fingerprint)
+        assert created
+        original = {"coverage": {"status": "active_today"}, "network_status": "in_network",
+                    "lines": [{"code": row["code"]} for row in lines],
+                    "collection": {"amount_cents": 0, "decision": "deferred"},
+                    "payer_answer_verification": {"verification_token": job["id"]}}
+        store.finish({**job, "payer_answer_scope": financial_scope}, original)
+        return job
+
+    staff_job = completed_job(owner, "payer-answer-staff")
+    portal_job = completed_job({**owner, "patient_self_service": True}, "payer-answer-portal")
+    body = {"verification_token": staff_job["id"], "reference": "synthetic-provider-call-01",
+            "deductible_remaining_cents": 3000, "oop_remaining_cents": 5000}
+    app = FastAPI()
+    app.include_router(staff.router)
+
+    async def check():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            endpoint = "/api/staff/prebooking-estimate/payer-answers"
+            current_actor["id"] = "other-operator"
+            assert (await client.post(endpoint, json=body)).status_code == 404
+            current_actor.update(owner, practice_id="other-clinic")
+            assert (await client.post(endpoint, json=body)).status_code == 404
+            current_actor.update(owner)
+            assert (await client.post(endpoint, json={**body, "verification_token": portal_job["id"]})).status_code == 404
+
+            missing = {key: value for key, value in body.items() if key != "oop_remaining_cents"}
+            assert (await client.post(endpoint, json=missing)).status_code == 422
+            assert store.read(staff_job["id"], owner["id"], False, owner["practice_id"])["result"]["collection"]["amount_cents"] == 0
+
+            recorded = await client.post(endpoint, json=body)
+            assert recorded.status_code == 200, recorded.text
+            result = recorded.json()
+            assert recorded.headers["cache-control"] == "no-store"
+            assert result["collection"]["amount_cents"] == 4000
+            assert result["collection"]["estimated_patient_responsibility_cents"] == 5000
+            assert result["plan_total_cents"] == 15000
+            assert [row["patient_cents"] for row in result["lines"]] == [4400, 600]
+            assert result["payer_answer_verification"] is None
+            assert body["reference"] not in recorded.text
+
+            repeated = await client.post(endpoint, json=body)
+            assert repeated.status_code == 200 and repeated.json() == result
+            assert (await client.post(endpoint, json={**body, "oop_remaining_cents": 4999})).status_code == 404
+            assert store.read(staff_job["id"], owner["id"], False, owner["practice_id"])["result"] == result
+
+    asyncio.run(check())
