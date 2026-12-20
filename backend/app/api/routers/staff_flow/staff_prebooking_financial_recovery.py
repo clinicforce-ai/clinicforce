@@ -9,7 +9,7 @@ from psycopg import Error as DatabaseError
 
 from fastapi.concurrency import run_in_threadpool
 
-from app.api.routers.staff_flow import prebooking_progress
+from app.api.routers.staff_flow import prebooking_progress, prebooking_scenario_decision
 from app.insurance import (commercial, prebooking, prebooking_271, prebooking_agent, prebooking_benefit_review, prebooking_coordination, prebooking_diagnostics, prebooking_ecw, prebooking_knowledge, prebooking_library, prebooking_secondary,
                            prebooking_recovery, prebooking_runtime, stedi_payers, visit_estimate)
 from app.insurance import prebooking_clinical_evidence, prebooking_evidence, prebooking_financial_tools, prebooking_provider_contact, prebooking_trace, prebooking_plan_identity, prebooking_public_plans
@@ -21,7 +21,6 @@ _PARSE_ERRORS = (ValueError, TypeError, KeyError, AttributeError, IndexError, Ar
 _PAYER_GAPS = {"plan_product", "provider_network", "cost_sharing", "deductible", "out_of_pocket",
                "payer_allowance", "service_coverage", "payer_requirements", "secondary_coverage",
                "billing_protection", "calculation_evidence", "diagnosis_applicability"}
-
 async def reprice(calculate: Callable, *, practice_id: str, details: dict, context: dict | None,
                   payer: dict, provider: dict, payload: dict, service_date: str, lines: list[dict],
                   client, check_ids: list[str], unresolved: set, provisional: bool,
@@ -37,7 +36,6 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
             return calculated
         except (DatabaseError, *_PARSE_ERRORS):
             return None
-
     execution = prebooking_runtime.current.get()
     saved = execution.checkpoint if execution else {}
     binding = prebooking_evidence.checkpoint_binding(practice_id, details, context, payer, provider, service_date, lines, payload)
@@ -74,7 +72,6 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
     def argument(name, default=None):
         execution = prebooking_runtime.current.get()
         return execution.arguments.get(name, default) if execution else default
-
     def observe_reply(reply, tool):
         nonlocal evidence
         evidence, equivalent = prebooking_financial_tools.observe_reply(reply, tool, payload, evidence,
@@ -88,7 +85,6 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
         if unresolved - recovered_categories:
             gaps.add("service_coverage")
         return gaps
-
     def complete() -> dict | None:
         if current and prebooking_benefit_review.supported_collection(current) and not (unresolved - recovered_categories):
             return current
@@ -108,7 +104,6 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
         nonlocal accepted_arrival
         accepted_arrival = prebooking_benefit_review.accept_arrival(arrival_decision(), argument("rule", "rule_1"))
         return current if accepted_arrival else None
-
     async def inspect_raw():
         nonlocal current, evidence
         primary = prebooking_271.recover(evidence, details, provider["npi"])
@@ -395,9 +390,13 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
             if revised is not None:
                 current, evidence = revised, candidate
         return complete()
+    async def propose_financial_scenario():
+        prebooking_scenario_decision.research_proposal(current, argument("rule"))
     def available():
         gaps = gaps_now()
         tools = {}
+        if prebooking_scenario_decision.proposals(current) and not (current or {}).get("collection_blocker"):
+            tools["propose_financial_scenario"] = propose_financial_scenario
         has_raw = evidence.get("x12") or any(source.get("x12") for source in (evidence.get("_service_payloads") or {}).values())
         if has_raw:
             tools["inspect_raw_271"] = inspect_raw
@@ -460,24 +459,25 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
             "cause": "financial_evidence", "gaps": sorted(gaps_now()), **prebooking_benefit_review.completeness(current),
             "completed_service_categories": sorted(evidence.get("_service_payloads") or {}),
             "financial_state": prebooking_evidence.pricing_facts(current),
-            "arrival_decision": arrival_decision(),
+            "arrival_decision": arrival_decision(), "financial_scenarios": prebooking_scenario_decision.proposals(current),
             "uncertain_submission": uncertain, "diagnostics": diagnostic_facts, "evidence_summary": diagnostics,
             "tool_inputs": {
                 **({"targeted_service_inquiry": {"line": pending_lines()}} if pending_lines() else {}),
                 **({"targeted_category_inquiry": {"category": pending_categories()}} if pending_categories() else {}),
                 **({"accept_supported_arrival": {"rule": ["rule_1"]}} if arrival_decision() else {}),
                 "research_plan_documents": {"topic": [topic for topic in ("all", "specialist_office", "diagnostic") if topic not in research_topics_attempted]},
-                **documents.tool_inputs(),
+                **({"propose_financial_scenario": {"rule": list(prebooking_scenario_decision.proposals(current))}}
+                   if prebooking_scenario_decision.proposals(current) else {}), **documents.tool_inputs(),
             },
             **documents.facts(),
             "plan_identifier_available": bool(plan_identity.get("cms_plan_id")),
             "procedure_inquiry_returns_generic_evidence": sorted(generic_categories),
         }
-
     def revision(name: str) -> str:
+        if name == "propose_financial_scenario":
+            return str(prebooking_scenario_decision.proposals(current))
         return prebooking_financial_tools.revision(name, evidence, registered, plan_identity,
             research_topics_attempted, cpt_attempts, category_attempts, details, gaps_now(), documents)
-
     if not stop():
         prebooking_progress.publish("recovering_eligibility")
     await recovery.run(available, facts, stop=stop, revision=revision, checkpoint=checkpoint, report=lambda name, result: {

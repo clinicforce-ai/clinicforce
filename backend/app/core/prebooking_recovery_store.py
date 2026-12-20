@@ -64,9 +64,10 @@ def claim() -> dict | None:
 def finish(job: dict, result: dict) -> None:
     with patient_store._connection() as db:
         db.execute("""UPDATE prebooking_recovery_jobs
-            SET state='complete',result=%s,inputs='{}',actor='{}',checkpoint='{}'
+            SET state='complete',result=%s,inputs='{}',actor='{}',checkpoint=%s
             WHERE id=%s AND attempts=%s AND state='running'""",
-            (Jsonb(result), job["id"], job["attempts"]))
+            (Jsonb(result), Jsonb({"payer_answer_scope": job["payer_answer_scope"]} if job.get("payer_answer_scope") else {}),
+             job["id"], job["attempts"]))
         db.execute("""DELETE FROM prebooking_recovery_transactions WHERE job_id=%s
             AND EXISTS (SELECT 1 FROM prebooking_recovery_jobs WHERE id=%s AND state='complete')""",
             (job["id"], job["id"]))
@@ -93,6 +94,19 @@ def read(job_id: str, owner: str, portal: bool, practice: str | None = None) -> 
         return db.execute("""SELECT state,result,checkpoint->>'phase' AS phase FROM prebooking_recovery_jobs
             WHERE id=%s AND owner_id=%s AND portal=%s AND (%s::text IS NULL OR practice_id=%s) AND expires_at>now()""",
             (job_id, owner, portal, practice, practice)).fetchone()
+
+
+def confirm_insurance(job_id: str, owner: str, practice: str, checklist: dict) -> bool:
+    """Record the checklist on one completed, unexpired staff estimate."""
+    with patient_store._connection() as db:
+        return db.execute("""UPDATE prebooking_recovery_jobs
+            SET result=jsonb_set(jsonb_set(result, '{medicare_scheduling,status}', '"verified"'::jsonb),
+                                 '{medicare_scheduling,confirmation}', %s)
+            WHERE id=%s AND owner_id=%s AND practice_id=%s AND NOT portal AND expires_at>now()
+              AND state='complete' AND result #>> '{medicare_scheduling,status}'='verification_required'
+              AND result #>> '{medicare_scheduling,confirmation_token}'=id
+              AND result #>> '{medicare_scheduling,medicare_advantage,network_status}' IS DISTINCT FROM 'out_of_network'
+            """, (Jsonb(checklist), job_id, owner, practice)).rowcount == 1
 
 
 def begin_transaction(job_id: str, fingerprint: str) -> tuple[bool, dict | None]:
@@ -127,3 +141,25 @@ def authorized_actor(actor: dict) -> dict | None:
             AND practice_id=%s AND disabled_at IS NULL AND role IN ('staff','admin')""",
             (actor["id"], actor["practice_id"])).fetchone()
         return {**actor, **staff} if staff else None
+
+
+def record_payer_answers(job_id: str, owner: str, practice: str, receipt: dict, recalculate) -> dict | None:
+    """Apply confirmed values once. An identical retry returns the saved result."""
+    with patient_store._connection() as db:
+        row = db.execute("""SELECT result,checkpoint FROM prebooking_recovery_jobs
+            WHERE id=%s AND owner_id=%s AND practice_id=%s AND NOT portal AND expires_at>now()
+            AND state='complete' FOR UPDATE""", (job_id, owner, practice)).fetchone()
+        if not row:
+            return None
+        result, checkpoint = row["result"] or {}, row["checkpoint"] or {}
+        prior = checkpoint.get("payer_answer_receipt")
+        if prior:
+            return result if all(prior.get(field) == receipt[field] for field in ("reference", "answers")) else None
+        if not (scope := checkpoint.get("payer_answer_scope")):
+            return None
+        if (result.get("payer_answer_verification") or {}).get("verification_token") != job_id:
+            return None
+        updated = recalculate(result, scope)
+        db.execute("""UPDATE prebooking_recovery_jobs SET result=%s,checkpoint=%s WHERE id=%s""",
+                   (Jsonb(updated), Jsonb({"payer_answer_receipt": receipt}), job_id))
+        return updated

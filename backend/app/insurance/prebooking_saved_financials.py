@@ -74,3 +74,17 @@ def review(practice_id: str, details: dict, context: dict, payer_id: str, servic
             and clearance.get("service_date") == service_date and clearance.get("status") in {"qmb", "not_qmb"}):
         answer["billing_protection"] = clearance
     return answer
+
+
+def collection_hold(review: dict) -> str | None:
+    """Respect a verified billing instruction or conflict for this exact visit."""
+    kind = (review.get("billing_note") or {}).get("kind")
+    if kind == "no_collection":
+        return "The verified eCW billing instruction for this visit says to collect nothing upfront."
+    if kind == "self_pay":
+        return "The verified eCW billing instruction directs self-pay. Confirm the patient's self-pay election before charging."
+    if (review.get("card_check") or {}).get("status") in {"conflict", "mismatch", "multiple_cards"}:
+        return "Current insurance details conflict with the verified visit record. Resolve the insurance card before collecting."
+    if (review.get("coordination") or {}).get("status") in {"primacy_reported", "primacy_conflict"}:
+        return "Payer order in the verified visit record is unresolved. Confirm coordination before collecting."
+    return None

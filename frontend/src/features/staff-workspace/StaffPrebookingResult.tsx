@@ -2,6 +2,7 @@ import type { PrebookingEstimate, PrebookingPlan } from '../../services/api/preb
 import InsuranceCards from '../insurance-card/InsuranceCards'
 import { BenefitTerms } from './PrebookingAmount'
 import { isPrebookingRateReference } from './prebookingHints'
+import PrebookingPayerAnswers from './PrebookingPayerAnswers'
 
 const money = (cents: number | null | undefined) =>
   cents == null
@@ -28,12 +29,14 @@ export default function StaffPrebookingResult({
   ecwIntakeId,
   ecwStatus,
   cardRefresh,
+  onEstimate,
 }: {
   result: PrebookingEstimate
   plan: PrebookingPlan
   ecwIntakeId?: string | null
   ecwStatus?: 'loading' | 'found' | 'unavailable'
   cardRefresh?: number
+  onEstimate: (estimate: PrebookingEstimate) => void
 }) {
   const address = result.patient_address
   const registration = result.patient_registration
@@ -295,6 +298,15 @@ export default function StaffPrebookingResult({
           <p className="staff-small staff-muted">
             Use the payer’s response to reconcile the patient balance.
           </p>
+          {result.payer_answer_verification && !result.recovery_pending && (
+            <PrebookingPayerAnswers
+              key={result.payer_answer_verification.verification_token}
+              verification={result.payer_answer_verification}
+              serviceDate={result.checked_on}
+              lines={result.lines}
+              onEstimate={onEstimate}
+            />
+          )}
         </section>
       )}
       {chosenReferences.length > 0 && (

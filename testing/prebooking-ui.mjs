@@ -16,6 +16,8 @@ let multipleContexts = false
 let newOfficeCode = '99204'
 let recoveredResult
 let recoveryPolls = 0
+const confirmations = []
+let payerAnswerEstimate
 
 await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
   const url = new URL(route.request().url())
@@ -59,6 +61,17 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
   } else if (url.pathname === '/api/staff/prebooking-estimate/recovery/synthetic-job') {
     recoveryPolls++
     body = recoveryPolls === 1 ? { state: 'running', result: null } : { state: 'complete', result: recoveredResult }
+  } else if (url.pathname === '/api/staff/prebooking-estimate/confirm-insurance') {
+    confirmations.push(route.request().postDataJSON())
+    body = { status: 'verified' }
+  } else if (url.pathname === '/api/staff/prebooking-estimate/payer-answers') {
+    assert.deepEqual(route.request().postDataJSON(), {
+      verification_token: 'synthetic-balance-receipt', reference: 'ABC-123', deductible_remaining_cents: 1234,
+    })
+    body = { ...payerAnswerEstimate, payer_call: null, payer_answer_verification: null,
+      next_steps: [], estimate_status: 'priced', patient_min_cents: 3734, patient_max_cents: 3734,
+      collection: { amount_cents: 3734, decision: 'insured', basis: 'anticipated_services',
+        reason: 'Recalculated using the verified remaining deductible.', components: null } }
   } else if (url.pathname === '/api/staff/prebooking-estimate/check') {
     checks++
     const inquiry = route.request().postDataJSON()
@@ -157,9 +170,25 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
     if (protectedVisit || verifiedZero) {
       body.collection = { ...body.collection, amount_cents: 0,
         decision: protectedVisit ? 'protected' : 'insured',
+        basis: protectedVisit ? 'qmb_protection' : 'verified_zero_share',
         estimated_patient_responsibility_cents: protectedVisit ? null : 0,
         reason: protectedVisit ? 'Payer reports QMB protection.' : 'Verified covered office benefit.' }
       body.eligibility_verification = 'verified_active'
+    }
+    if (inquiry.member_id.startsWith('SYNTHETIC-MA-')) {
+      const blocked = inquiry.member_id.endsWith('-BLOCKED')
+      body.medicare_scheduling = { status: blocked ? 'do_not_schedule' : 'verification_required',
+        confirmation_token: 'synthetic-ma', medicare_advantage: { insurer: 'Example Medicare', plan_name: 'Example Advantage',
+          plan_type: 'HMO', network_status: blocked ? 'out_of_network' : 'unknown',
+          can_confirm: !inquiry.member_id.endsWith('-UNVERIFIED') } }
+    }
+    if (inquiry.member_id.startsWith('SYNTHETIC-MSP-')) {
+      body.medicare_scheduling = { status: 'verification_required', confirmation_token: 'synthetic-msp',
+        medicare_secondary: { primary_payer: 'Example Benefits', reason: 'working_aged' } }
+    }
+    if (partial) {
+      body.payer_answer_verification = { verification_token: 'synthetic-balance-receipt', deductible: true, out_of_pocket: false }
+      payerAnswerEstimate = body
     }
   } else if (url.pathname === '/api/staff/intakes/search') {
     body = { intakes: [], has_more: false }
@@ -246,6 +275,14 @@ try {
   assert.match(await page.getByLabel('Call the insurance company').innerText(), /Keep the dated response and reference/)
   assert.match(await page.locator('.prebooking-review').last().innerText(), /No remaining individual deductible was matched to this visit/)
   assert.equal(await page.getByText('Confirm the remaining individual deductible that applies to this visit.').count(), 0)
+  await page.getByText('Record verified payer answers').click()
+  await page.getByLabel('Applicable deductible remaining ($)').fill('12.34')
+  assert.equal(await page.getByLabel('Applicable out-of-pocket remaining ($)').count(), 0)
+  await page.getByLabel('Payer call reference').fill(' ABC-123 ')
+  const beforeAnswer = checks
+  await page.getByRole('button', { name: 'Recalculate arrival amount' }).click()
+  await page.getByText('$37.34', { exact: true }).first().waitFor()
+  assert.equal(checks, beforeAnswer)
   partial = false
   copayOnly = true
   await page.getByLabel('Member ID').fill('SYNTHETIC-COPAY')
@@ -327,6 +364,7 @@ try {
   await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
   const verifiedCard = page.getByText('Amount to pay at the visit', { exact: true }).locator('..')
   await verifiedCard.getByText('$0.00', { exact: true }).waitFor()
+  await verifiedCard.getByText('Verified $0 patient responsibility').waitFor()
   assert.doesNotMatch(await verifiedCard.innerText(), /deferred|undetermined/i)
   verifiedZero = false
   protectedVisit = true
@@ -345,6 +383,58 @@ try {
   await recoveryCard.getByText('$13.90', { exact: true }).waitFor()
   assert.equal(checks, beforeRecovery + 1)
   assert.equal(recoveryPolls, 2)
+  const coverage = page.getByLabel('Medicare coverage and scheduling')
+  const confirm = coverage.getByRole('button', { name: 'Confirm insurance for scheduling' })
+  const coordination = coverage.getByLabel('Verified the coordination record and applicable primary payer')
+  async function checkMedicare(member) {
+    await page.getByLabel('Member ID').fill(member)
+    await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
+    await coverage.waitFor()
+  }
+  await checkMedicare('SYNTHETIC-MA-BLOCKED')
+  await coverage.getByRole('heading', { name: 'MEDICARE ADVANTAGE DETECTED: Example Medicare — HMO' }).waitFor()
+  assert.equal(await coverage.getByText('OUT OF NETWORK — DO NOT SCHEDULE').count(), 1)
+  assert.equal(await confirm.count(), 0)
+  assert.equal(confirmations.length, 0)
+  await checkMedicare('SYNTHETIC-MA-UNVERIFIED')
+  await coverage.getByText(/Resolve the coverage issue and update the estimate/).waitFor()
+  assert.equal(await confirm.count(), 0)
+  await checkMedicare('SYNTHETIC-MA-UNKNOWN')
+  assert.equal(await confirm.isDisabled(), true)
+  await coverage.getByRole('checkbox', { name: /Verified in network/ }).check()
+  await confirm.click()
+  await coverage.getByText('Insurance confirmed for scheduling.').waitFor()
+  assert.deepEqual(confirmations[0], { confirmation_token: 'synthetic-ma', verified_in_network: true })
+
+  await checkMedicare('SYNTHETIC-MSP-WORKING')
+  await coverage.getByRole('heading', { name: 'MEDICARE IS SECONDARY — VERIFY EMPLOYMENT & PRIMARY PLAN' }).waitFor()
+  await coverage.getByRole('radio', { name: 'Patient/Spouse Still Working' }).check()
+  await coverage.getByRole('checkbox', { name: 'Verified the current primary commercial insurance card' }).check()
+  await coordination.check()
+  assert.equal(await confirm.isDisabled(), true)
+  await coverage.getByRole('checkbox', { name: 'Verified NMCT participation with the primary plan' }).check()
+  await confirm.click()
+  await coverage.getByText('Insurance confirmed for scheduling.').waitFor()
+  assert.deepEqual(confirmations[1], { confirmation_token: 'synthetic-msp', verified_in_network: false,
+    msp_reason: 'working', retirement_date: null, verified_primary_card: true, verified_coordination: true, verified_primary_network: true })
+
+  await checkMedicare('SYNTHETIC-MSP-RETIRED')
+  await coverage.getByRole('radio', { name: 'Retired/Not Working' }).check()
+  await coordination.check()
+  assert.equal(await confirm.isDisabled(), true)
+  await coverage.getByLabel('Retirement or employment end date').fill('2025-12-01')
+  await confirm.click()
+  await coverage.getByText('Insurance confirmed for scheduling.').waitFor()
+  assert.equal(confirmations[2].retirement_date, '2025-12-01')
+
+  await checkMedicare('SYNTHETIC-MSP-OTHER')
+  await coverage.getByRole('radio', { name: 'Other/Unknown MSP Reason' }).check()
+  await coverage.getByLabel('Reason Medicare may be secondary').selectOption('esrd')
+  assert.equal(await confirm.isDisabled(), true)
+  await coordination.check()
+  await confirm.click()
+  await coverage.getByText('Insurance confirmed for scheduling.').waitFor()
+  assert.equal(confirmations[3].msp_other_reason, 'esrd')
   await page.goto(new URL('/?prebooking=1234567893', page.url()).href)
   assert.equal(await page.getByLabel(/policyholder|expected visit date|how will you pay/i).count(), 0)
   await page.getByLabel('Insurance company').fill('Example Health')
@@ -357,7 +447,7 @@ try {
   const patientAmount = page.getByText('Amount to pay at the visit').locator('..')
   await patientAmount.getByText('$30.00', { exact: true }).waitFor()
   assert.equal(await patientAmount.evaluate((el) => el.nextElementSibling?.tagName), 'FORM')
-  console.log('PASS: staff payer call and patient pre-booking decisions render in the browser')
+  console.log('PASS: arrival decisions, payer call guide, Medicare scheduling safeguards and patient pre-booking')
 } finally {
   await browser.close()
 }

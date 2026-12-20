@@ -3,6 +3,7 @@ import type {
   CollectionDecision,
   EligibilityVerification,
   PrebookingTerms,
+  PrebookingEstimate,
 } from '../../services/api/prebooking-eligibility'
 
 const currency = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' })
@@ -20,17 +21,39 @@ export default function PrebookingAmount({
   decision,
   responsibility,
   eligibility,
+  scenario,
+  collectionBasis,
+  recoveryPending,
 }: {
   amount: number
   message: string
   decision?: CollectionDecision
   responsibility?: number | null
   eligibility?: EligibilityVerification
+  scenario?: PrebookingEstimate['collection']['scenario']
+  collectionBasis?: string
+  recoveryPending?: boolean
 }) {
   const card = useRef<HTMLDivElement>(null)
   const deferred = decision === 'deferred'
-  const label =
-    decision === 'deposit'
+  const status = recoveryPending
+    ? 'Collection check in progress'
+    : collectionBasis === 'verified_zero_share'
+      ? 'Verified $0 patient responsibility'
+      : decision === 'deferred'
+        ? 'Collect $0 now · Final responsibility pending'
+        : decision === 'self_pay'
+          ? 'Self-pay price'
+          : decision === 'partial'
+            ? 'Collect the supported portion only'
+            : decision === 'insured'
+              ? 'Estimated insured collection'
+              : decision === 'protected'
+                ? 'Billing protection applies'
+                : null
+  const label = scenario
+    ? 'Collect on arrival · Refundable advance'
+    : decision === 'deposit'
       ? 'Refundable deposit'
       : decision === 'protected'
         ? 'Collectible for protected services'
@@ -53,6 +76,7 @@ export default function PrebookingAmount({
           ? currency.format(amount / 100)
           : 'Check did not return a collection decision'}
       </strong>
+      {collectionBasis && status && <span>{status}</span>}
       {deferred && responsibility != null && (
         <small>Estimated patient share {currency.format(responsibility / 100)}</small>
       )}
@@ -60,6 +84,14 @@ export default function PrebookingAmount({
         responsibility == null && (
           <small>Other visit charges may be determined after the claim.</small>
         )}
+      {scenario && (
+        <small>
+          Covers {scenario.services.map(({ code, units }) => `${code} × ${units}`).join(', ')}.
+          Modeled share before prior payments {currency.format(scenario.minimum_cents / 100)}–
+          {currency.format(scenario.maximum_cents / 100)}.
+          {scenario.rate_basis === 'reference' && ' Uses an approved pricing reference.'}
+        </small>
+      )}
       {eligibility && decision !== 'self_pay' && <small>{eligibilityLabel[eligibility]}</small>}
       <small>{message}</small>
     </div>

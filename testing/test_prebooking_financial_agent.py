@@ -117,8 +117,12 @@ def fixture_app(patch, *, live_model: bool = False, targeted: bool = False):
             result = converse(messages, names)
         else:
             name = "inspect_raw_271" if "inspect_raw_271" in names else names[0]
+            if "propose_financial_scenario" in names:
+                name = "propose_financial_scenario"
+            inputs = prebooking_runtime._tool_options(messages).get(name) or {}
+            choice = {field: values[0] for field, values in inputs.items()}
             result = {"stopReason": "tool_use", "output": {"message": {"content": [
-                {"toolUse": {"name": name, "toolUseId": f"request-{len(model_calls)}", "input": {}}}]}}}
+                {"toolUse": {"name": name, "toolUseId": f"request-{len(model_calls)}", "input": choice}}]}}}
         diagnostics.extend(block["toolUse"]["name"] for block in result.get("output", {}).get("message", {}).get("content", [])
                            if "toolUse" in block)
         return result
@@ -159,6 +163,72 @@ def test_prebooking_agent_recovers_raw_office_copay_and_reference(monkeypatch):
     assert result["collection"]["amount_cents"] == 500
     assert result["collection"]["estimated_patient_responsibility_cents"] == 500
     assert result["payer_call"] is None
+
+
+def test_unfamiliar_commercial_plan_with_missing_deductible_supports_refundable_amount(monkeypatch):
+    from app.insurance import prebooking_collection
+    from testing.synthetic_policy import ADVANCE_POLICY
+
+    payer = {**PAYER, "stediId": "EXAMPLE", "displayName": "Example Commercial"}
+    monkeypatch.setitem(globals(), "PAYER", payer)
+    live_model = os.getenv("CLINICFORCE_TEST_LIVE_BEDROCK") == "1"
+    app, _, model_calls = fixture_app(monkeypatch, live_model=live_model)
+    model = prebooking_runtime._converse
+    proposals_seen_by_specialist = []
+
+    def observe_model(messages, names):
+        if names == ["choose_financial_scenario"]:
+            facts = json.loads(messages[-1]["content"][-1]["text"])
+            proposals_seen_by_specialist.append(facts["research_proposal"])
+        return model(messages, names)
+
+    monkeypatch.setattr(prebooking_runtime, "_converse", observe_model)
+    monkeypatch.setattr(prebooking_collection, "configured_policy", lambda *_: ADVANCE_POLICY)
+    monkeypatch.setattr(commercial_previsit_pricing.payer_fees, "schedule_for_service", lambda *_: ("example", "commercial"))
+
+    def rates(_schedule, _source, _benefits, _inputs, selected, _rules):
+        return [{"id": "example-office-fee", "line_id": selected[0]["id"], "code": "99204", "units": 1,
+                 "allowed_cents": 10000, "basis": "payer_fee_schedule",
+                 "source_reference": "Synthetic dated employer PPO clinic rate"}], []
+
+    monkeypatch.setattr(commercial_previsit_pricing.payer_fees, "visit_rates", rates)
+    member = {"coverageLevel": "INDIVIDUAL", "network": {"indicator": "IN_NETWORK"}}
+    office = {**member, "service": {"system": "STC", "value": "98"},
+              "messages": ["PHYSICIAN OFFICE VISIT SPECIALIST", "No referral required"]}
+
+    async def submit(_body):
+        payload = payer_response("98")
+        payload["plans"][0]["name"] = "Example Employer PPO"
+        rows = payload["plans"][0]["benefits"]
+        rows["coPayment"] = [{**office, "amount": "0", "timePeriod": "VISIT"}]
+        rows["coInsurance"] = [{**office, "percent": "0.20", "priorAuthIndicator": "NOT_REQUIRED"}]
+        rows["outOfPocket"] = [{**member, "service": {"system": "STC", "value": "30"},
+                               "amount": "90", "timePeriod": "REMAINING"}]
+        return {"outcome": "complete", "payload": payload}
+
+    monkeypatch.setattr(stedi.Client, "check", AsyncMock(side_effect=submit))
+
+    async def check():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            reply = await client.post("/api/staff/prebooking-estimate/check", json={
+                **REQUEST, "payer_id": payer["stediId"], "insurer_text": payer["displayName"]})
+            assert reply.status_code == 200
+            observed = (await client.get("/__fixture/verification")).json()
+        return reply.json(), observed
+
+    result, observed = asyncio.run(check())
+    collection = result["collection"]
+    assert collection["amount_cents"] == 2000
+    assert collection["decision"] == "deposit"
+    assert collection["estimated_patient_responsibility_cents"] is None
+    assert "deductible" in result["financial_gaps"]
+    scenario = collection["scenario"]
+    assert scenario["services"] == [{"code": "99204", "units": 1}]
+    assert (scenario["minimum_cents"], scenario["maximum_cents"], scenario["rate_basis"]) == (2000, 9000, "contracted")
+    assert any("propose_financial_scenario" in offered for offered in model_calls)
+    assert "choose_financial_scenario" in observed["model_tools"]
+    if not live_model or "propose_financial_scenario" in observed["model_tools"]:
+        assert proposals_seen_by_specialist == ["rule_1"]
 
 
 def test_conflicting_current_member_offers_secure_card_despite_saved_active_coverage(monkeypatch):

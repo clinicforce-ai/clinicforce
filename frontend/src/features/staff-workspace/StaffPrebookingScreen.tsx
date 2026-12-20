@@ -11,6 +11,7 @@ import PrebookingInsurerField from './PrebookingInsurerField'
 import PrebookingCardRecovery from './PrebookingCardRecovery'
 import PrebookingOutcome from './PrebookingOutcome'
 import PrebookingAmount from './PrebookingAmount'
+import PrebookingMedicareCoverage from './PrebookingMedicareCoverage'
 import { checkEstimate } from './prebookingCheck'
 import { usePrebookingEcwLookup } from './usePrebookingEcwLookup'
 import { usePrebookingRecovery } from './usePrebookingRecovery'
@@ -242,9 +243,15 @@ export default function StaffPrebookingScreen({
           amount={result.collection.amount_cents}
           message={result.collection.reason}
           decision={result.collection.decision}
+          scenario={result.collection.scenario}
           responsibility={result.collection.estimated_patient_responsibility_cents}
           eligibility={result.eligibility_verification}
+          collectionBasis={result.collection.basis}
+          recoveryPending={result.recovery_pending}
         />
+      )}
+      {result?.medicare_scheduling && (
+        <PrebookingMedicareCoverage key={cardSession} coverage={result.medicare_scheduling} />
       )}
       {(busy === 'checking' || result?.recovery_pending) && (
         <p role="status">{prebookingPhases[phase]}</p>
@@ -390,6 +397,7 @@ export default function StaffPrebookingScreen({
         cardRefresh={cardRefresh}
         cardSession={cardSession}
         onCardReceived={onCardReceived}
+        onEstimate={showResult}
       />
     </div>
   )

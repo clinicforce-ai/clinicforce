@@ -43,6 +43,8 @@ TOOLS = {
     "inspect_raw_271": "Check attached raw X12 for omitted financial rows. Prefer this before more payer traffic.",
     "targeted_category_inquiry": "Request a supported missing service category and verify payer, patient, plan, provider, and visit date.",
     "targeted_service_inquiry": "Request exact planned CPT and place-of-service benefits from Stedi.",
+    "propose_financial_scenario": "Recommend one calculator-backed financial scenario for independent review. Continue recovering facts that can materially change collection.",
+    "choose_financial_scenario": "Choose the best supported permitted collection candidate using the provided evidence and numeric bounds.",
     "calculate_collection": "Match network, dated RDS rates, plan rules and protections and run the shared integer-cent calculator.",
     "accept_supported_arrival": "Accept the server-validated independent fixed copay for arrival. Remaining claim-liability gaps are preserved; choose this only if further evidence cannot change the permitted advance.",
     "retry_financial_calculation": "Reread applicable clinic rates and network rules and retry the deterministic calculation.",
@@ -111,6 +113,17 @@ def _converse(messages: list[dict], names: list[str]) -> dict:
         "messages": messages, "toolConfig": config,
         "inferenceConfig": {"temperature": 0, "maxTokens": 512},
     }
+    if names == ["choose_financial_scenario"]:
+        request["system"] = [{"text": (
+            "You are the independent billing decision specialist. Review the research specialist's suggestion "
+            "against the available member-bound cost-sharing scenarios. Each offered candidate is a permitted "
+            "refundable advance, limited to its priced services and reduced by verified prior payments. "
+            "Choose the most strongly supported appropriate arrival amount. Prefer applicable contracted rates "
+            "over planning references for the same scope. Select the whole visit when its evidence supports a "
+            "larger safe advance. A component may be preferable to a weaker whole-visit estimate. The upper "
+            "bound is for reconciliation only. Do not combine candidates, invent values, or use arbitrary text. "
+            "Return only the offered tool and scenario handle."
+        )}]
     if any(model in BEDROCK_MODEL_ID for model in ("amazon.nova", "anthropic.claude-haiku")):
         config["toolChoice"] = {"any": {}}
     try:
@@ -140,6 +153,8 @@ class Execution:
     checkpoint: dict = field(default_factory=dict)
     job_attempt: int = 1
     checkpoint_saved: bool = False
+    role: str = "insurance_researcher"
+    financial_proposal: list[str] | None = None
     deferred_refs: list[str] = field(default_factory=list)
     transaction_receipts: dict[str, dict | None] = field(default_factory=dict)
     transaction_states: dict[str, str] = field(default_factory=dict)
@@ -208,6 +223,7 @@ class Execution:
         finally:
             collection_event("prebooking_agent_invocation", stage="prebooking", source="bedrock",
                 outcome="deterministic_fallback" if self.unavailable else audit_outcome, reason_code=reason, count=len(names),
+                resource=self.role,
                 duration_ms=round((monotonic() - start) * 1000))
         return None, None
 

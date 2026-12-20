@@ -101,6 +101,47 @@ export type CollectionDecision =
 export type EligibilityVerification =
   'verified_active' | 'verified_inactive' | 'rejected' | 'unverified'
 
+export type MedicareScheduling = {
+  medicare_advantage?: {
+    insurer: string
+    plan_type: string | null
+    plan_name: string | null
+    network_status: PrebookingEstimate['network_status']
+    can_confirm: boolean
+  } | null
+  medicare_secondary?: {
+    primary_payer: string | null
+    reason:
+      | 'working_aged'
+      | 'disability'
+      | 'esrd'
+      | 'workers_compensation'
+      | 'liability'
+      | 'other'
+      | 'unknown'
+  } | null
+  status: 'do_not_schedule' | 'verification_required' | 'verified'
+  confirmation_token: string | null
+}
+
+export type MedicareInsuranceVerification = {
+  confirmation_token: string
+  verified_in_network: boolean
+  msp_reason?: 'working' | 'retired' | 'other_or_unknown'
+  msp_other_reason?:
+    'esrd' | 'disability' | 'workers_compensation' | 'liability' | 'other' | 'unknown'
+  retirement_date?: string | null
+  verified_primary_card?: boolean
+  verified_coordination?: boolean
+  verified_primary_network?: boolean
+}
+
+export const confirmPrebookingInsurance = (verification: MedicareInsuranceVerification) =>
+  request<{ status: 'verified' }>(
+    '/api/staff/prebooking-estimate/confirm-insurance',
+    json(verification),
+  )
+
 export const prebookingPhases = {
   starting_agent: 'Starting your insurance estimate…',
   searching_records: 'Searching patient records…',
@@ -191,6 +232,7 @@ export type PrebookingEstimate = {
   } | null
   network_status: 'in_network' | 'out_of_network' | 'unknown'
   original_medicare?: boolean
+  medicare_scheduling?: MedicareScheduling | null
   qmb_protected?: boolean
   deposit_protected?: boolean
   network_evidence: {
@@ -222,6 +264,12 @@ export type PrebookingEstimate = {
   patient_max_cents: number | null
   collection: {
     amount_cents: number
+    scenario?: {
+      services: Array<{ code: string; units: number }>
+      rate_basis: 'contracted' | 'reference'
+      minimum_cents: number
+      maximum_cents: number
+    } | null
     decision?: CollectionDecision
     estimated_patient_responsibility_cents?: number | null
     secondary_share_cents?: number | null
@@ -251,6 +299,11 @@ export type PrebookingEstimate = {
       evidence_to_record: string
     } | null
     script: string
+  } | null
+  payer_answer_verification?: {
+    verification_token: string
+    deductible: boolean
+    out_of_pocket: boolean
   } | null
   patient_question?: string | null
   cash_reference?: {
@@ -289,6 +342,13 @@ export const checkPrebookingEstimate = (
   onProgress: (phase: PrebookingPhase) => void,
 ) =>
   prebookingCheck<PrebookingEstimate>('/api/staff/prebooking-estimate/check', details, onProgress)
+
+export const verifyPrebookingPayerAnswers = (answers: {
+  verification_token: string
+  reference: string
+  deductible_remaining_cents?: number
+  oop_remaining_cents?: number
+}) => request<PrebookingEstimate>('/api/staff/prebooking-estimate/payer-answers', json(answers))
 
 export type PrebookingCardEmailResult = {
   status: 'accepted' | 'unknown' | 'failed' | 'sending'

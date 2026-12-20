@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 from datetime import date, datetime
 from typing import Any, Literal
+from uuid import UUID
 
 from pydantic import Field, field_validator, model_validator
 
@@ -317,6 +318,18 @@ class PrebookingCollectionComponents(Model):
     oop_adjustment_cents: int | None
 
 
+class PrebookingScenarioService(Model):
+    code: str
+    units: int = Field(ge=1)
+
+
+class PrebookingCollectionScenario(Model):
+    services: list[PrebookingScenarioService] = Field(description="Selected services covered by this advance")
+    rate_basis: Literal["contracted", "reference"]
+    minimum_cents: int = Field(ge=0, description="Supported lower bound on the modeled share before verified payments")
+    maximum_cents: int = Field(ge=0, description="Upper planning bound for these services before verified payments")
+
+
 class PrebookingCollection(Model):
     """Automatic insured share or separately labeled clinic collection policy."""
 
@@ -329,6 +342,7 @@ class PrebookingCollection(Model):
     balance_billing_cents: int | None = Field(default=None, ge=0, description="Additional charge independently authorized for this exact out-of-network visit.")
     secondary_share_cents: int | None = Field(default=None, ge=0, description="Amount covered by a verified secondary plan.")
     components: PrebookingCollectionComponents | None
+    scenario: PrebookingCollectionScenario | None = Field(default=None, description="Optional financial range behind a refundable advance")
 
 
 class PrebookingNextStep(Model):
@@ -378,6 +392,47 @@ class PrebookingCardRecovery(Model):
     url: str = Field(description="Private write-only card upload link. Share only with the intended patient.")
 
 
+class PrebookingMedicareAdvantage(Model):
+    insurer: str
+    plan_type: str | None = None
+    plan_name: str | None = None
+    network_status: Literal["in_network", "out_of_network", "unknown"]
+    can_confirm: bool
+
+
+class PrebookingMedicareSecondary(Model):
+    primary_payer: str | None = None
+    reason: Literal["working_aged", "disability", "esrd", "workers_compensation", "liability", "other", "unknown"]
+
+
+class PrebookingMedicareScheduling(Model):
+    status: Literal["do_not_schedule", "verification_required", "verified"]
+    medicare_advantage: PrebookingMedicareAdvantage | None = None
+    medicare_secondary: PrebookingMedicareSecondary | None = None
+    confirmation_token: UUID | None = Field(default=None, description="Owner-scoped, expiring completed estimate receipt. A hard stop never has a confirmation receipt.")
+
+
+class PrebookingInsuranceConfirmation(Model):
+    confirmation_token: UUID
+    verified_in_network: bool = False
+    msp_reason: Literal["working", "retired", "other_or_unknown"] | None = None
+    msp_other_reason: Literal["esrd", "disability", "workers_compensation", "liability", "other", "unknown"] | None = None
+    retirement_date: date | None = None
+    verified_primary_card: bool = False
+    verified_coordination: bool = False
+    verified_primary_network: bool = False
+
+
+class PrebookingInsuranceConfirmed(Model):
+    status: Literal["verified"]
+
+
+class PrebookingPayerAnswerVerification(Model):
+    verification_token: str = Field(description="Opaque reference to the completed staff estimate")
+    deductible: bool
+    out_of_pocket: bool
+
+
 class PrebookingEstimateResponse(Model):
     """An unsaved estimate; a named scenario can receive a clinic deposit without a payer route."""
 
@@ -403,6 +458,7 @@ class PrebookingEstimateResponse(Model):
     patient_registration: PrebookingPatientRegistration | None = Field(default=None,
         description="Matched payer member ID, gender, relationship and optional patient email; null when the payer identity is unverified. Email may be absent from 271 responses.")
     network_status: Literal["in_network", "out_of_network", "unknown"]
+    medicare_scheduling: PrebookingMedicareScheduling | None = Field(default=None, description="Evidence-based Medicare Advantage and secondary-payer checks for staff insurance confirmation, independent of collection.")
     original_medicare: bool = Field(default=False, description="The payer response identifies a CMS Original Medicare route; a separately verified current Part B status is required for office pricing, and commercial network participation does not apply")
     qmb_protected: bool = Field(default=False, description="Payer evidence identified QMB billing protection; the arrival collection policy is $0")
     deposit_protected: bool = Field(default=False, description="The returned payer evidence identifies a QMB billing protection or another payer that blocks the generic refundable clinic deposit")
@@ -427,6 +483,8 @@ class PrebookingEstimateResponse(Model):
     cost_share_protected: bool = Field(default=False, description="The current member-bound payer response establishes a medical cost-sharing protection.")
     coordination_status: str | None = Field(default=None, description="Classification from an applicable Stedi coordination check.")
     financial_gaps: list[str] = Field(default_factory=list, description="Outstanding financial facts after electronic recovery, including diagnosis-qualified terms. A verified arrival component or invariant share can be collected while additional claim-liability facts remain unresolved. Display-only missing accumulator facts remain in benefit review.")
+    payer_answer_verification: PrebookingPayerAnswerVerification | None = None
+    provider_verified_financial_answers: bool = False
     payer_call: PrebookingPayerCall | None = Field(default=None, description="Verified payer contact and exact missing evidence when a payer inquiry is needed after electronic recovery.")
     cash_reference: PrebookingCashReference | None = Field(default=None, description="Exact dated clinic cash price supporting a separately labeled refundable deposit when insured liability is unknown")
     pricing_reference_lines: list[PrebookingDepositLine] = Field(default_factory=list, description="Scoped planning references for selected CPTs when an insured share is incomplete.")

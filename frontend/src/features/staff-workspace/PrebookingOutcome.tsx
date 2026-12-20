@@ -11,6 +11,7 @@ type Props = {
   cardRefresh: number
   cardSession: number
   onCardReceived: () => void
+  onEstimate: (estimate: PrebookingEstimate) => void
 }
 
 export default function PrebookingOutcome(props: Props) {
@@ -24,6 +25,7 @@ export default function PrebookingOutcome(props: Props) {
           ecwIntakeId={ecwIntake?.id}
           ecwStatus={ecwStatus}
           cardRefresh={cardRefresh}
+          onEstimate={props.onEstimate}
         />
       )}
       {!result?.card_recovery && (

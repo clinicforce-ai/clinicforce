@@ -6,7 +6,7 @@ from datetime import date
 
 from app.insurance import commercial, cpt_rules, fep_focus_diagnostics, identity
 from app.insurance.stedi_benefits import accumulators
-from app.insurance import published_plan_benefits, prebooking_evidence, prebooking_published_terms, prebooking_invariants, prebooking_percentage_floor
+from app.insurance import published_plan_benefits, prebooking_evidence, prebooking_published_terms, prebooking_invariants, prebooking_scenarios
 from app.insurance.prebooking_evidence import ESTIMATION_REFERENCE_BASES
 from app.insurance.network_participation import verified_out_of_network
 from app.insurance.stedi_benefits.linked import merge_linked_medical_oop
@@ -440,21 +440,8 @@ def price_lines(codes: list[dict], rates: list[dict], benefits: dict, rules: dic
                         copays_applied.add(copay_key)
             except commercial.CommercialError as exc:
                 line['issues'].append(str(exc))
-        if rules.get('prospective_accumulators') and not alternatives and not lines and line['calculation'] is None:
-            # One independently priced first line may support an arrival
-            # advance while the selected-service accumulator allocation is
-            # unknown. Keep this separate from the full insured estimate.
-            outcome_range = prebooking_invariants.collection_outcomes(applied, {**line, 'rate_id': rate.get('id')}, line_rules)
-            if outcome_range is not None:
-                line['arrival_cost_share_range'] = outcome_range
         if rules.get('prospective_accumulators') and not alternatives:
-            if floor := prebooking_percentage_floor.percentage_line_floor(applied, {**line, 'rate_id': rate.get('id')},
-                    line_rules, prebooking_invariants.encounter_upper(codes, rates)):
-                line['arrival_percentage_floor'] = floor
-        if rules.get('prospective_accumulators') and not alternatives and len(codes) == 1 and line_payload is not None:
-            if office_floor := prebooking_invariants.office_scope_floor(applied, {**line, 'rate_id': rate.get('id')},
-                    line_payload, service_date, line_rules):
-                line['arrival_office_scope_floor'] = office_floor
+            prebooking_scenarios.attach_line_proofs(line, rate, line_rules, lines, codes, rates, line_payload, service_date)
         lines.append(line)
         prior_unresolved = prior_unresolved or line['calculation'] is None
     service_issues = [] if alternatives else cpt_rules.service_selection_issues([line['code'] for line in lines])
@@ -494,6 +481,8 @@ def price_lines(codes: list[dict], rates: list[dict], benefits: dict, rules: dic
         if result['conditional']:
             result['collection'] = {'action': 'verify_before_collecting', 'amount_cents': None,
                                     'reason': 'Use this conditional estimate for planning. Resolve the benefit conditions before collecting.'}
+    if rules.get('prospective_accumulators') and not alternatives:
+        prebooking_scenarios.record_alternatives(result, rules)
     result['scenarios'] = [{'code': line['code'], 'allowed_cents': line['allowed_cents'], **(line['calculation'] or {})} for line in lines]
     if service_issues:
         result['collection'] = {'action': 'complete_services', 'amount_cents': None, 'reason': service_issues[0]}

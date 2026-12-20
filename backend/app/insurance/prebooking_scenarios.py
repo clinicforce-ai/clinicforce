@@ -1,0 +1,158 @@
+"""Cost-sharing alternatives for a bounded, refundable arrival advance."""
+from __future__ import annotations
+
+from app.insurance import prebooking_invariants, prebooking_percentage_floor, prebooking_verified_answers
+from app.insurance.collection.requirements import _cleared_with_source
+
+_VISIT_PERIODS = {"VISIT", "27", "DAY", "7"}
+_FINANCIAL_ISSUES = {
+    "Resolve the preceding service before allocating the remaining visit balances.",
+    "Remaining individual deductible and out-of-pocket values are required.",
+    "The applicable remaining out-of-pocket balance is required.",
+}
+
+_WORKFLOW_QUESTIONS = {
+    "authorization": "Confirm whether authorization applies to this service and, if required, that it is approved.",
+    "referral": "Confirm the plan's referral requirement and, if required, that a referral is on file.",
+}
+
+
+def _projection(line: dict, rules: dict, *, shared: bool = False, omit_copay: bool = False) -> dict | None:
+    terms = line.get("benefits") or {}
+    cap = terms.get("oop_remaining_cents")
+    if (type(cap) is not int or cap <= 0 or not terms.get("oop_id")
+            or terms.get("oop_balance_scope") in {"family_rule_unverified", "family_fallback", "conflict"}
+            or any(terms.get(key) for key in ("oop_remaining_conflict_ids", "oop_annual_conflict_ids",
+                "separate_copay_limit", "excluded_service_evidence_ids", "historical_only",
+                "reported_secondary_payer", "resolved_secondary"))
+            or terms.get("network_status") != "in_network"
+            or (terms.get("coverage_evidence") or {}).get("status") not in {None, "ACTIVE"}
+            or line.get("conditions") or not line.get("rate_source")
+            or (line.get("rate_resolution") or {}).get("status") != "RESOLVED"
+            or any(issue not in _FINANCIAL_ISSUES and not issue.startswith(prebooking_invariants._ARITHMETIC_REASONS)
+                   for issue in line.get("issues") or [])
+            or any(((terms.get("requirements") or {}).get(kind) or {}).get("status") in {"pending", "expired", "denied"}
+                   for kind in ("authorization", "referral"))):
+        return None
+    requirements = terms.get("requirements") or {}
+    if any((terms.get(f"{kind}_signal") == "required" or (requirements.get(kind) or {}).get("required") == "required")
+           and not _cleared_with_source(requirements.get(kind) or {}) for kind in _WORKFLOW_QUESTIONS):
+        return None
+    # The amount uses known coverage and cost sharing. An unanswered question
+    # about approval is retained separately, as in the shared visit calculator.
+    workflow_questions = {question for kind, question in _WORKFLOW_QUESTIONS.items()
+                          if terms.get(f"{kind}_signal") in {None, "unknown"}
+                          and (requirements.get(kind) or {}).get("required") in {None, "unknown"}}
+    reasons = terms.get("review_reasons") or []
+    projected = {**terms, "review_reasons": [reason for reason in reasons if reason not in workflow_questions]}
+    if reasons:
+        projected["requires_review"] = bool(projected["review_reasons"])
+    if shared:
+        projected["deductible_applies"] = False
+    if omit_copay:
+        projected["copay_cents"] = 0
+    proof = prebooking_invariants.collection_outcomes(projected, line, rules)
+    if proof is None or "oop" in proof["bounded_missing_balances"]:
+        return None
+    return proof
+
+
+def _scenario(lines: list[dict], minimum: int, maximum: int, proofs: list[dict]) -> dict:
+    return {"minimum_cents": minimum, "maximum_cents": maximum,
+            "basis": ("contracted" if all(line["allowed_basis"] in prebooking_invariants._EXACT_RATE_BASES
+                                        for line in lines) else "reference"),
+            "service_ids": [line["id"] for line in lines],
+            "benefit_evidence_ids": list(dict.fromkeys(
+                evidence for proof in proofs for evidence in proof["benefit_evidence_ids"]))}
+
+
+def alternatives(price: dict, rules: dict) -> list[dict]:
+    """Evaluate a selected service or a bundle sharing a verified OOP bucket."""
+    lines = price.get("lines") or []
+    if (price.get("mode") != "services" or price.get("service_issues") or price.get("conditional")
+            or not 1 <= len(lines) <= 30 or len({line.get("id") for line in lines}) != len(lines)
+            or not all(line.get("id") for line in lines)):
+        return []
+    line_rules = [line.get("_arrival_scenario_rules") or rules for line in lines]
+    individual = [_projection(line, rule) for line, rule in zip(lines, line_rules)]
+    if len(lines) == 1:
+        proof = individual[0]
+        return [_scenario(lines, proof["minimum_cents"], proof["maximum_cents"], [proof])] if (
+            proof and proof["minimum_cents"] > 0) else []
+    terms = [line.get("benefits") or {} for line in lines]
+    buckets = {(benefit.get("oop_id"), benefit.get("oop_remaining_cents")) for benefit in terms}
+    if len(buckets) != 1:
+        return []
+    bucket, cap = next(iter(buckets))
+    if not bucket or type(cap) is not int or cap <= 0:
+        return []
+    # Unknown allocation of a shared deductible cannot reduce the joint
+    # charge below the outcome in which it has already been consumed.
+    floors = [_projection(line, rule, shared=True) if proof else None
+              for line, rule, proof in zip(lines, line_rules, individual)]
+    shared = [index for index, benefit in enumerate(terms) if (benefit.get("copay_cents") or 0) > 0
+              and str(benefit.get("copay_period") or "").upper() in _VISIT_PERIODS]
+    candidates = []
+    for index, line in enumerate(lines):
+        if index not in shared and floors[index] and floors[index]["minimum_cents"] > 0:
+            candidates.append(_scenario([line], floors[index]["minimum_cents"], individual[index]["maximum_cents"],
+                                        [floors[index], individual[index]]))
+    if not all(floors):
+        return candidates
+    if shared:
+        without_copays = {index: _projection(lines[index], line_rules[index], shared=True, omit_copay=True)
+                          for index in shared}
+        if not all(without_copays.values()):
+            return []
+        base = sum((without_copays.get(index) or floor)["minimum_cents"] for index, floor in enumerate(floors))
+        # One visit/day copay is counted, at the least expensive applicable
+        # allocation. Independently chargeable procedure copays are retained.
+        minimum = base + min(floors[index]["minimum_cents"] - without_copays[index]["minimum_cents"] for index in shared)
+    else:
+        minimum = sum(floor["minimum_cents"] for floor in floors)
+    minimum = min(cap, minimum)
+    if minimum > 0:
+        candidates.append(_scenario(lines, minimum, min(cap, sum(proof["maximum_cents"] for proof in individual)), individual))
+    return candidates
+
+
+def attach_line_proofs(line, rate, rules, prior_lines, codes, rates, payload, service_date):
+    """Preserve local calculation rules until the encounter alternatives run."""
+    terms = line["benefits"]
+    rated_line = {**line, "rate_id": rate.get("id")}
+    line["_arrival_scenario_rules"] = {key: rules[key] for key in ("cost_share", "cost_share_sequence") if key in rules}
+    line["_arrival_scenario_rate"] = rate.get("id")
+    if not prior_lines and line["calculation"] is None:
+        if outcome := prebooking_invariants.collection_outcomes(terms, rated_line, rules):
+            line["arrival_cost_share_range"] = outcome
+    if floor := prebooking_percentage_floor.percentage_line_floor(terms, rated_line, rules,
+            prebooking_invariants.encounter_upper(codes, rates)):
+        line["arrival_percentage_floor"] = floor
+    if len(codes) == 1 and payload is not None:
+        if office := prebooking_invariants.office_scope_floor(terms, rated_line, payload, service_date, rules):
+            line["arrival_office_scope_floor"] = office
+
+
+def record_alternatives(price: dict, rules: dict) -> None:
+    lines = price["lines"]
+    if not price["complete"]:
+        rated_lines = [{**line, "rate_id": line.get("_arrival_scenario_rate")} for line in lines]
+        price["_arrival_scenarios"] = alternatives({**price, "lines": rated_lines}, rules)
+        if not price.get("service_issues") and not price.get("conditional"):
+            price["_payer_answer_scope"] = prebooking_verified_answers.scope(rated_lines)
+    for line in lines:
+        line.pop("_arrival_scenario_rules", None)
+        line.pop("_arrival_scenario_rate", None)
+
+
+def collection_amount(scenario: dict, selected: list[dict]) -> dict | None:
+    scope = set(scenario["service_ids"])
+    items = [{"code": row["code"], "units": row["units"]} for row in selected if row.get("id") in scope]
+    if len(items) != len(scope):
+        return None
+    source = "the applicable fee" if scenario["basis"] == "contracted" else "an approved pricing reference"
+    return {"amount_cents": scenario["amount_cents"], "basis": "refundable_reference_advance",
+            "components": None, "reason": f"Collect a refundable advance based on {source} and the lowest supported member share. "
+            "Apply it to the processed claim and refund any excess. The final patient balance is open.",
+            "scenario": {"services": items, "rate_basis": scenario["basis"],
+                         "minimum_cents": scenario["minimum_cents"], "maximum_cents": scenario["maximum_cents"]}}

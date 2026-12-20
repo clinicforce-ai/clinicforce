@@ -141,6 +141,64 @@
   color: var(--staff-green);
 }
 
+.prebooking-medicare {
+  margin-block: 16px;
+}
+
+.prebooking-ma-alert {
+  background: #fff0e7;
+  border-inline-start: 5px solid #be4c22;
+  color: #812f15;
+}
+
+.prebooking-msp-alert {
+  border-inline-start: 5px solid #bb810c;
+}
+
+.prebooking-medicare .staff-alert h2 {
+  margin: 0;
+  font-size: 1rem;
+  color: inherit;
+}
+
+.prebooking-medicare .staff-alert p {
+  margin: 6px 0 0;
+}
+
+.prebooking-medicare-payer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-bottom: 14px;
+}
+
+.prebooking-medicare-form {
+  display: grid;
+  justify-items: start;
+  gap: 14px;
+}
+
+.prebooking-medicare-form fieldset {
+  display: grid;
+  gap: 10px;
+  width: 100%;
+  min-inline-size: 0;
+  border: 1px solid var(--staff-line);
+  border-radius: 8px;
+  padding: 14px;
+}
+
+.prebooking-medicare-form legend {
+  padding-inline: 5px;
+  font-weight: 650;
+}
+
+.prebooking-medicare-check {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+}
+
 .prebooking-share {
   margin: 0 0 25px;
   font-size: 13px;
@@ -196,10 +254,19 @@
   grid-column: 1 / -1;
 }
 
-.prebooking-line-benefits summary {
+.prebooking-line-benefits summary,
+.prebooking-payer-answers summary {
   color: var(--staff-blue);
   cursor: pointer;
   font-weight: 650;
+}
+
+.prebooking-payer-answers {
+  margin-top: 12px;
+}
+
+.prebooking-payer-answers form {
+  margin-top: 12px;
 }
 
 .prebooking-line-issues,

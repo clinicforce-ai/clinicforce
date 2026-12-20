@@ -252,10 +252,6 @@ async def verify_medicare_protection(client, payload: dict, details: dict, conte
     for this inquiry. The response is never used as the MA plan's allowance or
     cost sharing, and a failed/incomplete HETS check cannot clear protection.
     """
-    from app.insurance import identity, prebooking_271
-    from app.insurance.stedi_benefits.qmb import current_ids, reported
-    from app.logs.collection_audit import collection_event
-
     member = medicare_member_identifier(payload, details)
     settings = getattr(client, "settings", None)
     if not member or not settings or not settings.api_key or not context.get("billing_npi"):
@@ -272,7 +268,18 @@ async def verify_medicare_protection(client, payload: dict, details: dict, conte
             or not prebooking.matches_identity(source, scope) or commercial.eligibility_errors(source)
             or prebooking_recovery.warning_actions(source)):
         return {"status": "unconfirmed"}
-    source = prebooking_271.recover(source, scope, provider["npi"]) or source
+    return scoped_hets_protection(source, scope, provider["npi"], day, inquiry_date)
+
+
+def scoped_hets_protection(source: dict, scope: dict, npi: str, day: str, inquiry_date: str | None) -> dict:
+    """Assess QMB on an already bound HETS response without another payer check."""
+    from app.insurance import identity, prebooking_271
+    from app.insurance.stedi_benefits.qmb import current_ids, reported
+    from app.logs.collection_audit import collection_event
+
+    if prebooking_recovery.warning_actions(source) or prebooking_271.rejection_rows(source):
+        return {"status": "unconfirmed"}
+    source = prebooking_271.recover(source, scope, npi) or source
     qmb = current_ids(source, day)
     check_id = source.get("id")
     if not isinstance(check_id, str) or not re.fullmatch(r"ec_[A-Za-z0-9-]{1,80}", check_id):
@@ -288,7 +295,7 @@ async def verify_medicare_protection(client, payload: dict, details: dict, conte
     has_qmb_raw = any(row[:1] == ["EB"] and len(row) > 4 and row[4] == "QM" for row in raw)
     raw_identity = prebooking_271.medicare_subscriber_identity(source, scope)
     terms = commercial.normalize_stedi_271(source, "30", False, service_date=day)
-    if (not raw_identity or prebooking_271.raw_provider_npis(source) != {provider["npi"]}
+    if (not raw_identity or prebooking_271.raw_provider_npis(source) != {npi}
             or any(identity.normalized(raw_identity.get(key)) != identity.normalized(scope.get(key))
                    for key in ("given_name", "family_name"))
             or has_qmb_raw or any(reported(row) for row in _stedi_entries(source))
