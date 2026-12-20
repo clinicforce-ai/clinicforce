@@ -98,7 +98,7 @@ async def verify(client, payer: dict, primary: dict, details: dict, provider: di
     """Use eCW only to identify candidate policies. Stedi verifies their terms."""
     policies = registered.get("other_policies") or []
     settings = getattr(client, "settings", None)
-    if (not settings or not settings.api_key
+    if (not settings or not settings.api_key or primary.get("_prebooking_hets_msp")
             or not prebooking.matches_identity(primary, details) or not prebooking_requirements.same_payer(primary, payer)):
         return None
     reported = reported_secondary_payer(primary, day) or {}

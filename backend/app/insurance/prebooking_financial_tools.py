@@ -78,7 +78,8 @@ def available_inquiries(gaps, context, protected, evidence, payer, details, regi
     if protected or not context:
         return []
     names = []
-    if gaps & {'secondary_coverage', 'billing_protection'} or registered.get('other_policies') or registered.get('multiple'):
+    if not evidence.get('_prebooking_hets_msp') and (
+            gaps & {'secondary_coverage', 'billing_protection'} or registered.get('other_policies') or registered.get('multiple')):
         if (payer.get('transactionSupport') or {}).get('coordinationOfBenefits') == 'SUPPORTED':
             names.append('check_payer_coordination')
         names.append('verify_secondary_benefits')

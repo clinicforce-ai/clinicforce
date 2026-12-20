@@ -165,18 +165,28 @@ def test_prebooking_agent_recovers_raw_office_copay_and_reference(monkeypatch):
     assert result["payer_call"] is None
 
 
-def test_unfamiliar_commercial_plan_with_missing_deductible_supports_refundable_amount(monkeypatch):
+@pytest.mark.parametrize("request_more_evidence", [False, True])
+def test_unfamiliar_commercial_plan_with_missing_deductible_supports_refundable_amount(monkeypatch, request_more_evidence):
     from app.insurance import prebooking_collection
     from testing.synthetic_policy import ADVANCE_POLICY
 
     payer = {**PAYER, "stediId": "EXAMPLE", "displayName": "Example Commercial"}
     monkeypatch.setitem(globals(), "PAYER", payer)
-    live_model = os.getenv("CLINICFORCE_TEST_LIVE_BEDROCK") == "1"
+    live_model = os.getenv("CLINICFORCE_TEST_LIVE_BEDROCK") == "1" and not request_more_evidence
     app, _, model_calls = fixture_app(monkeypatch, live_model=live_model)
     model = prebooking_runtime._converse
     proposals_seen_by_specialist = []
+    checked_services = []
 
     def observe_model(messages, names):
+        if request_more_evidence and "request_financial_evidence" in names:
+            snapshot = json.loads(messages[-1]["content"][-1]["text"])
+            assert snapshot["research_proposal"] == "rule_1"
+            options = snapshot["tool_inputs"]["request_financial_evidence"]["topic"]
+            assert "targeted_service_inquiry" in options
+            return {"stopReason": "tool_use", "output": {"message": {"content": [
+                {"toolUse": {"toolUseId": "ask-for-procedure-benefits", "name": "request_financial_evidence",
+                             "input": {"topic": "targeted_service_inquiry"}}}]}}}
         if names == ["choose_financial_scenario"]:
             facts = json.loads(messages[-1]["content"][-1]["text"])
             proposals_seen_by_specialist.append(facts["research_proposal"])
@@ -196,7 +206,9 @@ def test_unfamiliar_commercial_plan_with_missing_deductible_supports_refundable_
     office = {**member, "service": {"system": "STC", "value": "98"},
               "messages": ["PHYSICIAN OFFICE VISIT SPECIALIST", "No referral required"]}
 
-    async def submit(_body):
+    async def submit(body):
+        request_service, = body["encounter"]["services"]
+        checked_services.append(request_service["value"])
         payload = payer_response("98")
         payload["plans"][0]["name"] = "Example Employer PPO"
         rows = payload["plans"][0]["benefits"]
@@ -204,6 +216,12 @@ def test_unfamiliar_commercial_plan_with_missing_deductible_supports_refundable_
         rows["coInsurance"] = [{**office, "percent": "0.20", "priorAuthIndicator": "NOT_REQUIRED"}]
         rows["outOfPocket"] = [{**member, "service": {"system": "STC", "value": "30"},
                                "amount": "90", "timePeriod": "REMAINING"}]
+        if request_more_evidence and request_service["system"] == "CPT":
+            payload["subscriber"]["dates"] = {"service": {"start": DAY}}
+            for field in ("coPayment", "coInsurance"):
+                rows[field][0]["service"] = request_service
+            rows["deductible"] = [{**member, "service": {"system": "STC", "value": "30"},
+                                   "amount": "40", "timePeriod": "REMAINING"}]
         return {"outcome": "complete", "payload": payload}
 
     monkeypatch.setattr(stedi.Client, "check", AsyncMock(side_effect=submit))
@@ -218,6 +236,11 @@ def test_unfamiliar_commercial_plan_with_missing_deductible_supports_refundable_
 
     result, observed = asyncio.run(check())
     collection = result["collection"]
+    if request_more_evidence:
+        assert checked_services.count("99204") == 1
+        assert collection["amount_cents"] == collection["estimated_patient_responsibility_cents"] == 5200
+        assert "deductible" not in result["financial_gaps"]
+        return
     assert collection["amount_cents"] == 2000
     assert collection["decision"] == "deposit"
     assert collection["estimated_patient_responsibility_cents"] is None

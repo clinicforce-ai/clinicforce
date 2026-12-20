@@ -251,9 +251,13 @@ def guidance(result: dict, payer: dict, selected: list[dict], service_date: str,
         source = (ma.get("phone_source") or "CMS HETS member-matched Medicare Advantage plan contact") if phone else None
     elif "secondary_coverage" in missing and (medicare or {}).get("hets_msp") and msp.get("primary_payer"):
         name, phone = msp["primary_payer"], _phone(msp.get("phone"))
-        source = "CMS HETS member-matched primary-payer contact" if phone else None
-        questions = ["Does your policy pay first for the planned services on this date, and is the rendering provider "
-                     "covered at this location? What member cost sharing remains after Medicare coordination?"]
+        source = (msp.get("phone_source") or "CMS HETS member-matched primary-payer contact") if phone else None
+        questions = []
+        if not msp.get("primary_order_corroborated"):
+            questions.append("Does your policy pay first for the planned services on this date?")
+        if msp.get("primary_network_status") in {None, "unknown"}:
+            questions.append("Is the rendering provider covered at this location for the applicable product?")
+        questions.append("What payments and member cost sharing should we expect after Medicare coordination?")
         if msp["reason"] in {"liability", "workers_compensation"}:
             questions.append("Does the claim's ongoing responsibility for medicals apply to these services?")
     elif network_participation.is_nmct_practice(practice_id) and stedi_payers.original_medicare_route(payer):

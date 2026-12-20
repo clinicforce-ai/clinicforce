@@ -16,48 +16,75 @@ _MA_PLAN_TYPES = {"medicare_advantage_dsnp": "D-SNP", "medicare_advantage_group_
                   "medicare_advantage_hmo": "HMO"}
 
 
+async def named_private_route(client, name: str) -> dict | None:
+    """Resolve the exact payer named by HETS through the Stedi directory."""
+    try:
+        route = await stedi_payers.search_payer(name, [], client.settings.api_key, transport=client.transport)
+    except (httpx.HTTPError, ValueError, TypeError):
+        return None
+    if route and prebooking_ecw.matches_payer(name, route) and not stedi_payers.original_medicare_route(route):
+        return route
+    return None
+
+
+async def private_member_scope(client, details: dict, cms_payer: dict, route: dict, name: str,
+                               ecw_policy: dict, npi: str, day: str, *, allow_discovery: bool,
+                               practice_id: str | None, self_only: bool,
+                               policy_number: str | None = None) -> tuple[dict, dict | None] | None:
+    """Bind a distinct policy to the names and date of birth from the CMS inquiry."""
+    policies = [candidate for candidate in ecw_policy.get("other_policies") or []
+                if candidate.get("member_id") and (not self_only or candidate.get("relationship") == "self")
+                and prebooking_ecw.matches_payer(candidate.get("insurer_text") or "", route)]
+    if not policies and practice_id:
+        chart = await prebooking_runtime.required("read_ecw_policy", lambda: prebooking_ecw.replacement_policy(
+            practice_id, details, route, day))
+        if chart and chart.get("multiple") and not chart.get("member_id"):
+            return None
+        if chart and chart.get("member_id") and (not self_only or chart.get("relationship") == "self"):
+            policies = [chart]
+    policy = None
+    if len(policies) == 1:
+        policy = policies[0]
+        scope = {**details, **{key: policy.get(key) for key in _POLICY_FIELDS}}
+        if any(identity.normalized(scope.get(key)) != identity.normalized(details.get(key))
+               for key in ("given_name", "family_name")):
+            return None
+    elif not policies and allow_discovery:
+        found = await prebooking_runtime.required("insurance_discovery", lambda: prebooking_recovery.discover(
+            details, npi, client.settings.api_key, day, cms_payer, replacement=True,
+            named_payer=name, transport=client.transport))
+        if not found or found[1]["stediId"] != route["stediId"]:
+            return None
+        scope = found[0]
+    else:
+        return None
+    member = identity.normalized(scope.get("member_id"))
+    if (prebooking_requirements.missing(scope, route) or member == identity.normalized(details["member_id"])
+            or policy_number and member != identity.normalized(policy_number)):
+        return None
+    return scope, policy
+
+
 async def _private_medical_route(client, details: dict, cms_payer: dict, enrollment: dict,
                                 ecw_policy: dict, context: dict, day: str, inquiry_date: str | None,
                                 check_ids: list[str], *, allow_discovery: bool, practice_id: str | None) -> tuple | None:
-    name = enrollment.get("insurer")
-    npi = context.get("rendering_npi")
+    name, npi = enrollment.get("insurer"), context.get("rendering_npi")
     if not name or not npi or enrollment.get("conflicting"):
         return None
-    api_key = client.settings.api_key
-    try:
-        route = await stedi_payers.search_payer(name, [], api_key, transport=client.transport)
-    except (httpx.HTTPError, ValueError, TypeError):
-        return None
-    if not route or not prebooking_ecw.matches_payer(name, route) or stedi_payers.original_medicare_route(route):
+    route = await named_private_route(client, name)
+    if not route:
         return None
     from app.insurance.prebooking_payer_call import payer_phone
     if not enrollment.get("phone") and (phone := payer_phone(route)):
         enrollment.update(phone=phone, phone_source="Stedi payer directory")
     if prebooking_recovery.unsupported(route):
         return None
-    policies = [candidate for candidate in ecw_policy.get("other_policies") or []
-                if candidate.get("member_id") and candidate.get("relationship") == "self"
-                and prebooking_ecw.matches_payer(candidate.get("insurer_text") or "", route)]
-    if not policies and practice_id:
-        chart = await prebooking_runtime.required("read_ecw_policy", lambda: prebooking_ecw.replacement_policy(
-            practice_id, details, route, day))
-        if chart and chart.get("member_id") and chart.get("relationship") == "self":
-            policies = [chart]
-    policy = None
-    if len(policies) == 1:
-        policy = policies[0]
-        scope = {**details, **{key: policy.get(key) for key in _POLICY_FIELDS}}
-    elif not policies and allow_discovery:
-        found = await prebooking_runtime.required("insurance_discovery", lambda: prebooking_recovery.discover(
-            details, npi, api_key, day, cms_payer, replacement=True, named_payer=name, transport=client.transport))
-        if not found or found[1]["stediId"] != route["stediId"]:
-            return None
-        scope = found[0]
-    else:
+    match = await private_member_scope(client, details, cms_payer, route, name, ecw_policy, npi, day,
+                                       allow_discovery=allow_discovery, practice_id=practice_id, self_only=True)
+    if not match:
         return None
-    if (prebooking_requirements.missing(scope, route)
-            or identity.normalized(scope["member_id"]) == identity.normalized(details["member_id"])):
-        return None
+    scope, policy = match
+    api_key = client.settings.api_key
     provider, reply = await prebooking_runtime.required("stedi_eligibility", lambda: prebooking_recovery.general_check(
         client, scope, route, npi, context.get("billing_npi"), api_key, inquiry_date, check_ids), medicare_advantage=True)
     payload = prebooking_recovery.payload_of(reply)
@@ -117,6 +144,11 @@ async def research(client, details: dict, payer: dict, provider: dict, response:
                 enrollment["private_coverage_checked"] = True
             else:
                 enrollment["private_coverage_checked"] = False
+        elif ((msp := scheduling.get("medicare_secondary")) and stedi_payers.active_part_b_271(payload, service_date)
+              and not details.get("_prebooking_payer_identity_conflict")):
+            from app.insurance import prebooking_msp
+            await prebooking_msp.verify(client, details, payer, msp, ecw_policy or {}, context or {}, service_date,
+                inquiry_date, check_ids, allow_discovery=allow_discovery, practice_id=practice_id)
     elif (prebooking_requirements.same_payer(payload, payer) and prebooking.matches_identity(payload, details)
           and (payload.get("provider") or {}).get("npi") == provider["npi"]
           and prebooking.evaluate(payload, details, service_date)["status"] == "active_today"):
@@ -132,6 +164,8 @@ async def research(client, details: dict, payer: dict, provider: dict, response:
             }
         if reported_medicare_part_b_secondary(payload, service_date):
             scheduling["medicare_secondary"] = {"primary_payer": payer["displayName"], "reason": "unknown"}
+    if scheduling.get("hets_msp"):
+        response = {**response, "payload": {**prebooking_recovery.payload_of(response), "_prebooking_hets_msp": True}}
     return details, payer, provider, response, scheduling, ecw_policy
 
 
@@ -145,7 +179,8 @@ def scheduling_result(evidence: dict, network: str, coverage: str | None, *, con
     ma = evidence.get("medicare_advantage")
     secondary = evidence.get("medicare_secondary")
     if secondary:
-        secondary = {key: secondary.get(key) for key in ("primary_payer", "reason")}
+        secondary = {key: secondary[key] for key in ("primary_payer", "reason", "primary_plan_name",
+                     "primary_network_status", "primary_order_corroborated") if key in secondary}
     status = "do_not_schedule" if ma and network == "out_of_network" else "verification_required"
     if ma:
         ma = {**{key: ma[key] for key in ("insurer", "plan_type", "plan_name") if key in ma},
@@ -189,7 +224,13 @@ def hold_collection(result: dict, collection: dict, evidence: dict) -> bool:
         reason = "Verify the private Medicare plan's eligibility and network before collecting."
         gap = "medicare_advantage_eligibility"
     elif evidence.get("hets_msp") or ma and ma.get("bill_option") in {"A", "1"}:
-        reason = "Verify which payer administers the planned services and how the coverage coordinates before collecting."
+        msp = evidence.get("medicare_secondary") or {}
+        if msp.get("primary_order_corroborated"):
+            reason = "The primary plan is active and reports Medicare Part B as secondary. Reconcile the remaining share after both payers process the claim."
+        elif msp.get("primary_plan_name"):
+            reason = "The primary plan is active. Verify payer order and the amount remaining after coordination before collecting."
+        else:
+            reason = "Verify which payer administers the planned services and how the coverage coordinates before collecting."
         gap = "secondary_coverage"
     else:
         return False

@@ -5,7 +5,7 @@ import re
 from decimal import Decimal
 
 from app.insurance.stedi_benefits.selection import office_authorization_ids, select_benefit_rows
-from app.insurance.stedi_benefits.status import resolve_coverage_status
+from app.insurance.stedi_benefits.status import resolve_coverage_status, scoped_service_coverage
 from app.insurance.stedi_benefits.terms import applicable_raw_conflict, documented_cost_share_order, select_cost_share_rows, copay_limit_relation, deductible_applicability_signals
 from app.insurance.stedi_benefits.family_oop import combined_individual_zero_with_family_cap
 from app.insurance.stedi_benefits.payer_order import other_payer_applies
@@ -422,6 +422,8 @@ def normalize_stedi_271(payload: dict[str, Any], service_type_code: str, provide
     if applicable_raw_conflict(payload, service_type_code, procedure_code, accepted_networks, service_date):
         review_reasons.append("The payer's structured and raw responses conflict for applicable cost sharing.")
     return {"active": active, "coverage_evidence": coverage, "diagnosis_unverified_ids": selected.diagnosis_unverified_ids,
+            "service_coverage_confirmed": scoped_service_coverage(entries, service_type_code, procedure_code,
+                selected_tier, accepted_networks, selected.diagnosis_unverified_ids),
             "diagnosis_rejected_ids": selected.diagnosis_rejected_ids,
             "excluded_service_evidence_ids": excluded_service_ids,
             "unresolved_limit_ids": limit_ids,

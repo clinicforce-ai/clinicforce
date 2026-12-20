@@ -106,6 +106,7 @@ def confirm_insurance(job_id: str, owner: str, practice: str, checklist: dict) -
               AND state='complete' AND result #>> '{medicare_scheduling,status}'='verification_required'
               AND result #>> '{medicare_scheduling,confirmation_token}'=id
               AND result #>> '{medicare_scheduling,medicare_advantage,network_status}' IS DISTINCT FROM 'out_of_network'
+              AND result #>> '{medicare_scheduling,medicare_secondary,primary_network_status}' IS DISTINCT FROM 'out_of_network'
             """, (Jsonb(checklist), job_id, owner, practice)).rowcount == 1
 
 

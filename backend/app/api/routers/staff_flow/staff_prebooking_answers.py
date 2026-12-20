@@ -12,7 +12,7 @@ from psycopg import Error as DatabaseError
 from app.api.routers import staff
 from app.api.schemas.prebooking import PrebookingEstimateResponse
 from app.core import prebooking_recovery_store
-from app.insurance import prebooking_collection, prebooking_verified_answers
+from app.insurance import prebooking_benefit_review, prebooking_collection, prebooking_verified_answers
 from app.logs.collection_audit import collection_event
 
 
@@ -51,14 +51,20 @@ def _recalculate(result: dict, scope: dict, answers: dict, practice_id: str) -> 
                   "reason": ("The clinic recalculated the visit estimate from the payer-confirmed balances and applicable fees. "
                              "Verified prior payments have been deducted. Reconcile the final amount after claim processing."
                              if share else "The payer-confirmed balances and applicable benefits establish a zero patient share for the planned services.")}
-    return {**result, "collection": collection, "patient_min_cents": share, "patient_max_cents": share,
+    updated = {**result, "collection": collection, "patient_min_cents": share, "patient_max_cents": share,
             "allowed_total_cents": allowed, "plan_total_cents": allowed - share, "estimate_status": "priced",
             "lines": [{**line, "allowed_cents": row["allowed_cents"], "patient_cents": row["patient_cents"],
+                       "issues": [issue for issue in line.get("issues") or [] if not prebooking_verified_answers.resolved_balance_issue(issue)],
                        "benefits": {**(line.get("benefits") or {}), **answers}}
                       for line, row in zip(result.get("lines") or [], rows, strict=True)],
             "benefits": {**(result.get("benefits") or {}), **answers}, "financial_gaps": [],
             "payer_answer_verification": None, "payer_call": None, "next_steps": [], "deposit_lines": [],
             "provider_verified_financial_answers": True}
+    updated["issues"] = [issue for issue in result.get("issues") or []
+                         if not prebooking_verified_answers.resolved_balance_issue(issue)]
+    if result.get("benefit_review") is not None:
+        updated["benefit_review"] = {**result["benefit_review"], **prebooking_benefit_review.completeness(updated)}
+    return updated
 
 
 @staff.router.post("/prebooking-estimate/payer-answers", response_model=PrebookingEstimateResponse,

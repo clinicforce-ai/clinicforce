@@ -128,6 +128,7 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
       patient_min_cents: partial ? null : isEmg ? 7500 : 2500, patient_max_cents: partial ? null : isEmg ? 7500 : 2500,
       collection: { amount_cents: isEmg || partial ? 0 : 2500, decision: isEmg || partial ? 'deferred' : 'insured', basis: isEmg ? 'provisional_service_plan' : partial ? 'needs_review' : 'anticipated_services', reason: isEmg ? 'Do not collect from a provisional scope.' : partial ? 'The amount to collect has not been calculated.' : 'Synthetic approved advance.', components: null },
       planning_provisional: isEmg,
+      booking_readiness: partial ? { status: 'ready', reasons: ['Coverage and service requirements are satisfied.'] } : { status: 'verification_required', reasons: ['Verify the planned service requirements.'] },
       estimate_status: partial ? 'needs_review' : 'priced', issues: partial ? ['The insurer did not return enough applicable benefit terms to calculate the patient share.', 'Confirm the remaining individual deductible that applies to this visit.'] : [],
       payer_call: partial ? {
         name: 'Example Health', phone: '800-555-0130', script: 'Can you confirm the remaining deductible for the planned visit?',
@@ -258,6 +259,7 @@ try {
   const benefits = await page.locator('.prebooking-benefit-section').innerText()
   assert.match(benefits, /Annual family out-of-pocket max\s+\$3,000\.00/)
   assert.match(benefits, /Family out-of-pocket remaining\s+\$1,200\.00/)
+  await page.getByRole('region', { name: 'Scheduling readiness' }).getByText('Verify before scheduling').waitFor()
   partial = true
   await page.getByLabel('Member ID').fill('SYNTHETIC3')
   await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
@@ -275,6 +277,7 @@ try {
   assert.match(await page.getByLabel('Call the insurance company').innerText(), /Keep the dated response and reference/)
   assert.match(await page.locator('.prebooking-review').last().innerText(), /No remaining individual deductible was matched to this visit/)
   assert.equal(await page.getByText('Confirm the remaining individual deductible that applies to this visit.').count(), 0)
+  await page.getByRole('region', { name: 'Scheduling readiness' }).getByText('Ready to schedule').waitFor()
   await page.getByText('Record verified payer answers').click()
   await page.getByLabel('Applicable deductible remaining ($)').fill('12.34')
   assert.equal(await page.getByLabel('Applicable out-of-pocket remaining ($)').count(), 0)

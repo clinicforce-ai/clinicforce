@@ -104,3 +104,24 @@ def completeness(estimate: dict | None) -> dict[str, list[str] | bool]:
             and current.get("patient_min_cents") == current.get("patient_max_cents")
             and not {"payer_allowance", "diagnosis_applicability"}.intersection(current.get("financial_gaps") or []),
             "collection_supported": supported_collection(current)}
+
+
+def finish_recovery(current, recovery, documents, diagnostics, evidence, generic_categories,
+                    secondary_contact, uncertain, execution):
+    if current is None:
+        return
+    current["benefit_review"] = {
+        **completeness(current), "stop_reason": recovery.stop_reason,
+        "plan_research": diagnostics.get("plan_research"), "plan_identity": diagnostics.get("plan_identity"),
+        "document_rules": list((evidence.get("_prebooking_document_rules") or {}).values()),
+        "public_rate_research": documents.rate_status,
+        "historical_claim_research": (documents.claim_evidence or {}).get("status"),
+        "equivalent_procedure_responses": sorted(generic_categories),
+    }
+    current["coordination_status"] = diagnostics.get("secondary_status") or diagnostics.get("coordination_status")
+    if secondary_contact:
+        current["_secondary_contact"] = secondary_contact
+    current["_financial_recovery"] = {
+        "uncertain_submission": uncertain or bool(execution and "uncertain" in execution.transaction_states.values()),
+        "attempts": recovery.attempts, "stop_reason": recovery.stop_reason,
+    }
