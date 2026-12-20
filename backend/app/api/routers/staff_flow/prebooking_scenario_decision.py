@@ -72,6 +72,48 @@ def research_proposal(estimate: dict | None, rule: str | None) -> None:
             execution.financial_proposal = proposed["service_ids"]
 
 
+_EVIDENCE_TOOLS = {
+    "inspect_raw_271", "read_clinical_library", "discover_plan_identity", "research_plan_documents",
+    "find_library_documents", "search_library_document", "find_public_documents", "read_public_document",
+    "apply_document_rule", "read_historical_claim_evidence", "read_financial_policy", "read_clinical_orders",
+    "check_medicare_protection", "check_payer_coordination", "verify_secondary_benefits",
+    "targeted_service_inquiry", "targeted_category_inquiry",
+}
+
+
+def can_review_sources(actions) -> bool:
+    execution = prebooking_runtime.current.get()
+    return bool(execution and not execution.financial_cross_review_done
+                and execution.seconds_left() >= 12 and _EVIDENCE_TOOLS.intersection(actions))
+
+
+async def request_additional_evidence(estimate: dict | None, rule: str | None, actions: list[str],
+                                      gaps: set[str], attempts: dict) -> str | None:
+    """Let the billing role challenge a proposal using one still-available source."""
+    researcher = prebooking_runtime.current.get()
+    eligible = sorted(_EVIDENCE_TOOLS.intersection(actions))
+    if (not can_review_sources(eligible) or (estimate or {}).get("qmb_protected")
+            or (estimate or {}).get("cost_share_protected")):
+        return None
+    researcher.financial_cross_review_done = True
+    analyst = prebooking_runtime.Execution(
+        {"role": "billing_decision_specialist"}, role="billing_decision_specialist",
+        trace_step=researcher.trace_step, job_attempt=researcher.job_attempt)
+    tool, reference = await analyst.select(["request_financial_evidence", "continue_financial_review"], {
+        "research_proposal": rule, "candidates": proposals(estimate),
+        "remaining_liability_gaps": sorted(gaps), "attempts": attempts,
+        "available_source_checks": {name: prebooking_runtime.TOOLS[name] for name in eligible},
+        "tool_inputs": {"request_financial_evidence": {"topic": eligible}},
+    })
+    requested = analyst.arguments.get("topic") if tool == "request_financial_evidence" else None
+    if requested in eligible:
+        analyst.record(reference, "research_requested")
+        collection_event("prebooking_financial_evidence_requested", stage="financial_evidence",
+                         source="billing_decision_specialist", outcome="requested", tool_arguments={"topic": requested})
+        return requested
+    return None
+
+
 async def review(result: dict, practice_id: str, payer: dict, selected: list[dict], payload: dict) -> None:
     """Give a second native session a choice among validated financial candidates."""
     try:

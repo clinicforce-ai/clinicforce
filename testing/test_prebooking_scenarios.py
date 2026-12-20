@@ -168,3 +168,22 @@ def test_verified_visit_collection_hold_blocks_fee_only_fallback(monkeypatch, re
     assert blocker
     assert (result["collection"]["amount_cents"], result["collection"]["decision"]) == (0, "deferred")
     assert result["collection"]["estimated_patient_responsibility_cents"] is None
+
+
+def test_billing_specialist_cannot_request_unavailable_source(monkeypatch):
+    def choose(_messages, names):
+        assert "request_financial_evidence" in names
+        return {"stopReason": "tool_use", "output": {"message": {"content": [
+            {"toolUse": {"toolUseId": "unchecked-source", "name": "request_financial_evidence",
+                         "input": {"topic": "targeted_service_inquiry"}}}]}}}
+
+    monkeypatch.setattr(prebooking_runtime, "_converse", choose)
+    context = prebooking_runtime.Execution({})
+    token = prebooking_runtime.current.set(context)
+    try:
+        requested = asyncio.run(prebooking_scenario_decision.request_additional_evidence(
+            None, None, ["inspect_raw_271"], {"out_of_pocket"}, {}))
+    finally:
+        prebooking_runtime.current.reset(token)
+    assert requested is None
+    assert context.financial_cross_review_done
