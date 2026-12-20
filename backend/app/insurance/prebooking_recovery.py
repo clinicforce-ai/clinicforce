@@ -88,6 +88,8 @@ def procedure_scope_rejected(reply: dict) -> bool:
 
 
 def _retryable(reply: dict) -> bool:
+    if reply.get("submission_state") == "uncertain":
+        return False
     status = reply.get("http_status")
     payload = payload_of(reply)
     rejected = codes(payload)
@@ -96,7 +98,7 @@ def _retryable(reply: dict) -> bool:
         return actions <= {"", "P", "R", "PLEASERESUBMITORIGINALTRANSACTION", "RESUBMISSIONALLOWED"}
     if reply.get("submission_state") == "unsubmitted":
         return True
-    return status in {429, 503} and not rejected and not payload.get("id")
+    return status == 429 and not rejected and not payload.get("id")
 
 
 async def check(client, details: dict, payer: dict, provider: dict, inquiry_date: str | None,
@@ -120,7 +122,8 @@ async def check(client, details: dict, payer: dict, provider: dict, inquiry_date
         try:
             reply = await prebooking_transactions.recorded("eligibility", body, lambda: client.check(body),
                 retry_number=attempt + 2 if after_credential_refresh else attempt,
-                reconcile=lambda: prebooking_transaction_lookup.reconcile(client, body))
+                reconcile=lambda reserved_at: prebooking_transaction_lookup.reconcile(client, body, reserved_at=reserved_at,
+                    aliases={identifier: identity.normalized(payer["stediId"]) for identifier in prebooking_requirements.route_ids(payer)}))
         except (httpx.HTTPError, ValueError, TypeError):
             reply = {"outcome": "unavailable"}
         track_check(ids, reply)
@@ -128,8 +131,20 @@ async def check(client, details: dict, payer: dict, provider: dict, inquiry_date
         if any(key.startswith("_") for key in payload):
             payload = {key: value for key, value in payload.items() if not key.startswith("_")}
             reply = {**reply, "payload": payload}
-        if not commercial.eligibility_errors(payload) and (raw_errors := prebooking_271.rejection_rows(payload)):
-            payload = {**payload, "errors": raw_errors}
+        if raw_errors := prebooking_271.rejection_rows(payload):
+            # The raw response can prohibit a retry permitted by an incomplete
+            # structured projection. Preserve independent rejection evidence.
+            structured = commercial.eligibility_errors(payload)
+            signatures = {(tuple(sorted(codes({"errors": [row]}))), row.get("location"), _followup(row)) for row in structured}
+            additions = [row for row in raw_errors if (tuple(sorted(codes({"errors": [row]}))), row.get("location"), _followup(row)) not in signatures]
+            if additions:
+                payload = {**payload, "errors": [*(payload.get("errors") or []), *additions]}
+                reply = {**reply, "payload": payload}
+        if reply.get("outcome") == "complete":
+            payload = prebooking_requirements.bind_route(payload, payer)
+            if (not commercial.eligibility_errors(payload) and not warning_actions(payload)
+                    and prebooking_requirements.same_payer(payload, payer)):
+                payload = prebooking_271.recover_self_subscriber(payload, details, provider["npi"])
             reply = {**reply, "payload": payload}
         # A completed, patient/payer-bound reply can omit the JSON provider
         # echo. Bind its original request only when neither raw nor structured
@@ -146,9 +161,6 @@ async def check(client, details: dict, payer: dict, provider: dict, inquiry_date
             reply = {**reply, "payload": payload}
             collection_event("prebooking_evidence_received", stage="eligibility", source="original_request",
                              outcome="provider_scope_recovered")
-        if reply.get("outcome") == "complete":
-            payload = prebooking_requirements.bind_route(payload, payer)
-            reply = {**reply, "payload": payload}
         if reply.get("outcome") == "complete" and inquiry_date:
             from app.insurance import prebooking_aetna_snapshot
             payload = prebooking_aetna_snapshot.bind_request(payload, details, payer, provider["npi"], inquiry_date)
@@ -265,7 +277,7 @@ def failure_kind(reply: dict) -> str:
         return "uncertain_submission"
     if reply.get("outcome") == "payer_mismatch":
         return "payer_route"
-    if "patient_identity" in warning_actions(payload):
+    if payload.get("_prebooking_identity_conflict") or "patient_identity" in warning_actions(payload):
         return "patient_identity"
     errors = error_facts(payload)
     if any(row["location"] == "PROVIDER" and set(row["codes"]) & (IDENTITY_CODES | PROVIDER_CODES)
@@ -446,8 +458,11 @@ async def recover(client, details: dict, trial_details: dict, payer: dict, provi
             and all(row["location"] == "SUBSCRIBER" for row in aaa)):
         actions["medicare_surname_inquiry"] = medicare_surname_inquiry
     can_search = staff_check and clinic_store.valid_npi(str(rendering_npi or ""))
+    missing_payer_identity = (response.get("outcome") == "complete" and not commercial.eligibility_errors(payload)
+        and prebooking_requirements.member_first(details, payer.get("stediId"))
+        and not prebooking.matches_identity(payload, trial_details))
     if (can_search and provider.get("npi") and can_read_clinic_identity
-            and can_correct and failure in {"patient_identity", "dependent_identity"}):
+            and (missing_payer_identity or can_correct and failure in {"patient_identity", "dependent_identity"})):
         actions["search_clinic_identity"] = recover_identity
     if can_search and can_correct and failure in {"patient_identity", "dependent_identity"}:
         actions["read_card_evidence"] = read_card_evidence

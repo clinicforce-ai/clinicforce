@@ -136,3 +136,14 @@ def revision(name, evidence, registered, plan_identity, research_topics_attempte
     if name in {"read_payer_knowledge", "retry_financial_calculation", "verify_secondary_benefits"}:
         return json.dumps([sorted(gaps), sorted(services), sorted(procedures), documents.rate_status], sort_keys=True)
     return documents.revision(name)
+
+
+async def discover_provider_contact(evidence: dict, payer: dict, estimate: dict | None, diagnostics: dict) -> dict:
+    """Look for an official provider number only after electronic source checks."""
+    from fastapi.concurrency import run_in_threadpool
+    from app.insurance import prebooking_provider_contact
+    from app.insurance.prebooking_cash import public_program_reported
+    found = await run_in_threadpool(prebooking_provider_contact.discover, payer, (estimate or {}).get("plan_type"),
+                                   public_program_reported(evidence, commercial.plan_details(evidence)))
+    diagnostics["provider_contact"] = "verified" if found else "not_verified"
+    return {**evidence, "_prebooking_provider_contact": found} if found else evidence

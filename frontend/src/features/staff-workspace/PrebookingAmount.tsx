@@ -23,6 +23,7 @@ export default function PrebookingAmount({
   eligibility,
   scenario,
   collectionBasis,
+  staffDecisionLabel,
 }: {
   amount: number | null
   message: string
@@ -31,6 +32,7 @@ export default function PrebookingAmount({
   eligibility?: EligibilityVerification
   scenario?: PrebookingEstimate['collection']['scenario']
   collectionBasis?: string
+  staffDecisionLabel?: string
 }) {
   const card = useRef<HTMLDivElement>(null)
   const deferred = decision === 'deferred'
@@ -48,13 +50,15 @@ export default function PrebookingAmount({
               : decision === 'protected'
                 ? 'Billing protection applies'
                 : null
-  const label = scenario
-    ? 'Collect on arrival · Refundable advance'
-    : decision === 'deposit'
-      ? 'Refundable deposit'
-      : decision === 'protected'
-        ? 'Collectible for protected services'
-        : 'Amount to pay at the visit'
+  const label = staffDecisionLabel
+    ? 'Amount to collect at the visit'
+    : scenario
+      ? 'Collect on arrival · Refundable advance'
+      : decision === 'deposit'
+        ? 'Refundable deposit'
+        : decision === 'protected'
+          ? 'Collectible for protected services'
+          : 'Amount to pay at the visit'
 
   useEffect(() => {
     card.current?.focus()
@@ -62,7 +66,7 @@ export default function PrebookingAmount({
 
   return (
     <div
-      className={`prebooking-cost-card ${deferred ? '' : 'is-patient'}`}
+      className={`prebooking-cost-card ${deferred ? '' : 'is-patient'}${staffDecisionLabel ? ' prebooking-arrival-card' : ''}`}
       ref={card}
       tabIndex={-1}
       role="status"
@@ -73,11 +77,20 @@ export default function PrebookingAmount({
           ? currency.format(amount / 100)
           : 'Check did not return a collection decision'}
       </strong>
-      {collectionBasis && status && <span>{status}</span>}
-      {deferred && responsibility != null && (
+      {staffDecisionLabel ? (
+        <span
+          className={`prebooking-result-badge ${decision === 'insured' || decision === 'self_pay' ? 'is-ready' : 'needs-review'}`}
+        >
+          {staffDecisionLabel}
+        </span>
+      ) : (
+        collectionBasis && status && <span>{status}</span>
+      )}
+      {!staffDecisionLabel && deferred && responsibility != null && (
         <small>Estimated patient share {currency.format(responsibility / 100)}</small>
       )}
-      {(decision === 'deposit' || decision === 'partial' || decision === 'protected') &&
+      {!staffDecisionLabel &&
+        (decision === 'deposit' || decision === 'partial' || decision === 'protected') &&
         responsibility == null && (
           <small>Other visit charges may be determined after the claim.</small>
         )}

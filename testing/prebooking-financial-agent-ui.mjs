@@ -40,7 +40,7 @@ try {
   await page.getByLabel('Member ID').fill('SYNTHETIC-AETNA')
   await page.getByLabel('Reason for visit').fill('New patient consultation')
   await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
-  await page.getByRole('status').filter({ hasText: 'Amount to pay at the visit' })
+  await page.getByRole('status').filter({ hasText: 'Amount to collect at the visit' })
     .getByText('$5.00', { exact: true }).waitFor()
   assert.equal(Object.hasOwn(checked, 'given_name'), false)
   assert.equal(phases[0].phase, 'starting_agent')

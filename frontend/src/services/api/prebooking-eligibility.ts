@@ -211,7 +211,15 @@ export function prebookingCheck<T>(
   )
 }
 
+export type PrebookingVisitClassification = {
+  requested: PrebookingEstimateDetails['visit_type']
+  effective: PrebookingEstimateDetails['visit_type']
+  correction?: 'verified_ecw_prior_office_visit' | null
+  selected_services: Array<{ code: string; units: number; modifiers?: string[] }>
+}
+
 export type PrebookingEstimate = {
+  visit_classification?: PrebookingVisitClassification | null
   recovery_job_id?: string | null
   recovery_pending?: boolean
   eligibility_verification?: EligibilityVerification
@@ -306,6 +314,7 @@ export type PrebookingEstimate = {
     source?: string
     contact_evidence?: string
     questions?: string[]
+    question_impacts?: Array<{ question: string; impact: string }>
     provider_portal?: {
       name: string
       url: string

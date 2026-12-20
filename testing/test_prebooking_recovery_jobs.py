@@ -319,3 +319,38 @@ def test_durable_staff_job_offers_and_records_confirmed_cost_sharing(monkeypatch
         assert calculate_calls == [verification["verification_token"]]
 
     asyncio.run(run())
+
+
+def test_retryable_worker_source_failure_resumes_with_existing_receipt(monkeypatch, isolated):
+    import json
+    actor = {"practice_id": "example-clinic", "id": "operator", "practice_name": "Example"}
+    value = PrebookingEstimateRequest(birth_date="1980-01-01", payer_id="example")
+    submissions, leases = [], []
+
+    async def calculate(request, staff, *, job_id):
+        execution = prebooking_runtime.Execution({}, job_id=job_id, job_attempt=staff["_recovery_attempt"])
+        token = prebooking_runtime.current.set(execution)
+        try:
+            async def submit():
+                submissions.append(job_id)
+                return {"outcome": "complete", "check_id": "ec_fixture"}
+            assert (await prebooking_transactions.recorded("eligibility", {"category": "30"}, submit))["check_id"] == "ec_fixture"
+            leases.append(execution.job_attempt)
+            if execution.job_attempt == 1:
+                raise psycopg.OperationalError("temporary calculation store unavailable")
+            return JSONResponse({"collection": {"amount_cents": 6000, "decision": "partial"}})
+        finally:
+            prebooking_runtime.current.reset(token)
+
+    monkeypatch.setattr(staff_prebooking, "execute_prebooking", calculate)
+    monkeypatch.setattr(store, "authorized_actor", lambda _: actor)
+
+    async def run():
+        first = json.loads((await prebooking_jobs.start(value, actor)).body)
+        assert first["collection"]["decision"] == "pending"
+        job = store.claim()
+        assert first["recovery_job_id"] == job["id"]
+        result = json.loads((await prebooking_jobs._execute(job, reclaimed=True)).body)
+        assert result["collection"]["amount_cents"] == 6000
+        assert submissions == [job["id"]] and leases == [1, 2]
+    asyncio.run(run())

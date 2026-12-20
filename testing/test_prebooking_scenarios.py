@@ -142,6 +142,9 @@ def test_call_script_targets_unverified_terms_for_the_actual_service():
     assert "For 99213: What coinsurance applies" in call["questions"][0]
     assert "For 99213: What applicable deductible balance remains" in call["questions"][1]
     assert "Which benefit tier" not in call["script"]
+    assert [entry["question"] for entry in call["question_impacts"]] == call["questions"]
+    assert "coinsurance" in call["question_impacts"][0]["impact"]
+    assert "deductible" in call["question_impacts"][1]["impact"]
 
 
 @pytest.mark.parametrize("review", [
@@ -335,3 +338,28 @@ def test_staff_verified_single_service_cost_sharing_uses_the_bound_calculator(mo
     service["benefits"]["service_coverage_confirmed"] = True
     service["benefits"]["separate_copay_limit"] = True
     assert prebooking_verified_answers.scope([service]) is None
+
+
+def test_supported_partial_arrival_preserves_secure_payer_answer_scope(monkeypatch):
+    service = line()
+    practice = network_participation.NMCT_PRACTICE_ID
+    payer = {"stediId": "EXAMPLE", "displayName": "Example Commercial"}
+    monkeypatch.setattr(prebooking_collection, "configured_policy", lambda *_: ADVANCE_POLICY)
+    verification = {"fields": ["deductible_remaining_cents"], "sequence_allowed": False}
+    result = {"coverage": {"status": "active_today"}, "network_status": "in_network",
+              "network_evidence": {"source": "clinic_library_contract"}, "plan_name": "Example Plan",
+              "patient_registration": {"source": "clinic"},
+              "place_of_service": "11", "financial_gaps": ["deductible"],
+              "collection": {"amount_cents": 2000, "decision": "partial", "basis": "office_copay"},
+              "_pricing_scope": {"comparison": {"status": "matched", "binding": "synthetic", "match_version": 2},
+                  "inputs": {"service_date": "2026-12-20"},
+                  "benefits": {**service["benefits"], "network_source": "clinic_library_contract"},
+                  "review": {"payments": {"amount_cents": 500, "reference": "ledger"}},
+                  "payer_answer_scope": verification}}
+    token = prebooking_runtime.current.set(prebooking_runtime.Execution({}, job_id="synthetic-job"))
+    try:
+        assert prebooking_scenario_decision._eligible(result, practice, payer, [service], {}) == []
+    finally:
+        prebooking_runtime.current.reset(token)
+    assert result["collection"]["amount_cents"] == 2000
+    assert result["_payer_answer_scope"] == {**verification, "paid_cents": 500, "payer_id": payer["stediId"]}

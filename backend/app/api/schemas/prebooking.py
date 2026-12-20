@@ -376,6 +376,11 @@ class PrebookingProviderPortal(Model):
     evidence_to_record: str
 
 
+class PrebookingPayerQuestion(Model):
+    question: str
+    impact: str = Field(description="Why this answer matters and how it can affect the arrival collection decision.")
+
+
 class PrebookingPayerCall(Model):
     name: str | None = None
     phone: str | None = Field(description="Payer contact number from the selected payer or its eligibility response; null if neither supplies one")
@@ -383,6 +388,7 @@ class PrebookingPayerCall(Model):
     contact_evidence: str | None = None
     missing_information: list[str] = Field(default_factory=list)
     questions: list[str] = Field(default_factory=list)
+    question_impacts: list[PrebookingPayerQuestion] = Field(default_factory=list)
     provider_portal: PrebookingProviderPortal | None = Field(default=None, description="Optional staff-only manual payer recovery channel.")
     script: str = Field(description="Questions for the payer after electronic recovery. Use the payer’s secure process for member identifiers.")
 
@@ -397,10 +403,18 @@ class PrebookingBookingReadiness(Model):
     reasons: list[str]
 
 
+class PrebookingVisitClassification(Model):
+    requested: Literal["new", "established", "unknown"]
+    effective: Literal["new", "established", "unknown"]
+    correction: Literal["verified_ecw_prior_office_visit"] | None = Field(default=None, description="A completed prior office visit with the same rendering clinician established a returning-patient automatic baseline.")
+    selected_services: list[PrebookingSelectedService] = Field(description="Exact service scope used for eligibility and pricing, including any validated automatic correction.")
+
+
 class PrebookingEstimateResponse(Model):
     """An unsaved estimate; a named scenario can receive a clinic deposit without a payer route."""
 
     coverage: PrebookingEstimateCoverage
+    visit_classification: PrebookingVisitClassification | None = None
     eligibility_verification: Literal["verified_active", "verified_inactive", "rejected", "unverified"] = Field(
         default="unverified", description="Whether a bound insurer response verified coverage for the requested date.")
     recovery_job_id: str | None = Field(default=None, description="Private staff or patient recovery handle for an estimate that continues in the background.")

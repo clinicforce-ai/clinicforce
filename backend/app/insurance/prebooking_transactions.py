@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Awaitable, Callable
+from datetime import datetime, timezone
 
 import httpx
 
@@ -30,20 +31,22 @@ async def recorded(kind: str, inputs: dict, submit: Callable[[], Awaitable[dict]
         new = fingerprint not in execution.transaction_receipts
         prior = execution.transaction_receipts.get(fingerprint)
         if new:
-            execution.transaction_receipts[fingerprint] = None
+            prior = {"submission_state": "uncertain", "_reserved_at": datetime.now(timezone.utc).isoformat()}
+            execution.transaction_receipts[fingerprint] = prior
     else:
         try:
             new, prior = await run_in_threadpool(store.begin_transaction, execution.job_id, fingerprint)
         except DatabaseError:
             execution.transaction_states[fingerprint] = "unsubmitted"
             return {"outcome": "unavailable", "submission_state": "unsubmitted"}
+    reserved_at = (prior or {}).get("_reserved_at")
     if not new:
         uncertain = prior is None or prior.get("submission_state") == "uncertain"
         if not uncertain:
             execution.transaction_states[fingerprint] = prior.get("submission_state", "confirmed")
-            return prior
+            return {key: value for key, value in prior.items() if key != "_reserved_at"}
         execution.transaction_states[fingerprint] = "uncertain"
-        response = await reconcile() if reconcile else None
+        response = await reconcile(reserved_at) if reconcile and reserved_at else None
         if response is None:
             collection_event("prebooking_transaction_journal", stage="eligibility", outcome="uncertain", query_kind=kind)
             return UNCERTAIN.copy()
@@ -57,15 +60,16 @@ async def recorded(kind: str, inputs: dict, submit: Callable[[], Awaitable[dict]
             response = {"outcome": "unavailable", "submission_state": "unsubmitted"}
         except httpx.HTTPStatusError as error:
             response = {"outcome": "unavailable", "http_status": error.response.status_code,
-                        "submission_state": "uncertain" if error.response.status_code == 504 else "confirmed_failure"}
-        if response.get("submission_state") == "uncertain" and reconcile:
-            response = await reconcile() or response
+                        "submission_state": "uncertain" if error.response.status_code >= 500 else "confirmed_failure"}
+        if response.get("submission_state") == "uncertain" and reconcile and reserved_at:
+            response = await reconcile(reserved_at) or response
     execution.transaction_states[fingerprint] = response.get("submission_state", "confirmed")
+    stored = {**response, "_reserved_at": reserved_at} if reserved_at else response
     if not execution.job_id:
-        execution.transaction_receipts[fingerprint] = response
+        execution.transaction_receipts[fingerprint] = stored
     else:
         try:
-            await run_in_threadpool(store.finish_transaction, execution.job_id, fingerprint, response)
+            await run_in_threadpool(store.finish_transaction, execution.job_id, fingerprint, stored)
         except DatabaseError:
             # Received evidence remains usable; the durable reservation still
             # prevents a duplicate if this worker is reclaimed.

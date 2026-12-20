@@ -1,9 +1,10 @@
 // Synthetic browser regression; payer and check requests never leave the browser.
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
 
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
 const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME_PATH })
-const page = await browser.newPage()
+const page = await browser.newPage(process.env.PREBOOKING_MOBILE === '1' ? { viewport: { width: 375, height: 812 }, isMobile: true, hasTouch: true } : {})
 let checks = 0
 let priced = false
 let partial = false
@@ -50,14 +51,15 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
     ] }
   } else if (url.pathname === '/api/staff/prebooking-estimate/plan') {
     plans++
-    const planReason = route.request().postDataJSON().reason
+    const planRequest = route.request().postDataJSON()
+    const planReason = planRequest.reason
     const isEmg = planReason.includes('EMG')
     body = !planReason.trim() ? { groups: [], notes: [], message: 'Describe the planned service.',
       planning: { kind: 'unknown', source: 'question', question: 'What service is planned?', assumptions: [] } }
       : { groups: isEmg ? [
       { label: 'Nerve-conduction study count', description: 'Provisional scope.', selection_mode: 'single', codes: ['95907', '95909'].map((code) => ({ code, label: 'Nerve study', reason: 'Provisional level.', role: 'diagnostic_test', service_type: '73', selected_by_default: code === (planReason.includes('5 NCS studies') ? '95909' : '95907'), default_units: 1 })) },
       { label: 'Planned needle EMG', description: 'Provisional one-limb scope.', selection_mode: 'multiple', codes: [{ code: '95886', label: 'Needle EMG', reason: 'Provisional needle exam.', role: 'diagnostic_test', service_type: '73', selected_by_default: true, default_units: 1 }] },
-    ] : [{ label: 'Office visit included in estimate', description: 'Starting visit scenario.', selection_mode: 'single', codes: ['99202', '99203', '99204', '99205'].map((code) => ({ code, label: 'Office visit', reason: 'Office visit planning baseline; the billed level can differ.', role: 'consultation', service_type: '98', selected_by_default: code === '99204', default_units: 1 })) }],
+    ] : [{ label: 'Office visit included in estimate', description: 'Starting visit scenario.', selection_mode: 'single', codes: (planRequest.visit_type === 'established' ? ['99213'] : ['99202', '99203', '99204', '99205']).map((code) => ({ code, label: 'Office visit', reason: 'Office visit planning baseline; the billed level can differ.', role: 'consultation', service_type: '98', selected_by_default: code === (planRequest.visit_type === 'established' ? '99213' : '99204'), default_units: 1 })) }],
       notes: isEmg ? [] : ['No separate test is established.'], message: isEmg ? 'Provisional EMG/NCS plan.' : 'Starting estimate.',
       planning: isEmg ? { kind: 'emg_ncs', source: 'bedrock_provisional', question: 'Do you know the study count?', assumptions: ['Provisional testing scope.'] } : { kind: 'other', source: 'reason', question: '', assumptions: [] } }
   } else if (url.pathname === '/api/staff/prebooking-estimate/recovery/synthetic-job') {
@@ -159,10 +161,21 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
       patient_min_cents: null, patient_max_cents: null,
       offer_patient_card: true, patient_card_clinic_npi: '1234567893',
       eligibility_verification: 'rejected',
-      payer_call: { name: 'Example Health', phone: '800-555-0130', script: 'Please tell me the office benefits and provide a call reference number.' },
+      payer_call: { name: 'Example Health', phone: '800-555-0130', script: 'Please tell me the office benefits and provide a call reference number.', question_impacts: [{ question: 'What is the member’s applicable specialist copay?', impact: 'A confirmed copay can establish the amount to collect at arrival.' }] },
       collection: { amount_cents: 0, basis: 'clinic_claim_deferral', decision: 'deferred', reason: unexplained ? 'The amount to collect has not been calculated. Likely explanation (AI inference): the payer could not match the submitted policy.' : 'The amount to collect has not been calculated.', components: null },
       estimate_status: 'needs_review', issues: [unexplained ? 'Likely explanation (AI inference): the payer could not match the submitted policy.' : 'The insurer rejected the birth date.'],
       next_steps: [{ why: 'Coverage is not confirmed.', action: 'Check the exact member details in Stedi.', value_to_check: 'Active coverage for the planned office visit.' }] }
+    if (inquiry.member_id === 'SYNTHETIC-CLASSIFICATION') {
+      if (inquiry.visit_type === 'new') assert.equal(inquiry.selected_services[0].code, '99204')
+      const actual = process.env.INCIDENT_RESULT ? JSON.parse(fs.readFileSync(process.env.INCIDENT_RESULT, 'utf8')).result : null
+      body = { ...body, ...(actual || {}),
+        collection: actual?.collection || { ...body.collection, amount_cents: 6000, decision: 'partial', basis: 'office_copay', reason: 'Supported office copay.' },
+        lines: actual?.lines || [{ ...body.lines[0], code: '99213' }],
+        visit_classification: { requested: inquiry.visit_type, effective: 'established',
+          correction: inquiry.visit_type === 'new' ? 'verified_ecw_prior_office_visit' : null,
+          selected_services: [{ code: '99213', units: 1, modifiers: [] }] },
+      }
+    }
     if (inquiry.member_id.startsWith('SYNTHETIC-BACKGROUND')) {
       recoveryPolls = 0
       recoveredResult = { ...body, collection: { ...body.collection, amount_cents: 1390, decision: 'insured',
@@ -245,6 +258,30 @@ async function checkRecovery() {
   }
 }
 
+async function checkClassificationAndLayout() {
+  priced = true
+  await page.getByLabel('Member ID').fill('SYNTHETIC-CLASSIFICATION')
+  await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
+  await page.getByText('$60.00', { exact: true }).first().waitFor()
+  assert.equal(await page.getByLabel('Patient visit type').inputValue(), 'established', 'form still showed New to NMCT after a verified history correction')
+  assert.match(await page.locator('.prebooking-baseline').innerText(), /99213/)
+  assert.equal(await page.getByText(/prior completed office visit with this clinician/).count(), 1)
+  const form = await page.getByRole('heading', { name: 'Patient and insurance' }).boundingBox()
+  const arrival = await page.getByText('Amount to collect at the visit', { exact: true }).boundingBox()
+  const registration = await page.getByLabel('Patient registration details').boundingBox()
+  assert.ok(form.y < arrival.y && arrival.y < registration.y, 'form, arrival decision, registration must follow the required visual order')
+  const amountFont = await page.getByText('$60.00', { exact: true }).first().evaluate((node) => Number.parseFloat(getComputedStyle(node).fontSize))
+  const otherFont = await page.getByText('Total estimated visit cost', { exact: true }).locator('..').locator('strong').evaluate((node) => Number.parseFloat(getComputedStyle(node).fontSize))
+  assert.ok(amountFont > otherFont, 'arrival amount must dominate estimated total')
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), 'layout overflows the viewport')
+  const before = checks
+  await page.getByRole('button', { name: 'Update estimate' }).click()
+  await page.getByText('$60.00', { exact: true }).first().waitFor()
+  assert.equal(checks, before + 1)
+  assert.equal(await page.getByLabel('Patient visit type').inputValue(), 'established')
+  if (process.env.PREBOOKING_SCREENSHOT) await page.screenshot({ path: process.env.PREBOOKING_SCREENSHOT, fullPage: true })
+}
+
 try {
   await page.goto(process.env.UI_URL || 'http://127.0.0.1:5182/?staff')
   await page.getByRole('button', { name: 'Check before booking' }).click()
@@ -255,7 +292,10 @@ try {
   await page.getByLabel('Reason for visit').fill('headache')
   assert.equal(checks, 0)
   await page.getByRole('option', { name: 'Example Health (EXAMPLE)' }).click()
-  if (process.env.PREBOOKING_RECOVERY_ONLY === '1') {
+  if (process.env.PREBOOKING_LAYOUT_ONLY === '1') {
+    await checkClassificationAndLayout()
+    console.log('PASS: classification reconciliation and financial hierarchy')
+  } else if (process.env.PREBOOKING_RECOVERY_ONLY === '1') {
     priced = true
     await checkRecovery()
     console.log('PASS: Pending estimate neutral, terminal polling failures visible and same-job status retry')
@@ -269,13 +309,14 @@ try {
   assert.equal(checks, 1)
   assert.match(await page.locator('.prebooking-status-row').innerText(), /rejected the birth date/)
   assert.match(await page.locator('.prebooking-status-row').innerText(), /Cannot check member network/)
-  assert.match(await page.locator('.prebooking-unavailable').innerText(), /Total insured visit cost not calculated/)
-  const deferred = page.getByText('Amount to pay at the visit', { exact: true }).locator('..')
+  assert.match(await page.getByText('Total estimated visit cost', { exact: true }).locator('..').innerText(), /Not calculated/)
+  const deferred = page.getByText('Amount to collect at the visit', { exact: true }).locator('..')
   assert.match(await deferred.innerText(), /\$0\.00/)
   assert.equal(await page.getByRole('link', { name: 'Open secure patient card upload' }).getAttribute('href'),
     '/?prebooking=1234567893')
   assert.equal(await page.getByRole('link', { name: '800-555-0130' }).getAttribute('href'), 'tel:800-555-0130')
   await page.getByText(/Please tell me the office benefits/).waitFor()
+  await page.getByText('A confirmed copay can establish the amount to collect at arrival.').waitFor()
   assert.equal(await page.getByText('Needs review').count(), 0)
   assert.equal(await page.getByLabel('Add a clinician-confirmed CPT/HCPCS code').count(), 0)
   assert.equal(await page.getByText('Why other services were not included').count(), 0)
@@ -304,7 +345,7 @@ try {
   assert.match(totals, /\$100\.00/)
   assert.match(totals, /\$25\.00/)
   assert.match(await page.locator('.prebooking-share-labels').innerText(), /\$75\.00/)
-  assert.match(await page.getByText('Amount to pay at the visit').locator('..').innerText(), /\$25\.00/)
+  assert.match(await page.getByText('Amount to collect at the visit').locator('..').innerText(), /\$25\.00/)
   assert.match(await page.locator('.prebooking-service-row').innerText(), /Synthetic signed rate/)
   assert.equal(await page.locator('.prebooking-benefit-section').getByText('Deductible remaining').count(), 1)
   const benefits = await page.locator('.prebooking-benefit-section').innerText()
@@ -317,8 +358,8 @@ try {
   await page.getByText('Claim-first collection', { exact: true }).waitFor()
   assert.match(await page.locator('.prebooking-cost-grid').innerText(), /\$100\.00/)
   assert.match(await page.locator('.prebooking-cost-grid').innerText(), /Not calculated/)
-  assert.match(await page.locator('.prebooking-unavailable').innerText(), /Estimated patient share not calculated/)
-  assert.match(await page.getByText('Amount to pay at the visit').locator('..').innerText(), /\$0\.00/)
+  assert.match(await page.getByText('Estimated patient responsibility', { exact: true }).locator('..').innerText(), /Not calculated/)
+  assert.match(await page.getByText('Amount to collect at the visit').locator('..').innerText(), /\$0\.00/)
   assert.equal(await page.locator('.prebooking-share').count(), 0)
   assert.match(await page.locator('.prebooking-service-row').innerText(), /Synthetic signed rate/)
   assert.match(await page.locator('.prebooking-benefit-section').innerText(), /No confirmed amount for this visit/)
@@ -357,7 +398,7 @@ try {
   await page.getByLabel('Member ID').fill('SYNTHETIC-COPAY')
   await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
   await page.getByText('Partial collection', { exact: true }).waitFor()
-  assert.match(await page.getByText('Amount to pay at the visit').locator('..').innerText(), /\$15\.00/)
+  assert.match(await page.getByText('Amount to collect at the visit').locator('..').innerText(), /\$15\.00/)
   assert.match(await page.locator('.prebooking-unavailable').innerText(), /no exact NMCT contract rate/)
   assert.equal(await page.locator('.prebooking-share').count(), 0)
   copayOnly = false
@@ -368,7 +409,7 @@ try {
   assert.equal(plans, 2)
   assert.equal(checks, 7)
   assert.equal(await page.locator('.prebooking-baseline').count(), 0)
-  assert.match(await page.getByText('Amount to pay at the visit').locator('..').innerText(), /\$0\.00/)
+  assert.match(await page.getByText('Amount to collect at the visit').locator('..').innerText(), /\$0\.00/)
   assert.match(await page.locator('.nerve-study-ruler').innerText(), /95907/)
   await page.getByLabel('Number of nerve conduction studies').fill('5')
   await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
@@ -384,7 +425,7 @@ try {
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true)
   await page.getByLabel('Insurance company').fill('Unlisted Insurer')
   await page.getByText(/No matching insurer found. Search the administrator shown on the card/).waitFor()
-  assert.equal(await page.getByText('Amount to pay at the visit').count(), 0)
+  assert.equal(await page.getByText('Amount to collect at the visit').count(), 0)
   await page.getByLabel('Insurance company').fill('PHCS')
   await page.getByText(/Search for the benefits administrator printed on the card, such as SBMA/).waitFor()
   multipleContexts = false
@@ -404,8 +445,8 @@ try {
   await page.getByRole('option', { name: /Example Administrator.*Stedi eligibility unavailable/ }).click()
   await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
   await page.getByText('Claim-first collection', { exact: true }).waitFor()
-  assert.match(await page.getByRole('status').filter({ hasText: 'Amount to pay at the visit' }).innerText(), /\$0\.00/)
-  assert.match(await page.getByRole('status').filter({ hasText: 'Amount to pay at the visit' }).innerText(), /no electronic eligibility route/)
+  assert.match(await page.getByRole('status').filter({ hasText: 'Amount to collect at the visit' }).innerText(), /\$0\.00/)
+  assert.match(await page.getByRole('status').filter({ hasText: 'Amount to collect at the visit' }).innerText(), /no electronic eligibility route/)
   multipleContexts = false
   await page.reload()
   await page.getByRole('button', { name: 'Check before booking' }).click()
@@ -421,17 +462,17 @@ try {
   assert.equal(checks, beforeInsurer)
   await page.getByLabel('What service is planned?').fill('office consultation')
   await page.getByRole('button', { name: 'Use answer and recheck' }).click()
-  await page.getByText('Pat Example · Example Health', { exact: false }).waitFor()
+  await page.getByText('Example Health ·', { exact: false }).waitFor()
   assert.equal(checks, beforeInsurer + 1)
   await page.getByLabel('Member ID').fill('SYNTHETIC-REFERENCE-DEPOSIT')
   await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
   await page.getByText('Refundable clinic deposit', { exact: true }).waitFor()
-  assert.match(await page.getByText('Refundable deposit', { exact: true }).locator('..').innerText(), /\$25\.00/)
+  assert.match(await page.locator('.prebooking-arrival-card').innerText(), /\$25\.00/)
   await page.getByText('CPT 99204 × 1: $138.95 · Approved clinic fee reference', { exact: true }).waitFor()
   verifiedZero = true
   await page.getByLabel('Member ID').fill('SYNTHETIC-VERIFIED-ZERO')
   await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
-  const verifiedCard = page.getByText('Amount to pay at the visit', { exact: true }).locator('..')
+  const verifiedCard = page.getByText('Amount to collect at the visit', { exact: true }).locator('..')
   await verifiedCard.getByText('$0.00', { exact: true }).waitFor()
   await verifiedCard.getByText('Verified $0 patient responsibility').waitFor()
   assert.doesNotMatch(await verifiedCard.innerText(), /deferred|undetermined/i)
@@ -439,7 +480,7 @@ try {
   protectedVisit = true
   await page.getByLabel('Member ID').fill('SYNTHETIC-QMB')
   await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
-  const protectedCard = page.getByText('Collectible for protected services', { exact: true }).locator('..')
+  const protectedCard = page.locator('.prebooking-arrival-card')
   await protectedCard.getByText('$0.00', { exact: true }).waitFor()
   assert.match(await protectedCard.innerText(), /QMB protection/)
   protectedVisit = false

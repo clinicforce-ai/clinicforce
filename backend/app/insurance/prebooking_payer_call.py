@@ -176,6 +176,32 @@ _QUESTIONS = {
 }
 
 
+_QUESTION_IMPACTS = {
+    "patient_identity": "Match benefits to the patient before using them for collection.",
+    "dependent_identity": "Bind the correct member and subscriber relationship before applying any benefits.",
+    "visit_date": "Use the active coverage period and balances for the planned date; balances from a different period may change collection.",
+    "payer_route": "Identify the payer or administrator that can confirm the applicable benefits and cost sharing.",
+    "payer_identity_conflict": "Resolve the conflicting member or product before using a cost share or allowance for this patient.",
+    "payer_rejected": "Correct the rejected request to obtain member-specific benefits before collecting.",
+    "incomplete_payer_evidence": "Establish usable coverage and current financial terms before estimating the member's share.",
+    "payer_restricted": "Use the permitted verification channel to establish coverage and cost sharing.",
+    "payer_unsupported": "Determine whether insured benefits apply and what the member can be asked to pay.",
+    "plan_product": "Match the applicable clinic contract, benefit tier and collection policy for this product.",
+    "provider_network": "Determine the applicable network tier, rate, cost sharing and scheduling safeguards.",
+    "service_coverage": "Establish which planned services are covered; excluded or limited services require separate pricing and review.",
+    "cost_sharing": "Calculate the applicable fixed copay and percentage coinsurance in the correct order, without counting a shared charge twice.",
+    "deductible": "Determine which portion of the allowed fee applies to the remaining deductible before other cost sharing.",
+    "out_of_pocket": "Limit the estimate to the remaining applicable member cost-sharing cap.",
+    "payer_allowance": "Apply the payer's allowed amount and any permitted separate charge when estimating responsibility.",
+    "medicare_advantage_eligibility": "Establish the exact plan, network, protections and visit-specific member share before scheduling or collecting.",
+    "secondary_coverage": "Account for the correct payer order, benefits and protections before charging any remaining member share.",
+    "billing_protection": "Follow applicable billing protections, which may prohibit collecting otherwise reported cost sharing.",
+    "diagnosis_applicability": "Apply only the benefits and requirements qualified by the patient's actual diagnosis.",
+    "payer_requirements": "Determine whether referral or authorization must be verified before the service can proceed.",
+    "payer_cost_estimator": "Obtain the member-specific estimate required for the clinic's collection decision.",
+}
+
+
 def _scoped_financial_questions(result: dict, key: str) -> list[str]:
     rows = [row for row in result.get("lines") or [] if row.get("code") and row.get("benefits")]
     if key not in {"cost_sharing", "deductible", "out_of_pocket"} or not rows:
@@ -218,8 +244,12 @@ def guidance(result: dict, payer: dict, selected: list[dict], service_date: str,
         question_set = {**_QUESTIONS,
             "deductible": (f"What is the member's Part B deductible remaining on {service_date}, and does it apply to these covered services?",),
             "cost_sharing": (f"What Part B coinsurance or other applicable cost sharing applies on {service_date}? Have the financial terms for that benefit year been published?",)}
-    questions = [question for key in missing for question in (
-        _scoped_financial_questions(result, key) if question_set is _QUESTIONS else []) or question_set[key]]
+    question_impacts = {}
+    def add_question(question: str, key: str) -> None:
+        question_impacts[question] = _QUESTION_IMPACTS[key]
+    for key in missing:
+        for question in (_scoped_financial_questions(result, key) if question_set is _QUESTIONS else []) or question_set[key]:
+            add_question(question, key)
     answer_scope = result.get("_payer_answer_scope") or {}
     if answer_scope and len(selected) == 1:
         fields = set(answer_scope.get("fields") or [])
@@ -229,9 +259,11 @@ def guidance(result: dict, payer: dict, selected: list[dict], service_date: str,
             "coinsurance_basis_points": f"For CPT {code}: What coinsurance percentage applies, including zero if none?",
             "deductible_applies": f"For CPT {code}: Does the deductible apply to this service?",
         }
-        questions.extend(question for field, question in new_questions.items() if field in fields)
+        for field, question in new_questions.items():
+            if field in fields:
+                add_question(question, "deductible" if field == "deductible_applies" else "cost_sharing")
         if answer_scope.get("sequence_allowed"):
-            questions.append("If both copay and coinsurance apply, does the payer apply the copay before or after deductible and coinsurance?")
+            add_question("If both copay and coinsurance apply, does the payer apply the copay before or after deductible and coinsurance?", "cost_sharing")
     if payload and "cost_sharing" in missing:
         from app.insurance import visit_estimate
         codes = {row["code"] for row in selected}
@@ -244,13 +276,13 @@ def guidance(result: dict, payer: dict, selected: list[dict], service_date: str,
                      and set(row.get("serviceTypeCodes") or []) & categories)
                  for note in _benefit_notes([row.get("messages"), row.get("additionalInformation")])}
         if "AMOUNT VARIES BY PRACTITIONER" in notes:
-            questions.append("What exact copay within the reported minimum and maximum applies to the rendering practitioner's NPI on this service date?")
+            add_question("What exact copay within the reported minimum and maximum applies to the rendering practitioner's NPI on this service date?", "cost_sharing")
         if "AMOUNT VARIES BY LOCATION" in notes:
-            questions.append("What exact copay within the reported minimum and maximum applies to the clinic's billing TIN and service location?")
+            add_question("What exact copay within the reported minimum and maximum applies to the clinic's billing TIN and service location?", "cost_sharing")
     if "service_coverage" in missing and "benefit limit" in str(result.get("collection_blocker") or "").casefold():
-        questions.append("For each planned CPT, does the reported benefit dollar or visit limit restrict the base covered service, "
-                         "or only an additional allowance? If the limit is zero, does that mean no base coverage or no extra allowance? "
-                         "Confirm the remaining applicable limit and resulting patient cost sharing.")
+        add_question("For each planned CPT, does the reported benefit dollar or visit limit restrict the base covered service, "
+                     "or only an additional allowance? If the limit is zero, does that mean no base coverage or no extra allowance? "
+                     "Confirm the remaining applicable limit and resulting patient cost sharing.", "service_coverage")
     use_secondary = secondary and missing == ["secondary_coverage"] and result.get("coordination_status") in {
         "secondary_verified", "secondary_terms_verified", "secondary_eligibility_unconfirmed", "secondary_member_unconfirmed"}
     if use_secondary:
@@ -264,14 +296,14 @@ def guidance(result: dict, payer: dict, selected: list[dict], service_date: str,
     elif "secondary_coverage" in missing and (medicare or {}).get("hets_msp") and msp.get("primary_payer"):
         name, phone = msp["primary_payer"], _phone(msp.get("phone"))
         source = (msp.get("phone_source") or "CMS HETS member-matched primary-payer contact") if phone else None
-        questions = []
+        question_impacts.clear()
         if not msp.get("primary_order_corroborated"):
-            questions.append("Does your policy pay first for the planned services on this date?")
+            add_question("Does your policy pay first for the planned services on this date?", "secondary_coverage")
         if msp.get("primary_network_status") in {None, "unknown"}:
-            questions.append("Is the rendering provider covered at this location for the applicable product?")
-        questions.append("What payments and member cost sharing should we expect after Medicare coordination?")
+            add_question("Is the rendering provider covered at this location for the applicable product?", "provider_network")
+        add_question("What payments and member cost sharing should we expect after Medicare coordination?", "secondary_coverage")
         if msp["reason"] in {"liability", "workers_compensation"}:
-            questions.append("Does the claim's ongoing responsibility for medicals apply to these services?")
+            add_question("Does the claim's ongoing responsibility for medicals apply to these services?", "secondary_coverage")
     elif network_participation.is_nmct_practice(practice_id) and stedi_payers.original_medicare_route(payer):
         name, phone, source = ("Novitas Medicare Part B provider services", "1-855-252-8782",
             prebooking_knowledge.SOURCES["novitas_provider"])
@@ -305,14 +337,15 @@ def guidance(result: dict, payer: dict, selected: list[dict], service_date: str,
     portal = (_provider_portal_handoff(payer, result, missing, practice_id, services, service_date, setting)
               if selected and not use_secondary and not entity else None)
     if portal and pos == "10" and portal["name"].startswith("Cigna"):
-        questions.append("For this visit with the patient at home, confirm the billing POS and modifier separately from the actual care setting. "
-                         "Which product, provider network, virtual copay and remaining deductible apply?")
+        add_question("For this visit with the patient at home, confirm the billing POS and modifier separately from the actual care setting. "
+                     "Which product, provider network, virtual copay and remaining deductible apply?", "cost_sharing")
     return {"phone": phone, "name": name, "source": source if source and source.startswith("https://") else None,
-            "contact_evidence": source, "missing_information": missing, "questions": questions,
+            "contact_evidence": source, "missing_information": missing, "questions": list(question_impacts),
+            "question_impacts": [{"question": question, "impact": impact} for question, impact in question_impacts.items()],
             **({"provider_portal": portal} if portal else {}),
             "script": (f"I’m calling from the clinic about {services} on {service_date}{setting}. "
                        "I can provide member and provider identifiers through your secure process. "
-                       + " ".join(questions) + " May I have a call reference number?")}
+                       + " ".join(question_impacts) + " May I have a call reference number?")}
 
 
 _LOCAL_ACTIONS = {

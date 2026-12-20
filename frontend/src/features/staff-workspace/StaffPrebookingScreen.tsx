@@ -2,15 +2,18 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { ArrowLeft } from 'lucide-react'
 import { ApiError } from '../../services/api/client'
 import StaffPrebookingPlan from './StaffPrebookingPlan'
-import { correctedPlan, defaultSelection, withStudyCount } from './prebookingSelection'
+import {
+  correctedPlan,
+  defaultSelection,
+  reconciledPlan,
+  withStudyCount,
+} from './prebookingSelection'
 import { visitTypeHint } from './prebookingHints'
 import { answeredReason } from './prebookingReason'
 import PrebookingIssueReport from './PrebookingIssueReport'
 import PrebookingPatientFields from './PrebookingPatientFields'
 import PrebookingInsurerField from './PrebookingInsurerField'
-import PrebookingCardRecovery from './PrebookingCardRecovery'
 import PrebookingOutcome from './PrebookingOutcome'
-import PrebookingAmount from './PrebookingAmount'
 import PrebookingMedicareCoverage from './PrebookingMedicareCoverage'
 import PrebookingBookingReadiness from './PrebookingBookingReadiness'
 import { checkEstimate } from './prebookingCheck'
@@ -56,6 +59,8 @@ export default function StaffPrebookingScreen({
   const [reason, setReason] = useState('')
   const [serviceDate, setServiceDate] = useState('')
   const [visitType, setVisitType] = useState<VisitType>('new')
+  const [autoCorrectionFrom, setAutoCorrectionFrom] = useState<VisitType | null>(null)
+  const [officeEdited, setOfficeEdited] = useState(false)
   const [plan, setPlan] = useState<PrebookingPlan | null>(null)
   const [selected, setSelected] = useState<Record<string, number>>({})
   const [studyCorrection, setStudyCorrection] = useState<number | null>(null)
@@ -81,6 +86,17 @@ export default function StaffPrebookingScreen({
         ? 'loading'
         : 'unavailable',
     )
+    if (!estimate.recovery_pending && estimate.collection.decision !== 'unavailable') {
+      const scope = estimate.visit_classification
+      if (scope) {
+        if (scope.effective !== 'unknown') setVisitType(scope.effective)
+        setSelected(
+          Object.fromEntries(scope.selected_services.map(({ code, units }) => [code, units])),
+        )
+        setPlan((current) => (current ? reconciledPlan(current, scope) : current))
+        if (scope.correction) setAutoCorrectionFrom(scope.requested)
+      }
+    }
     setResult(estimate)
   }, [])
   const recoveryPending = Boolean(result?.recovery_pending)
@@ -129,6 +145,13 @@ export default function StaffPrebookingScreen({
       [key]: value,
       ...(key === 'payer_id' && !value ? { payer_eligibility_support: null } : {}),
     }))
+    if ((key === 'member_id' || key === 'birth_date') && autoCorrectionFrom) {
+      setVisitType(autoCorrectionFrom)
+      setAutoCorrectionFrom(null)
+      setPlan(null)
+      setSelected({})
+      setOfficeEdited(false)
+    }
     clearResult()
     setError('')
   }
@@ -137,9 +160,11 @@ export default function StaffPrebookingScreen({
     setPlan(null)
     setSelected({})
     setStudyCorrection(null)
+    setOfficeEdited(false)
     clearResult()
   }
   function toggle(code: string, group?: PrebookingPlan['groups'][number]) {
+    if (/^992(?:0[2-5]|1[2-5])$/.test(code)) setOfficeEdited(true)
     setSelected((current) => {
       const next = { ...current }
       if (code in next) delete next[code]
@@ -206,7 +231,9 @@ export default function StaffPrebookingScreen({
           serviceDate,
           selected: included,
           planningSource:
-            studyCorrection === null ? planned.planning.source : 'front_desk_correction',
+            studyCorrection !== null || (officeEdited && useExistingPlan)
+              ? 'front_desk_correction'
+              : planned.planning.source,
         },
         setPhase,
       )
@@ -237,80 +264,10 @@ export default function StaffPrebookingScreen({
             Enter the patient's birth date, planned visit and available insurance details.
           </p>
         </div>
-        <div>
-          <a className="staff-text-button" href="/?prebooking">
-            Patient self-service
-          </a>
-          <PrebookingIssueReport onOpenIssues={onOpenIssues} />
-        </div>
       </header>
       {error && (
         <p className="staff-alert staff-error" role="alert">
           {error}
-        </p>
-      )}
-      {completedResult && (
-        <PrebookingAmount
-          amount={completedResult.collection.amount_cents}
-          message={completedResult.collection.reason}
-          decision={completedResult.collection.decision}
-          scenario={completedResult.collection.scenario}
-          responsibility={completedResult.collection.estimated_patient_responsibility_cents}
-          eligibility={completedResult.eligibility_verification}
-          collectionBasis={completedResult.collection.basis}
-        />
-      )}
-      {completedResult?.medicare_scheduling && (
-        <PrebookingMedicareCoverage
-          key={cardSession}
-          coverage={completedResult.medicare_scheduling}
-          onConfirmed={() => {
-            setResult((current) =>
-              current?.medicare_scheduling?.confirmation_token &&
-              current.medicare_scheduling.confirmation_token ===
-                completedResult.medicare_scheduling?.confirmation_token
-                ? {
-                    ...current,
-                    medicare_scheduling: { ...current.medicare_scheduling, status: 'verified' },
-                  }
-                : current,
-            )
-          }}
-        />
-      )}
-      {completedResult && <PrebookingBookingReadiness result={completedResult} />}
-      {busy === 'checking' && <p role="status">{prebookingPhases[phase]}</p>}
-      {completedResult?.card_recovery && (
-        <PrebookingCardRecovery
-          key={completedResult.card_recovery.link_id}
-          recovery={completedResult.card_recovery}
-          onEstimate={showResult}
-        />
-      )}
-      {completedResult?.offer_patient_card && !completedResult.card_recovery && (
-        <p className="staff-alert">
-          The patient can sign in and upload their current insurance card for a new check.{' '}
-          <a
-            href={`/?prebooking${completedResult.patient_card_clinic_npi ? `=${completedResult.patient_card_clinic_npi}` : ''}`}
-          >
-            Open secure patient card upload
-          </a>
-        </p>
-      )}
-      {recoveryPending && (
-        <PrebookingRecoveryStatus
-          phase={phase}
-          error={recovery.error}
-          retry={recovery.retry}
-          onClose={() => {
-            clearResult()
-            setError('Review Stedi activity before starting another check for this patient.')
-          }}
-        />
-      )}
-      {estimateUnavailable && (
-        <p role="alert" className="staff-alert staff-error">
-          {result?.collection.reason}
         </p>
       )}
       <form className="staff-panel" onSubmit={(event) => void check(event)} autoComplete="off">
@@ -352,13 +309,18 @@ export default function StaffPrebookingScreen({
               disabled={formLocked}
               onChange={(event) => {
                 setVisitType(event.target.value as VisitType)
+                setAutoCorrectionFrom(null)
                 changeReason(reason)
               }}
             >
               <option value="new">New to NMCT</option>
               <option value="established">Returning to NMCT</option>
             </select>
-            <small>{visitTypeHint(visitType)}</small>
+            <small>
+              {autoCorrectionFrom
+                ? 'Changed to Returning to NMCT because eCW shows a prior completed office visit with this clinician within three years.'
+                : visitTypeHint(visitType)}
+            </small>
           </label>
         </div>
         <label className="staff-field">
@@ -381,6 +343,13 @@ export default function StaffPrebookingScreen({
             disabled={formLocked}
             onChange={(event) => {
               setServiceDate(event.target.value)
+              if (autoCorrectionFrom) {
+                setVisitType(autoCorrectionFrom)
+                setAutoCorrectionFrom(null)
+                setPlan(null)
+                setSelected({})
+                setOfficeEdited(false)
+              }
               clearResult()
             }}
           />
@@ -431,6 +400,27 @@ export default function StaffPrebookingScreen({
           update to recheck Stedi. No patient or appointment is saved.
         </p>
       </form>
+      {busy && (
+        <p role="status">
+          {busy === 'planning' ? 'Preparing planned services…' : prebookingPhases[phase]}
+        </p>
+      )}
+      {recoveryPending && (
+        <PrebookingRecoveryStatus
+          phase={phase}
+          error={recovery.error}
+          retry={recovery.retry}
+          onClose={() => {
+            clearResult()
+            setError('Review Stedi activity before starting another check for this patient.')
+          }}
+        />
+      )}
+      {estimateUnavailable && (
+        <p role="alert" className="staff-alert staff-error">
+          {result?.collection.reason}
+        </p>
+      )}
       {!recoveryPending && !estimateUnavailable && (
         <PrebookingOutcome
           result={completedResult}
@@ -441,8 +431,40 @@ export default function StaffPrebookingScreen({
           cardSession={cardSession}
           onCardReceived={onCardReceived}
           onEstimate={showResult}
+          safety={
+            <>
+              {completedResult?.medicare_scheduling && (
+                <PrebookingMedicareCoverage
+                  key={cardSession}
+                  coverage={completedResult.medicare_scheduling}
+                  onConfirmed={() => {
+                    setResult((current) =>
+                      current?.medicare_scheduling?.confirmation_token &&
+                      current.medicare_scheduling.confirmation_token ===
+                        completedResult.medicare_scheduling?.confirmation_token
+                        ? {
+                            ...current,
+                            medicare_scheduling: {
+                              ...current.medicare_scheduling,
+                              status: 'verified',
+                            },
+                          }
+                        : current,
+                    )
+                  }}
+                />
+              )}
+              {completedResult && <PrebookingBookingReadiness result={completedResult} />}
+            </>
+          }
         />
       )}
+      <section className="staff-panel" aria-label="Pre-booking support">
+        <a className="staff-text-button" href="/?prebooking">
+          Patient self-service
+        </a>
+        <PrebookingIssueReport onOpenIssues={onOpenIssues} />
+      </section>
     </div>
   )
 }
