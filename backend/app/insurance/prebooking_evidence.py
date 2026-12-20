@@ -10,7 +10,7 @@ from app.insurance.stedi_benefits.linked import same_member_and_medical_plan
 from app.insurance.prebooking_271 import _scope, _atomic_rows, _compatible_dates
 
 ESTIMATION_REFERENCE_BASES = {"bcbstx_rate_fallback", "bcbstx_published_reference", "prior_contract_reference", "medicare_fee_benchmark",
-                              "clinic_cash_schedule_reference", "tic_published_reference"}
+                              "clinic_cash_schedule_reference", "tic_published_reference", "historical_adjudicated_reference"}
 
 
 def signature(payload: dict) -> str:

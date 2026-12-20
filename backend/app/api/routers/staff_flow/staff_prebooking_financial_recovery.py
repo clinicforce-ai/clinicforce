@@ -1,14 +1,11 @@
 """Recover scoped payer evidence and rerun the existing previsit calculator."""
 from __future__ import annotations
-
 import os
 from typing import Callable
 
 import httpx
 from psycopg import Error as DatabaseError
-
 from fastapi.concurrency import run_in_threadpool
-
 from app.api.routers.staff_flow import prebooking_progress, prebooking_scenario_decision
 from app.insurance import (commercial, prebooking, prebooking_271, prebooking_agent, prebooking_benefit_review, prebooking_coordination, prebooking_diagnostics, prebooking_ecw, prebooking_knowledge, prebooking_library, prebooking_secondary,
                            prebooking_recovery, prebooking_runtime, stedi_payers, visit_estimate)
@@ -67,6 +64,8 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
     generic_categories = set(saved.get("generic_categories", []))
     documents = DocumentRecovery(practice_id, payer, payload, service_date)
     documents.restore(saved.get("documents") or {})
+    if documents.restore_historical_rates(details):
+        current = await price(evidence) or current
     research_topics_attempted = set(saved.get("research_topics_attempted", []))
     accepted_arrival = None
     requested_evidence = saved.get("requested_financial_evidence")
@@ -78,7 +77,6 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
         evidence, equivalent = prebooking_financial_tools.observe_reply(reply, tool, payload, evidence,
             details, payer, provider["npi"], received_signatures)
         return equivalent
-
     def gaps_now() -> set:
         gaps = set((current or {}).get("financial_gaps") or [])
         if current is None or not gaps and not prebooking_benefit_review.supported_collection(current) and not any((current or {}).get(key) for key in ("qmb_protected", "cost_share_protected")):
@@ -389,6 +387,8 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
         available_sources = [name for name in available() if (name, revision(name)) not in recovery.scopes]
         requested_evidence = await prebooking_scenario_decision.request_additional_evidence(
             current, selected, available_sources, gaps_now(), recovery.attempts.copy())
+    async def historical_claims():
+        return await documents.historical_claims_and_reprice(details, retry_calculation)
     def available():
         gaps = gaps_now()
         tools = {}
@@ -411,7 +411,7 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
             documents.payload = evidence
             documents.set_topics(gaps, lines, provider, (context or {}).get("place_of_service"))
             documents.configure_rates(gaps, context or {}, lines, details, registered, client, (current or {}).get("network_status"))
-            tools.update(documents.actions())
+            tools.update(documents.actions(historical_claims=historical_claims))
             if documents.validated_rules(evidence, (evidence.get("_prebooking_plan_research") or {}).get("plan_id") or plan_identity.get("cms_plan_id"), lines, provider,
                                         (context or {}).get("place_of_service"), (current or {}).get("network_status")):
                 tools["apply_document_rule"] = apply_document_rule

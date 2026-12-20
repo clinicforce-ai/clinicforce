@@ -18,4 +18,5 @@ export const isPrebookingRateReference = (basis?: string | null) =>
     'medicare_fee_benchmark',
     'clinic_cash_schedule_reference',
     'tic_published_reference',
+    'historical_adjudicated_reference',
   ].includes(basis ?? '')

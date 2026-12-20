@@ -70,7 +70,7 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
     product = benefits.get("plan_details") or {}
     names = payer_fees.fee_schedule_products(payer["displayName"], product)
     plan = names[0] if len(names) == 1 else ""
-    source = {"prebooking": True, "_prebooking_rate_product": details.get("_prebooking_rate_product"),
+    source = {"prebooking": True, "_prebooking_rate_product": details.get("_prebooking_rate_product"), "_prebooking_historical_rate_references": details.get("_prebooking_historical_rate_references"),
               "billing_provider": {"npi": (context or {}).get("billing_npi"),
                                    "tin": (context or {}).get("tin")},
               "rendering_provider": {"npi": (context or {}).get("rendering_npi"),
@@ -168,7 +168,7 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
                  for row in priced_rows.values()))
     price_ready = contract_ready or out_of_network_ready or medicare_ready
     ready = price_ready and reconciled and price.get("complete") is True
-    reference_bases = {"medicare_fee_benchmark", "clinic_cash_schedule_reference", "tic_published_reference", "bcbstx_published_reference"}
+    reference_bases = {"medicare_fee_benchmark", "clinic_cash_schedule_reference", "tic_published_reference", "bcbstx_published_reference", "historical_adjudicated_reference"}
     if network == "out_of_network":
         reference_bases |= {"bcbstx_rate_fallback", "prior_contract_reference"}
     reference_ready = (verified and network in {"in_network", "out_of_network"} and bool(plan) and benefits.get("active") is True
@@ -297,7 +297,7 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
                    and (row.get("rate_resolution") or {}).get("status") == "RESOLVED"
                    and row.get("allowed_basis") in {"clinic_contract", "payer_fee_schedule",
                        "aetna_fee_schedule", "payer_out_of_network", "bcbstx_rate_fallback", "prior_contract_reference",
-                       "medicare_fee_benchmark", "clinic_cash_schedule_reference", "tic_published_reference", "bcbstx_published_reference"})
+                       "medicare_fee_benchmark", "clinic_cash_schedule_reference", "tic_published_reference", "bcbstx_published_reference", "historical_adjudicated_reference"})
         reconciled_line = (sourced and all(type(amount) is int and amount >= 0 for amount in
                            (patient_amount, plan_amount)) and patient_amount + plan_amount == allowed)
         priced_lines.append({"code": selected["code"], "units": selected["units"],

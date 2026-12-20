@@ -62,6 +62,21 @@ def member_estimate_source(payer: dict) -> str | None:
     return SOURCES.get(_member_estimate_rule(payer))
 
 
+def reference_member_estimate_allowed(payer: dict, rate_bases: list[str]) -> bool:
+    """A scoped member estimate can meet a documented good-faith estimate rule."""
+    from app.insurance.prebooking_invariants import _EXACT_RATE_BASES
+
+    rule = _member_estimate_rule(payer)
+    if rule is None:
+        return True
+    # Current matched negotiated public rates and recent comparable adjudicated
+    # allowances can supplement the exact amounts for this good-faith calculation.
+    # General Medicare or cash schedules are comparable fee references.
+    if rule == "uhc_member_collection":
+        return bool(rate_bases and set(rate_bases) <= _EXACT_RATE_BASES | {"tic_published_reference", "historical_adjudicated_reference"})
+    return False
+
+
 def nmct_blue_cross_member_share(payer: dict, practice_id: str, network: str | None) -> bool:
     """Apply the signed NMCT Texas Professional agreement, §2.10.0, to participating care."""
     from app.insurance import identity, network_participation
