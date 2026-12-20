@@ -134,17 +134,21 @@ async def check(client, details: dict, payer: dict, provider: dict, inquiry_date
         # A completed, patient/payer-bound reply can omit the JSON provider
         # echo. Bind its original request only when neither raw nor structured
         # evidence identifies another provider. This does not confer participation.
+        bound_details = prebooking.fill_payer_name(payload, details) if reply.get("outcome") == "complete" else details
         if (reply.get("outcome") == "complete" and not (payload.get("provider") or {}).get("npi")
                 and not commercial.eligibility_errors(payload) and not warning_actions(payload)
                 and prebooking_requirements.same_payer(payload, payer)
-                and all(details.get(key) for key in ("given_name", "family_name", "birth_date", "member_id"))
-                and prebooking.matches_identity(payload, details)
+                and all(bound_details.get(key) for key in ("given_name", "family_name", "birth_date", "member_id"))
+                and prebooking.matches_identity(payload, bound_details)
                 and prebooking_271.raw_provider_npis(payload) <= {provider["npi"]}):
             payload = {**payload, "provider": {**(payload.get("provider") or {}), "npi": provider["npi"]},
                        "_prebooking_provider_binding": "original_request"}
             reply = {**reply, "payload": payload}
             collection_event("prebooking_evidence_received", stage="eligibility", source="original_request",
                              outcome="provider_scope_recovered")
+        if reply.get("outcome") == "complete":
+            payload = prebooking_requirements.bind_route(payload, payer)
+            reply = {**reply, "payload": payload}
         if reply.get("outcome") == "complete" and inquiry_date:
             from app.insurance import prebooking_aetna_snapshot
             payload = prebooking_aetna_snapshot.bind_request(payload, details, payer, provider["npi"], inquiry_date)
@@ -345,11 +349,24 @@ async def recover(client, details: dict, trial_details: dict, payer: dict, provi
         return candidate_details, candidate_payer, candidate_provider, candidate
 
     async def recover_identity():
-        resolved = await prebooking_identity.resolve(practice_id, details, payer, service_date)
+        if prebooking_requirements.member_first(details, payer.get("stediId")):
+            from app.insurance import prebooking_identity_recovery
+            resolved = await prebooking_identity_recovery.discover(practice_id, details, payer, service_date)
+        else:
+            resolved = await prebooking_identity.resolve(practice_id, details, payer, service_date)
+        if resolved.outcome == "conflict":
+            details["_prebooking_payer_identity_conflict"] = details["_prebooking_identity_lookup_conflict"] = True
+            return None
         if not resolved.details:
             return None
         corrected = {**details, **resolved.details}
-        return await confirm_candidate(corrected, payer)
+        if resolved.policy:
+            corrected.update(deposit_protected=bool(resolved.policy.get("multiple")),
+                             ecw_multiple_policies=bool(resolved.policy.get("multiple")))
+        candidate = await confirm_candidate(corrected, payer)
+        if candidate and resolved.policy:
+            candidate[0]["_recovered_ecw_policy"] = resolved.policy
+        return candidate
 
     async def recover_chart_policy():
         # A current chart ID may differ from the one on the earlier payer
@@ -448,6 +465,8 @@ async def recover(client, details: dict, trial_details: dict, payer: dict, provi
     if actions:
         on_start()
     def available():
+        if details.get("_prebooking_identity_lookup_conflict"):
+            return {}
         if chart_demographics and details.get("_prebooking_payer_identity_conflict") and not stedi_payers.original_medicare_route(payer):
             actions["demographic_eligibility"] = demographic_eligibility
         return actions

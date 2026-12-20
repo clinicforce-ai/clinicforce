@@ -114,7 +114,7 @@ class Recovery:
                 else:
                     result = await available[chosen]()
             except asyncio.TimeoutError:
-                if chosen in _RETRYABLE_READS | {"targeted_service_inquiry", "targeted_category_inquiry", "check_payer_coordination",
+                if chosen != "discover_plan_identity" and chosen in _RETRYABLE_READS | {"targeted_service_inquiry", "targeted_category_inquiry", "check_payer_coordination",
                                "verify_secondary_benefits", "check_medicare_protection"}:
                     self.allow_retry(keys[chosen])
                 self.note(chosen, "source_deadline", start)

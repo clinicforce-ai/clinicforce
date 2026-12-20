@@ -333,11 +333,11 @@ class PrebookingCollectionScenario(Model):
 class PrebookingCollection(Model):
     """Automatic insured share or separately labeled clinic collection policy."""
 
-    amount_cents: int = Field(ge=0, description="Upfront collection in cents. Zero can be a claim-first policy, a billing protection, or a supported zero cost share.")
+    amount_cents: int | None = Field(ge=0, description="Upfront collection in cents, or null during unfinished or failed technical recovery. Zero is a completed collection instruction.")
     estimated_patient_responsibility_cents: int | None = Field(default=None, ge=0,
         description="Complete supported patient estimate in cents. Null when patient responsibility is undetermined, even if the upfront collection decision is $0.")
     basis: str = Field(description="Insured calculation, invariant service share, separately supported copay, authorized refundable advance, billing protection, or explicit clinic deferral basis")
-    decision: Literal["insured", "partial", "deposit", "self_pay", "protected", "deferred"] = "deferred"
+    decision: Literal["insured", "partial", "deposit", "self_pay", "protected", "deferred", "pending", "unavailable"] = "deferred"
     reason: str = Field(description="Collection policy and any remaining insurer benefit or pricing uncertainty")
     balance_billing_cents: int | None = Field(default=None, ge=0, description="Additional charge independently authorized for this exact out-of-network visit.")
     secondary_share_cents: int | None = Field(default=None, ge=0, description="Amount covered by a verified secondary plan.")
@@ -404,7 +404,7 @@ class PrebookingEstimateResponse(Model):
     eligibility_verification: Literal["verified_active", "verified_inactive", "rejected", "unverified"] = Field(
         default="unverified", description="Whether a bound insurer response verified coverage for the requested date.")
     recovery_job_id: str | None = Field(default=None, description="Private staff or patient recovery handle for an estimate that continues in the background.")
-    recovery_pending: bool = Field(default=False, description="The current collection decision is provisional while background recovery continues.")
+    recovery_pending: bool = Field(default=False, description="Background recovery continues without a completed collection decision.")
     offer_patient_card: bool = Field(default=False,
         description="Offer the signed-in patient pre-booking card upload when clinic sources cannot resolve identity.")
     card_recovery: PrebookingCardRecovery | None = Field(default=None, description="One-use Original Medicare card capture linked to this estimate. ClinicForce resumes after matching trusted card evidence.")

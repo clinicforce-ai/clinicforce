@@ -176,6 +176,7 @@ def test_unfamiliar_commercial_plan_with_missing_deductible_supports_refundable_
     app, _, model_calls = fixture_app(monkeypatch, live_model=live_model)
     model = prebooking_runtime._converse
     proposals_seen_by_specialist = []
+    reviewed_sources = []
     checked_services = []
 
     def observe_model(messages, names):
@@ -187,6 +188,7 @@ def test_unfamiliar_commercial_plan_with_missing_deductible_supports_refundable_
             assert snapshot["research_proposal"] == "rule_1"
             options = snapshot["tool_inputs"]["request_financial_evidence"]["topic"]
             assert "targeted_service_inquiry" in options
+            reviewed_sources.extend(options)
             return {"stopReason": "tool_use", "output": {"message": {"content": [
                 {"toolUse": {"toolUseId": "ask-for-procedure-benefits", "name": "request_financial_evidence",
                              "input": {"topic": "targeted_service_inquiry"}}}]}}}
@@ -254,6 +256,9 @@ def test_unfamiliar_commercial_plan_with_missing_deductible_supports_refundable_
     result, observed = asyncio.run(check())
     collection = result["collection"]
     if request_more_evidence is True:
+        # A matched commercial product with unresolved arithmetic does not require a chart card scan.
+        assert "targeted_service_inquiry" in reviewed_sources
+        assert "discover_plan_identity" not in reviewed_sources
         assert checked_services.count("99204") == 1
         assert collection["amount_cents"] == collection["estimated_patient_responsibility_cents"] == 5200
         assert "deductible" not in result["financial_gaps"]
@@ -626,3 +631,90 @@ def test_supported_diagnostic_advance_when_office_coverage_remains_unresolved(mo
     assert "service_coverage" in result["financial_gaps"]
     assert result["booking_readiness"]["status"] == "verification_required"
     assert result["payer_call"] is not None
+
+
+def test_member_dob_first_check_avoids_unnecessary_identity_research(monkeypatch):
+    app, payer_calls, _ = fixture_app(monkeypatch)
+    identity_lookup = AsyncMock(side_effect=AssertionError("No speculative identity lookup before a successful payer check"))
+    monkeypatch.setattr(staff_prebooking.prebooking_identity_recovery, "discover", identity_lookup)
+    original = stedi.Client.check
+    timeline = []
+    async def check(body):
+        timeline.append("check")
+        if len(timeline) == 1:
+            assert "name" not in body["subscriber"]
+        return await original(body)
+    async def policy(*args, **kwargs):
+        timeline.append("policy")
+        return None
+    monkeypatch.setattr(stedi.Client, "check", AsyncMock(side_effect=check))
+    monkeypatch.setattr(staff_prebooking.prebooking_ecw, "policy", AsyncMock(side_effect=policy))
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            return await client.post("/api/staff/prebooking-estimate/check", json=REQUEST)
+    reply = asyncio.run(run())
+    assert reply.status_code == 200, reply.text
+    result = reply.json()
+    assert timeline[0] == "check"
+    identity_lookup.assert_not_awaited()
+    assert payer_calls == ["30", "98"]
+    assert result["patient_given_name"] == PERSON["given_name"]
+    assert result["coverage"]["status"] == "active_today"
+    assert result["collection"]["amount_cents"] == 500
+
+
+def test_directory_proven_response_alias_keeps_independent_service_evidence():
+    from app.insurance import prebooking_requirements, prebooking_evidence
+    from app.insurance.stedi_benefits.linked import same_member_and_medical_plan
+    route = {"stediId": "QDTRP", "primaryPayerId": "84980", "aliases": ["SYNTHETIC-ALIAS"]}
+    direct = {**payer_response("30"), "payerId": "84980"}
+    service = {**payer_response("98"), "payerId": "SYNTHETIC-ALIAS"}
+    assert prebooking_requirements.same_payer(direct, route)
+    assert prebooking_requirements.same_payer(service, route)
+    direct = prebooking_requirements.bind_route(direct, route)
+    service = prebooking_requirements.bind_route(service, route)
+    assert direct["payerId"] == "84980" and service["payerId"] == "SYNTHETIC-ALIAS"
+    assert same_member_and_medical_plan(direct, service)
+    assert prebooking_evidence.bound_service_reply(direct, service, PERSON, route, NPI)
+    other = {**service, "payerId": "UNRELATED"}
+    assert not prebooking_requirements.same_payer(other, route)
+    assert not same_member_and_medical_plan(direct, other)
+
+
+def test_member_first_recovers_required_identity_after_correctable_payer_rejection(monkeypatch):
+    app, payer_calls, _ = fixture_app(monkeypatch)
+    order = []
+    original = stedi.Client.check
+    async def check(body):
+        order.append("check")
+        if len(order) == 1:
+            assert "name" not in body["subscriber"]
+            return {"outcome": "payer_error", "payload": {"errors": [{"code": "73", "location": "SUBSCRIBER", "followupAction": "C"}]}}
+        assert body["subscriber"]["name"]["person"]["firstName"] == PERSON["given_name"]
+        return await original(body)
+    async def discover(*args, **kwargs):
+        order.append("discover")
+        return staff_prebooking.prebooking_identity.Resolution("matched", {**PERSON, "relationship": "self"})
+    monkeypatch.setattr(stedi.Client, "check", AsyncMock(side_effect=check))
+    monkeypatch.setattr(staff_prebooking.prebooking_identity_recovery, "discover", AsyncMock(side_effect=discover))
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            return await client.post("/api/staff/prebooking-estimate/check", json=REQUEST)
+    reply = asyncio.run(run())
+    assert reply.status_code == 200, reply.text
+    assert order == ["check", "discover", "check", "check"]
+    assert payer_calls == ["30", "98"]
+    result = reply.json()
+    assert result["coverage"]["status"] == "active_today" and result["collection"]["amount_cents"] == 500
+
+
+def test_raw_271_route_alias_can_restore_omitted_financial_rows():
+    from app.insurance import prebooking_requirements
+    route = {"stediId": "QDTRP", "primaryPayerId": "84980"}
+    payload = {**payer_response("98", x12=RAW.replace("PI*60054", "PI*QDTRP")),
+               "payerId": "84980", "payer": {"identification": "84980"}}
+    payload = prebooking_requirements.bind_route(payload, route)
+    enriched = prebooking_271.recover(payload, PERSON, NPI)
+    assert enriched and any(row.get("code") == "B" for row in enriched["_prebooking_raw_rows"])
+    unverified = {**payload, "x12": payload["x12"].replace("PI*QDTRP", "PI*UNRELATED")}
+    assert prebooking_271.recover(unverified, PERSON, NPI) is None

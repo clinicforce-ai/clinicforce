@@ -16,6 +16,7 @@ import PrebookingBookingReadiness from './PrebookingBookingReadiness'
 import { checkEstimate } from './prebookingCheck'
 import { usePrebookingEcwLookup } from './usePrebookingEcwLookup'
 import { usePrebookingRecovery } from './usePrebookingRecovery'
+import PrebookingRecoveryStatus from './PrebookingRecoveryStatus'
 import type { StaffIntake } from '../../services/api/staff-contracts'
 import {
   getPrebookingContexts,
@@ -65,7 +66,7 @@ export default function StaffPrebookingScreen({
   const [cardSession, setCardSession] = useState(0)
   const onCardReceived = useCallback(() => setCardRefresh((value) => value + 1), [])
   const today = new Date().toLocaleDateString('en-CA')
-  usePrebookingEcwLookup(result, setEcwIntake, setEcwStatus)
+  usePrebookingEcwLookup(result?.recovery_pending ? null : result, setEcwIntake, setEcwStatus)
   function clearResult() {
     setCardSession((value) => value + 1)
     setResult(null)
@@ -82,7 +83,16 @@ export default function StaffPrebookingScreen({
     )
     setResult(estimate)
   }, [])
-  usePrebookingRecovery(result?.recovery_job_id, false, showResult, setPhase)
+  const recoveryPending = Boolean(result?.recovery_pending)
+  const recovery = usePrebookingRecovery(
+    recoveryPending ? result?.recovery_job_id : null,
+    false,
+    showResult,
+    setPhase,
+  )
+  const estimateUnavailable = result?.collection.decision === 'unavailable'
+  const completedResult = recoveryPending || estimateUnavailable ? null : result
+  const formLocked = Boolean(busy) || recoveryPending
   useEffect(() => {
     getPrebookingContexts()
       .then(({ contexts: choices }) => {
@@ -146,7 +156,7 @@ export default function StaffPrebookingScreen({
   }
   async function check(event?: FormEvent<HTMLFormElement>, answer?: string) {
     event?.preventDefault()
-    if (checkRunning.current) return
+    if (checkRunning.current || recoveryPending) return
     if (!answer && !form.birth_date) {
       setError("Enter the patient's birth date.")
       return
@@ -239,27 +249,26 @@ export default function StaffPrebookingScreen({
           {error}
         </p>
       )}
-      {result && (
+      {completedResult && (
         <PrebookingAmount
-          amount={result.collection.amount_cents}
-          message={result.collection.reason}
-          decision={result.collection.decision}
-          scenario={result.collection.scenario}
-          responsibility={result.collection.estimated_patient_responsibility_cents}
-          eligibility={result.eligibility_verification}
-          collectionBasis={result.collection.basis}
-          recoveryPending={result.recovery_pending}
+          amount={completedResult.collection.amount_cents}
+          message={completedResult.collection.reason}
+          decision={completedResult.collection.decision}
+          scenario={completedResult.collection.scenario}
+          responsibility={completedResult.collection.estimated_patient_responsibility_cents}
+          eligibility={completedResult.eligibility_verification}
+          collectionBasis={completedResult.collection.basis}
         />
       )}
-      {result?.medicare_scheduling && (
+      {completedResult?.medicare_scheduling && (
         <PrebookingMedicareCoverage
           key={cardSession}
-          coverage={result.medicare_scheduling}
+          coverage={completedResult.medicare_scheduling}
           onConfirmed={() => {
             setResult((current) =>
               current?.medicare_scheduling?.confirmation_token &&
               current.medicare_scheduling.confirmation_token ===
-                result.medicare_scheduling?.confirmation_token
+                completedResult.medicare_scheduling?.confirmation_token
                 ? {
                     ...current,
                     medicare_scheduling: { ...current.medicare_scheduling, status: 'verified' },
@@ -269,25 +278,39 @@ export default function StaffPrebookingScreen({
           }}
         />
       )}
-      {result && <PrebookingBookingReadiness result={result} />}
-      {(busy === 'checking' || result?.recovery_pending) && (
-        <p role="status">{prebookingPhases[phase]}</p>
-      )}
-      {result?.card_recovery && (
+      {completedResult && <PrebookingBookingReadiness result={completedResult} />}
+      {busy === 'checking' && <p role="status">{prebookingPhases[phase]}</p>}
+      {completedResult?.card_recovery && (
         <PrebookingCardRecovery
-          key={result.card_recovery.link_id}
-          recovery={result.card_recovery}
+          key={completedResult.card_recovery.link_id}
+          recovery={completedResult.card_recovery}
           onEstimate={showResult}
         />
       )}
-      {result?.offer_patient_card && !result.card_recovery && (
+      {completedResult?.offer_patient_card && !completedResult.card_recovery && (
         <p className="staff-alert">
           The patient can sign in and upload their current insurance card for a new check.{' '}
           <a
-            href={`/?prebooking${result.patient_card_clinic_npi ? `=${result.patient_card_clinic_npi}` : ''}`}
+            href={`/?prebooking${completedResult.patient_card_clinic_npi ? `=${completedResult.patient_card_clinic_npi}` : ''}`}
           >
             Open secure patient card upload
           </a>
+        </p>
+      )}
+      {recoveryPending && (
+        <PrebookingRecoveryStatus
+          phase={phase}
+          error={recovery.error}
+          retry={recovery.retry}
+          onClose={() => {
+            clearResult()
+            setError('Review Stedi activity before starting another check for this patient.')
+          }}
+        />
+      )}
+      {estimateUnavailable && (
+        <p role="alert" className="staff-alert staff-error">
+          {result?.collection.reason}
         </p>
       )}
       <form className="staff-panel" onSubmit={(event) => void check(event)} autoComplete="off">
@@ -296,7 +319,7 @@ export default function StaffPrebookingScreen({
           <PrebookingPatientFields
             form={form}
             today={today}
-            busy={Boolean(busy)}
+            busy={formLocked}
             onPatientChange={change}
           />
           <PrebookingInsurerField
@@ -304,7 +327,7 @@ export default function StaffPrebookingScreen({
             payerId={form.payer_id}
             payers={payers}
             optionsState={optionsState}
-            busy={Boolean(busy)}
+            busy={formLocked}
             onText={(value) => {
               setInsurer(value)
               setPayers([])
@@ -326,7 +349,7 @@ export default function StaffPrebookingScreen({
             <span>Patient visit type (optional)</span>
             <select
               value={visitType}
-              disabled={Boolean(busy)}
+              disabled={formLocked}
               onChange={(event) => {
                 setVisitType(event.target.value as VisitType)
                 changeReason(reason)
@@ -344,7 +367,7 @@ export default function StaffPrebookingScreen({
             value={reason}
             rows={2}
             maxLength={800}
-            disabled={Boolean(busy)}
+            disabled={formLocked}
             onChange={(event) => changeReason(event.target.value)}
             placeholder="Example: Headache consultation, or hand numbness with EMG planned"
           />
@@ -355,7 +378,7 @@ export default function StaffPrebookingScreen({
             type="date"
             min={today}
             value={serviceDate}
-            disabled={Boolean(busy)}
+            disabled={formLocked}
             onChange={(event) => {
               setServiceDate(event.target.value)
               clearResult()
@@ -371,7 +394,7 @@ export default function StaffPrebookingScreen({
           <StaffPrebookingPlan
             plan={plan}
             selected={selected}
-            busy={Boolean(busy)}
+            busy={formLocked}
             onToggle={toggle}
             onUnits={(code, units) => {
               setSelected({ ...selected, [code]: units })
@@ -392,30 +415,34 @@ export default function StaffPrebookingScreen({
             onAnswer={(answer) => void check(undefined, answer)}
           />
         )}
-        <button className="staff-primary prebooking-submit" disabled={Boolean(busy)}>
+        <button className="staff-primary prebooking-submit" disabled={formLocked}>
           {busy === 'planning'
             ? 'Finding visit services…'
             : busy === 'checking'
               ? 'Checking with insurer…'
-              : result
-                ? 'Update estimate'
-                : 'Check insurance and estimate visit'}
+              : recoveryPending
+                ? 'Estimate in progress…'
+                : result
+                  ? 'Update estimate'
+                  : 'Check insurance and estimate visit'}
         </button>
         <p className="staff-small staff-muted">
           ClinicForce proposes services from the reason. Answer or adjust a known study count, then
           update to recheck Stedi. No patient or appointment is saved.
         </p>
       </form>
-      <PrebookingOutcome
-        result={result}
-        plan={plan}
-        ecwIntake={ecwIntake}
-        ecwStatus={ecwStatus}
-        cardRefresh={cardRefresh}
-        cardSession={cardSession}
-        onCardReceived={onCardReceived}
-        onEstimate={showResult}
-      />
+      {!recoveryPending && !estimateUnavailable && (
+        <PrebookingOutcome
+          result={completedResult}
+          plan={plan}
+          ecwIntake={ecwIntake}
+          ecwStatus={ecwStatus}
+          cardRefresh={cardRefresh}
+          cardSession={cardSession}
+          onCardReceived={onCardReceived}
+          onEstimate={showResult}
+        />
+      )}
     </div>
   )
 }

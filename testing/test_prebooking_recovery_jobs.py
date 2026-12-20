@@ -11,7 +11,7 @@ from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
 from app.api.routers.staff_flow import staff_prebooking
-from app.api.schemas.prebooking import PrebookingEstimateRequest
+from app.api.schemas.prebooking import PrebookingEstimateRequest, PrebookingEstimateResponse
 from app.api.services import prebooking_jobs
 from app.core import patient_store, prebooking_recovery_store as store
 from app.insurance import prebooking_runtime, prebooking_transactions
@@ -34,7 +34,7 @@ def isolated(monkeypatch):
             db.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
 
 
-def test_interactive_deadline_returns_numeric_policy_while_same_run_continues(monkeypatch, isolated):
+def test_interactive_deadline_returns_pending_state_while_same_run_continues(monkeypatch, isolated):
     monkeypatch.setattr(prebooking_jobs, "INTERACTIVE_SECONDS", 0.01)
     calls = []
     actor = {"practice_id": "example-clinic", "id": "operator", "practice_name": "Example"}
@@ -54,7 +54,16 @@ def test_interactive_deadline_returns_numeric_policy_while_same_run_continues(mo
         second = json.loads((await prebooking_jobs.start(value, actor)).body)
         job_id = first["recovery_job_id"]
         assert second["recovery_job_id"] == job_id
-        assert first["collection"]["amount_cents"] == 0
+        PrebookingEstimateResponse.model_validate(first)
+        from app.api.routers.patient_prebooking import _patient_view
+        patient = _patient_view(first, "Example")
+        assert patient["amount_cents"] is None and patient["decision"] == "pending"
+        assert patient["recovery_job_id"] == job_id
+        assert first["recovery_pending"] is True
+        assert first["collection"]["amount_cents"] is None
+        assert first["collection"]["decision"] == "pending"
+        assert first["issues"] == []
+        assert first.get("booking_readiness") is None
         assert first["collection"]["basis"] == "recovery_in_progress"
         assert first["collection"]["estimated_patient_responsibility_cents"] is None
         assert store.read(job_id, "outside", False, "example-clinic") is None
@@ -65,6 +74,30 @@ def test_interactive_deadline_returns_numeric_policy_while_same_run_continues(mo
             "amount_cents": 1390, "basis": "anticipated_services", "decision": "insured"}
         assert calls == [(job_id, "Aetna")]
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("decision,expected", [("deferred", "unavailable"), ("partial", "partial")])
+def test_uncontinuable_technical_deadline_preserves_only_supported_collection(monkeypatch, isolated, decision, expected):
+    from app.api.routers.patient_prebooking import _patient_view
+    import json
+
+    actor = {"practice_id": "example-clinic", "id": "operator", "practice_name": "Example"}
+    value = PrebookingEstimateRequest(birth_date="1980-01-01", payer_id="example")
+
+    async def calculate(*_args, **_kwargs):
+        return JSONResponse({"collection": {"amount_cents": 0 if decision == "deferred" else 6000,
+                                            "decision": decision, "reason": "Synthetic estimate"},
+                             "benefit_review": {"stop_reason": "request_deadline"}})
+
+    monkeypatch.setattr(staff_prebooking, "execute_prebooking", calculate)
+    reply = json.loads(asyncio.run(prebooking_jobs.start(value, actor)).body)
+    assert reply["collection"]["decision"] == expected
+    assert reply["collection"]["amount_cents"] == (None if expected == "unavailable" else 6000)
+    if expected == "unavailable":
+        PrebookingEstimateResponse.model_validate(reply)
+        assert "Review existing Stedi activity" in reply["collection"]["reason"]
+        patient = _patient_view(reply, "Example")
+        assert patient["amount_cents"] is None and patient["decision"] == "unavailable"
 
 
 def test_reclaimed_run_reuses_receipts_and_never_repeats_an_uncertain_request(isolated):

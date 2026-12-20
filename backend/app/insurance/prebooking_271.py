@@ -104,8 +104,9 @@ def _raw_rows(payload: dict, details: dict, provider_npi: str, *, variable_range
             rejected = True
         elif tag == "NM1" and fields[0] == "PR" and loop == "20":
             payer = payload.get("payer") or {}
-            identifiers = {str(payer.get("identification") or ""), str(payload.get("payerId") or "")}
-            matched_payer = bool(fields[8]) and fields[8] in identifiers
+            from app.insurance.prebooking_requirements import bound_route_ids
+            identifiers = {identity.normalized(payer.get("identification")), identity.normalized(payload.get("payerId"))}
+            matched_payer = bool(fields[8]) and identity.normalized(fields[8]) in identifiers | bound_route_ids(payload)
         elif tag == "NM1" and fields[0] == "1P" and loop == "21":
             matched_provider = fields[7] == "XX" and fields[8] == provider_npi
         elif tag == "NM1" and loop in {"22", "23"} and fields[0] in {"IL", "03"}:

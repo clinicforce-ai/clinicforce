@@ -1,11 +1,15 @@
 """Fast, content-bound classification for compact eCW card packets."""
 
 import re
+from threading import BoundedSemaphore
 
 import fitz
 
 from app.insurance import golden
 
+
+# A scan can decode multiple large images. Serialize OCR across concurrent requests in this worker.
+CARD_INSPECTION_LOCK = BoundedSemaphore(1)
 
 _MEMBER_LABEL = re.compile(r'\b(?:member|subscriber|participant|identification|medicare)\s*(?:id|number|no\.?|#)\b', re.I)
 _PAYER_CUE = re.compile(r'\b(?:insurance|health\s*plan|medicare|medicaid|coverage|payer|rx\s*(?:bin|pcn))\b', re.I)
@@ -35,6 +39,8 @@ def scanned_card_pages(document: fitz.Document, content: bytes, *, hint: bool) -
         inspected = True
         image = max(images, key=lambda item: fitz.Rect(item['bbox']).get_area())
         try:
+            if image["width"] * image["height"] > golden.MAX_PIXELS:
+                raise golden.GoldenCaseError("The insurance-card image is too large")
             text = page.get_text(sort=True) + '\n' + golden._image_text(
                 document.extract_image(image['xref'])['image'])
         except (golden.GoldenCaseError, golden.OCRServiceError):

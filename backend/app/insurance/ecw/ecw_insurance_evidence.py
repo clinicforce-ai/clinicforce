@@ -13,7 +13,7 @@ import httpx
 import fitz
 
 from app.insurance import golden
-from app.insurance.ecw.ecw_card_packets import (compact_card_packet, generic_priority,
+from app.insurance.ecw.ecw_card_packets import (CARD_INSPECTION_LOCK, compact_card_packet, generic_priority,
     insurance_document_hint, scanned_card_pages)
 from app.insurance.ecw.ecw_card_vision import visual_card_pages
 from app.insurance.ecw.ecw_fields import _concept_labels, _name, _norm, _reference
@@ -329,6 +329,8 @@ async def insurance_cards(backend: ModuleType, patient_id: str, *, document_id: 
                             if not images:
                                 continue
                             image = max(images, key=lambda item: fitz.Rect(item['bbox']).get_area())
+                            if image['width'] * image['height'] > golden.MAX_PIXELS:
+                                return None
                             text += '\n' + golden._image_text(document.extract_image(image['xref'])['image'])
                             if card_text(text) or scanned_member_card(text):
                                 return [(None, content)]
@@ -417,9 +419,8 @@ async def insurance_cards(backend: ModuleType, patient_id: str, *, document_id: 
                     return await attachment_bytes(row, attachment)
                 except (backend.EcwBackendError, httpx.HTTPError):
                     return None
-
         def inspect_generic(mime: str, data: bytes, size: str, hint: bool):
-            with backend._stage('card_inspect', resource=size):
+            with CARD_INSPECTION_LOCK, backend._stage('card_inspect', resource=size):
                 return verified_generic_cards(mime, data, hint)
 
         deferred_long = []
@@ -440,8 +441,8 @@ async def insurance_cards(backend: ModuleType, patient_id: str, *, document_id: 
                         candidates.append((priority, key, mime, data))
             for priority in (4, 3, 2, 1):
                 ranked = [item for item in candidates if item[0] == priority]
-                for start in range(0, len(ranked), 3):
-                    selected = ranked[start:start + 3]
+                for start in range(len(ranked)):
+                    selected = ranked[start:start + 1]
                     inspected = await asyncio.gather(*(
                         asyncio.to_thread(inspect_generic, mime, data, 'short', hints[key])
                         for _, key, mime, data in selected
@@ -467,9 +468,8 @@ async def insurance_cards(backend: ModuleType, patient_id: str, *, document_id: 
                     return cards
         if found_generic and document_id is None:
             return cards
-        # Re-read long packets to bound memory.
-        for offset in range(0, len(deferred_long), 3):
-            batch = deferred_long[offset:offset + 3]
+        for offset in range(len(deferred_long)):
+            batch = deferred_long[offset:offset + 1]
             downloaded = await asyncio.gather(*(read_generic(item) for item in batch))
             selected = [(row, key, mime, data) for (row, _, key, mime), data in zip(batch, downloaded) if data is not None]
             unreadable = unreadable or len(selected) != len(batch)

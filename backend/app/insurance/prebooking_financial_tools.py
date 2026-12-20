@@ -69,6 +69,25 @@ def pending_procedures(lines, attempts, evidence, generic_categories):
             and (visit_estimate.service_type(line["code"], {}) or "30") not in generic_categories]
 
 
+def prioritize_exact_service(tools: dict, estimate: dict | None, gaps: set[str]) -> dict:
+    """Resolve missing service-specific terms before slower indirect research when the plan is already bound."""
+    from app.insurance import identity, network_participation, prebooking_benefit_review
+    result = estimate or {}
+    scope = result.get("_pricing_scope") or {}
+    benefits = scope.get("benefits") or {}
+    if ("targeted_service_inquiry" not in tools or result.get("collection_blocker")
+            or prebooking_benefit_review.supported_collection(result) or scope.get("arrival_scenarios")
+            or not gaps & {"cost_sharing", "deductible", "out_of_pocket", "service_coverage", "calculation_evidence"}
+            or gaps & {"billing_protection", "secondary_coverage", "provider_network", "plan_product", "network_tier"}
+            or not identity.patient_benefits_bound(scope.get("comparison") or {})
+            or benefits.get("active") is not True or benefits.get("service_date_matches") is False
+            or not network_participation.verified_in_network(benefits)
+            or any(benefits.get(key) for key in ("source_errors", "coverage_status_conflict", "coverage_dates_invalid", "has_secondary"))):
+        return tools
+    exact_sources = {"inspect_raw_271", "targeted_service_inquiry", "targeted_category_inquiry"}
+    return {name: action for name, action in tools.items() if name in exact_sources}
+
+
 def available_inquiries(gaps, context, protected, evidence, payer, details, registered, attempts, has_raw,
                         pending_lines, pending_categories):
     """A prior deadline or an uncertain different transaction cannot suppress
