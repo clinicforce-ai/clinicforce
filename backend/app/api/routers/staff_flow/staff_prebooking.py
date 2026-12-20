@@ -66,7 +66,6 @@ def origin_ip_chain(request: Request) -> str | None:
     from app.api.routers.commercial_estimator import _request_ip_chain
 
     return _request_ip_chain(request)
-
 async def estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) -> JSONResponse:
     if prebooking_jobs.enabled() and staff.get("id"):
         return await prebooking_jobs.start(value, staff)
@@ -481,6 +480,7 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
         answer = {**base, "issues": [reason], "financial_gaps": ["calculation_evidence"]}
         return JSONResponse(await run_in_threadpool(prebooking_cash.finalize, answer, staff["practice_id"], payer, service_date, lines, payload), headers=_staff.NO_STORE)
     if unresolved_categories:
+        estimate["_unresolved_service_categories"] = sorted(unresolved_categories, key=lambda value: value or "")
         estimate.setdefault("financial_gaps", []).append("service_coverage")
         estimate["estimate_status"] = "needs_review"
         estimate["allowed_total_cents"] = estimate["plan_total_cents"] = None

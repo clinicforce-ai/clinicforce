@@ -5,7 +5,7 @@ from fastapi.concurrency import run_in_threadpool
 from psycopg import Error as DatabaseError
 
 from app.insurance import identity, network_participation, prebooking_cash, prebooking_collection
-from app.insurance import prebooking_knowledge, prebooking_runtime
+from app.insurance import prebooking_knowledge, prebooking_runtime, visit_estimate
 from app.logs.collection_audit import collection_event
 
 _FINANCIAL_GAPS = {"deductible", "out_of_pocket", "cost_sharing", "clinic_rate", "calculation_evidence"}
@@ -40,23 +40,60 @@ def _permitted_payments(result: dict, practice_id: str, payer: dict, selected: l
     return paid
 
 
+def _component_projection(result: dict, selected: list[dict], candidate: dict) -> tuple[dict, list[dict]] | None:
+    """Keep visit-wide protections while authorizing only a covered component."""
+    if not candidate.get("independently_covered") or not result.get("_unresolved_service_categories"):
+        return None
+    if result.get("collection_blocker") not in (None, "ClinicForce could not establish coverage for every planned service."):
+        return None
+    ids = set(candidate["service_ids"])
+    services = [line for line in selected if line["id"] in ids]
+    rows = (result.get("_pricing_scope") or {}).get("priced_rows") or {}
+    categories = set(result["_unresolved_service_categories"])
+    if not services or len(services) >= len(selected) or len(ids) != len(services):
+        return None
+    # A shared patient, product, or network contradiction remains material to
+    # the whole visit, even when a different service supplied that evidence.
+    all_terms = [row.get("benefits") or {} for row in rows.values()]
+    if any(network_participation.participation_conflict(terms) or
+           terms.get("qmb_status") == "protected" or any(terms.get(key) for key in (
+               "has_secondary", "reported_secondary_payer", "resolved_secondary",
+               "coverage_status_conflict", "coverage_dates_invalid", "source_errors"))
+           for terms in all_terms):
+        return None
+    if any(visit_estimate.service_type(line["code"], {}) in categories or
+           (rows.get(line["id"], {}).get("benefits") or {}).get("service_coverage_confirmed") is not True
+           for line in services):
+        return None
+    codes = {line["code"] for line in services}
+    return ({**result, "collection_blocker": None, "financial_gaps": [
+        gap for gap in result.get("financial_gaps") or [] if gap != "service_coverage"],
+        "lines": [row for row in result.get("lines") or [] if row["code"] in codes]}, services)
+
+
 def _eligible(result: dict, practice_id: str, payer: dict, selected: list[dict], payload: dict) -> list[dict]:
     scope = result.get("_pricing_scope") or {}
     candidates = scope.get("arrival_scenarios") or []
     if not (candidates or scope.get("payer_answer_scope")) or (result.get("collection") or {}).get("amount_cents") is not None:
         return []
     paid = _permitted_payments(result, practice_id, payer, selected, payload)
-    if paid is None:
-        return []
     execution = prebooking_runtime.current.get()
-    if (execution and execution.job_id and not execution.context.get("patient_portal")
+    if (paid is not None and execution and execution.job_id and not execution.context.get("patient_portal")
             and set(result.get("financial_gaps") or []) <= {"deductible", "out_of_pocket", "calculation_evidence"}
             and (verification := scope.get("payer_answer_scope"))):
         result["_payer_answer_scope"] = {**verification, "paid_cents": paid, "payer_id": payer["stediId"]}
-    return [{**candidate, "amount_cents": candidate["minimum_cents"] - paid}
-            for candidate in candidates if candidate["minimum_cents"] > paid
-            and (candidate["basis"] == "contracted" or prebooking_knowledge.reference_member_estimate_allowed(
-                payer, candidate.get("rate_bases") or []))]
+    eligible = []
+    for candidate in candidates:
+        component = _component_projection(result, selected, candidate)
+        payments = paid if paid is not None else (
+            _permitted_payments(component[0], practice_id, payer, component[1], payload) if component else None)
+        if payments is None or candidate["minimum_cents"] <= payments:
+            continue
+        if candidate["basis"] == "contracted" or prebooking_knowledge.reference_member_estimate_allowed(
+                payer, candidate.get("rate_bases") or []):
+            eligible.append({**candidate, "amount_cents": candidate["minimum_cents"] - payments,
+                             "partial_service_coverage": bool(component and paid is None)})
+    return eligible
 
 
 def proposals(estimate: dict | None) -> dict:

@@ -82,13 +82,12 @@ def alternatives(price: dict, rules: dict) -> list[dict]:
             proof and proof["minimum_cents"] > 0) else []
     terms = [line.get("benefits") or {} for line in lines]
     buckets = {(benefit.get("oop_id"), benefit.get("oop_remaining_cents")) for benefit in terms}
-    if len(buckets) != 1:
+    known = {(key, cap) for key, cap in buckets if key and type(cap) is int and cap > 0}
+    if len(known) != 1 or any((key, cap) not in known and (key or cap is not None) for key, cap in buckets):
         return []
-    bucket, cap = next(iter(buckets))
-    if not bucket or type(cap) is not int or cap <= 0:
-        return []
-    # Unknown allocation of a shared deductible cannot reduce the joint
-    # charge below the outcome in which it has already been consumed.
+    _, cap = next(iter(known))
+    # A procedure-specific independently supported component can fund a
+    # visit advance while another service remains unpriced.
     floors = [_projection(line, rule, shared=True) if proof else None
               for line, rule, proof in zip(lines, line_rules, individual)]
     shared = [index for index, benefit in enumerate(terms) if (benefit.get("copay_cents") or 0) > 0
@@ -96,9 +95,14 @@ def alternatives(price: dict, rules: dict) -> list[dict]:
     candidates = []
     for index, line in enumerate(lines):
         if index not in shared and floors[index] and floors[index]["minimum_cents"] > 0:
-            candidates.append(_scenario([line], floors[index]["minimum_cents"], individual[index]["maximum_cents"],
-                                        [floors[index], individual[index]]))
-    if not all(floors):
+            component = _scenario([line], floors[index]["minimum_cents"], individual[index]["maximum_cents"],
+                                  [floors[index], individual[index]])
+            independently_covered = terms[index].get("service_coverage_confirmed") is True
+            if independently_covered:
+                component["independently_covered"] = True
+            if len(buckets) == 1 or independently_covered:
+                candidates.append(component)
+    if len(buckets) != 1 or not all(floors):
         return candidates
     if shared:
         without_copays = {index: _projection(lines[index], line_rules[index], shared=True, omit_copay=True)
@@ -153,8 +157,9 @@ def collection_amount(scenario: dict, selected: list[dict]) -> dict | None:
     if len(items) != len(scope):
         return None
     source = "the applicable fee" if scenario["basis"] == "contracted" else "an approved pricing reference"
+    scope_description = " for the listed covered services" if scenario.get("partial_service_coverage") else ""
     return {"amount_cents": scenario["amount_cents"], "basis": "refundable_reference_advance",
-            "components": None, "reason": f"Collect a refundable advance based on {source} and the lowest supported member share. "
+            "components": None, "reason": f"Collect a refundable advance{scope_description} based on {source} and the lowest supported member share. "
             "Apply it to the processed claim and refund any excess. The final patient balance is open.",
             "scenario": {"services": items, "rate_basis": scenario["basis"],
                          "minimum_cents": scenario["minimum_cents"], "maximum_cents": scenario["maximum_cents"]}}

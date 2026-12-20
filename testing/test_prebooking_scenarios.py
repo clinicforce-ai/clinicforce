@@ -230,3 +230,45 @@ def test_complete_reference_price_still_supplies_supported_financial_scenario():
     [scenario] = price["_arrival_scenarios"]
     assert (scenario["minimum_cents"], scenario["maximum_cents"]) == (2000, 2000)
     assert scenario["basis"] == "reference"
+
+
+def test_verified_procedure_can_fund_partial_advance_with_other_service_unresolved(monkeypatch):
+    from app.insurance import prebooking_reference_pricing
+    procedure = line("95909")
+    procedure["benefits"]["service_coverage_confirmed"] = True
+    unresolved = line("99213")
+    unresolved["benefits"] = {}
+    selected = [procedure, unresolved]
+    [component] = alternatives(*selected)
+    assert component["independently_covered"] and component["service_ids"] == ["95909:0"]
+    practice = network_participation.NMCT_PRACTICE_ID
+    payer = {"stediId": "EXAMPLE", "displayName": "Example Commercial"}
+    monkeypatch.setattr(prebooking_collection, "configured_policy", lambda *_: ADVANCE_POLICY)
+    monkeypatch.setattr(prebooking_reference_pricing, "references", lambda *_: ([], False))
+    from app.insurance import visit_estimate
+    unresolved_category = visit_estimate.service_type("99213", {})
+    result = {"collection": {"amount_cents": None}, "coverage": {"status": "active_today"},
+              "network_status": "in_network", "place_of_service": "11", "network_evidence": {"source": "clinic_library_contract"},
+              "plan_name": "Example Plan", "patient_registration": {"source": "clinic"},
+              "financial_gaps": ["service_coverage", "deductible"],
+              "collection_blocker": "ClinicForce could not establish coverage for every planned service.",
+              "_unresolved_service_categories": [unresolved_category],
+              "lines": selected, "_pricing_scope": {
+                  "comparison": {"status": "matched", "binding": "synthetic", "match_version": 2},
+                  "inputs": {"service_date": "2026-12-20"},
+                  "benefits": {**procedure["benefits"], "network_source": "clinic_library_contract"},
+                  "review": {"payments": {"amount_cents": 500, "reference": "ledger"}},
+                  "priced_rows": {service["id"]: service for service in selected},
+                  "arrival_scenarios": [component]}}
+    assert prebooking_scenario_decision._eligible(result, practice, payer, selected, {})[0]["amount_cents"] == 1500
+    assert not prebooking_scenario_decision._eligible({**result, "qmb_protected": True}, practice, payer, selected, {})
+    assert not prebooking_scenario_decision._eligible({**result, "collection_blocker": "Verify the payer's billing restriction."},
+                                                     practice, payer, selected, {})
+    unresolved["benefits"]["network_conflict"] = True
+    assert not prebooking_scenario_decision._eligible(result, practice, payer, selected, {})
+    unresolved["benefits"].clear()
+    asyncio.run(prebooking_scenario_decision.review(result, practice, payer, selected, {}))
+    final = prebooking_cash.finalize(result, practice, payer, "2026-12-20", selected, {})
+    assert final["collection"]["amount_cents"] == 1500
+    assert final["collection"]["scenario"]["services"] == [{"code": "95909", "units": 1}]
+    assert final["collection"]["estimated_patient_responsibility_cents"] is None
