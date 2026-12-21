@@ -23,6 +23,7 @@ from app.insurance import (commercial, identity, prebooking, prebooking_271, pre
 from app.insurance.prebooking_transaction_lookup import ROOT, _dated_scope, conflict_reply, equivalent_receipts
 from app.insurance.stedi_request_scope import same_request
 from app.logs.collection_audit import collection_event
+from app.insurance.prebooking_identity_correction import verified_birth_date_transposition
 
 
 @dataclass(frozen=True)
@@ -42,7 +43,9 @@ def _receipt_candidate(payload: dict, details: dict, prior: dict | None = None) 
     if medicare and (not prebooking_requirements.mbi_format(details.get('member_id')) or details.get('relationship') == 'dependent'):
         return None
     inquiry = {**details, 'given_name': '', 'family_name': '', 'relationship': 'self'}
-    if medicare and (raw_npis := prebooking_271.raw_provider_npis(payload)) and len(raw_npis) == 1:
+    if (raw_npis := prebooking_271.raw_provider_npis(payload)) and len(raw_npis) == 1:
+        if (payload.get('provider') or {}).get('npi') not in (None, next(iter(raw_npis))):
+            return None
         payload = prebooking_271.recover_self_subscriber(payload, inquiry, next(iter(raw_npis)))
         if payload.get('_prebooking_identity_conflict'):
             return None
@@ -229,6 +232,17 @@ async def verified_chart(policy: dict, details: dict, payer: dict, api_key: str)
         return None
 
 
+async def recovery_candidate(practice, details, payer, api_key, rendering_npi, billing_npi, day, *, budget, allow_pattern, confirm_birth_date):
+    candidate = await retained(practice, details, payer, api_key)
+    if candidate and (not prebooking_requirements.same_route(candidate[1], payer)
+            or any(candidate[0].get(field) and not details.get(field) for field in
+                   ("given_name", "family_name", "subscriber_given_name", "subscriber_family_name"))):
+        return candidate
+    return await asyncio.wait_for(recent_receipts(details, payer, api_key,
+        {npi for npi in (rendering_npi, billing_npi) if npi}, allow_pattern=allow_pattern,
+        npi=rendering_npi, billing_npi=billing_npi, day=day, confirm_birth_date=confirm_birth_date), budget)
+
+
 async def chart_route(practice: str, details: dict, payer: dict | None, api_key: str, day: str):
     """Read an independently exact indexed or live chart policy without assuming its payer."""
     from app.insurance import prebooking_ecw_index, prebooking_live_identity
@@ -299,9 +313,11 @@ async def _cohort_route(reader, cohorts: dict, details: dict, payer: dict, api_k
     return None
 
 
+
 async def recent_receipts(details: dict, payer: dict, api_key: str, allowed_npis: set[str], *, allow_pattern: bool = False,
                           npi: str | None = None, billing_npi: str | None = None, day: str | None = None,
-                          selected_only: bool = False, provider: dict | None = None, route_day_only: bool = False):
+                          selected_only: bool = False, provider: dict | None = None, route_day_only: bool = False,
+                          confirm_birth_date: bool = False):
     """Search bounded manager history, binding any result to practice providers.
 
     A member format alone cannot establish a patient's identity. Only a returned
@@ -385,6 +401,10 @@ async def recent_receipts(details: dict, payer: dict, api_key: str, allowed_npis
                             resolved[0].pop('_prebooking_prior_general_reply', None)
                             resolved[0]['_prebooking_route_recovery_outcome'] = 'exact_date_bound_route'
                         return resolved
+                    if confirm_birth_date and payer and verified_birth_date_transposition(attempts, details, payer):
+                        details['_prebooking_birth_date_correction'] = 'month_day_swap_verified'
+                        collection_event('prebooking_recovery_attempt', stage='identity', source='birth_date_transposition',
+                                         outcome='confirmation_required')
                     if alias_rows:
                         aliases = await prebooking_medicare_alias.manager_matches(reader, alias_rows, details, api_key, allowed_npis)
                         if aliases:

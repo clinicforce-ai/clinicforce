@@ -34,7 +34,7 @@ TOOLS = {
     "read_clinical_orders": "Read the exact patient-bound dated clinical order and its associated diagnosis for the selected procedure. Do not infer diagnosis from a procedure or benefit qualifier.",
     "read_financial_policy": "Recheck the chart-bound active coverage and other policies for coordination and protections.",
     "read_card_evidence": "Read bound stored cards with the clinic OCR workflow. Card data are identity and routing evidence.",
-    "investigate_alternate_payer": "Compare prior provider-bound successful member identities and learned identifier format evidence across payer routes. Verify a unique supported directory candidate and attempt at most one materially corrected request; do not submit ambiguous or unrelated payers.",
+    "investigate_alternate_payer": "Search prior provider-bound successful member identities on the selected payer and alternate routes. Confirm a unique patient and materially correct the request. If a payer rejects the birth date, check whether retained independently bound evidence corroborates a month/day reversal; request caller confirmation before changing the date. Never guess names, dates or payers.",
     "verify_payer_route": "Verify the selected Stedi payer directory route, medical eligibility support and applicable configured provider enrollment. Correct only verified material request fields.",
     "stedi_eligibility": "Run Stedi eligibility using the verified payer route and authorized rendering or HETS billing provider.",
     "demographic_eligibility": "After two conflicting member-bound replies, use the uniquely verified chart name and date of birth in one payer demographic inquiry; require the exact current chart member in the result.",

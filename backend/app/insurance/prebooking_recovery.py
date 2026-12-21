@@ -17,6 +17,7 @@ from app.insurance import (commercial, identity, prebooking, prebooking_271, pre
                            prebooking_card_evidence, prebooking_diagnostics, prebooking_discovery, prebooking_ecw, prebooking_identity, prebooking_knowledge,
                            prebooking_requirements, stedi_payers)
 from app.insurance.prebooking_discovery import recover_policy as discover
+from app.insurance.prebooking_identity_correction import normalize_member
 from app.insurance.prebooking_rejections import (IDENTITY_CODES, PROVIDER_CODES, CONNECTIVITY_CODES, ROUTING_CODES,
     codes, correctable, error_facts, failure_kind, payload_of, warning_actions, _followup)
 
@@ -152,12 +153,6 @@ async def general_check(client, details: dict, payer: dict, rendering_npi: str |
         return provider, booked
     return provider, await check(client, details, payer, provider, inquiry_date, ids, retry=True, retained_lookup=retained_lookup)
 
-def normalize_member(details: dict) -> dict:
-    """Remove the printed issuer marker without changing the rest of the member ID."""
-    member = details.get("member_id") or ""
-    corrected = re.fullmatch(r"\(80840\)\s*:?\s*([A-Za-z0-9][A-Za-z0-9-]{1,79})", member)
-    return {**details, "member_id": corrected[1]} if corrected else details
-
 def unsupported(payer: dict) -> bool:
     return (payer.get("transactionSupport") or {}).get("eligibilityCheck") == "NOT_SUPPORTED"
 
@@ -191,7 +186,6 @@ async def benefits_administrator(payload: dict, payer: dict, npi: str,
         return routed
     except (httpx.HTTPError, ValueError, TypeError):
         return None
-
 async def recover(client, details: dict, trial_details: dict, payer: dict, provider: dict,
                   response: dict, check_ids: list[str], *, practice_id: str,
                   rendering_npi: str | None, billing_npi: str | None, api_key: str,
@@ -384,16 +378,22 @@ async def recover(client, details: dict, trial_details: dict, payer: dict, provi
         return None
 
     async def investigate_alternate_payer():
-        alternate = await prebooking_patient_route.retained(practice_id, details, payer, api_key)
-        if not alternate or prebooking_requirements.same_route(alternate[1], payer):
-            execution = prebooking_runtime.current.get()
-            budget = min(42, max(8, execution.seconds_left() - 12)) if execution else 42
-            alternate = await asyncio.wait_for(prebooking_patient_route.recent_receipts(details, payer, api_key,
-                {npi for npi in (rendering_npi, billing_npi) if npi}, allow_pattern="79" in codes(payload), npi=rendering_npi, billing_npi=billing_npi, day=service_date), budget)
-        if not alternate or prebooking_requirements.same_route(alternate[1], payer):
+        execution = prebooking_runtime.current.get()
+        budget = min(42, max(8, execution.seconds_left() - 12)) if execution else 42
+        alternate = await prebooking_patient_route.recovery_candidate(practice_id, details, payer, api_key,
+            rendering_npi, billing_npi, service_date, budget=budget, allow_pattern="79" in codes(payload),
+            confirm_birth_date=can_correct and codes(payload) == {"71"})
+        if not alternate:
             return None
+        candidate, route = alternate
+        if prebooking_requirements.same_route(route, payer):
+            # Exact prior identity is useful even when the selected payer was
+            # correct. Preserve the recovered names if a fresh payer check fails.
+            if not all(candidate.get(field) for field in ("given_name", "family_name")) or not preserve_identity(prebooking_identity.Resolution("matched", prebooking_identity._projection(candidate),
+                                                                    retained_payer_identity=True)):
+                return None
         details['_prebooking_alternate_recovery_outcome'] = 'candidate'
-        result = await confirm_candidate(*alternate)
+        result = await confirm_candidate(candidate, route)
         details['_prebooking_alternate_recovery_outcome'] = ('retained_receipt_conflict' if result and result[3].get('outcome') == 'retained_receipt_conflict' else 'matched' if result else 'unconfirmed')
         return await pursue_inactive(result, check_chart=True)
 

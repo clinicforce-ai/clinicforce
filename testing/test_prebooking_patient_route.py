@@ -445,3 +445,43 @@ def test_reverse_mbi_search_checks_missing_metadata_birth_dates_before_requestin
     resolved, route = asyncio.run(evidence.recent_receipts(details, cms, 'key', {npi}))
     assert route == cms and resolved['given_name'] == 'Jane' and resolved['member_id'] == mbi
     assert sorted(request_reads) == sorted(ids) and response_reads == [ids[-1]]
+
+
+@pytest.mark.parametrize('different', ['none', 'other_dob', 'other_provider', 'dependent', 'wrong_payer'])
+def test_birth_date_reversal_requires_verified_prior_subscriber(different):
+    from app.insurance import prebooking_patient_route as evidence
+
+    entered = {**DETAILS, 'birth_date': '1980-04-08'}
+    request = {'payerId': 'BLUE', 'provider': {'npi': '1234567890'},
+               'subscriber': {'memberId': DETAILS['member_id'], 'dateOfBirth': '1980-08-04'}}
+    payload = {**request, 'subscriber': {**request['subscriber'], 'name': {'person': {'firstName': 'Jane', 'lastName': 'Example'}}},
+               'plans': [{'benefitsInformation': [{'code': '1'}]}]}
+    if different == 'other_dob':
+        payload['subscriber']['dateOfBirth'] = '1980-08-05'
+    elif different == 'other_provider':
+        payload['provider'] = {'npi': '9999999999'}
+    elif different == 'dependent':
+        payload['dependent'] = {'dateOfBirth': '1980-08-04'}
+    elif different == 'wrong_payer':
+        payload['payerId'] = 'OTHER'
+    assert evidence.verified_birth_date_transposition([{'request': request, 'payload': payload}], entered, SELECTED) is (different == 'none')
+    assert entered['given_name'] == '' and entered['birth_date'] == '1980-04-08'
+
+
+def test_commercial_retained_271_recovers_raw_names_and_rejects_conflicts(monkeypatch):
+    from app.insurance import prebooking_patient_route as evidence, prebooking_identity
+    from testing.test_prebooking_financial_agent import PERSON, PAYER, RAW, payer_response
+
+    payload = payer_response('30', x12=RAW)
+    payload['subscriber'].pop('name')
+    entered = {**PERSON, 'given_name': '', 'family_name': ''}
+    candidate = evidence._receipt_candidate(payload, entered)
+    assert candidate and candidate.details['given_name'] == 'PAT'
+    monkeypatch.setattr(prebooking_identity.object_store, 'owns_staff_document', lambda *_: True)
+    monkeypatch.setattr(prebooking_identity.object_store, 'verified_json', lambda *_: payload)
+    row = {'practice_id': 'fixture', 'id': 'fixture', 'object_key': 'case', 'digest': 'checksum'}
+    result, _ = prebooking_identity._historical_candidate(row, entered, PAYER)
+    assert result and result['family_name'] == 'EXAMPLE'
+    payload['subscriber']['name'] = {'person': {'firstName': 'Unrelated', 'lastName': 'Other'}}
+    assert evidence._receipt_candidate(payload, entered) is None
+    assert prebooking_identity._historical_candidate(row, entered, PAYER)[0] is None

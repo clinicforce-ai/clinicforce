@@ -6,6 +6,8 @@ const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
 const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME_PATH })
 const page = await browser.newPage(process.env.PREBOOKING_MOBILE === '1' ? { viewport: { width: 375, height: 812 }, isMobile: true, hasTouch: true } : {})
 let checks = 0
+const dobChecks = []
+const implicitDay = '2026-12-21'
 let priced = false
 let partial = false
 let unexplained = false
@@ -128,9 +130,10 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
     checks++
     const inquiry = route.request().postDataJSON()
     assert.equal(inquiry.member_id.startsWith('SYNTHETIC'), true)
+    if (inquiry.member_id.startsWith('SYNTHETIC-DOB-')) dobChecks.push(inquiry)
     for (const key of ['given_name', 'family_name', 'relationship', 'subscriber_given_name',
       'subscriber_family_name', 'subscriber_birth_date', 'payment_preference', 'service_date']) {
-      assert.equal(Object.hasOwn(inquiry, key), false, key)
+      if (key !== 'service_date' || !inquiry.member_id.startsWith('SYNTHETIC-DOB-')) assert.equal(Object.hasOwn(inquiry, key), false, key)
     }
     assert.equal(inquiry.network_context_id, multipleContexts ? null : 'context-1')
     const isEmg = inquiry.reason.includes('EMG')
@@ -207,6 +210,20 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
       collection: { amount_cents: 0, basis: 'eligibility_unresolved', decision: 'hold', reason: unexplained ? 'The amount to collect has not been calculated. Likely explanation (AI inference): the payer could not match the submitted policy.' : 'The amount to collect has not been calculated.', components: null },
       estimate_status: 'needs_review', issues: [unexplained ? 'Likely explanation (AI inference): the payer could not match the submitted policy.' : 'The insurer rejected the birth date.'],
       next_steps: [{ why: 'Coverage is not confirmed.', action: 'Check the exact member details in Stedi.', value_to_check: 'Active coverage for the planned office visit.' }] }
+    if (inquiry.member_id.startsWith('SYNTHETIC-DOB-')) {
+      const swap = inquiry.member_id.endsWith('-SWAP')
+      const corrected = inquiry.birth_date === (swap ? '1980-11-04' : '1978-12-08')
+      body = { ...body, checked_on: inquiry.service_date || implicitDay,
+        patient_birth_date: inquiry.birth_date, patient_given_name: corrected ? 'Pat' : '',
+        patient_family_name: corrected ? 'Example' : '', patient_address: null,
+        offer_patient_card: false, card_recovery: null, payer_call: null, next_steps: [],
+        eligibility_verification: corrected ? 'verified_active' : 'rejected',
+        coverage: { ...body.coverage, status: corrected ? 'active_today' : 'payer_rejected', message: corrected ? 'Verified coverage.' : 'The insurer rejected the birth date.' },
+        collection: corrected ? { ...body.collection, basis: 'anticipated_services', decision: 'insured', amount_cents: 6123, reason: 'Verified benefits for corrected patient.' } : body.collection,
+        recovery_reason: corrected ? null : 'birth_date_mismatch',
+        eligibility_recovery: corrected ? {} : { birth_date: swap ? 'month_day_swap_verified' : 'confirmation_required' },
+      }
+    }
     if (inquiry.member_id.startsWith('SYNTHETIC-MEDICARE-NAME')) {
       const surnameOnly = inquiry.member_id.endsWith('-SURNAME')
       const retry = inquiry.member_id.endsWith('-RETRY')
@@ -349,7 +366,56 @@ try {
   await page.getByLabel('Reason for visit').fill('headache')
   assert.equal(checks, 0)
   await page.getByRole('option', { name: 'Example Health (EXAMPLE)' }).click()
-  if (process.env.PREBOOKING_NAME_PROMPT_ONLY === '1') {
+  if (process.env.PREBOOKING_DOB_CORRECTION_ONLY === '1') {
+    const prompt = page.getByRole('heading', { name: 'Please confirm the patient’s date of birth' })
+    const input = page.getByRole('region', { name: 'Correct date of birth' }).getByLabel('Correct date of birth', { exact: true })
+    const tryAgain = page.getByRole('button', { name: 'Try again', exact: true })
+    await page.getByLabel("Patient's birth date").fill('1980-04-11')
+    await page.getByLabel('Member ID').fill('SYNTHETIC-DOB-SWAP')
+    await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
+    await prompt.waitFor()
+    await page.waitForFunction(() => document.activeElement?.textContent === 'Please confirm the patient’s date of birth')
+    assert.ok(await prompt.evaluate(node => { const r=node.getBoundingClientRect(); return r.top >= 0 && r.bottom <= window.innerHeight }))
+    assert.ok(await prompt.evaluate(node => parseFloat(getComputedStyle(node).fontSize) >= 24))
+    assert.ok(await prompt.evaluate(node => Boolean(node.compareDocumentPosition(document.querySelector('.prebooking-arrival-card')) & Node.DOCUMENT_POSITION_FOLLOWING)))
+    assert.equal(await input.inputValue(), '1980-11-04')
+    assert.equal(await page.getByRole('button', { name: 'Confirm date of birth below' }).isDisabled(), true)
+    await page.getByText('Confirm November 4, 1980', { exact: true }).waitFor()
+    assert.equal(await tryAgain.isEnabled(), true)
+    assert.ok(await tryAgain.evaluate(node=>{ const rect=node.getBoundingClientRect(); return rect.top>=0 && rect.bottom<=window.innerHeight }))
+    if (process.env.DOB_PROMPT_SCREENSHOT) await page.screenshot({path:process.env.DOB_PROMPT_SCREENSHOT})
+    await input.fill('1980-04-11')
+    assert.equal(await tryAgain.isDisabled(), true)
+    await input.fill('1980-11-04')
+    await tryAgain.evaluate(button=>{button.click();button.click()})
+    await page.getByText('$61.23', { exact: true }).waitFor()
+    assert.equal(dobChecks.length, 2)
+    assert.equal(plans, 1)
+    assert.equal(dobChecks[0].service_date, undefined)
+    assert.deepEqual(dobChecks[1], { ...dobChecks[0], birth_date: '1980-11-04', service_date: implicitDay })
+    assert.equal(await prompt.count(), 0)
+    await page.waitForFunction(() => document.activeElement?.matches('.prebooking-arrival-card'))
+    await page.getByLabel('Member ID').fill('SYNTHETIC-DOB-UNKNOWN')
+    await page.getByLabel("Patient's birth date").fill('1978-08-12')
+    const futureDate = new Date(Date.now() + 86400000).toISOString().slice(0,10)
+    await page.getByLabel(/Planned visit date/).fill(futureDate)
+    await page.getByRole('button', { name: /Check insurance and estimate visit|Update estimate/ }).click()
+    await prompt.waitFor()
+    assert.equal(await input.inputValue(), '')
+    assert.equal(await tryAgain.isDisabled(), true)
+    await input.fill('1978-08-12')
+    assert.equal(await tryAgain.isDisabled(), true)
+    await input.fill('1978-12-08')
+    await page.getByText('Confirm December 8, 1978', { exact: true }).waitFor()
+    await tryAgain.evaluate(button=>{button.click();button.click()})
+    await page.getByText('$61.23', { exact: true }).waitFor()
+    assert.equal(dobChecks.length, 4)
+    assert.deepEqual(dobChecks[3], { ...dobChecks[2], birth_date: '1978-12-08' })
+    assert.equal(dobChecks[3].service_date, futureDate)
+    assert.equal(await prompt.count(), 0)
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
+    console.log('PASS: verified swapped DOB prompt, spelled month, unchanged DOB disabled, preserved patient/payer/visit/service scope, no uncorrelated prefill or duplicate click')
+  } else if (process.env.PREBOOKING_NAME_PROMPT_ONLY === '1') {
     cardStatusError = null
     const heading = page.getByRole('heading', { name: 'I need the patient’s first name and surname' })
     async function verifyPromptFocus(prompt) {

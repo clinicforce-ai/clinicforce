@@ -14,7 +14,7 @@ from app.api.schemas.prebooking import (PrebookingContextsResponse, PrebookingEs
                                         PrebookingEstimateResponse, PrebookingPlanRequest, PrebookingPlanResponse)
 from app.core import clinic_store
 from app.insurance import (commercial, commercial_store, identity, prebooking, prebooking_271,
-                           prebooking_benefit_review, prebooking_bootstrap, prebooking_cash, prebooking_ecw, prebooking_identity, prebooking_identity_recovery, prebooking_medicare, prebooking_payer_selection,
+                           prebooking_benefit_review, prebooking_bootstrap, prebooking_cash, prebooking_ecw, prebooking_identity, prebooking_identity_correction, prebooking_identity_recovery, prebooking_medicare, prebooking_payer_selection,
                            prebooking_reason, prebooking_recovery, prebooking_requirements, prebooking_runtime, prebooking_unavailable,
                            provider_specialty, stedi, stedi_financial, stedi_payers, visit_estimate)
 from app.insurance.prebooking_collection import _terms, _unresolved_collection, _prospective_collection
@@ -56,7 +56,6 @@ async def prebooking_estimate_check(value: PrebookingEstimateRequest, request: R
         raise HTTPException(403, "Only a clinic administrator can verify Medicare billing protection.")
     staff = {**staff, "origin_ip_chain": origin_ip_chain(request)}
     return await prebooking_progress.response(request, lambda: estimate_prebooking(value, staff))
-
 async def estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) -> JSONResponse:
     if prebooking_jobs.enabled() and staff.get("id"):
         return await prebooking_jobs.start(value, staff)
@@ -384,6 +383,7 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
                 and not prebooking.matches_identity(payload, details)):
             base["collection_blocker"] = "The response could not be tied to this patient and member."
             base["patient_question"] = "Which insurer and member ID are printed on your current insurance card?"
+        prebooking_identity_correction.apply_birth_date_confirmation(base, details, payload, staff_check=not patient_self_service)
         base["collection"]["reason"] += " " + coverage["message"]
         answer = {**base, "issues": [coverage["message"]]}
         finalized = (prebooking_unavailable.planning_hold(answer, details["planning_question"]) if details.get("planning_question")
