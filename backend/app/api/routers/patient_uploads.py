@@ -278,6 +278,12 @@ class PrebookingRecoveryStatus(BaseModel):
     result: PrebookingEstimateResponse | None = None
 
 
+class PrebookingNameAnswer(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    given_name: str | None = Field(default=None, min_length=1, max_length=100)
+    family_name: str | None = Field(default=None, min_length=1, max_length=100)
+
+
 @router.get("/api/staff/prebooking/card-recovery/{link_id}", response_model=PrebookingRecoveryStatus,
             description="Read the original staff-requested estimate after the linked insurance card is verified. Polling never sends payer inquiries.")
 async def card_recovery_status(link_id: UUID, request: Request):
@@ -285,8 +291,26 @@ async def card_recovery_status(link_id: UUID, request: Request):
     row = await call(links.owned_request, str(link_id), actor["practice_id"])
     if not row or row["created_by"] != actor["id"]:
         raise HTTPException(404, "Estimate continuation not found.", headers=HEADERS)
-    if row["status"] == "revoked" or row.get("prebooking_resume") is None:
+    if (row.get("prebooking_resume") is None or row["status"] == "revoked"
+            and row["prebooking_resume"].get("input_source") != "staff_names"):
         return JSONResponse({"state": "expired", "result": None}, headers=HEADERS)
+    return JSONResponse(prebooking_card_resume_store.status(row), headers=HEADERS)
+
+
+@router.post("/api/staff/prebooking/card-recovery/{link_id}/identity", response_model=PrebookingRecoveryStatus,
+             description="Continue the same owner-bound Medicare estimate by supplying only its missing beneficiary name fields after electronic identity recovery. No card, DOB re-entry, patient record or new estimate is required. The corrected request resumes the existing agent workflow. Identical retries read the same continuation status.")
+async def staff_prebooking_name_answer(link_id: UUID, value: PrebookingNameAnswer, request: Request,
+                                       background_tasks: BackgroundTasks):
+    actor = await staff.require_staff(request)
+    from app.api.routers.staff_flow.staff_prebooking_eligibility import origin_ip_chain
+    from app.api.services.prebooking_card_resume import resume_staff_names
+
+    row, created = await call(prebooking_card_resume_store.submit_staff_names, str(link_id), actor,
+                              value.model_dump(exclude_none=True), origin_ip_chain(request))
+    if created:
+        from app.logs.collection_audit import collection_event
+        collection_event("prebooking_card_resume", stage="staff_name_answer", outcome="accepted")
+        background_tasks.add_task(resume_staff_names, row, True)
     return JSONResponse(prebooking_card_resume_store.status(row), headers=HEADERS)
 
 

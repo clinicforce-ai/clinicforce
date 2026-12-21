@@ -135,17 +135,17 @@
   font-size: clamp(24px, 3.5vw, 30px);
   line-height: 1.2;
   color: var(--staff-blue);
+  scroll-margin-block-start: 24px;
 }
 
-.prebooking-name-action {
-  display: inline-flex;
-  align-items: center;
-  min-height: 44px;
-  padding: 10px 16px;
-  margin-right: 12px;
-  border-radius: 8px;
-  font-weight: 700;
-  text-decoration: none;
+.prebooking-name-form {
+  display: grid;
+  gap: 12px;
+  margin: 16px 0;
+}
+
+.prebooking-name-form > button {
+  justify-self: start;
 }
 
 .prebooking-cost-card > strong {

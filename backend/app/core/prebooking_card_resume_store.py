@@ -8,6 +8,7 @@ from uuid import uuid4
 from psycopg.types.json import Jsonb
 
 from app.core import intake_links_store
+from app.insurance import prebooking_requirements, stedi_payers
 
 RECLAIM_AFTER_SECONDS = 180
 MAX_CLAIMS = 3
@@ -19,7 +20,8 @@ def ready(link_id: str | None = None, *, allow_reclaim: bool = False) -> list[di
                     s.id AS staff_id, s.practice_name, s.role
             FROM insurance_upload_links l JOIN staff_members s ON s.id = l.created_by
                AND s.practice_id = l.practice_id AND s.disabled_at IS NULL
-            WHERE l.status = 'received' AND CAST(l.expires_at AS timestamptz) > now()
+            WHERE (l.status = 'received' OR (l.status='revoked' AND l.prebooking_resume->>'input_source'='staff_names'))
+              AND CAST(l.expires_at AS timestamptz) > now()
               AND (l.prebooking_resume->>'state' = 'awaiting_card' OR
                    (%s AND l.prebooking_resume->>'state' = 'checking'
                     AND jsonb_typeof(l.prebooking_resume->'request') = 'object'
@@ -37,7 +39,8 @@ def claim(row: dict, *, durable: bool = False) -> bool:
                 THEN prebooking_resume || jsonb_build_object('state','checking','started_at',now(),
                     'claim_token',%s::text,'attempts',COALESCE((prebooking_resume->>'attempts')::int,0)+1)
                 ELSE jsonb_build_object('state','checking','started_at',now()) END
-            WHERE id=%s AND practice_id=%s AND status='received' AND CAST(expires_at AS timestamptz) > now()
+            WHERE id=%s AND practice_id=%s AND CAST(expires_at AS timestamptz) > now()
+              AND (status='received' OR (status='revoked' AND prebooking_resume->>'input_source'='staff_names'))
               AND (prebooking_resume->>'state'='awaiting_card' OR (%s AND prebooking_resume->>'state'='checking'
                    AND jsonb_typeof(prebooking_resume->'request')='object' AND prebooking_resume->>'recovery_job_id' IS NULL
                    AND COALESCE((prebooking_resume->>'attempts')::int,0)<%s
@@ -50,13 +53,57 @@ def claim(row: dict, *, durable: bool = False) -> bool:
         return claimed is not None
 
 
+def submit_staff_names(link_id: str, actor: dict, names: dict, origin_ip_chain: str | None) -> tuple[dict, bool]:
+    """Atomically consume the owner-bound patient link for missing Medicare names.
+
+    This is a staff correction, not a patient upload: no intake, card, consent
+    or patient record is manufactured. Revoking the public link prevents a
+    simultaneous patient answer from starting a second inquiry.
+    """
+    with intake_links_store._connection() as db:
+        row = db.execute("""SELECT l.*, s.id AS staff_id, s.practice_name, s.role
+            FROM insurance_upload_links l JOIN staff_members s ON s.id=l.created_by
+              AND s.practice_id=l.practice_id AND s.disabled_at IS NULL
+            WHERE l.id=%s AND l.practice_id=%s AND l.created_by=%s FOR UPDATE OF l""",
+            (link_id, actor['practice_id'], actor['id'])).fetchone()
+        if not row or not row.get('prebooking_resume'):
+            raise intake_links_store.UploadLinkError('Estimate continuation not found.', 404)
+        row = dict(row)
+        if _timestamp(row['expires_at']) <= datetime.now(timezone.utc):
+            raise intake_links_store.UploadLinkError('Estimate continuation expired.', 410)
+        job = row['prebooking_resume']
+        if job.get('input_source') == 'staff_names' or row['status'] == 'received':
+            return row, False
+        if row['status'] != 'pending' or job.get('state') != 'awaiting_card':
+            raise intake_links_store.UploadLinkError('Estimate is no longer awaiting names.', 409)
+        request = job.get('request') or {}
+        payer = {'stediId': request.get('payer_id')}
+        missing = set(prebooking_requirements.missing(request, payer))
+        if (not stedi_payers.original_medicare_route(payer) or not missing
+                or missing - {'given_name', 'family_name'}):
+            raise intake_links_store.UploadLinkError('This estimate does not require Medicare beneficiary names.', 422)
+        if (set(names) != missing or any(not isinstance(name, str) or not name.strip() or len(name) > 100
+                                        or any(ord(char) < 32 for char in name) for name in names.values())):
+            raise intake_links_store.UploadLinkError('Enter the missing beneficiary name exactly as printed on the Medicare card.', 422)
+        corrected = {**request, **{field: name.strip() for field, name in names.items()}}
+        continuation = {**job, 'request': corrected, 'state': 'checking', 'input_source': 'staff_names',
+                        'started_at': datetime.now(timezone.utc).isoformat(), 'claim_token': str(uuid4()),
+                        'attempts': 1, 'origin_ip_chain': origin_ip_chain}
+        db.execute("""UPDATE insurance_upload_links SET status='revoked', prebooking_resume=%s
+            WHERE id=%s""", (Jsonb(continuation), link_id))
+        row.update(status='revoked', prebooking_resume=continuation)
+        return row, True
+
+
 def finish(row: dict, expected: str, state: str, result: dict | None = None) -> None:
     with intake_links_store._connection() as db:
         # A linked durable job owns completion. An earlier expired claim may
         # neither replace its successor nor erase a pending job reservation.
         claim_token = (row.get('prebooking_resume') or {}).get('claim_token')
         recovery_job_id = row.get('recovery_job_id')
-        db.execute("""UPDATE insurance_upload_links SET prebooking_resume=%s
+        db.execute("""UPDATE insurance_upload_links SET prebooking_resume=%s ||
+            CASE WHEN prebooking_resume->>'input_source'='staff_names'
+                 THEN jsonb_build_object('input_source','staff_names') ELSE '{}'::jsonb END
             WHERE id=%s AND practice_id=%s AND prebooking_resume->>'state'=%s
               AND ((%s::text IS NOT NULL AND prebooking_resume->>'recovery_job_id'=%s)
                    OR (%s::text IS NULL AND prebooking_resume->>'recovery_job_id' IS NULL
@@ -95,6 +142,8 @@ def status(row: dict) -> dict | None:
             if isinstance(job.get('request'), dict) and job.get('attempts', MAX_CLAIMS) < MAX_CLAIMS:
                 return {'state': 'checking', 'result': None}
             return {'state': 'review_submission', 'result': None}
+    if row.get('status') == 'received' and job['state'] == 'awaiting_card':
+        return {'state': 'checking', 'result': None}
     return {'state': job['state'], 'result': job.get('result')}
 
 

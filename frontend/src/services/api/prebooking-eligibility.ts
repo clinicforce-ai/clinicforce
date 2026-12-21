@@ -434,19 +434,32 @@ export const getPrebookingCardLink = (linkId: string) =>
     intake_id: string | null
   }>(`/api/staff/upload-links/${encodeURIComponent(linkId)}`)
 
+export type PrebookingCardRecoveryStatus = {
+  state:
+    | 'awaiting_card'
+    | 'checking'
+    | 'complete'
+    | 'card_unavailable'
+    | 'card_unverified'
+    | 'visit_date_passed'
+    | 'review_submission'
+    | 'expired'
+  result: PrebookingEstimate | null
+}
+
 export const getPrebookingCardRecovery = (linkId: string) =>
-  request<{
-    state:
-      | 'awaiting_card'
-      | 'checking'
-      | 'complete'
-      | 'card_unavailable'
-      | 'card_unverified'
-      | 'visit_date_passed'
-      | 'review_submission'
-      | 'expired'
-    result: PrebookingEstimate | null
-  }>(`/api/staff/prebooking/card-recovery/${encodeURIComponent(linkId)}`)
+  request<PrebookingCardRecoveryStatus>(
+    `/api/staff/prebooking/card-recovery/${encodeURIComponent(linkId)}`,
+  )
+
+export const submitPrebookingIdentity = (
+  linkId: string,
+  names: Partial<Record<'given_name' | 'family_name', string>>,
+) =>
+  request<PrebookingCardRecoveryStatus>(
+    `/api/staff/prebooking/card-recovery/${encodeURIComponent(linkId)}/identity`,
+    json(names),
+  )
 
 export const getPrebookingRecovery = <T>(jobId: string, portal: boolean) =>
   request<{ state: 'running' | 'complete'; result: T | null; phase?: PrebookingPhase | null }>(
