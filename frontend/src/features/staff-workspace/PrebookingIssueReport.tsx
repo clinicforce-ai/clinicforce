@@ -3,6 +3,7 @@ import * as Dialog from '@radix-ui/react-dialog'
 import { ArrowRight, Flag, Paperclip, Trash2, X } from 'lucide-react'
 import {
   createPrebookingIssue,
+  issueFileExtensions,
   submitPrebookingIssue,
   uploadPrebookingIssueFile,
   type IssueSubmitResult,
@@ -11,23 +12,6 @@ import {
 } from '../../services/api/prebooking-issues'
 import { issuePagePdf } from './issuePagePdf'
 
-const extensions = [
-  '.pdf',
-  '.png',
-  '.jpg',
-  '.jpeg',
-  '.gif',
-  '.webp',
-  '.bmp',
-  '.tif',
-  '.tiff',
-  '.heic',
-  '.heif',
-  '.xlsx',
-  '.xls',
-  '.docx',
-  '.doc',
-]
 type SelectedFile = { id: string; file: File; automatic?: boolean }
 
 function displaySize(bytes: number) {
@@ -138,7 +122,8 @@ export default function PrebookingIssueReport({
     const incoming = Array.from(selected)
     const invalid = incoming.find(
       (file) =>
-        !extensions.some((extension) => file.name.toLowerCase().endsWith(extension)) || !file.size,
+        !issueFileExtensions.some((extension) => file.name.toLowerCase().endsWith(extension)) ||
+        !file.size,
     )
     if (invalid) {
       setError('Choose nonempty PDF, image, Excel or Word files.')
@@ -310,7 +295,7 @@ export default function PrebookingIssueReport({
                     type="file"
                     multiple
                     disabled={busy}
-                    accept={extensions.join(',')}
+                    accept={issueFileExtensions.join(',')}
                     onChange={(event) => {
                       addFiles(event.target.files)
                       event.target.value = ''

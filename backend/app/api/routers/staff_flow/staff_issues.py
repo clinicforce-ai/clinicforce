@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import re
 from html import escape
 from pathlib import PurePath
-from typing import Literal
 from urllib.parse import quote
 from uuid import UUID
 
@@ -13,174 +11,32 @@ from fastapi import HTTPException, Query, Request
 from starlette.background import BackgroundTask
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
-from pydantic import BaseModel, Field, field_validator
 
 from app.api.routers import staff as _staff
+from app.api.schemas.staff_issues import (
+    TYPES,
+    CompleteFile,
+    IssueClinic,
+    IssueCreate,
+    IssueDetail,
+    IssueDraftResponse,
+    IssueFileCreate,
+    IssueFileReadyResponse,
+    IssueFileStartResponse,
+    IssueListResponse,
+    IssuePartUrlResponse,
+    IssueStatusChange,
+    IssueStatusResponse,
+    IssueSubmitResponse,
+    IssueUpdate,
+    IssueUpdateSummary,
+)
 from app.core import prebooking_issue_storage as storage
 from app.core import prebooking_issue_store as store
 from app.core import prebooking_issue_preview as preview
 
 
 router = _staff.router
-TYPES = {
-    ".pdf": "application/pdf", ".png": "image/png", ".jpg": "image/jpeg",
-    ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp",
-    ".bmp": "image/bmp", ".tif": "image/tiff", ".tiff": "image/tiff",
-    ".heic": "image/heic", ".heif": "image/heif",
-    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    ".xls": "application/vnd.ms-excel", ".doc": "application/msword",
-}
-
-
-class IssueCreate(BaseModel):
-    subject: str = Field(min_length=1, max_length=200, description="Short issue title shown in the developer inbox.")
-    description: str = Field(min_length=1, max_length=10_000, description="What happened and what staff expected.")
-    patient_id: str | None = Field(default=None, max_length=200, description="Optional confirmed clinic patient ID for a profile or completed-visit report. Patient identity is verified server-side.")
-    appointment_id: str | None = Field(default=None, max_length=200, description="Optional completed eCW appointment ID from this patient's refreshed history; requires patient_id.")
-
-    @field_validator("subject", "description")
-    @classmethod
-    def clean(cls, value: str) -> str:
-        value = value.strip()
-        if not value or any(ord(char) < 32 and char not in "\n\t" for char in value):
-            raise ValueError("Enter text without control characters.")
-        return value
-
-    @field_validator("subject")
-    @classmethod
-    def subject_one_line(cls, value: str) -> str:
-        if "\n" in value or "\r" in value:
-            raise ValueError("Use one line for the subject.")
-        return value
-
-
-class IssueFileCreate(BaseModel):
-    filename: str = Field(min_length=1, max_length=200)
-    size_bytes: int = Field(gt=0, le=5_000_000_000_000,
-                            description="Original file byte count. No page-count limit; S3 multipart size rules apply.")
-
-    @field_validator("filename")
-    @classmethod
-    def safe_filename(cls, value: str) -> str:
-        if (value != PurePath(value).name or "/" in value or "\\" in value
-                or any(ord(char) < 32 for char in value)):
-            raise ValueError("Use a plain filename.")
-        if PurePath(value).suffix.lower() not in TYPES:
-            raise ValueError("Choose a PDF, image, Excel sheet or Word document.")
-        return value
-
-
-class UploadedPart(BaseModel):
-    part_number: int = Field(ge=1, le=storage.MAX_PARTS)
-    etag: str = Field(min_length=1, max_length=100)
-
-    @field_validator("etag")
-    @classmethod
-    def valid_etag(cls, value: str) -> str:
-        digest = value.strip('"')
-        if not re.fullmatch(r"[a-fA-F0-9]{32}(?:-\d+)?", digest):
-            raise ValueError("Invalid upload part identifier.")
-        return f'"{digest}"'
-
-
-class CompleteFile(BaseModel):
-    parts: list[UploadedPart]
-
-
-class IssueDraftResponse(BaseModel):
-    id: UUID
-    status: Literal["draft"]
-
-
-class IssueFileStartResponse(BaseModel):
-    id: UUID
-    part_size: int
-    part_count: int
-
-
-class IssuePartUrlResponse(BaseModel):
-    url: str
-
-
-class IssueFileReadyResponse(BaseModel):
-    id: UUID
-    status: Literal["ready"]
-
-
-class IssueSubmitResponse(BaseModel):
-    id: UUID
-    status: Literal["submitted"]
-    message: str | None = None
-
-
-class IssueClinic(BaseModel):
-    practice_id: str
-    practice_name: str
-    issue_count: int
-
-
-class IssueSummary(BaseModel):
-    id: UUID
-    subject: str
-    description: str
-    created_at: str
-    submitted_at: str
-    reporter_name: str
-    reporter_login: str
-    status: Literal["submitted", "resolved", "deleting"]
-    resolved_at: str | None = None
-    patient_name: str | None = None
-    account_number: str | None = None
-    visit_at: str | None = None
-
-
-class IssueUpdate(BaseModel):
-    body: str = Field(min_length=1, max_length=10_000, description="Additional information appended to a reopened issue; the original report is preserved.")
-
-    @field_validator("body")
-    @classmethod
-    def clean_body(cls, value: str) -> str:
-        return IssueCreate.clean(value)
-
-
-class IssueUpdateSummary(BaseModel):
-    id: UUID
-    body: str
-    created_at: str
-    author_name: str
-
-
-class IssueStatusChange(BaseModel):
-    status: Literal["submitted", "resolved"] = Field(
-        description="Use resolved to close a case, or submitted to reopen it.")
-
-
-class IssueStatusResponse(BaseModel):
-    id: UUID
-    status: Literal["submitted", "resolved"]
-    resolved_at: str | None = None
-
-
-class IssueListResponse(BaseModel):
-    total: int
-    page: int
-    issues: list[IssueSummary]
-
-
-class IssueFileSummary(BaseModel):
-    id: UUID
-    filename: str
-    content_type: str
-    size_bytes: int
-
-
-class IssueDetail(IssueSummary):
-    practice_id: str
-    files: list[IssueFileSummary]
-    file_count: int
-    page: int
-    updates: list[IssueUpdateSummary] = Field(default_factory=list)
 
 
 def _report(issue_id: UUID, practice_id: str) -> dict:
@@ -252,14 +108,20 @@ async def create_issue(value: IssueCreate, request: Request):
 
 
 @router.post("/prebooking-issues/{issue_id}/files", status_code=201, response_model=IssueFileStartResponse,
-    description="Create one private S3 multipart upload for a PDF, image, Excel sheet or Word document. There is no file-count or page-count application limit.")
+    description="Create a private S3 multipart upload for a PDF, image, Excel sheet or Word document. Set for_update for an attachment to a pending issue comment by its creator or developer reviewer. There is no file-count or page-count application limit.")
 async def create_issue_file(issue_id: UUID, value: IssueFileCreate, request: Request):
-    staff = await _staff.require_staff(request)
-    _creator_only(_report(issue_id, staff["practice_id"]), staff)
-    item = await run_in_threadpool(store.add_file, str(issue_id), staff["practice_id"],
-                                   value.filename, TYPES[PurePath(value.filename).suffix.lower()], value.size_bytes)
+    if value.for_update:
+        actor, report = await issue_actor(request, issue_id)
+    else:
+        actor = await _staff.require_staff(request)
+        report = await run_in_threadpool(_report, issue_id, actor["practice_id"])
+        _creator_only(report, actor)
+    item = await run_in_threadpool(store.add_file, str(issue_id), report["practice_id"],
+                                   value.filename, TYPES[PurePath(value.filename).suffix.lower()], value.size_bytes,
+                                   comment_author_id=actor["id"] if value.for_update else None)
     if not item:
-        raise HTTPException(409, "This issue has already been submitted.")
+        raise HTTPException(409, "Reopen the issue before attaching files." if value.for_update
+                            else "This issue has already been submitted.")
     upload_id = None
     try:
         upload_id = await run_in_threadpool(storage.start, item["object_key"], item["content_type"])
@@ -276,14 +138,34 @@ async def create_issue_file(issue_id: UUID, value: IssueFileCreate, request: Req
                          "part_count": storage.part_count(value.size_bytes)}, status_code=201, headers=_staff.NO_STORE)
 
 
+async def upload_file_actor(request: Request, issue_id: UUID, file_id: UUID) -> tuple[dict, dict]:
+    _staff.check_origin(request)
+    actor = await run_in_threadpool(_staff.staff_store.get_session, request.cookies.get(_staff.STAFF_COOKIE, ""))
+    if not actor:
+        raise HTTPException(401, "Sign in to upload issue files")
+    if actor["role"] == "developer":
+        report = await run_in_threadpool(store.detail, str(issue_id))
+    else:
+        report = await run_in_threadpool(store.get, str(issue_id), actor["practice_id"])
+        if report:
+            _creator_only(report, actor)
+    if not report:
+        raise HTTPException(404, "Issue report not found.")
+    item = await run_in_threadpool(_file, issue_id, file_id)
+    author = item.get("comment_author_id")
+    if (author and author != actor["id"]) or (not author and actor["role"] == "developer"):
+        raise HTTPException(404, "Issue file not found.")
+    expected_status = "submitted" if author else "draft"
+    if report["status"] != expected_status or item.get("update_id"):
+        raise HTTPException(409, "This file is no longer accepting uploads.")
+    return report, item
+
+
 @router.post("/prebooking-issues/{issue_id}/files/{file_id}/parts/{part_number}", response_model=IssuePartUrlResponse,
     description="Return a short-lived URL for one numbered S3 upload part. The URL is scoped to this issue file.")
 async def sign_issue_part(issue_id: UUID, file_id: UUID, part_number: int, request: Request):
-    staff = await _staff.require_staff(request)
-    report = await run_in_threadpool(_report, issue_id, staff["practice_id"])
-    _creator_only(report, staff)
-    item = await run_in_threadpool(_file, issue_id, file_id)
-    if report["status"] != "draft" or item["status"] != "uploading":
+    _, item = await upload_file_actor(request, issue_id, file_id)
+    if item["status"] != "uploading":
         raise HTTPException(409, "This file is not accepting upload parts.")
     if not 1 <= part_number <= storage.part_count(item["size_bytes"]):
         raise HTTPException(422, "Invalid upload part number.")
@@ -292,31 +174,21 @@ async def sign_issue_part(issue_id: UUID, file_id: UUID, part_number: int, reque
 
 
 @router.post("/prebooking-issues/{issue_id}/files/{file_id}/complete", response_model=IssueFileReadyResponse,
-    description="Complete a multipart file after every part has uploaded, verify byte length and file signature, and mark it ready for issue submission.")
+    description="Complete a multipart file after every part has uploaded, verify byte length and file signature, and mark it ready for issue or comment submission.")
 async def complete_issue_file(issue_id: UUID, file_id: UUID, value: CompleteFile, request: Request):
-    staff = await _staff.require_staff(request)
-    report = await run_in_threadpool(_report, issue_id, staff["practice_id"])
-    _creator_only(report, staff)
-    item = await run_in_threadpool(_file, issue_id, file_id)
-    if report["status"] != "draft" or item["status"] != "uploading":
+    _, item = await upload_file_actor(request, issue_id, file_id)
+    if item["status"] not in ("uploading", "ready"):
         raise HTTPException(409, "This file cannot be completed.")
     expected = storage.part_count(item["size_bytes"])
     if len(value.parts) != expected or [part.part_number for part in value.parts] != list(range(1, expected + 1)):
         raise HTTPException(422, "Every upload part must be supplied in order.")
     parts = [{"PartNumber": part.part_number, "ETag": part.etag} for part in value.parts]
     try:
-        await run_in_threadpool(storage.complete, item["object_key"], item["upload_id"], parts, item["size_bytes"])
-        valid = await run_in_threadpool(storage.signature_ok, item["object_key"], item["content_type"])
-    except ValueError as error:
-        await run_in_threadpool(store.set_file_status, item["id"], "failed")
-        raise HTTPException(422, str(error)) from None
+        error = await run_in_threadpool(store.complete_file, str(issue_id), item, parts)
     except Exception:
-        raise HTTPException(503, "File verification was interrupted. Contact support with the issue reference.") from None
-    if not valid:
-        await run_in_threadpool(storage.delete, item["object_key"])
-        await run_in_threadpool(store.set_file_status, item["id"], "failed")
-        raise HTTPException(422, "The file content does not match its type. Add the correct file.")
-    await run_in_threadpool(store.set_file_status, item["id"], "ready")
+        raise HTTPException(503, "File verification was interrupted. Try uploading the file again.") from None
+    if error:
+        raise HTTPException(422, error)
     return JSONResponse({"id": item["id"], "status": "ready"}, headers=_staff.NO_STORE)
 
 
@@ -374,20 +246,23 @@ async def issue_detail(issue_id: UUID, request: Request, page: int = Query(defau
 
 @router.post("/prebooking-issues/{issue_id}/updates", status_code=201,
     response_model=IssueUpdateSummary,
-    description="Append clearly separated new information to a pending report. Only its original staff creator may add updates; resolved cases must first be reopened.")
+    description="Post a comment with optional ready attachments to a pending issue. The original staff creator and developer reviewer can reply to each other. Reopen resolved issues before posting.")
 async def add_issue_update(issue_id: UUID, value: IssueUpdate, request: Request):
-    actor = await _staff.require_staff(request)
-    report = await run_in_threadpool(store.detail, str(issue_id))
-    if not report or report["practice_id"] != actor["practice_id"] or report["created_by"] != actor["id"]:
-        raise HTTPException(404, "Issue report not found.")
-    added = await run_in_threadpool(store.add_update, str(issue_id), actor["practice_id"], actor["id"], value.body.strip())
+    actor, report = await issue_actor(request, issue_id)
+    try:
+        added = await run_in_threadpool(store.add_update, str(issue_id), report["practice_id"],
+                                         actor["id"], value.body, developer=actor["role"] == "developer",
+                                         file_ids=[str(file_id) for file_id in value.file_ids],
+                                         comment_id=str(value.comment_id) if value.comment_id else None)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from None
     if not added:
-        raise HTTPException(409, "Reopen this issue before adding information.")
+        raise HTTPException(409, "Reopen this issue before posting a comment.")
     return JSONResponse({**added, "author_name": actor["display_name"]}, status_code=201, headers=_staff.NO_STORE)
 
 
 @router.patch("/prebooking-issues/{issue_id}/status", response_model=IssueStatusResponse,
-    description="The developer reviewer or report creator can resolve or reopen a case. Reopened cases are pending and can receive staff updates. Deleting cases cannot change status.")
+    description="The developer reviewer or report creator can resolve or reopen a case. Reopened cases are pending and can receive comments from both participants. Deleting cases cannot change status.")
 async def change_issue_status(issue_id: UUID, value: IssueStatusChange, request: Request):
     actor, _ = await issue_actor(request, issue_id)
     updated = await run_in_threadpool(store.set_status, str(issue_id), value.status, actor["id"])
@@ -413,7 +288,7 @@ async def delete_issue(issue_id: UUID, request: Request):
 
 
 @router.get("/prebooking-issues/{issue_id}/files/{file_id}/download",
-    description="Download one report file after same-clinic staff or developer reviewer authorization. File keys remain private in S3.")
+    description="Download an original report file with same-clinic or developer access. Published comment attachments require the report creator or developer reviewer. File keys remain private in S3.")
 async def download_issue_file(issue_id: UUID, file_id: UUID, request: Request):
     _staff.check_origin(request)
     actor = await run_in_threadpool(_staff.staff_store.get_session, request.cookies.get(_staff.STAFF_COOKIE, ""))
@@ -423,7 +298,8 @@ async def download_issue_file(issue_id: UUID, file_id: UUID, request: Request):
     if not report or (actor["role"] != "developer" and report["practice_id"] != actor["practice_id"]):
         raise HTTPException(404, "Issue report not found.")
     item = await run_in_threadpool(_file, issue_id, file_id)
-    if item["status"] != "ready":
+    if item["status"] != "ready" or (item.get("comment_author_id") and
+            (not item.get("update_id") or (actor["role"] != "developer" and report["created_by"] != actor["id"]))):
         raise HTTPException(404, "Issue file not found.")
     try:
         body = await run_in_threadpool(storage.open_file, item["object_key"])
@@ -444,14 +320,11 @@ async def download_issue_file(issue_id: UUID, file_id: UUID, request: Request):
 
 
 @router.get("/prebooking-issues/{issue_id}/files/{file_id}/preview",
-    description="Developer reviewer only: show the private attachment inline. PDF and browser images display directly; Word, Excel, TIFF and HEIF are converted locally to PDF. No third-party viewer receives the file.")
+    description="Report creator or developer reviewer: show a published private attachment inline. PDF and browser images display directly; Word, Excel, TIFF and HEIF are converted locally to PDF. No third-party viewer receives the file.")
 async def preview_issue_file(issue_id: UUID, file_id: UUID, request: Request):
-    await require_developer(request)
-    report = await run_in_threadpool(store.detail, str(issue_id))
-    if not report:
-        raise HTTPException(404, "Issue report not found.")
+    await issue_actor(request, issue_id)
     item = await run_in_threadpool(_file, issue_id, file_id)
-    if item["status"] != "ready":
+    if item["status"] != "ready" or (item.get("comment_author_id") and not item.get("update_id")):
         raise HTTPException(404, "Issue file not found.")
     try:
         temporary, path, media_type = await run_in_threadpool(preview.prepare, item)
