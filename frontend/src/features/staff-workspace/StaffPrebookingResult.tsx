@@ -74,11 +74,13 @@ export default function StaffPrebookingResult({
   plan,
   safety,
   onEstimate,
+  focusCollection = true,
 }: {
   result: PrebookingEstimate
   plan: PrebookingPlan
   safety?: ReactNode
   onEstimate: (estimate: PrebookingEstimate) => void
+  focusCollection?: boolean
 }) {
   const unresolvedEligibility = ['eligibility_unresolved', 'eligibility_inactive'].includes(
     result.collection.basis,
@@ -176,6 +178,7 @@ export default function StaffPrebookingResult({
         </div>
       ) : (
         <PrebookingAmount
+          autoFocus={focusCollection}
           staffDecisionLabel={resultLabel}
           amount={result.collection.amount_cents}
           message={result.collection.reason}

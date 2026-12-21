@@ -339,15 +339,26 @@ try {
   if (process.env.PREBOOKING_NAME_PROMPT_ONLY === '1') {
     cardStatusError = null
     const heading = page.getByRole('heading', { name: 'I need the patient’s first name and surname' })
+    async function verifyPromptFocus(prompt) {
+      await prompt.waitFor()
+      await page.waitForFunction(text => {
+        const node = document.activeElement
+        if (node?.textContent !== text || node?.tagName !== 'H2') return false
+        const rect = node.getBoundingClientRect()
+        return rect.top >= 0 && rect.bottom <= window.innerHeight
+      }, await prompt.textContent(), { timeout: 3000 })
+    }
     await page.getByLabel('Member ID').fill('SYNTHETIC-MEDICARE-NAME-RETRY')
     assert.equal(await heading.count(), 0)
     await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
     await heading.waitFor()
+    await verifyPromptFocus(heading)
     assert.ok(await heading.evaluate(node => parseFloat(getComputedStyle(node).fontSize) >= 24))
     assert.ok(await heading.evaluate(node => Boolean(node.compareDocumentPosition(document.querySelector('.prebooking-arrival-card')) & Node.DOCUMENT_POSITION_FOLLOWING)))
     await page.getByRole('button', { name: 'Retry secure patient information link' }).click()
     const link = page.getByRole('link', { name: 'Enter first name and surname' })
     await link.waitFor()
+    await verifyPromptFocus(heading)
     assert.equal(await link.getAttribute('href'), '/1234567893/synthetic-secure-link')
     assert.equal(cardLinkRetries, 1)
     assert.equal(checks, 1)
@@ -356,7 +367,14 @@ try {
     await page.getByRole('button', { name: /Check insurance and estimate visit|Update estimate/ }).click()
     const surname = page.getByRole('heading', { name: 'I need the patient’s surname' })
     await surname.waitFor()
-    await page.getByRole('link', { name: 'Enter surname' }).waitFor()
+    await verifyPromptFocus(surname)
+    const surnameLink = page.getByRole('link', { name: 'Enter surname' })
+    await surnameLink.waitFor()
+    await surnameLink.focus()
+    const previousPolls = cardStatusPolls
+    await page.waitForTimeout(8500)
+    assert.ok(cardStatusPolls > previousPolls, 'expected an identity continuation status poll')
+    assert.ok(await surnameLink.evaluate(node => document.activeElement === node), 'polling stole focus from the continuation link')
     assert.equal(await heading.count(), 0)
     cardStatusState = 'checking'
     await page.getByText('Patient information received. ClinicForce is checking insurance coverage.').waitFor({timeout: 12000})
@@ -364,6 +382,7 @@ try {
     cardStatusState = 'complete'
     await page.getByText('$12.34', { exact: true }).first().waitFor({timeout: 12000})
     assert.equal(await surname.count(), 0)
+    await page.waitForFunction(() => document.activeElement?.matches('.prebooking-arrival-card'))
     assert.equal(checks, 2)
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
     console.log('PASS: prominent missing-name request, same secure continuation, pending state and completed estimate')

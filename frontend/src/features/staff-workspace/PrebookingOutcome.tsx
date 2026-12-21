@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { request } from '../../services/api/client'
 import type { StaffIntake } from '../../services/api/staff-contracts'
 import type { PrebookingEstimate, PrebookingPlan } from '../../services/api/prebooking-eligibility'
@@ -30,6 +30,10 @@ function CardLinkUnavailable({
 }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const prompt = useRef<HTMLHeadingElement>(null)
+  useEffect(() => {
+    if (nameRequirement) prompt.current?.focus()
+  }, [nameRequirement])
   async function retry() {
     if (!result.card_link_retry_token || busy) return
     setBusy(true)
@@ -52,7 +56,9 @@ function CardLinkUnavailable({
     <section className="staff-panel" aria-label="Secure patient information request unavailable">
       {nameRequirement && (
         <>
-          <h2 className="prebooking-required-name">I need the patient’s {nameRequirement}</h2>
+          <h2 className="prebooking-required-name" ref={prompt} tabIndex={-1}>
+            I need the patient’s {nameRequirement}
+          </h2>
           <p>
             Medicare requires the missing name before verifying coverage and the deductible. A card
             upload is optional.
@@ -119,6 +125,7 @@ export default function PrebookingOutcome(props: Props) {
         <StaffPrebookingResult
           result={result}
           plan={plan}
+          focusCollection={!nameRequirement}
           safety={props.safety}
           onEstimate={props.onEstimate}
         />

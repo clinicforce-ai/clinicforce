@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ApiError } from '../../services/api/client'
 import {
   getPrebookingCardRecovery,
@@ -51,6 +51,11 @@ export default function PrebookingCardRecovery({
   const [retryCount, setRetryCount] = useState(0)
   const linkId = recovery.link_id
   const askForName = nameRequirement && state === 'awaiting_card'
+  const prompt = useRef<HTMLHeadingElement>(null)
+
+  useEffect(() => {
+    if (nameRequirement) prompt.current?.focus()
+  }, [nameRequirement])
 
   useEffect(() => {
     let active = true
@@ -103,7 +108,11 @@ export default function PrebookingCardRecovery({
       className="staff-panel prebooking-card-request"
       aria-label="Secure patient insurance information"
     >
-      <h2 className={askForName ? 'prebooking-required-name' : undefined}>
+      <h2
+        className={askForName ? 'prebooking-required-name' : undefined}
+        ref={askForName ? prompt : undefined}
+        tabIndex={askForName ? -1 : undefined}
+      >
         {askForName ? `I need the patient’s ${nameRequirement}` : 'Patient insurance information'}
       </h2>
       <p role="status">

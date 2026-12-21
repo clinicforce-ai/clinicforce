@@ -26,6 +26,7 @@ export default function PrebookingAmount({
   scenario,
   collectionBasis,
   staffDecisionLabel,
+  autoFocus = true,
 }: {
   amount: number | null
   message: string
@@ -37,6 +38,7 @@ export default function PrebookingAmount({
   scenario?: PrebookingEstimate['collection']['scenario']
   collectionBasis?: string
   staffDecisionLabel?: string
+  autoFocus?: boolean
 }) {
   const card = useRef<HTMLDivElement>(null)
   const deferred = decision === 'deferred' || decision === 'hold'
@@ -69,8 +71,8 @@ export default function PrebookingAmount({
           : 'Amount to pay at the visit'
 
   useEffect(() => {
-    card.current?.focus()
-  }, [])
+    if (autoFocus) card.current?.focus()
+  }, [autoFocus])
 
   return (
     <div
