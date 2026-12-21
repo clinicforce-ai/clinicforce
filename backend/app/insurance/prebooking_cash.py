@@ -112,13 +112,15 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
         }.get(status, "unverified")
         low, high = result.get("patient_min_cents"), result.get("patient_max_cents")
         invariant_share = collection.pop("_invariant_share_cents", None)
+        reference_unresolved = (deferred and result.get("estimate_status") == "conditional"
+                                and "clinic_rate" in (result.get("financial_gaps") or []))
         collection["estimated_patient_responsibility_cents"] = (
             collection["amount_cents"] if collection["decision"] == "self_pay" else
             invariant_share if basis == "invariant_service_share" and result["eligibility_verification"] == "verified_active"
                 and type(invariant_share) is int else
             high + (collection.get("balance_billing_cents") or 0) if result["eligibility_verification"] == "verified_active"
                 and (result.get("estimate_status") in {"priced", "conditional"} or basis == "out_of_pocket_limit")
-                and type(high) is int and low == high else None)
+                and type(high) is int and low == high and not reference_unresolved else None)
         result.setdefault("financial_gaps", [])
         if (collection["decision"] == "deferred" and result["eligibility_verification"] != "verified_active"
                 and not result["financial_gaps"] and result.get("recovery_reason")):

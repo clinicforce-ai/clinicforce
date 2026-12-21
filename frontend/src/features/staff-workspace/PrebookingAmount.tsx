@@ -20,6 +20,7 @@ export default function PrebookingAmount({
   message,
   decision,
   responsibility,
+  conditionalResponsibility,
   eligibility,
   scenario,
   collectionBasis,
@@ -29,6 +30,7 @@ export default function PrebookingAmount({
   message: string
   decision?: CollectionDecision
   responsibility?: number | null
+  conditionalResponsibility?: number | null
   eligibility?: EligibilityVerification
   scenario?: PrebookingEstimate['collection']['scenario']
   collectionBasis?: string
@@ -87,6 +89,12 @@ export default function PrebookingAmount({
         </span>
       ) : (
         collectionBasis && status && <span>{status}</span>
+      )}
+      {!staffDecisionLabel && conditionalResponsibility != null && (
+        <small>
+          Conditional patient share estimate {currency.format(conditionalResponsibility / 100)}.
+          Final liability remains unverified.
+        </small>
       )}
       {!staffDecisionLabel && deferred && responsibility != null && (
         <small>Estimated patient share {currency.format(responsibility / 100)}</small>

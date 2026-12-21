@@ -33,6 +33,7 @@ type Decision = {
   amount_cents: number | null
   decision: CollectionDecision
   estimated_patient_responsibility_cents?: number | null
+  conditional_patient_share_cents?: number | null
   eligibility_verification?: EligibilityVerification
   message: string
   question?: string
@@ -206,6 +207,7 @@ export default function PatientPrebooking({ clinicNpi }: { clinicNpi: string }) 
           message={completedResult.message}
           decision={completedResult.decision}
           responsibility={completedResult.estimated_patient_responsibility_cents}
+          conditionalResponsibility={completedResult.conditional_patient_share_cents}
           eligibility={completedResult.eligibility_verification}
         />
       )}

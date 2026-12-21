@@ -305,3 +305,19 @@ def test_rejected_verified_route_escalates_to_stedi_after_electronic_recovery():
     assert "support@stedi.com" in support["action"]
     assert "ec_synthetic-79" in support["value_to_check"]
     assert any(step["why"] == "patient_identity" for step in result["next_steps"])
+
+
+def test_conditional_reference_is_not_complete_patient_liability(monkeypatch):
+    from app.api.routers.patient_prebooking import _patient_view
+    from app.insurance import prebooking_reference_pricing
+    monkeypatch.setattr(prebooking_reference_pricing, 'references', lambda *_: ([], False))
+    planned = {'coverage': {'status': 'active_today'}, 'network_status': 'in_network',
+               'estimate_status': 'conditional', 'patient_min_cents': 12345, 'patient_max_cents': 12345,
+               'financial_gaps': ['clinic_rate'], 'collection': {'amount_cents': None, 'reason': 'Await applicable allowance.'}}
+    result = prebooking_cash.finalize(planned, 'primary', {'stediId': '84980', 'displayName': 'Blue Cross and Blue Shield of Texas'},
+                                      '2026-12-21', [])
+    assert result['collection']['decision'] == 'deferred'
+    assert result['collection']['amount_cents'] == 0
+    assert result['collection']['estimated_patient_responsibility_cents'] is None
+    assert _patient_view(result, 'Example')['conditional_patient_share_cents'] == 12345
+    assert result['patient_min_cents'] == result['patient_max_cents'] == 12345

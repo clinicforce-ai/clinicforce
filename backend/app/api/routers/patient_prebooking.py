@@ -61,6 +61,7 @@ class PatientPrebookingResult(BaseModel):
     recovery_pending: bool = False
     estimated_patient_responsibility_cents: int | None = Field(default=None, ge=0,
         description="Complete supported patient estimate. Null when responsibility is undetermined.")
+    conditional_patient_share_cents: int | None = Field(default=None, ge=0, description="Modeled patient share using an approved reference with unresolved actual allowance; distinct from complete responsibility and upfront collection.")
     eligibility_verification: Literal["verified_active", "verified_inactive", "rejected", "unverified"] = "unverified"
     decision: Literal["insured", "partial", "deposit", "self_pay", "protected", "deferred", "hold", "pending", "unavailable"]
     message: str
@@ -194,11 +195,16 @@ def _patient_view(result: dict, clinic_name: str) -> dict:
     }
     call = result.get("payer_call")
     contact = {key: call.get(key) for key in ("name", "phone", "questions")} if call else None
+    conditional = (result.get("patient_max_cents") if result.get("estimate_status") == "conditional"
+                   and collection.get("decision") == "deferred" and "clinic_rate" in (result.get("financial_gaps") or [])
+                   and result.get("patient_min_cents") == result.get("patient_max_cents")
+                   and collection.get("estimated_patient_responsibility_cents") is None else None)
     return {"clinic": clinic_name, "amount_cents": collection.get("amount_cents") or 0,
                          "recovery_job_id": result.get("recovery_job_id"),
                          "recovery_pending": result.get("recovery_pending", False),
                          "payer_contact": contact,
                          "estimated_patient_responsibility_cents": collection.get("estimated_patient_responsibility_cents"),
+                         "conditional_patient_share_cents": conditional,
                          "eligibility_verification": result.get("eligibility_verification", "unverified"),
                          "decision": collection["decision"], "basis": collection.get("basis") or collection["decision"], "message": messages[collection["decision"]],
                          "question": result.get("planning_question") or result.get("patient_question"),
