@@ -231,6 +231,8 @@ def guidance(result: dict, payer: dict, selected: list[dict], service_date: str,
              payload: dict | None = None, *, practice_id: str = "",
              secondary: dict | None = None, pos: str | None = None, medicare: dict | None = None) -> dict | None:
     collection = result.get("collection") or {}
+    if _stedi_support_dependency(result):
+        return None  # The unresolved rejection needs the clearinghouse, not a benefit estimate call.
     if (collection.get("amount_cents") is not None and collection.get("decision") not in {"deferred", "deposit", "partial"}
             or result.get("planning_provisional")
             or result.get("patient_question") or result.get("offer_patient_card")):
@@ -367,12 +369,36 @@ _LOCAL_ACTIONS = {
 }
 
 
+def _stedi_support_dependency(result: dict) -> bool:
+    recovery = result.get("eligibility_recovery") or {}
+    return (result.get("recovery_reason") in {"payer_route", "provider_access", "request_rejected"}
+            and recovery.get("route") == "verified"
+            and recovery.get("provider") in {"enrolled", "configured_no_enrollment_required", "enrollment_required"})
+
+
+def _support_step(result: dict) -> dict:
+    recovery = result.get("eligibility_recovery") or {}
+    if recovery.get("provider") == "enrollment_required":
+        question = "What action is required to complete the applicable provider enrollment for this eligibility route?"
+    else:
+        question = "Which request participant or route was rejected, and what verified field must change before resubmission?"
+    check_ids = [value for value in result.get("check_ids") or [] if re.fullmatch(r"ec_[A-Za-z0-9-]{1,80}", str(value))]
+    if check_ids:
+        question += f" Review Stedi transaction {check_ids[-1]} through the secure portal."
+    return {"why": "clearinghouse_dependency", "action": "Stedi Support (support@stedi.com) needs to resolve the rejection after the electronic payer and provider checks.",
+            "value_to_check": question + " Do not include patient identifiers or protected health information in email."}
+
+
 def next_steps(result: dict, payer_call: dict | None, *, uncertain: bool = False) -> list[dict]:
     keys = list(dict.fromkeys([*(result.get("financial_gaps") or []), result.get("recovery_reason")]))
     if uncertain:
         keys.insert(0, "uncertain_submission")
+    support_needed = _stedi_support_dependency(result)
     steps = [{"why": key, "action": _LOCAL_ACTIONS[key][0], "value_to_check": _LOCAL_ACTIONS[key][1]}
-             for key in dict.fromkeys(keys) if key in _LOCAL_ACTIONS]
+             for key in dict.fromkeys(keys) if key in _LOCAL_ACTIONS
+             and not (support_needed and key in {"payer_route", "provider_access", "request_rejected"})]
+    if support_needed:
+        steps.append(_support_step(result))
     if result.get("patient_question"):
         steps.append({"why": "visit_scope", "action": result["patient_question"], "value_to_check": "Planned services"})
     elif result.get("offer_patient_card") and not any("identity" in item["why"] for item in steps):

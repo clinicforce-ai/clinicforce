@@ -125,3 +125,49 @@ def finish_recovery(current, recovery, documents, diagnostics, evidence, generic
         "uncertain_submission": uncertain or bool(execution and "uncertain" in execution.transaction_states.values()),
         "attempts": recovery.attempts, "stop_reason": recovery.stop_reason,
     }
+
+
+_ELIGIBILITY_DEPENDENCIES = {
+    "patient_identity", "dependent_identity", "identity_not_found", "identity_conflict",
+    "identity_source_unavailable", "payer_identity_conflict", "provider_configuration", "provider_access",
+    "payer_route", "payer_unsupported", "payer_rejected", "payer_restricted", "request_rejected",
+    "uncertain_submission", "unsubmitted_request", "payer_unavailable", "throttled", "eligibility_disabled", "visit_date",
+    "evidence_fields_omitted", "incomplete_payer_evidence", "member_format",
+}
+
+
+def mark_unresolved_eligibility(result: dict) -> bool:
+    """A rejected or incomplete eligibility check supplies no financial collection decision."""
+    collection = result["collection"]
+    coverage = result.get("coverage") or {}
+    if (collection.get("decision") != "deferred" or not (
+            coverage.get("status") == "payer_rejected" or
+            coverage.get("status") in {"needs_review", "active_today"} and result.get("recovery_reason") in _ELIGIBILITY_DEPENDENCIES)):
+        return False
+    collection.update(amount_cents=None, basis="eligibility_unresolved", decision="unavailable",
+                      estimated_patient_responsibility_cents=None,
+                      reason="ClinicForce could not establish applicable eligibility. " + (
+                          coverage.get("message") or "The collection amount remains undetermined."))
+    result.update(estimate_status="needs_review", patient_min_cents=None, patient_max_cents=None)
+    return True
+
+
+def eligibility_recovery_details(details: dict) -> dict:
+    """Expose only the verification outcomes, never the underlying identifiers."""
+    outcomes = {source: details[f"_prebooking_{source}_recovery_outcome"] for source in
+                ("identity", "route", "provider", "discovery") if details.get(f"_prebooking_{source}_recovery_outcome")}
+    if (outcomes.get("identity") in {"missing", "conflict", "unavailable"}
+            and not (details.get("given_name") and details.get("family_name"))):
+        outcomes.setdefault("discovery", "verified_demographics_required")
+    return outcomes
+
+
+def needs_patient_card(details: dict, failure: str) -> bool:
+    identity_outcome = details.get("_prebooking_identity_recovery_outcome")
+    if details.get("_prebooking_payer_identity_conflict") or identity_outcome in {"missing", "conflict"}:
+        return True
+    if identity_outcome == "matched":
+        return False
+    if identity_outcome == "unavailable":
+        return not (details.get("given_name") and details.get("family_name"))
+    return failure in {"patient_identity", "dependent_identity"} or not (details.get("given_name") and details.get("family_name"))

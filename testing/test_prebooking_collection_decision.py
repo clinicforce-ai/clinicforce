@@ -33,26 +33,27 @@ def test_signed_blue_cross_policy_keeps_reference_and_only_collects_supported_co
     assert not result.get('deposit_lines')
 
 
-@pytest.mark.parametrize("reason,basis", [
-    ("identity_not_found", "clinic_identity_deferral"),
-    ("identity_conflict", "clinic_identity_deferral"),
-    ("identity_source_unavailable", "clinic_identity_deferral"),
-    ("provider_configuration", "clinic_claim_deferral"),
-    ("provider_access", "clinic_claim_deferral"),
-    ("payer_route", "clinic_claim_deferral"),
-    ("payer_unsupported", "clinic_claim_deferral"),
-    ("payer_rejected", "clinic_claim_deferral"),
-    ("uncertain_submission", "clinic_claim_deferral"),
-    ("visit_date", "clinic_claim_deferral"),
+@pytest.mark.parametrize("reason", [
+    "identity_not_found",
+    "identity_conflict",
+    "identity_source_unavailable",
+    "provider_configuration",
+    "provider_access",
+    "payer_route",
+    "payer_unsupported",
+    "payer_rejected",
+    "uncertain_submission",
+    "visit_date",
 ])
-def test_incomplete_prebooking_returns_claim_first_zero(reason, basis):
+def test_incomplete_eligibility_has_no_collection_decision(reason):
     payload = prebooking_cash.finalize({"coverage": {"status": "needs_review"},
         "patient_given_name": "", "patient_family_name": "", "recovery_reason": reason,
         "collection": {"amount_cents": None, "reason": "Evidence is incomplete."}},
         "primary", {"stediId": "JDNSN", "displayName": "Medicare"}, "2026-12-17", [])
-    assert payload["collection"]["amount_cents"] == 0
-    assert payload["collection"]["basis"] == basis
-    assert payload["collection"]["decision"] == "deferred"
+    assert payload["collection"]["amount_cents"] is None
+    assert payload["collection"]["basis"] == "eligibility_unresolved"
+    assert payload["collection"]["decision"] == "unavailable"
+    assert 'Collect $0' not in payload["collection"]["reason"]
     assert payload["collection"]["estimated_patient_responsibility_cents"] is None
     assert payload["eligibility_verification"] == "unverified"
     assert payload["financial_gaps"] == [reason]
@@ -277,9 +278,30 @@ def test_wellcare_texas_medical_evidence_gap_returns_verified_provider_contact()
         "patient_given_name": "Pat", "patient_family_name": "Example", "recovery_reason": "payer_identity_conflict",
         "collection": {"amount_cents": None, "reason": "No matched medical evidence."}},
         network_participation.NMCT_PRACTICE_ID, payer, "2026-12-18", [{"code": "95908", "units": 1}])
-    assert payload["collection"]["amount_cents"] == 0
+    assert payload["collection"]["amount_cents"] is None
+    assert payload["collection"]["decision"] == "unavailable"
     assert payload["collection"]["estimated_patient_responsibility_cents"] is None
     assert payload["payer_call"]["phone"] == "1-855-538-0454"
     assert payload["payer_call"]["source"] == prebooking_knowledge.SOURCES["wellcare_tx_medicare_provider"]
     assert "current member ID" in payload["payer_call"]["questions"][0]
     assert "active medical product" in payload["payer_call"]["questions"][1]
+
+
+def test_rejected_verified_route_escalates_to_stedi_after_electronic_recovery():
+    from app.insurance import prebooking
+
+    payer = {"stediId": "QDTRP", "displayName": "Blue Cross and Blue Shield of Texas"}
+    coverage = prebooking.evaluate({"errors": [{"code": "79", "followupAction": "Please Correct and Resubmit", "location": "PAYER"}]}, {}, "2026-12-20")
+    result = prebooking_cash.finalize({"coverage": coverage, "recovery_reason": "payer_route",
+        "eligibility_recovery": {"route": "verified", "provider": "configured_no_enrollment_required", "identity": "missing"},
+        "check_ids": ["ec_synthetic-79"], "offer_patient_card": True,
+        "collection": {"amount_cents": None, "basis": "needs_review", "reason": coverage["message"]}},
+        "primary", payer, "2026-12-20", [{"code": "99213", "units": 1}])
+    assert result["collection"]["amount_cents"] is None
+    assert result["collection"]["decision"] == "unavailable"
+    assert "clinic administrator" not in result["collection"]["reason"]
+    assert result["payer_call"] is None
+    support = next(step for step in result["next_steps"] if step["why"] == "clearinghouse_dependency")
+    assert "support@stedi.com" in support["action"]
+    assert "ec_synthetic-79" in support["value_to_check"]
+    assert any(step["why"] == "patient_identity" for step in result["next_steps"])

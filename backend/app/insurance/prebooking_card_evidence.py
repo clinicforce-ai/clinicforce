@@ -68,9 +68,10 @@ async def recover_stored(practice_id: str, details: dict, payer: dict) -> tuple[
     from app.api.routers.commercial_flow import commercial_previsit_card_hints
     matches = []
     unavailable = False
-    for patient in candidates:
-        card = await commercial_previsit_card_hints._read_card_hints({"practice_id": patient["practice_id"], "patient_id": patient["id"]},
-                                     patient.get("ecw_patient_id"))
+    cards = await asyncio.gather(*(commercial_previsit_card_hints._read_card_hints(
+        {"practice_id": patient["practice_id"], "patient_id": patient["id"]}, patient.get("ecw_patient_id"))
+        for patient in candidates))
+    for patient, card in zip(candidates, cards):
         fields = card.get("fields") or {}
         unavailable |= card.get("status") == "unavailable"
         if (card.get("status") != "read" or card.get("reference_only") or card.get("count") not in {1, 2}

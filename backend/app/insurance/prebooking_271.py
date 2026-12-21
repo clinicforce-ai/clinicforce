@@ -59,7 +59,7 @@ def rejection_rows(payload: dict) -> list[dict]:
         elif segment[0] == "EB" and location in {"SUBSCRIBER", "DEPENDENT"}:
             location += "_BENEFITS"
         elif (segment[0] == "AAA" and len(segment) > 4 and segment[1] == "N"
-                and re.fullmatch(r"\d{2}", segment[3])):
+                and re.fullmatch(r"[A-Z0-9]{2}", segment[3])):
             rows.append({"code": segment[3], "location": location, "followupAction": segment[4]})
     return rows
 

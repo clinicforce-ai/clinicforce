@@ -603,3 +603,215 @@ def test_raw_aaa_do_not_resubmit_overrides_permission_in_structured_error():
     reply = asyncio.run(prebooking_recovery.check(gateway, PERSON, PAYER, {"npi": NPI}, DAY, [], retry=True))
     gateway.check.assert_awaited_once()
     assert not prebooking_recovery._retryable(reply)
+
+
+@pytest.mark.parametrize("code,location", [("79", "PAYER"), ("15", "SUBSCRIBER"), ("33", "SUBSCRIBER")])
+def test_correctable_nameless_rejection_recovers_identity_then_discovers_policy(monkeypatch, code, location):
+    from testing.test_prebooking_financial_agent import PERSON, PAYER, DAY, NPI, payer_response
+    from app.insurance import prebooking_identity, prebooking_identity_recovery, prebooking_agent
+
+    entered = {**PERSON, "given_name": "", "family_name": "", "relationship": "self"}
+    rejected = {"outcome": "payer_error", "payload": {"errors": [
+        {"code": code, "location": location, "followupAction": "C"}]}}
+    resolved = AsyncMock(return_value=prebooking_identity.Resolution("matched", {**PERSON, "relationship": "self"}))
+    monkeypatch.setattr(prebooking_identity_recovery, "discover", resolved)
+    monkeypatch.setattr(prebooking_identity, "resolve", AsyncMock(return_value=prebooking_identity.Resolution("missing")))
+    monkeypatch.setattr(prebooking_recovery.prebooking_card_evidence, "recover", AsyncMock(return_value=None))
+    monkeypatch.setattr(prebooking_recovery.stedi_payers, "search_payer", AsyncMock(return_value=PAYER))
+    alternate = {**PAYER, "stediId": "ALTERNATE"}
+    async def discover(details, *_, **__):
+        assert details["given_name"] == PERSON["given_name"]
+        assert details["family_name"] == PERSON["family_name"]
+        return {**details, "member_id": "CORRECTED"}, alternate
+    discovery = AsyncMock(side_effect=discover)
+    monkeypatch.setattr(prebooking_recovery, "discover", discovery)
+    verified = payer_response("30")
+    verified.update(payerId="ALTERNATE")
+    verified["subscriber"]["memberId"] = "CORRECTED"
+    checks = AsyncMock(side_effect=[({"npi": NPI}, rejected), ({"npi": NPI}, {"outcome": "complete", "payload": verified})])
+    monkeypatch.setattr(prebooking_recovery, "general_check", checks)
+    monkeypatch.setattr(prebooking_agent, "_choose", lambda names, _: "search_clinic_identity" if "search_clinic_identity" in names else names[0])
+    result = asyncio.run(prebooking_recovery.recover(None, entered, dict(entered), PAYER, {"npi": NPI}, rejected, [],
+        practice_id="clinic", rendering_npi=NPI, billing_npi=NPI, api_key="synthetic", service_date=DAY,
+        today=DAY, inquiry_date=DAY, origin_ip_chain=None, trial_coverage="payer_rejected", discovery_used=False,
+        can_read_clinic_identity=True, staff_check=True, on_start=lambda: None))
+    assert resolved.await_count == 1
+    assert discovery.await_count == 1 and checks.await_count == 2
+    assert result and result[0]["member_id"] == "CORRECTED" and result[1]["stediId"] == "ALTERNATE"
+    assert entered["given_name"] == PERSON["given_name"]
+
+
+def test_correctable_route_rejection_verifies_directory_without_unchanged_retry(monkeypatch):
+    from testing.test_prebooking_financial_agent import PERSON, PAYER, DAY, NPI
+    from app.insurance import prebooking_identity, prebooking_identity_recovery, prebooking_agent
+
+    entered = {**PERSON, "given_name": "", "family_name": "", "relationship": "self"}
+    rejected = {"outcome": "payer_error", "payload": {"errors": [
+        {"code": "79", "location": "PAYER", "followupAction": "C"}]}}
+    resolution = AsyncMock(return_value=prebooking_identity.Resolution("missing"))
+    monkeypatch.setattr(prebooking_identity_recovery, "discover", resolution)
+    monkeypatch.setattr(prebooking_identity, "resolve", resolution)
+    monkeypatch.setattr(prebooking_recovery.prebooking_card_evidence, "recover", AsyncMock(return_value=None))
+    directory = AsyncMock(return_value=PAYER)
+    monkeypatch.setattr(prebooking_recovery.stedi_payers, "search_payer", directory)
+    checks = AsyncMock()
+    monkeypatch.setattr(prebooking_recovery, "general_check", checks)
+    discovery = AsyncMock()
+    monkeypatch.setattr(prebooking_recovery, "discover", discovery)
+    monkeypatch.setattr(prebooking_agent, "_choose", lambda names, _: names[0])
+    result = asyncio.run(prebooking_recovery.recover(None, entered, dict(entered), PAYER, {"npi": NPI}, rejected, [],
+        practice_id="clinic", rendering_npi=NPI, billing_npi=NPI, api_key="synthetic", service_date=DAY,
+        today=DAY, inquiry_date=DAY, origin_ip_chain=None, trial_coverage="payer_rejected", discovery_used=False,
+        can_read_clinic_identity=True, staff_check=True, on_start=lambda: None))
+    assert result is None
+    assert directory.await_count == 1
+    assert entered["_prebooking_route_recovery_outcome"] == "verified"
+    assert entered["_prebooking_identity_recovery_outcome"] == "missing"
+    assert checks.await_count == discovery.await_count == 0
+
+
+def test_correctable_commercial_recovery_can_use_exact_live_ecw_policy(monkeypatch):
+    from testing.test_prebooking_financial_agent import PERSON, PAYER, DAY
+    from app.insurance import prebooking_identity, prebooking_identity_recovery as recovery
+
+    entered = {**PERSON, "given_name": "", "family_name": "", "relationship": "self"}
+    expected = {**PERSON, "relationship": "self", "source": {"_patient_id": "bound-chart"}}
+    monkeypatch.setattr(recovery.prebooking_identity, "resolve", AsyncMock(return_value=prebooking_identity.Resolution("missing")))
+    monkeypatch.setattr(recovery.ecw_backend, "configured", lambda: True)
+    monkeypatch.setattr(recovery.prebooking_ecw_index, "secret_key", lambda: None)
+    monkeypatch.setattr(recovery, "exact_ecw_policy", AsyncMock(return_value=(None, "ecw_member_search_not_advertised")))
+    monkeypatch.setattr(recovery.prebooking_card_evidence, "recover", AsyncMock(return_value=None))
+    monkeypatch.setattr(recovery.prebooking_card_evidence, "recover_stored", AsyncMock(return_value=(None, "card_match_missing")))
+    monkeypatch.setattr(recovery.prebooking_diagnostics, "read", lambda: {})
+    live = AsyncMock(return_value=(expected, "identity_verified"))
+    monkeypatch.setattr(recovery.prebooking_live_identity, "resolve", live)
+    monkeypatch.setattr(recovery.prebooking_agent, "_choose", lambda names, _: names[0])
+    result = asyncio.run(recovery.discover("clinic", entered, PAYER, DAY, allow_demographic_fallback=True))
+    assert live.await_count == 1 and result.outcome == "matched"
+    assert result.details["given_name"] == PERSON["given_name"] and result.policy == expected
+
+
+def test_correctable_provider_required_data_uses_only_verified_context_tin(monkeypatch):
+    from testing.test_prebooking_financial_agent import PERSON, PAYER, DAY, NPI, payer_response
+    from app.insurance import prebooking_agent, prebooking_identity
+
+    rejected = {"outcome": "payer_error", "payload": {"errors": [
+        {"code": "15", "location": "PROVIDER", "followupAction": "C"}]}}
+    monkeypatch.setattr(prebooking_recovery.stedi_payers, "search_payer", AsyncMock(return_value=PAYER))
+    monkeypatch.setattr(prebooking_identity, "resolve", AsyncMock(return_value=prebooking_identity.Resolution("missing")))
+    monkeypatch.setattr(prebooking_recovery, "discover", AsyncMock(return_value=None))
+    monkeypatch.setattr(prebooking_agent, "_choose", lambda names, _: names[0])
+    client = SimpleNamespace(check=AsyncMock(return_value={"outcome": "complete", "payload": payer_response("30")}))
+    result = asyncio.run(prebooking_recovery.recover(client, dict(PERSON), dict(PERSON), PAYER, {"npi": NPI}, rejected, [],
+        practice_id="clinic", rendering_npi=NPI, billing_npi=NPI, api_key="synthetic", service_date=DAY,
+        today=DAY, inquiry_date=DAY, origin_ip_chain=None, trial_coverage="payer_rejected", discovery_used=False,
+        can_read_clinic_identity=True, staff_check=True, on_start=lambda: None,
+        provider_context={"rendering_npi": NPI, "tin": "000000001"}))
+    assert result and client.check.await_count == 1
+    assert client.check.await_args.args[0]["provider"] == {"npi": NPI, "tin": "000000001"}
+
+
+def test_discovery_replacement_requires_payer_and_provider_bound_confirmation(monkeypatch):
+    from testing.test_prebooking_financial_agent import PERSON, PAYER, DAY, NPI, payer_response
+    from app.insurance import prebooking_identity, prebooking_agent
+
+    neutral = {"outcome": "payer_error", "payload": {"errors": [
+        {"code": "75", "location": "SUBSCRIBER", "followupAction": "C"}]}}
+    alternate = {**PAYER, "stediId": "NEW-PAYER"}
+    entered = dict(PERSON)
+    monkeypatch.setattr(prebooking_recovery.prebooking_card_evidence, "recover", AsyncMock(return_value=None))
+    monkeypatch.setattr(prebooking_identity, "resolve", AsyncMock(return_value=prebooking_identity.Resolution("missing")))
+    monkeypatch.setattr(prebooking_recovery, "discover", AsyncMock(return_value=(PERSON, alternate)))
+    monkeypatch.setattr(prebooking_agent, "_choose", lambda names, _: names[0])
+    # A patient-bound active 271 on the old route cannot verify the newly discovered policy.
+    check = AsyncMock(return_value=({"npi": NPI}, {"outcome": "complete", "payload": payer_response("30")}))
+    monkeypatch.setattr(prebooking_recovery, "general_check", check)
+    result = asyncio.run(prebooking_recovery.recover(None, entered, dict(PERSON), PAYER, {"npi": NPI}, neutral, [],
+        practice_id="clinic", rendering_npi=NPI, billing_npi=NPI, api_key="synthetic", service_date=DAY,
+        today=DAY, inquiry_date=DAY, origin_ip_chain=None, trial_coverage="payer_rejected", discovery_used=False,
+        can_read_clinic_identity=False, staff_check=True, on_start=lambda: None))
+    assert result is None and check.await_count == 1
+    assert entered["_prebooking_discovery_recovery_outcome"] == "candidate"
+
+
+def test_named_correctable_route_research_never_resubmits_only_a_directory_alias(monkeypatch):
+    from testing.test_prebooking_financial_agent import PERSON, PAYER, DAY, NPI
+    from app.insurance import prebooking_identity, prebooking_identity_recovery, prebooking_agent
+
+    rejected = {"outcome": "payer_error", "payload": {"errors": [
+        {"code": "79", "location": "PAYER", "followupAction": "C"}]}}
+    entered = {**PERSON, "relationship": "self"}
+    canonical = {**PAYER, "stediId": "CANONICAL", "primaryPayerId": PAYER["stediId"]}
+    resolution = AsyncMock(return_value=prebooking_identity.Resolution("matched", dict(entered)))
+    monkeypatch.setattr(prebooking_identity_recovery, "discover", resolution)
+    monkeypatch.setattr(prebooking_recovery.stedi_payers, "search_payer", AsyncMock(return_value=canonical))
+    # Even if discovery returned the canonical ID for the same policy, a second
+    # paid eligibility call would have the identical effective request scope.
+    monkeypatch.setattr(prebooking_recovery, "discover", AsyncMock(return_value=(dict(entered), canonical)))
+    monkeypatch.setattr(prebooking_agent, "_choose", lambda names, _: names[0])
+    check = AsyncMock()
+    monkeypatch.setattr(prebooking_recovery, "general_check", check)
+    result = asyncio.run(prebooking_recovery.recover(None, entered, dict(entered), PAYER, {"npi": NPI}, rejected, [],
+        practice_id="clinic", rendering_npi=NPI, billing_npi=NPI, api_key="synthetic", service_date=DAY,
+        today=DAY, inquiry_date=DAY, origin_ip_chain=None, trial_coverage="payer_rejected", discovery_used=False,
+        can_read_clinic_identity=True, staff_check=True, on_start=lambda: None))
+    assert result is None and check.await_count == 0
+    assert entered["_prebooking_route_recovery_outcome"] == "verified"
+    assert entered["_prebooking_identity_recovery_outcome"] == "matched"
+    assert resolution.await_count == 1 and resolution.await_args.kwargs["allow_demographic_fallback"]
+
+
+def test_chart_locators_use_bounded_independent_exact_queries(monkeypatch):
+    """A combined historical UNION can time out before returning a known chart."""
+    from contextlib import contextmanager
+    from app.core import patient_store, prebooking_identity_store as store
+    from psycopg.errors import QueryCanceled
+
+    queries = []
+    class Database:
+        def execute(self, query, params=()):
+            if "SET LOCAL" in query:
+                return self
+            if "UNION ALL" in query:
+                raise QueryCanceled("combined chart candidate scan exceeded its deadline")
+            queries.append((query, params))
+            self.rows = ([{"chart": "clinic-chart"}] if "staff_patients" in query else
+                         [{"chart": "clinic-chart"}, {"chart": "historical-chart"}] if len(queries) == 2 else [])
+            return self
+        def fetchall(self):
+            return self.rows
+    @contextmanager
+    def connection():
+        yield Database()
+
+    monkeypatch.setattr(patient_store, "_connection", connection)
+    assert store.chart_candidates(["practice"], "Example-123", "1980-01-01", 5) == ["clinic-chart", "historical-chart"]
+    assert len(queries) == 5
+    assert all(params[-1] == 5 for _, params in queries)
+
+
+def test_correctable_commercial_stored_card_can_finish_document_read(monkeypatch):
+    from testing.test_prebooking_financial_agent import PERSON, PAYER, DAY
+    from app.insurance import prebooking_identity, prebooking_identity_recovery as recovery
+
+    entered = {**PERSON, "given_name": "", "family_name": "", "relationship": "self"}
+    found = {"given_name": PERSON["given_name"], "family_name": PERSON["family_name"], "relationship": "self"}
+    monkeypatch.setattr(recovery.prebooking_identity, "resolve", AsyncMock(return_value=prebooking_identity.Resolution("missing")))
+    monkeypatch.setattr(recovery.ecw_backend, "configured", lambda: False)
+    monkeypatch.setattr(recovery.prebooking_ecw_index, "secret_key", lambda: None)
+    monkeypatch.setattr(recovery, "exact_ecw_policy", AsyncMock(return_value=(None, "ecw_member_search_not_advertised")))
+    monkeypatch.setattr(recovery.prebooking_card_evidence, "recover", AsyncMock(return_value=None))
+    monkeypatch.setattr(recovery.prebooking_card_evidence, "recover_stored", AsyncMock(return_value=(found, "identity_verified")))
+    monkeypatch.setattr(recovery.prebooking_agent, "_choose", lambda names, _: names[0])
+    bounded_wait = asyncio.wait_for
+
+    async def simulate_document_latency(operation, timeout):
+        if operation.__qualname__.endswith("cards.<locals>.read") and timeout < 35:
+            operation.close()
+            raise TimeoutError
+        return await bounded_wait(operation, timeout)
+
+    monkeypatch.setattr(recovery.asyncio, "wait_for", simulate_document_latency)
+    result = asyncio.run(recovery.discover("clinic", entered, PAYER, DAY, allow_demographic_fallback=True))
+    assert result.outcome == "matched"
+    assert result.details == found

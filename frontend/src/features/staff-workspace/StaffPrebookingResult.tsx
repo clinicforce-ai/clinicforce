@@ -23,6 +23,66 @@ function issueText(issue: string) {
   return explanations[issue] || issue
 }
 
+const recoveryLabels: Record<string, { label: string; outcomes: Record<string, string> }> = {
+  route: {
+    label: 'Payer route',
+    outcomes: {
+      verified: 'Verified for electronic eligibility',
+      unsupported: 'Electronic eligibility unsupported',
+      unavailable: 'Verification unavailable',
+    },
+  },
+  provider: {
+    label: 'Provider access',
+    outcomes: {
+      configured_no_enrollment_required: 'Configured; enrollment not required',
+      enrolled: 'Enrollment verified',
+      enrollment_required: 'Enrollment required',
+      invalid_configuration: 'Configuration could not be verified',
+      unavailable: 'Verification unavailable',
+    },
+  },
+  identity: {
+    label: 'Patient identity',
+    outcomes: {
+      matched: 'Verified in authorized records',
+      missing: 'No verified identity found',
+      conflict: 'Conflicting identity evidence',
+      unavailable: 'No match; a source was unavailable',
+    },
+  },
+  discovery: {
+    label: 'Insurance Discovery',
+    outcomes: {
+      verified_demographics_required: 'Verified first and last name required',
+      no_verified_replacement: 'No verified replacement coverage',
+      candidate: 'Candidate coverage needs validation',
+      verified: 'Replacement coverage verified',
+    },
+  },
+}
+
+function EligibilityRecoveryDetails({
+  recovery,
+}: {
+  recovery: PrebookingEstimate['eligibility_recovery']
+}) {
+  const checks = Object.entries(recoveryLabels).flatMap(([key, { label, outcomes }]) => {
+    const status = recovery?.[key as keyof NonNullable<typeof recovery>]
+    return status && outcomes[status] ? [{ label, text: outcomes[status] }] : []
+  })
+  return checks.length ? (
+    <div className="prebooking-status-row" aria-label="Eligibility recovery checks">
+      {checks.map(({ label, text }) => (
+        <div key={label}>
+          <span>{label}</span>
+          <strong>{text}</strong>
+        </div>
+      ))}
+    </div>
+  ) : null
+}
+
 export default function StaffPrebookingResult({
   result,
   plan,
@@ -34,6 +94,7 @@ export default function StaffPrebookingResult({
   safety?: ReactNode
   onEstimate: (estimate: PrebookingEstimate) => void
 }) {
+  const unresolvedEligibility = result.collection.basis === 'eligibility_unresolved'
   const labels = new Map(
     plan.groups.flatMap((group) => group.codes.map((item) => [item.code, item.label] as const)),
   )
@@ -115,22 +176,34 @@ export default function StaffPrebookingResult({
     <section className="staff-panel prebooking-result" aria-labelledby="prebooking-result-title">
       <header className="prebooking-result-header">
         <div>
-          <h2 id="prebooking-result-title">Financial results</h2>
+          <h2 id="prebooking-result-title">
+            {unresolvedEligibility ? 'Eligibility recovery outcome' : 'Financial results'}
+          </h2>
           <p className="staff-small staff-muted">
             {result.payer}
             {result.plan_name ? ` · ${result.plan_name}` : ''} · Checked for {result.checked_on}
           </p>
         </div>
       </header>
-      <PrebookingAmount
-        staffDecisionLabel={resultLabel}
-        amount={result.collection.amount_cents}
-        message={result.collection.reason}
-        decision={result.collection.decision}
-        scenario={result.collection.scenario}
-        responsibility={result.collection.estimated_patient_responsibility_cents}
-        collectionBasis={result.collection.basis}
-      />
+      {unresolvedEligibility ? (
+        <div role="alert" className="prebooking-unavailable">
+          <strong>Collection amount undetermined</strong>
+          <span>{result.collection.reason}</span>
+        </div>
+      ) : (
+        <PrebookingAmount
+          staffDecisionLabel={resultLabel}
+          amount={result.collection.amount_cents}
+          message={result.collection.reason}
+          decision={result.collection.decision}
+          scenario={result.collection.scenario}
+          responsibility={result.collection.estimated_patient_responsibility_cents}
+          collectionBasis={result.collection.basis}
+        />
+      )}
+      {unresolvedEligibility && (
+        <EligibilityRecoveryDetails recovery={result.eligibility_recovery} />
+      )}
       {safety}
       {result.planning_provisional && (
         <p className="staff-alert" role="note">
@@ -139,36 +212,41 @@ export default function StaffPrebookingResult({
           details are confirmed and the insurer is checked again.
         </p>
       )}
-      <div className="prebooking-cost-grid">
-        <div className="prebooking-cost-card">
-          <span>Total estimated visit cost</span>
-          <strong>{money(result.allowed_total_cents)}</strong>
-          <small>
-            {!allowedCostAvailable
-              ? 'Applicable allowed cost could not be calculated.'
-              : result.network_status === 'out_of_network'
-                ? 'Payer allowance for selected services'
-                : result.lines.some((line) => isPrebookingRateReference(line.rate_basis))
-                  ? 'Estimated cost includes approved fee references'
-                  : 'Allowed cost for selected services'}
-          </small>
-        </div>
-        <div className="prebooking-cost-card is-patient">
-          <span>Estimated patient responsibility</span>
-          <strong>{patient || 'Not calculated'}</strong>
-          <small>
-            {patient
-              ? 'Estimated insured share before verified payments.'
-              : 'Complete member cost sharing is undetermined.'}
-          </small>
-        </div>
-      </div>
-      {!priced && result.issues[0] && result.issues[0] !== result.coverage.message && (
-        <div className="prebooking-unavailable" role="note">
-          <strong>Remaining estimate limitation</strong>
-          <span>{issueText(result.issues[0])}</span>
+      {!unresolvedEligibility && (
+        <div className="prebooking-cost-grid">
+          <div className="prebooking-cost-card">
+            <span>Total estimated visit cost</span>
+            <strong>{money(result.allowed_total_cents)}</strong>
+            <small>
+              {!allowedCostAvailable
+                ? 'Applicable allowed cost could not be calculated.'
+                : result.network_status === 'out_of_network'
+                  ? 'Payer allowance for selected services'
+                  : result.lines.some((line) => isPrebookingRateReference(line.rate_basis))
+                    ? 'Estimated cost includes approved fee references'
+                    : 'Allowed cost for selected services'}
+            </small>
+          </div>
+          <div className="prebooking-cost-card is-patient">
+            <span>Estimated patient responsibility</span>
+            <strong>{patient || 'Not calculated'}</strong>
+            <small>
+              {patient
+                ? 'Estimated insured share before verified payments.'
+                : 'Complete member cost sharing is undetermined.'}
+            </small>
+          </div>
         </div>
       )}
+      {!unresolvedEligibility &&
+        !priced &&
+        result.issues[0] &&
+        result.issues[0] !== result.coverage.message && (
+          <div className="prebooking-unavailable" role="note">
+            <strong>Remaining estimate limitation</strong>
+            <span>{issueText(result.issues[0])}</span>
+          </div>
+        )}
       <div className="prebooking-status-row">
         <div>
           <span>Coverage</span>
@@ -267,7 +345,7 @@ export default function StaffPrebookingResult({
           )}
         </section>
       )}
-      {chosenReferences.length > 0 && (
+      {!unresolvedEligibility && chosenReferences.length > 0 && (
         <div className="prebooking-cost-card" role="note">
           <span>Approved pricing references</span>
           <ul>
@@ -280,21 +358,25 @@ export default function StaffPrebookingResult({
           <small>These rates are references for planning or a refundable deposit.</small>
         </div>
       )}
-      {result.cash_reference && result.collection.basis !== 'refundable_clinic_deposit' && (
-        <div className="prebooking-cost-card" role="note">
-          <span>Clinic direct-pay price reference</span>
-          <strong>{money(result.cash_reference.amount_cents)}</strong>
-          <small>
-            {result.cash_reference.source}. This is not an insurer-verified patient share.
-          </small>
-        </div>
-      )}
+      {!unresolvedEligibility &&
+        result.cash_reference &&
+        result.collection.basis !== 'refundable_clinic_deposit' && (
+          <div className="prebooking-cost-card" role="note">
+            <span>Clinic direct-pay price reference</span>
+            <strong>{money(result.cash_reference.amount_cents)}</strong>
+            <small>
+              {result.cash_reference.source}. This is not an insurer-verified patient share.
+            </small>
+          </div>
+        )}
       {(result.next_steps?.length ?? 0) > 0 && (
         <section className="prebooking-review" aria-label="Steps to calculate collection">
           <h3>
-            {result.collection.decision === 'deposit'
-              ? 'What remains unverified for insurance'
-              : 'What is needed to calculate the amount'}
+            {unresolvedEligibility
+              ? 'What remains necessary to verify eligibility'
+              : result.collection.decision === 'deposit'
+                ? 'What remains unverified for insurance'
+                : 'What is needed to calculate the amount'}
           </h3>
           <ol>
             {result.next_steps?.map((step, index) => (

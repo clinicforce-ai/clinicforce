@@ -109,7 +109,7 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
       patient_given_name: 'Pat', patient_family_name: 'Example', patient_birth_date: '1980-01-01', patient_address: null,
       network_status: 'unknown', network_evidence: null, plan_name: null, plan_type: null, benefits: null, lines: [],
       allowed_total_cents: null, plan_total_cents: null, patient_min_cents: null, patient_max_cents: null,
-      collection: { amount_cents: 0, decision: 'deferred', basis: 'needs_review', reason: 'The administrator has no electronic eligibility route.', components: null },
+      collection: { amount_cents: null, decision: 'unavailable', basis: 'eligibility_unresolved', reason: 'The administrator has no electronic eligibility route.', components: null },
       stedi_eligibility_support: 'NOT_SUPPORTED', estimate_status: 'needs_review', issues: [],
       next_steps: [{ why: 'Insurance benefit unverified.', action: 'Configure a Stedi route.', value_to_check: 'Insured patient share.' }],
     } : copayOnly ? { coverage: { status: 'active_today', message: 'Synthetic active coverage.', coverage_start: null, coverage_end: null },
@@ -161,8 +161,9 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
       patient_min_cents: null, patient_max_cents: null,
       offer_patient_card: true, patient_card_clinic_npi: '1234567893',
       eligibility_verification: 'rejected',
+      eligibility_recovery: { route: 'verified', provider: 'configured_no_enrollment_required', identity: 'missing', discovery: 'verified_demographics_required' },
       payer_call: { name: 'Example Health', phone: '800-555-0130', script: 'Please tell me the office benefits and provide a call reference number.', question_impacts: [{ question: 'What is the member’s applicable specialist copay?', impact: 'A confirmed copay can establish the amount to collect at arrival.' }] },
-      collection: { amount_cents: 0, basis: 'clinic_claim_deferral', decision: 'deferred', reason: unexplained ? 'The amount to collect has not been calculated. Likely explanation (AI inference): the payer could not match the submitted policy.' : 'The amount to collect has not been calculated.', components: null },
+      collection: { amount_cents: null, basis: 'eligibility_unresolved', decision: 'unavailable', reason: unexplained ? 'The amount to collect has not been calculated. Likely explanation (AI inference): the payer could not match the submitted policy.' : 'The amount to collect has not been calculated.', components: null },
       estimate_status: 'needs_review', issues: [unexplained ? 'Likely explanation (AI inference): the payer could not match the submitted policy.' : 'The insurer rejected the birth date.'],
       next_steps: [{ why: 'Coverage is not confirmed.', action: 'Check the exact member details in Stedi.', value_to_check: 'Active coverage for the planned office visit.' }] }
     if (inquiry.member_id === 'SYNTHETIC-CLASSIFICATION') {
@@ -307,11 +308,15 @@ try {
   await page.getByRole('heading', { name: 'Example Health call guide' }).waitFor()
   assert.equal(plans, 1)
   assert.equal(checks, 1)
-  assert.match(await page.locator('.prebooking-status-row').innerText(), /rejected the birth date/)
-  assert.match(await page.locator('.prebooking-status-row').innerText(), /Cannot check member network/)
-  assert.match(await page.getByText('Total estimated visit cost', { exact: true }).locator('..').innerText(), /Not calculated/)
-  const deferred = page.getByText('Amount to collect at the visit', { exact: true }).locator('..')
-  assert.match(await deferred.innerText(), /\$0\.00/)
+  assert.match(await page.locator('.prebooking-status-row:not([aria-label])').innerText(), /rejected the birth date/)
+  assert.match(await page.locator('.prebooking-status-row:not([aria-label])').innerText(), /Cannot check member network/)
+  assert.equal(await page.getByText('Total estimated visit cost', { exact: true }).count(), 0)
+  const deferred = page.getByRole('alert').filter({ hasText: 'Collection amount undetermined' })
+  await page.getByText('Verified first and last name required').waitFor()
+  await page.getByText('No verified identity found').waitFor()
+  assert.equal(await deferred.count(), 1)
+  assert.equal(await page.getByText('Amount to collect at the visit', { exact: true }).count(), 0)
+  assert.equal(await page.getByText('Claim-first collection', { exact: true }).count(), 0)
   assert.equal(await page.getByRole('link', { name: 'Open secure patient card upload' }).getAttribute('href'),
     '/?prebooking=1234567893')
   assert.equal(await page.getByRole('link', { name: '800-555-0130' }).getAttribute('href'), 'tel:800-555-0130')
@@ -330,15 +335,15 @@ try {
   await page.getByLabel('Member ID').fill('SYNTHETIC-UNKNOWN')
   await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
   assert.equal(checks, 2)
-  assert.match(await page.locator('.prebooking-status-row').innerText(), /Insurer rejection code 99.*Likely explanation \(AI inference\)/)
+  assert.match(await page.locator('.prebooking-status-row:not([aria-label])').innerText(), /Insurer rejection code 99.*Likely explanation \(AI inference\)/)
   assert.match(await deferred.innerText(), /Likely explanation \(AI inference\)/)
 
   priced = true
   await page.getByLabel('Member ID').fill('SYNTHETIC2')
   await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
   await page.getByText('Synthetic NMCT participation.').waitFor()
-  assert.match(await page.locator('.prebooking-status-row').innerText(), /Plan type\s+PPO/)
-  assert.match(await page.locator('.prebooking-status-row').innerText(), /Source: NMCT confirmed product list/)
+  assert.match(await page.locator('.prebooking-status-row:not([aria-label])').innerText(), /Plan type\s+PPO/)
+  assert.match(await page.locator('.prebooking-status-row:not([aria-label])').innerText(), /Source: NMCT confirmed product list/)
   assert.equal(checks, 3)
   assert.equal(plans, 1)
   const totals = await page.locator('.prebooking-cost-grid').innerText()
@@ -444,9 +449,9 @@ try {
   await page.getByLabel('Insurance company').fill('SBMA')
   await page.getByRole('option', { name: /Example Administrator.*Stedi eligibility unavailable/ }).click()
   await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
-  await page.getByText('Claim-first collection', { exact: true }).waitFor()
-  assert.match(await page.getByRole('status').filter({ hasText: 'Amount to collect at the visit' }).innerText(), /\$0\.00/)
-  assert.match(await page.getByRole('status').filter({ hasText: 'Amount to collect at the visit' }).innerText(), /no electronic eligibility route/)
+  await page.getByRole('heading', { name: 'Eligibility recovery outcome' }).waitFor()
+  assert.equal(await page.getByText('Amount to collect at the visit', { exact: true }).count(), 0)
+  assert.match(await page.getByRole('alert').filter({ hasText: 'Collection amount undetermined' }).innerText(), /no electronic eligibility route/)
   multipleContexts = false
   await page.reload()
   await page.getByRole('button', { name: 'Check before booking' }).click()

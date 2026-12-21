@@ -171,7 +171,7 @@ def _patient_view(result: dict, clinic_name: str) -> dict:
     collection = result["collection"]
     if result.get("recovery_pending") or collection.get("decision") in {"pending", "unavailable"}:
         return {"clinic": clinic_name, "amount_cents": None, "decision": "pending" if result.get("recovery_pending") else "unavailable",
-                "basis": "recovery_in_progress" if result.get("recovery_pending") else "recovery_unavailable",
+                "basis": "recovery_in_progress" if result.get("recovery_pending") else collection.get("basis", "recovery_unavailable"),
                 "recovery_job_id": result.get("recovery_job_id"), "recovery_pending": result.get("recovery_pending", False),
                 "message": "ClinicForce is continuing this estimate in the background." if result.get("recovery_pending") else collection.get("reason")}
     messages = {

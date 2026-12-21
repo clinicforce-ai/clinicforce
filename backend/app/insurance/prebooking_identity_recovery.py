@@ -10,7 +10,7 @@ from psycopg import Error as DatabaseError
 
 from app.insurance import (ecw_backend, identity, prebooking_agent, prebooking_card_evidence,
                            prebooking_diagnostics, prebooking_ecw, prebooking_ecw_index, prebooking_identity,
-                           prebooking_live_identity, stedi_payers)
+                           prebooking_live_identity, prebooking_runtime, stedi_payers)
 from app.insurance.ecw.ecw_coverage import coverage_member_id
 from app.insurance.ecw.ecw_fields import _name, _reference
 
@@ -59,13 +59,14 @@ async def exact_ecw_policy(practice: str, details: dict, payer: dict, day: str) 
         return (matches[0], "identity_verified") if matches else (None, "identity_not_found")
 
 
-async def discover(practice: str, details: dict, payer: dict, day: str, *, confirmed_card: dict | None = None) -> prebooking_identity.Resolution:
+async def discover(practice: str, details: dict, payer: dict, day: str, *, confirmed_card: dict | None = None, allow_demographic_fallback: bool = False) -> prebooking_identity.Resolution:
     """Offer independent sources, then reconcile their exact patient-policy matches."""
     local = None
     ecw = None
     indexed = None
     live = None
-    use_live = stedi_payers.original_medicare_route(payer) and ecw_backend.configured()
+    use_fallbacks = stedi_payers.original_medicare_route(payer) or allow_demographic_fallback
+    use_live = use_fallbacks and ecw_backend.configured()
     use_index = (prebooking_ecw_index.network_participation.is_nmct_practice(practice)
                  and bool(prebooking_ecw_index.secret_key()) and ecw_backend.configured())
     card = None
@@ -108,12 +109,19 @@ async def discover(practice: str, details: dict, payer: dict, day: str, *, confi
             found = confirmed_card or await prebooking_card_evidence.recover(practice, details, payer, day)
             if found:
                 return found, "identity_verified"
-            if stedi_payers.original_medicare_route(payer):
+            if use_fallbacks:
                 return await prebooking_card_evidence.recover_stored(practice, details, payer)
             return None, "card_match_missing"
 
+        # Correctable rejections may require an eCW document retrieval and OCR.
+        # Let those existing bounded reads finish in the background, preserving
+        # the fast initial member-only commercial inquiry and remaining tool time.
+        budget = 8
+        if allow_demographic_fallback:
+            execution = prebooking_runtime.current.get()
+            budget = min(78, max(8, execution.seconds_left() - 12)) if execution else 78
         try:
-            card, code = await asyncio.wait_for(read(), 8)
+            card, code = await asyncio.wait_for(read(), budget)
         except (TimeoutError, httpx.HTTPError, DatabaseError, RuntimeError):
             code = "card_source_unavailable"
         classifications["read_card_evidence"] = code

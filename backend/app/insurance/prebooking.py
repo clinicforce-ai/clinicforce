@@ -27,6 +27,8 @@ def request_body(details: dict, payer: dict, provider: dict, *, service_type: st
         "subscriber": subscriber,
         "encounter": {"services": [{"system": "STC", "value": service_type}]},
     }
+    if provider.get("tin"):
+        body["provider"]["tin"] = provider["tin"]
     if provider.get("person_name"):
         body["provider"]["name"] = {"person": provider["person_name"]}
     elif provider.get("name"):
@@ -303,9 +305,9 @@ def evaluate(payload: dict, details: dict, service_date: str) -> dict:
             "76": "The insurer could not match the patient to this policy. Check the member ID on the current card.",
             "42": "The insurer's eligibility service is temporarily unavailable. Try the inquiry again later.",
             "80": "The insurer's eligibility service is temporarily unavailable. Try the inquiry again later.",
-            "41": "The insurer rejected this clinic's payer or provider access. The clinic administrator must review enrollment and the payer connection.",
-            "43": "The insurer rejected this clinic's payer or provider access. The clinic administrator must review enrollment and the payer connection.",
-            "79": "The insurer rejected this clinic's payer or provider access. The clinic administrator must review enrollment and the payer connection.",
+            "41": "The payer reported an authorization or access restriction for the inquiry.",
+            "43": "The payer could not identify the requesting provider.",
+            "79": "The payer or clearinghouse could not identify a participant or route this eligibility request (AAA 79).",
         }
         result.update(status="payer_rejected", message=next(
             (messages[code] for code in ("71", "72", "73", "75", "62", "63", "65", "67", "76", "42", "80", "41", "43", "79") if code in codes),
