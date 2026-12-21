@@ -513,3 +513,24 @@ def test_collection_questions_search_contract_restrictions_and_exceptions_togeth
     assert "shall not collect a deposit" in hits[0]["text"]
     assert "outstanding cost sharing" in hits[0]["text"]
     assert "Explanation of Estimate" in hits[0]["text"]
+
+
+def test_current_chart_plan_card_uses_shared_inspection_worker(monkeypatch):
+    from unittest.mock import AsyncMock
+    from app.insurance import ecw_backend, prebooking_ecw, v1_sources
+    from app.api.routers.commercial_flow import commercial_previsit_card_hints
+
+    details = {"given_name": "Test", "family_name": "Patient", "member_id": "X1Y2Z3A4", "birth_date": "1980-01-01"}
+    policy = {"source": {"_patient_id": "example-chart"}, "member_id": details["member_id"]}
+    cards = AsyncMock(return_value=[{"_content": b"example-card"}])
+    monkeypatch.setattr(ecw_backend, "insurance_cards", cards)
+    monkeypatch.setattr(commercial_previsit_card_hints, "_latest_ecw_card_set", lambda rows: rows)
+    monkeypatch.setattr(prebooking_ecw, "_demographic_policy", AsyncMock(side_effect=AssertionError("already bound")))
+    text = "Example Health\nTest A Patient\nMember ID: X1Y2Z3A4\nCMS H1234001\n"
+    monkeypatch.setattr(v1_sources, "read_pages", lambda *_args, **_kwargs: [(1, text)])
+    found = asyncio.run(prebooking_plan_identity.from_card("primary", details, {"displayName": "Example Health"},
+                             "2026-12-21", policy))
+    cards.assert_awaited_once_with("example-chart", include_bytes=True)
+    assert found["cms_plan_id"] == "H1234-001"
+    assert found["source"] == "ecw_card_visible"
+    assert found["policy"] == policy
