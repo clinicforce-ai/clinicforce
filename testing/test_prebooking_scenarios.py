@@ -390,11 +390,11 @@ def test_signed_blue_cross_permits_proven_contracted_share_not_unbound_reference
 
 def test_family_deductible_dependency_reuses_reported_balance():
     from app.insurance.prebooking_payer_call import _scoped_financial_questions
-    terms = {"network_status": "in_network", "deductible_applicability": "APPLIES",
+    terms = {"deductible_applicability": "APPLIES",
              "deductible_balance_scope": "family_rule_unverified",
              "accumulator_evidence": {"deductible": {"in_network": {"family": {
                  "annual_cents": 400000, "remaining_cents": 190703, "conflict": False}}}}}
-    [question] = _scoped_financial_questions({"lines": [{"code": "99213", "benefits": terms}]}, "deductible")
+    [question] = _scoped_financial_questions({"network_status": "in_network", "lines": [{"code": "99213", "benefits": terms}]}, "deductible")
     assert "$1,907.03 remaining" in question
     assert "aggregate or embedded" in question
     assert "if embedded" in question

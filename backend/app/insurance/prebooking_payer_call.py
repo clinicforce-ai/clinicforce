@@ -224,7 +224,7 @@ def _scoped_financial_questions(result: dict, key: str) -> list[str]:
                 text = "Does a copay apply in addition to the reported coinsurance, and is it per visit or per procedure?"
         elif key == "deductible":
             family = ((terms.get("accumulator_evidence") or {}).get("deductible") or {}).get(
-                terms.get("network_status"), {}).get("family", {})
+                terms.get("network_status") or result.get("network_status"), {}).get("family", {})
             if (terms.get("deductible_balance_scope") == "family_rule_unverified"
                     and not family.get("conflict") and type(family.get("remaining_cents")) is int):
                 remaining = family["remaining_cents"] / 100
@@ -349,7 +349,7 @@ def guidance(result: dict, payer: dict, selected: list[dict], service_date: str,
                 name = f"{name} member services"
                 source = next((item["url"] for item in research.get("sources", [])
                                if item.get("url", "").startswith("https://www.cms.gov/")), None)
-    if ("clinic_rate" in missing and payload and not entity
+    if (set(missing) & {"clinic_rate", "deductible", "out_of_pocket", "cost_sharing"} and payload and not entity
             and prebooking_knowledge.nmct_blue_cross_member_share(payer, practice_id, result.get("network_status"))
             and _bluecard_verifier(payload)):
         name, phone, source = ("BlueCard provider services", "1-800-676-2583",
