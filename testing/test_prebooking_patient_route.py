@@ -117,3 +117,22 @@ def test_documented_payer_families_supply_advisory_not_patient_identity(payer_na
     facts = routing_hypotheses({"member_id": "SYNTHETIC123", "birth_date": "1980-01-01"}, {"displayName": payer_name})
     assert facts and all(row['hypothesis'] and row['source'].startswith('https://') for row in facts)
     assert all('SYNTHETIC123' not in str(row) and '1980-01-01' not in str(row) for row in facts)
+
+
+@pytest.mark.parametrize('evidence_source,confirmed,name_matches,expected', [
+    ('card_ocr', True, True, True), ('patient_fields', True, True, False),
+    ('card_ocr', False, True, False), ('card_ocr', True, False, False),
+])
+def test_cross_payer_preflight_can_use_exact_confirmed_card_evidence(monkeypatch, evidence_source, confirmed, name_matches, expected):
+    from app.insurance import prebooking_patient_route as evidence
+
+    monkeypatch.setattr(evidence, 'retained_matches', lambda *_: [])
+    monkeypatch.setattr(evidence.store, 'intake_candidates', lambda *_: [{
+        'id': 'confirmed-chart' if confirmed else None,
+        'given_name': 'Jane', 'family_name': 'Example', 'evidence_source': evidence_source,
+        'fields': {'member_id': DETAILS['member_id'], 'member_name': 'Jane Example' if name_matches else 'Other Person', 'payer': 'Aetna'},
+    }])
+    monkeypatch.setattr(evidence.stedi_payers, 'search_payer', AsyncMock(return_value=ALTERNATE))
+    details, payer = asyncio.run(prebooking_payer_selection.reconcile_patient_route('clinic', DETAILS, SELECTED, 'key'))
+    assert (payer == ALTERNATE) is expected
+    assert (details['given_name'] == 'Jane') is expected

@@ -131,7 +131,8 @@ def intake_candidates(practices: list[str], member: str, dob: str) -> list[dict]
     queries = []
     for column in ("fields", "ocr_fields"):
         number = member_expression(f"i.{column}->>'member_id'")
-        queries.append(f"""SELECT i.{column} AS fields, p.id, p.given_name, p.family_name
+        source = "card_ocr" if column == "ocr_fields" else "patient_fields"
+        queries.append(f"""SELECT i.{column} AS fields, p.id, p.given_name, p.family_name, '{source}' AS evidence_source
             FROM staff_intakes i LEFT JOIN staff_patients p
               ON p.practice_id = i.practice_id AND p.id = i.patient_id AND p.identity_status = 'confirmed'
             WHERE i.practice_id = ANY(%s) AND i.{column} ? 'member_id'

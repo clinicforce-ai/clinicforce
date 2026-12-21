@@ -60,6 +60,32 @@ def retained_matches(practice: str, details: dict) -> list[Candidate]:
     return candidates
 
 
+
+def card_matches(practice: str, details: dict) -> list[Candidate]:
+    """Use exact card OCR tied to a confirmed clinic patient across insurer routes."""
+    member = identity.normalized(details['member_id'])
+    rows = store.intake_candidates(prebooking_identity._scope(practice), member, details['birth_date'])
+    if len(rows) > store.MAX_CANDIDATES:
+        raise ValueError('Card identity evidence is ambiguous.')
+    candidates = []
+    for row in rows:
+        fields = row.get('fields') or {}
+        first, last = row.get('given_name'), row.get('family_name')
+        label = fields.get('payer')
+        if (row.get('evidence_source') != 'card_ocr' or not row.get('id') or not first or not last
+                or not isinstance(label, str) or not label.strip() or identity.normalized(label) in {"multiplan", "phcs", "claritev"}
+                or identity.normalized(fields.get('member_id')) != member):
+            continue
+        printed = str(fields.get('member_name') or '').strip()
+        if ',' in printed:
+            family, given = printed.split(',', 1)
+            printed = f'{given.strip()} {family.strip()}'
+        if identity.normalized(printed) != identity.normalized(f'{first} {last}'):
+            continue
+        candidates.append(Candidate(None, label.strip(), {'given_name': first, 'family_name': last, 'relationship': 'self'}))
+    return candidates
+
+
 def _same_visit_receipt(entry: dict, details: dict, route: dict, npi: str | None, day: str | None) -> bool:
     if not npi or not day:
         return False
@@ -122,7 +148,12 @@ async def retained(practice: str, details: dict, payer: dict | None, api_key: st
     if not details.get('member_id') or not details.get('birth_date'):
         return None
     try:
-        candidates = await asyncio.wait_for(run_in_threadpool(retained_matches, practice, details), 2.8)
+        sources = await asyncio.gather(
+            asyncio.wait_for(run_in_threadpool(retained_matches, practice, details), 2.8),
+            asyncio.wait_for(run_in_threadpool(card_matches, practice, details), 2.8), return_exceptions=True)
+        if any(isinstance(source, ValueError) for source in sources):
+            return None
+        candidates = [candidate for source in sources if isinstance(source, list) for candidate in source]
         return await asyncio.wait_for(_resolve_candidate(candidates, details, payer, api_key), 4)
     except (TimeoutError, httpx.HTTPError, DatabaseError, BotoCoreError, ClientError, ValueError, TypeError, KeyError, RuntimeError):
         collection_event('prebooking_recovery_attempt', stage='identity', source='cross_payer_retained', outcome='unavailable')
