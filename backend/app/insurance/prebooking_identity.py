@@ -105,6 +105,15 @@ def _history(practices: list[str], details: dict, payer: dict) -> tuple[list[dic
         if found:
             candidates.append({**found, "_retained_chart_id": row.get("chart"), "_retained_payer_label": row.get("payer_label")})
         unavailable |= status in {"source_unavailable", "object_access_denied", "object_not_found", "invalid_digest"}
+    if not candidates and stedi_payers.original_medicare_route(payer):
+        from app.insurance import prebooking_medicare_alias
+
+        if prebooking_medicare_alias.names_needed(details):
+            try:
+                candidates.extend(prebooking_medicare_alias.retained_matches(practices, details))
+            except (BotoCoreError, ClientError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
+                unavailable = True
+                _event("medicare_alias_retained", "unavailable", monotonic())
     if unavailable and not candidates:
         raise RuntimeError("The matching protected eligibility evidence could not be read.")
     return candidates, False

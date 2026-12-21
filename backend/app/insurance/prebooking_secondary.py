@@ -219,17 +219,26 @@ def residual_cents(calculation: dict, coordination: dict) -> int:
 
 def medicare_member_identifier(payload: dict, details: dict) -> str | None:
     """Use only a Medicare identifier returned for this exact primary patient."""
+    identifiers = medicare_member_identifiers(payload, details)
+    return next(iter(identifiers)) if len(identifiers) == 1 else None
+
+
+def medicare_member_identifiers(payload: dict, details: dict, *, require_public_program: bool = True,
+                               include_related_sources: bool = True) -> set[str]:
+    """Read all distinct, documented Medicare identifiers for a bound person."""
     from app.insurance.prebooking_requirements import _MBI
     from app.insurance.prebooking_cash import public_program_reported
 
-    sources = [payload, *(payload.get("_service_payloads") or {}).values(),
-               *(payload.get("_procedure_payloads") or {}).values()]
-    if isinstance(payload.get("_prebooking_protection_payload"), dict):
-        sources.append(payload["_prebooking_protection_payload"])
+    sources = [payload]
+    if include_related_sources:
+        sources.extend((payload.get("_service_payloads") or {}).values())
+        sources.extend((payload.get("_procedure_payloads") or {}).values())
+        if isinstance(payload.get("_prebooking_protection_payload"), dict):
+            sources.append(payload["_prebooking_protection_payload"])
     identifiers = set()
     for source in sources:
         if (not prebooking.matches_identity(source, details) or commercial.eligibility_errors(source)
-                or not public_program_reported(source, commercial.plan_details(source))):
+                or require_public_program and not public_program_reported(source, commercial.plan_details(source))):
             continue
         person = source.get("dependent") or source.get("subscriber") or {}
         evidence = [person.get("additionalInformation") or {}]
@@ -250,7 +259,7 @@ def medicare_member_identifier(payload: dict, details: dict) -> str | None:
                 member = re.sub(r"[ -]", "", str(item.get(key) or "")).upper()
                 if _MBI.fullmatch(member):
                     identifiers.add(member)
-    return next(iter(identifiers)) if len(identifiers) == 1 else None
+    return identifiers
 
 
 async def verify_medicare_protection(client, payload: dict, details: dict, context: dict,

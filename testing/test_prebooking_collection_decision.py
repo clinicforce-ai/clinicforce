@@ -69,8 +69,25 @@ def test_medicare_missing_identity_asks_only_for_missing_names(first, last, expe
     assert result["check_ids"] == [] and result["eligibility_verification"] == "unverified"
     assert result["collection"]["decision"] == "hold" and result["collection"]["estimated_patient_responsibility_cents"] is None
     assert expected in result["patient_question"] and "A card upload is optional" in result["patient_question"]
+    assert result["required_patient_identity_fields"] == [key for key, name in (("given_name", first), ("family_name", last)) if not name]
     assert result["next_steps"] == [{"why": "identity_not_found", "action": result["patient_question"],
                                      "value_to_check": "Missing patient or insurance information for the existing check"}]
+
+
+@pytest.mark.parametrize("payer,member,first,last,reason", [
+    ("JDNSN", "1AA1AA1AA11", "Example", "Patient", "identity_not_found"),
+    ("JDNSN", "", "", "", "identity_not_found"),
+    ("JDNSN", "1AA1AA1AA11", "", "", "provider_access"),
+    ("EXAMPLE", "SYNTHETIC", "", "", "identity_not_found"),
+])
+def test_only_original_medicare_name_dependency_requests_prominent_name_fields(payer, member, first, last, reason):
+    from app.insurance import prebooking_unavailable
+
+    result = prebooking_unavailable.result("primary", {"member_id": member, "birth_date": "1970-01-01",
+        "given_name": first, "family_name": last, "offer_patient_card": True},
+        {"stediId": payer, "displayName": "Example Insurer"}, "2026-12-21", [],
+        "Eligibility remains unverified.", recovery_reason=reason)
+    assert not result.get("required_patient_identity_fields")
 
 
 @pytest.mark.parametrize("scenario,expected",

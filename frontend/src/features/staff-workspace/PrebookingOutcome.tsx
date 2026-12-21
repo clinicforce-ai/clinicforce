@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { request } from '../../services/api/client'
 import type { StaffIntake } from '../../services/api/staff-contracts'
 import type { PrebookingEstimate, PrebookingPlan } from '../../services/api/prebooking-eligibility'
@@ -22,12 +22,18 @@ type Props = {
 function CardLinkUnavailable({
   result,
   onEstimate,
+  nameRequirement,
 }: {
   result: PrebookingEstimate
   onEstimate: Props['onEstimate']
+  nameRequirement?: string
 }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const prompt = useRef<HTMLHeadingElement>(null)
+  useEffect(() => {
+    if (nameRequirement) prompt.current?.focus()
+  }, [nameRequirement])
   async function retry() {
     if (!result.card_link_retry_token || busy) return
     setBusy(true)
@@ -48,6 +54,17 @@ function CardLinkUnavailable({
   }
   return (
     <section className="staff-panel" aria-label="Secure patient information request unavailable">
+      {nameRequirement && (
+        <>
+          <h2 className="prebooking-required-name" ref={prompt} tabIndex={-1}>
+            I need the patient’s {nameRequirement}
+          </h2>
+          <p>
+            Medicare requires the missing name before verifying coverage and the deductible. A card
+            upload is optional.
+          </p>
+        </>
+      )}
       <p role="alert">
         ClinicForce could not create a secure link for this estimate. The current collection
         decision is unchanged.
@@ -74,12 +91,41 @@ function CardLinkUnavailable({
 
 export default function PrebookingOutcome(props: Props) {
   const { result, plan, ecwIntake, ecwStatus, cardRefresh, cardSession, onCardReceived } = props
+  const requiredNames = result?.required_patient_identity_fields || []
+  const nameRequirement =
+    result?.collection.basis === 'eligibility_unresolved' &&
+    !result.recovery_pending &&
+    result.eligibility_verification === 'unverified' &&
+    requiredNames.length
+      ? requiredNames.length === 2
+        ? 'first name and surname'
+        : requiredNames.includes('given_name')
+          ? 'first name'
+          : 'surname'
+      : undefined
+  const continuation = result?.card_recovery ? (
+    <PrebookingCardRecovery
+      key={result.card_recovery.link_id}
+      recovery={result.card_recovery}
+      onEstimate={props.onEstimate}
+      nameRequirement={nameRequirement}
+    />
+  ) : result?.offer_patient_card ? (
+    <CardLinkUnavailable
+      key={result.recovery_job_id || cardSession}
+      result={result}
+      onEstimate={props.onEstimate}
+      nameRequirement={nameRequirement}
+    />
+  ) : null
   return (
     <>
+      {nameRequirement && continuation}
       {result && plan && (
         <StaffPrebookingResult
           result={result}
           plan={plan}
+          focusCollection={!nameRequirement}
           safety={props.safety}
           onEstimate={props.onEstimate}
         />
@@ -92,20 +138,7 @@ export default function PrebookingOutcome(props: Props) {
           cardRefresh={cardRefresh}
         />
       )}
-      {result?.card_recovery && (
-        <PrebookingCardRecovery
-          key={result.card_recovery.link_id}
-          recovery={result.card_recovery}
-          onEstimate={props.onEstimate}
-        />
-      )}
-      {result?.offer_patient_card && !result.card_recovery && (
-        <CardLinkUnavailable
-          key={result.recovery_job_id || cardSession}
-          result={result}
-          onEstimate={props.onEstimate}
-        />
-      )}
+      {!nameRequirement && continuation}
       {!result?.card_recovery &&
         !result?.offer_patient_card &&
         result?.collection.basis !== 'eligibility_unresolved' && (

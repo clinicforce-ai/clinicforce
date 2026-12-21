@@ -386,6 +386,34 @@ def medicare_subscriber_identity(payload: dict, details: dict) -> dict | None:
             "family_name": raw["name"]["person"]["lastName"], "relationship": "self"}
 
 
+def raw_medicare_aliases(payload: dict, details: dict, provider_npi: str) -> set[str]:
+    """Read REF*F6 only in a verified self subscriber's 2100C/2110C loops."""
+    from app.insurance.prebooking_requirements import _MBI
+
+    raw = medicare_subscriber_identity(payload, details)
+    if not raw or raw_provider_npis(payload) != {provider_npi}:
+        return set()
+    if any(identity.normalized(raw[key]) != identity.normalized(details.get(key))
+           for key in ("given_name", "family_name")):
+        return set()
+    segments, _, _ = _segments(payload.get("x12"))
+    aliases = set()
+    subscriber_loop = related_entity = False
+    for row in segments:
+        if row[0] == "HL":
+            subscriber_loop = len(row) > 3 and row[3] == "22"
+            related_entity = False
+        elif row[:2] == ["LS", "2120"]:
+            related_entity = True
+        elif row[:2] == ["LE", "2120"]:
+            related_entity = False
+        elif subscriber_loop and not related_entity and row[:2] == ["REF", "F6"] and len(row) > 2:
+            value = re.sub(r"[ -]", "", row[2]).upper()
+            if _MBI.fullmatch(value):
+                aliases.add(value)
+    return aliases
+
+
 def recover_self_subscriber(payload: dict, details: dict, provider_npi: str) -> dict:
     """Merge only missing structured identity from the current independently bound 271."""
     from app.insurance import commercial

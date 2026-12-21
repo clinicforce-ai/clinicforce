@@ -467,6 +467,7 @@ class PrebookingEstimateResponse(Model):
     collection_blocker: str | None = None
     self_pay_items: list[dict[str, Any]] = Field(default_factory=list)
     patient_question: str | None = Field(default=None, description="A missing patient fact ClinicForce can act on after electronic recovery.")
+    required_patient_identity_fields: list[Literal["given_name", "family_name"]] = Field(default_factory=list, description="Original Medicare beneficiary names still needed after scoped identity recovery. An empty list requires no prominent name request.")
     planning_question: str | None = Field(default=None, description="Care scope to confirm before pricing. Independent identity and coverage may already be verified.")
     planning_resume_job_id: str | None = Field(default=None, description="Owner-bound continuation for an unanswered planning question.")
     recovery_reason: str | None = Field(default=None, description="Classified payer or visit evidence gap.")

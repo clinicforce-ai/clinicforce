@@ -24,6 +24,8 @@ let verifyCosts = false
 let cardLinkRetries = 0
 let cardStatusPolls = 0
 let cardStatusError = 401
+let cardStatusState = 'awaiting_card'
+let cardContinuedResult = null
 let patientChecks = 0
 let dependentPatientChecks = 0
 
@@ -57,7 +59,7 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
       await route.fulfill({ status: cardStatusError, json: { detail: 'Synthetic status failure' } })
       return
     }
-    body = { state: 'awaiting_card', result: null }
+    body = { state: cardStatusState, result: cardContinuedResult }
   } else if (url.pathname === '/api/staff/session') {
     body = { staff: { id: 'staff', practice_id: 'primary', practice_name: 'Example Clinic', display_name: 'Clinician', role: 'admin' } }
   } else if (url.pathname === '/api/staff/patients/dashboard') {
@@ -192,6 +194,21 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
       collection: { amount_cents: 0, basis: 'eligibility_unresolved', decision: 'hold', reason: unexplained ? 'The amount to collect has not been calculated. Likely explanation (AI inference): the payer could not match the submitted policy.' : 'The amount to collect has not been calculated.', components: null },
       estimate_status: 'needs_review', issues: [unexplained ? 'Likely explanation (AI inference): the payer could not match the submitted policy.' : 'The insurer rejected the birth date.'],
       next_steps: [{ why: 'Coverage is not confirmed.', action: 'Check the exact member details in Stedi.', value_to_check: 'Active coverage for the planned office visit.' }] }
+    if (inquiry.member_id.startsWith('SYNTHETIC-MEDICARE-NAME')) {
+      const surnameOnly = inquiry.member_id.endsWith('-SURNAME')
+      const retry = inquiry.member_id.endsWith('-RETRY')
+      body = { ...body, payer: 'Medicare', check_ids: [], patient_given_name: surnameOnly ? 'Pat' : '',
+        patient_family_name: '', patient_address: null, eligibility_verification: 'unverified',
+        coverage: { status: 'needs_review', message: 'Medicare identity is missing.', coverage_start: null, coverage_end: null },
+        required_patient_identity_fields: surnameOnly ? ['family_name'] : ['given_name', 'family_name'],
+        card_recovery: retry ? null : { link_id: 'synthetic-card-link', url: '/1234567893/synthetic-secure-link' },
+        payer_call: null, next_steps: [] }
+      cardContinuedResult = { ...body, patient_given_name: 'Pat', patient_family_name: 'Example',
+        required_patient_identity_fields: [], offer_patient_card: false, card_recovery: null,
+        check_ids: ['ec_synthetic'], eligibility_verification: 'verified_active',
+        coverage: { ...body.coverage, status: 'active_today', message: 'Verified coverage.' },
+        collection: { ...body.collection, basis: 'anticipated_services', decision: 'insured', amount_cents: 1234, reason: 'Verified benefit.' } }
+    }
     if (inquiry.member_id === 'SYNTHETIC-CLASSIFICATION') {
       if (inquiry.visit_type === 'new') assert.equal(inquiry.selected_services[0].code, '99204')
       const actual = process.env.INCIDENT_RESULT ? JSON.parse(fs.readFileSync(process.env.INCIDENT_RESULT, 'utf8')).result : null
@@ -319,7 +336,57 @@ try {
   await page.getByLabel('Reason for visit').fill('headache')
   assert.equal(checks, 0)
   await page.getByRole('option', { name: 'Example Health (EXAMPLE)' }).click()
-  if (process.env.PREBOOKING_LAYOUT_ONLY === '1') {
+  if (process.env.PREBOOKING_NAME_PROMPT_ONLY === '1') {
+    cardStatusError = null
+    const heading = page.getByRole('heading', { name: 'I need the patient’s first name and surname' })
+    async function verifyPromptFocus(prompt) {
+      await prompt.waitFor()
+      await page.waitForFunction(text => {
+        const node = document.activeElement
+        if (node?.textContent !== text || node?.tagName !== 'H2') return false
+        const rect = node.getBoundingClientRect()
+        return rect.top >= 0 && rect.bottom <= window.innerHeight
+      }, await prompt.textContent(), { timeout: 3000 })
+    }
+    await page.getByLabel('Member ID').fill('SYNTHETIC-MEDICARE-NAME-RETRY')
+    assert.equal(await heading.count(), 0)
+    await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
+    await heading.waitFor()
+    await verifyPromptFocus(heading)
+    assert.ok(await heading.evaluate(node => parseFloat(getComputedStyle(node).fontSize) >= 24))
+    assert.ok(await heading.evaluate(node => Boolean(node.compareDocumentPosition(document.querySelector('.prebooking-arrival-card')) & Node.DOCUMENT_POSITION_FOLLOWING)))
+    await page.getByRole('button', { name: 'Retry secure patient information link' }).click()
+    const link = page.getByRole('link', { name: 'Enter first name and surname' })
+    await link.waitFor()
+    await verifyPromptFocus(heading)
+    assert.equal(await link.getAttribute('href'), '/1234567893/synthetic-secure-link')
+    assert.equal(cardLinkRetries, 1)
+    assert.equal(checks, 1)
+    await page.getByText(/A card upload is optional/).waitFor()
+    await page.getByLabel('Member ID').fill('SYNTHETIC-MEDICARE-NAME-SURNAME')
+    await page.getByRole('button', { name: /Check insurance and estimate visit|Update estimate/ }).click()
+    const surname = page.getByRole('heading', { name: 'I need the patient’s surname' })
+    await surname.waitFor()
+    await verifyPromptFocus(surname)
+    const surnameLink = page.getByRole('link', { name: 'Enter surname' })
+    await surnameLink.waitFor()
+    await surnameLink.focus()
+    const previousPolls = cardStatusPolls
+    await page.waitForTimeout(8500)
+    assert.ok(cardStatusPolls > previousPolls, 'expected an identity continuation status poll')
+    assert.ok(await surnameLink.evaluate(node => document.activeElement === node), 'polling stole focus from the continuation link')
+    assert.equal(await heading.count(), 0)
+    cardStatusState = 'checking'
+    await page.getByText('Patient information received. ClinicForce is checking insurance coverage.').waitFor({timeout: 12000})
+    assert.equal(await surname.count(), 0)
+    cardStatusState = 'complete'
+    await page.getByText('$12.34', { exact: true }).first().waitFor({timeout: 12000})
+    assert.equal(await surname.count(), 0)
+    await page.waitForFunction(() => document.activeElement?.matches('.prebooking-arrival-card'))
+    assert.equal(checks, 2)
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
+    console.log('PASS: prominent missing-name request, same secure continuation, pending state and completed estimate')
+  } else if (process.env.PREBOOKING_LAYOUT_ONLY === '1') {
     await checkClassificationAndLayout()
     console.log('PASS: classification reconciliation and financial hierarchy')
   } else if (process.env.PREBOOKING_RECOVERY_ONLY === '1') {

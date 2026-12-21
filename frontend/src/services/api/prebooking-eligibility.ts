@@ -359,6 +359,7 @@ export type PrebookingEstimate = {
   } | null
   recovery_reason?: string | null
   patient_question?: string | null
+  required_patient_identity_fields?: Array<'given_name' | 'family_name'>
   planning_question?: string | null
   planning_resume_job_id?: string | null
   cash_reference?: {

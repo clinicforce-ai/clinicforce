@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ApiError } from '../../services/api/client'
 import {
   getPrebookingCardRecovery,
@@ -39,15 +39,23 @@ const messages = {
 export default function PrebookingCardRecovery({
   recovery,
   onEstimate,
+  nameRequirement,
 }: {
   recovery: NonNullable<PrebookingEstimate['card_recovery']>
   onEstimate: (estimate: PrebookingEstimate) => void
+  nameRequirement?: string
 }) {
   const [state, setState] = useState<keyof typeof messages>('awaiting_card')
   const [copied, setCopied] = useState(false)
   const [failure, setFailure] = useState<string | null>(null)
   const [retryCount, setRetryCount] = useState(0)
   const linkId = recovery.link_id
+  const askForName = nameRequirement && state === 'awaiting_card'
+  const prompt = useRef<HTMLHeadingElement>(null)
+
+  useEffect(() => {
+    if (nameRequirement) prompt.current?.focus()
+  }, [nameRequirement])
 
   useEffect(() => {
     let active = true
@@ -100,8 +108,18 @@ export default function PrebookingCardRecovery({
       className="staff-panel prebooking-card-request"
       aria-label="Secure patient insurance information"
     >
-      <h2>Patient insurance information</h2>
-      <p role="status">{messages[state]}</p>
+      <h2
+        className={askForName ? 'prebooking-required-name' : undefined}
+        ref={askForName ? prompt : undefined}
+        tabIndex={askForName ? -1 : undefined}
+      >
+        {askForName ? `I need the patient’s ${nameRequirement}` : 'Patient insurance information'}
+      </h2>
+      <p role="status">
+        {askForName
+          ? 'Medicare requires the missing name before verifying coverage and the deductible. Enter it as printed on the Medicare card and confirm the birth date in the secure form. A card upload is optional. ClinicForce will continue this estimate automatically.'
+          : messages[state]}
+      </p>
       {failure && (
         <>
           <p role="alert" className="staff-alert">
@@ -121,8 +139,13 @@ export default function PrebookingCardRecovery({
       )}
       {state === 'awaiting_card' && (
         <>
-          <a className="staff-text-button" href={recovery.url} target="_blank" rel="noreferrer">
-            Open secure patient information
+          <a
+            className={askForName ? 'staff-primary prebooking-name-action' : 'staff-text-button'}
+            href={recovery.url}
+            target="_blank"
+            rel="noreferrer"
+          >
+            {askForName ? `Enter ${nameRequirement}` : 'Open secure patient information'}
           </a>
           <button
             type="button"
