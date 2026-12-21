@@ -347,7 +347,7 @@ async def from_card(practice_id: str, details: dict, payer: dict, service_date: 
     """Read alternate exact-chart card sources when the first lacks the plan."""
     from app.api.routers.commercial_flow import commercial_previsit_card_hints
     from app.insurance import ecw_backend
-    from app.insurance.ecw.ecw_card_packets import CARD_INSPECTION_LOCK
+    from app.insurance.ecw.ecw_card_packets import inspect_card_in_worker
 
     found = {"status": "card_not_found"}
     if network_participation.is_nmct_practice(practice_id):
@@ -402,7 +402,7 @@ async def corroborate_bluecard_network(practice_id: str, details: dict, payer: d
     """Resolve a missing BlueCard product type from a verified current card, after active eligibility."""
     import asyncio
     from app.api.routers.commercial_flow import commercial_previsit_card_hints
-    from app.insurance.ecw.ecw_card_packets import CARD_INSPECTION_LOCK
+    from app.insurance.ecw.ecw_card_packets import inspect_card_in_worker
     from app.insurance import ecw_backend, prebooking, prebooking_requirements, prebooking_runtime, v1_sources
     from app.logs.collection_audit import collection_event
     from psycopg import Error as DatabaseError
@@ -416,9 +416,8 @@ async def corroborate_bluecard_network(practice_id: str, details: dict, payer: d
         return payload
 
     def inspect(contents):
-        with CARD_INSPECTION_LOCK:
-            return any(_bluecard_network_on_bound_page(text, details, payer, home)
-                       for content in contents for _, text in v1_sources.read_pages(content, 2, high_resolution_card=True))
+        return any(_bluecard_network_on_bound_page(text, details, payer, home)
+                   for content in contents for _, text in v1_sources.read_pages(content, 2, high_resolution_card=True))
 
     async def current_card():
         try:
@@ -430,7 +429,7 @@ async def corroborate_bluecard_network(practice_id: str, details: dict, payer: d
                 cards = commercial_previsit_card_hints._latest_ecw_card_set(await ecw_backend.insurance_cards(chart, include_bytes=True))
                 contents = [item.get("_content") for item in cards]
                 if 1 <= len(contents) <= 2 and all(isinstance(content, bytes) and len(content) <= 10_000_000 for content in contents):
-                    if await run_in_threadpool(inspect, contents):
+                    if await inspect_card_in_worker(inspect, contents):
                         return "ecw_card_visible"
         except (DatabaseError, httpx.HTTPError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
             pass
@@ -444,7 +443,7 @@ async def corroborate_bluecard_network(practice_id: str, details: dict, payer: d
         return None
 
     try:
-        proof = await prebooking_runtime.required("discover_plan_identity", lambda: asyncio.wait_for(current_card(), timeout=22))
+        proof = await prebooking_runtime.required("discover_plan_identity", lambda: asyncio.wait_for(current_card(), timeout=45))
     except (DatabaseError, httpx.HTTPError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, TimeoutError):
         proof = None
     collection_event("prebooking_card_network", stage="financial_evidence", source=proof or "current_card",
