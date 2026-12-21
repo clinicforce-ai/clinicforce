@@ -18,6 +18,7 @@ class DocumentRecovery:
         self.rules: dict = {}
         self.applied: list[dict] = []
         self.topics = ["cost_sharing"]
+        self.codes = []
         self.sections = ["general", "specialist", "diagnostic", "primary_care", "telehealth"]
         self.rate_query = None
         self.rate_status = None
@@ -62,6 +63,7 @@ class DocumentRecovery:
             topics.add("collection_authority")
         self.topics = sorted(topics & prebooking_public_plans._TOPICS.keys()) or ["deductible", "out_of_pocket"]
         if lines is not None:
+            self.codes = list(dict.fromkeys(line["code"] for line in lines))
             from app.insurance.provider_specialty import office_role
             sections = ["general"]
             if any(cpt_rules.service_definition(line["code"])["group"] == "visit" for line in lines):
@@ -98,7 +100,7 @@ class DocumentRecovery:
             # relevant scope queries. New topics remain available as gaps change.
             other_scopes = [scope for scope in remaining if scope != (topic, section)]
             found = await run_in_threadpool(prebooking_library.search_document, self.practice, catalog[handle], topic, section,
-                                            additional_scopes=other_scopes)
+                                            additional_scopes=other_scopes, codes=self.codes)
         else:
             found = await run_in_threadpool(prebooking_public_plans.read_document, self.payer["displayName"], catalog[handle], topic, section, self.payer)
         if not found.get("ocr_pages_pending") or found.get("passages"):

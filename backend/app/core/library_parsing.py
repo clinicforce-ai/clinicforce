@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+import json
 import re
 from html import escape
 from io import BytesIO, StringIO
@@ -50,8 +51,9 @@ def office_preview(content: bytes, filename: str) -> str:
                         parts.append('\t')
             return ''.join(parts) if parts else text(node)
 
-        def table(rows, row_numbers=None):
-            return '<table>' + ''.join(f'<tr data-row="{row_numbers[index] if row_numbers else index + 1}">' + ''.join('<td>' + escape(str(cell)) + '</td>' for cell in row) + '</tr>' for index, row in enumerate(rows)) + '</table>'
+        def table(rows, row_numbers=None, merged_ranges=None):
+            attrs = f' data-merged-ranges="{escape(json.dumps(merged_ranges), quote=True)}"' if merged_ranges else ''
+            return '<table' + attrs + '>' + ''.join(f'<tr data-row="{row_numbers[index] if row_numbers else index + 1}">' + ''.join('<td>' + escape(str(cell)) + '</td>' for cell in row) + '</tr>' for index, row in enumerate(rows)) + '</table>'
 
         blocks = []
         if Path(filename).suffix.lower() == '.docx':
@@ -79,7 +81,9 @@ def office_preview(content: bytes, filename: str) -> str:
                 if not name.startswith('xl/worksheets/') or '..' in name:
                     raise ValueError('Unsupported worksheet location.')
                 rows, row_numbers = [], []
-                for row in xml(name).xpath('//*[local-name()="sheetData"]/*'):
+                worksheet = xml(name)
+                merged_ranges = worksheet.xpath('//*[local-name()="mergeCell"]/@ref')
+                for row in worksheet.xpath('//*[local-name()="sheetData"]/*'):
                     cells = []
                     for cell in row:
                         column = 0
@@ -103,7 +107,7 @@ def office_preview(content: bytes, filename: str) -> str:
                     row_numbers.append(int(row.get('r') or len(rows)))
                     if len(rows) > 10000:
                         raise ValueError('Worksheets may have up to 10,000 rows.')
-                blocks.append('<h2>' + escape(sheet.get('name', 'Worksheet')) + '</h2>' + table(rows, row_numbers))
+                blocks.append('<h2>' + escape(sheet.get('name', 'Worksheet')) + '</h2>' + table(rows, row_numbers, merged_ranges))
     if not blocks:
         raise ValueError('No readable document content found.')
     return ('<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
@@ -117,6 +121,27 @@ def csv_check(content: bytes) -> None:
     rows = list(csv.reader(StringIO(content.decode('utf-8-sig')), strict=True))
     if not 2 <= len(rows) <= 20001 or any(len(row) > 100 for row in rows):
         raise ValueError('Upload a CSV with a header and 1–20,000 rows, up to 100 columns.')
+
+
+def table_text(table: dict) -> str:
+    """Serialize each complete source row, retaining empty columns and row numbers."""
+    rows = table['rows']
+    numbers = table.get('row_numbers') or range(1, len(rows) + 1)
+    return '\n'.join(f"[Row {number}] " + ' | '.join(str(cell or '').replace('\n', '\\n') for cell in row)
+                     for number, row in zip(numbers, rows) if any(str(cell or '').strip() for cell in row))
+
+
+def tables_by_page(result: dict) -> dict[int, list[dict]]:
+    """Find the original table page, including legacy extractions without page numbers."""
+    mapped = {}
+    for table in result.get('tables') or []:
+        number = table.get('page_number')
+        if number is None:
+            candidates = [p['number'] for p in result.get('pages') or [] if p.get('locator') == table.get('locator')]
+            number = candidates[-1] if candidates else None
+        if number is not None:
+            mapped.setdefault(number, []).append(table)
+    return mapped
 
 
 def structured_content(content: bytes, filename: str) -> tuple[list[dict], list[dict]]:
@@ -142,17 +167,21 @@ def structured_content(content: bytes, filename: str) -> tuple[list[dict], list[
                 else:
                     context += '\n' + text
             locator = f'Sheet {sheet}' if sheet else f'Section {number}'
-            pages.append({'number': number, 'text': text, 'locator': locator})
             if node.tag == 'table':
-                tables.append({'locator': locator, 'context': heading + '\n' + context,
-                               'row_numbers': [int(row.get('data-row') or index + 1) for index, row in enumerate(node)],
-                               'rows': [[''.join(cell.itertext()) for cell in row] for row in node]})
+                source_table = {'locator': locator, 'page_number': number, 'context': heading + '\n' + context,
+                                'row_numbers': [int(row.get('data-row') or index + 1) for index, row in enumerate(node)],
+                                'rows': [[''.join(cell.itertext()) for cell in row] for row in node]}
+                if sheet:
+                    source_table['merged_ranges'] = json.loads(node.get('data-merged-ranges') or '[]')
+                tables.append(source_table)
+                text = table_text(source_table)
                 context = ''
+            pages.append({'number': number, 'text': text, 'locator': locator})
     elif suffix == '.csv':
         csv_check(content)
         rows = list(csv.reader(StringIO(content.decode('utf-8-sig'))))
-        pages = [{'number': 1, 'text': '\n'.join(' | '.join(row) for row in rows), 'locator': 'CSV'}]
-        tables = [{'locator': 'CSV', 'context': '', 'rows': rows}]
+        tables = [{'locator': 'CSV', 'page_number': 1, 'context': '', 'rows': rows}]
+        pages = [{'number': 1, 'text': table_text(tables[0]), 'locator': 'CSV'}]
     else:
         pages = [{'number': number, 'text': text, 'locator': f'Page {number}'}
                  for number, text in v1_sources.read_pages(content, detect_outlined_text=True)]
@@ -161,7 +190,7 @@ def structured_content(content: bytes, filename: str) -> tuple[list[dict], list[
             with fitz.open(stream=content, filetype='pdf') as pdf:
                 for number, page in enumerate(pdf, 1):
                     for table in page.find_tables().tables:
-                        tables.append({'locator': f'Page {number}',
+                        tables.append({'locator': f'Page {number}', 'page_number': number,
                                        'context': page.get_text(clip=fitz.Rect(0, 0, page.rect.width, table.bbox[1])),
                                        'rows': table.extract()})
     return pages, tables
