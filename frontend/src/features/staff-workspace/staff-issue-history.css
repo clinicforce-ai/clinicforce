@@ -86,3 +86,30 @@
     padding: 1rem;
   }
 }
+.issue-conversation {
+  margin-top: 1.5rem;
+  border-top: 1px solid #dbe5ef;
+  padding-top: 1rem;
+}
+.staff-issue-update.is-reviewer {
+  border-color: #b9cdeb;
+  border-left-color: #315da3;
+  background: #eef4ff;
+  color: #233c61;
+}
+.staff-issue-update.is-reviewer small {
+  color: #415d85;
+}
+.issue-comment-preview {
+  flex: 1 1 100%;
+  min-width: 0;
+}
+.issue-comment-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+.issue-comment-attachments input {
+  max-width: 100%;
+}

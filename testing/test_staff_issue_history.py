@@ -47,9 +47,10 @@ def test_my_reports_and_updates_are_creator_scoped():
                 detail = await client.get(f"/api/staff/prebooking-issues/{ISSUE}")
                 assert detail.status_code == 200
                 assert detail.json()["updates"][0]["body"] == "New detail"
-                update = await client.post(f"/api/staff/prebooking-issues/{ISSUE}/updates", json={"body": "More detail"})
+                update = await client.post(f"/api/staff/prebooking-issues/{ISSUE}/updates", json={"body": "More detail"}, headers={"Origin": staff_issues._staff.PUBLIC_BASE_URL})
                 assert update.status_code == 201
-                added.assert_called_once_with(ISSUE, "clinic-one", "staff-one", "More detail")
+                added.assert_called_once_with(ISSUE, "clinic-one", "staff-one", "More detail",
+                                              developer=False, file_ids=[], comment_id=None)
                 with patch.object(staff_issues._staff.staff_store, "get_session", return_value={**STAFF, "id": "other"}):
                     assert (await client.get(f"/api/staff/prebooking-issues/{ISSUE}")).status_code == 404
                     assert (await client.patch(f"/api/staff/prebooking-issues/{ISSUE}/status", json={"status": "resolved"},

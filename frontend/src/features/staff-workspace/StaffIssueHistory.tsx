@@ -1,8 +1,7 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import { ArrowLeft, CheckCircle2, FileDown, RefreshCw, RotateCcw, Trash2 } from 'lucide-react'
 import {
-  addIssueUpdate,
   changeIssueStatus,
   deleteIssue,
   getIssueDetail,
@@ -11,6 +10,7 @@ import {
   type IssueDetail,
   type IssueSummary,
 } from '../../services/api/prebooking-issues'
+import IssueConversation from './IssueConversation'
 
 const dateLabel = (value: string) =>
   value.includes('T') ? new Date(value).toLocaleString() : `${value} · time unavailable`
@@ -28,7 +28,6 @@ export default function StaffIssueHistory({ onBack }: { onBack: () => void }) {
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
-  const [update, setUpdate] = useState('')
   const [confirmDelete, setConfirmDelete] = useState(false)
 
   useEffect(() => {
@@ -99,22 +98,6 @@ export default function StaffIssueHistory({ onBack }: { onBack: () => void }) {
     }
   }
 
-  async function saveUpdate(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    if (!detail || !update.trim()) return
-    setSaving(true)
-    setError('')
-    try {
-      await addIssueUpdate(detail.id, update.trim())
-      setUpdate('')
-      setRevision((value) => value + 1)
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'Unable to add information.')
-    } finally {
-      setSaving(false)
-    }
-  }
-
   async function remove() {
     if (!detail) return
     setSaving(true)
@@ -141,6 +124,7 @@ export default function StaffIssueHistory({ onBack }: { onBack: () => void }) {
       <button
         type="button"
         className="staff-text-button"
+        disabled={saving}
         onClick={() => {
           if (detail) {
             setDetail(null)
@@ -247,39 +231,6 @@ export default function StaffIssueHistory({ onBack }: { onBack: () => void }) {
           </dl>
           <h3>Original report</h3>
           <p className="developer-issue-description">{detail.description}</p>
-          {detail.updates?.length > 0 && (
-            <section aria-label="Additional information">
-              <h3>Additional information</h3>
-              {detail.updates.map((item) => (
-                <article className="staff-issue-update" key={item.id}>
-                  <strong>New information · {item.author_name}</strong>
-                  <small>{dateLabel(item.created_at)}</small>
-                  <p>{item.body}</p>
-                </article>
-              ))}
-            </section>
-          )}
-          {detail.status === 'submitted' && (
-            <form className="staff-issue-update-form" onSubmit={(event) => void saveUpdate(event)}>
-              <label htmlFor="staff-issue-update">Add information</label>
-              <textarea
-                id="staff-issue-update"
-                required
-                maxLength={10000}
-                rows={4}
-                value={update}
-                onChange={(event) => setUpdate(event.target.value)}
-                disabled={saving}
-                placeholder="What else should the reviewer know?"
-              />
-              <button type="submit" disabled={saving || !update.trim()} className="staff-primary">
-                {saving ? 'Saving…' : 'Add information'}
-              </button>
-            </form>
-          )}
-          {detail.status === 'resolved' && (
-            <p className="staff-muted">Change to pending to add more information.</p>
-          )}
           <h3>Attached files ({detail.file_count})</h3>
           {detail.files.length ? (
             <ul className="staff-issue-files">
@@ -314,6 +265,13 @@ export default function StaffIssueHistory({ onBack }: { onBack: () => void }) {
               </button>
             </div>
           )}
+          <IssueConversation
+            key={detail.id}
+            detail={detail}
+            saving={saving}
+            onSaving={setSaving}
+            onPosted={() => setRevision((value) => value + 1)}
+          />
         </article>
       ) : (
         <>
