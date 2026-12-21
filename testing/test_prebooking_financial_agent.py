@@ -305,7 +305,8 @@ def test_conflicting_current_member_offers_secure_card_despite_saved_active_cove
     assert result["offer_patient_card"] is True
     assert result["eligibility_verification"] == "unverified"
     assert result["financial_gaps"] == ["payer_identity_conflict"]
-    assert result["collection"]["amount_cents"] is None
+    assert result["collection"]["amount_cents"] == 0
+    assert result["collection"]["decision"] == "hold"
     assert result["collection"]["estimated_patient_responsibility_cents"] is None
     saved.assert_not_awaited()
 
@@ -735,3 +736,30 @@ def test_calculator_failure_is_explicitly_unavailable_not_claim_first(monkeypatc
     assert result["collection"]["decision"] == "unavailable"
     assert result["collection"]["amount_cents"] is None
     assert result["recovery_reason"] == "calculation_evidence"
+
+
+def test_current_inactive_payer_reply_takes_precedence_over_saved_active_chart(monkeypatch):
+    app, _, _ = fixture_app(monkeypatch)
+    chart = {**PERSON, "source": {"_patient_id": "fixture"}, "insurer_text": "Aetna"}
+    monkeypatch.setattr(staff_prebooking.prebooking_ecw, "policy", AsyncMock(return_value=chart))
+    saved = AsyncMock(return_value={"active": True})
+    monkeypatch.setattr(staff_prebooking.prebooking_ecw, "saved_coverage", saved)
+    inactive = payer_response("30")
+    inactive["plans"][0]["benefits"]["statuses"][0]["status"] = "INACTIVE_COVERAGE"
+    monkeypatch.setattr(stedi.Client, "check", AsyncMock(return_value={"outcome": "complete", "payload": inactive}))
+    monkeypatch.setattr(staff_prebooking.prebooking_recovery, "recover", AsyncMock(return_value=None))
+
+    async def check():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            return await client.post("/api/staff/prebooking-estimate/check", json=REQUEST)
+
+    response = asyncio.run(check())
+    assert response.status_code == 200
+    result = response.json()
+    assert result["coverage"]["status"] == "inactive_today"
+    assert result["eligibility_verification"] == "verified_inactive"
+    assert result["collection"]["decision"] == "hold"
+    assert result["collection"]["amount_cents"] == 0
+    assert result["collection"]["estimated_patient_responsibility_cents"] is None
+    assert result["offer_patient_card"] is True
+    saved.assert_not_awaited()

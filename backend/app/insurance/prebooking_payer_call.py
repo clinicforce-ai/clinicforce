@@ -16,8 +16,6 @@ _PORTAL_GAPS = {
 }
 
 _PROVIDER_PORTALS = {
-    "60054": ("aetna", "Availity Essentials", "https://www.aetna.com/health-care-professionals/availity.html"),
-    "84980": ("blue", "Availity Essentials", "https://www.bcbstx.com/provider/claims/claims-eligibility/eligibility-and-benefits"),
     "62308": ("cigna", "Cigna for Health Care Professionals",
               "https://www.cigna.com/health-care-providers/cigna-for-hcp-online-portal-features"),
 }
@@ -152,6 +150,7 @@ _QUESTIONS = {
     "patient_identity": ("Which subscriber and dependent identifiers does the payer require for this member?",),
     "dependent_identity": ("Which subscriber does this dependent belong to, and which member identifier should be used?",),
     "visit_date": ("What coverage and benefit period apply on this date?",),
+    "coverage_inactive": ("What date did this verified policy terminate, and is there an active replacement policy or administrator for the patient on the planned visit date?",),
     "payer_route": ("Which plan or benefit administrator handles these services for this policy?",),
     "payer_identity_conflict": ("Which current member ID belongs to this patient? The electronic responses disagree with the chart member ID or demographics.",
                                 "What active medical product and benefit period apply to the verified patient and provider on this date?"),
@@ -181,6 +180,7 @@ _QUESTION_IMPACTS = {
     "dependent_identity": "Bind the correct member and subscriber relationship before applying any benefits.",
     "visit_date": "Use the active coverage period and balances for the planned date; balances from a different period may change collection.",
     "payer_route": "Identify the payer or administrator that can confirm the applicable benefits and cost sharing.",
+    "coverage_inactive": "Establish any active replacement coverage so its benefits and collection policy can be calculated.",
     "payer_identity_conflict": "Resolve the conflicting member or product before using a cost share or allowance for this patient.",
     "payer_rejected": "Correct the rejected request to obtain member-specific benefits before collecting.",
     "incomplete_payer_evidence": "Establish usable coverage and current financial terms before estimating the member's share.",
@@ -235,7 +235,8 @@ def guidance(result: dict, payer: dict, selected: list[dict], service_date: str,
         return None  # The unresolved rejection needs the clearinghouse, not a benefit estimate call.
     if (collection.get("amount_cents") is not None and collection.get("decision") not in {"deferred", "deposit", "partial"}
             or result.get("planning_provisional")
-            or result.get("patient_question") or result.get("offer_patient_card")):
+            or ((result.get("patient_question") or result.get("offer_patient_card"))
+                and result.get("recovery_reason") != "coverage_inactive")):
         return None
     missing = [key for key in dict.fromkeys([result.get("recovery_reason"),
                                            *(result.get("financial_gaps") or [])]) if key in _QUESTIONS]
@@ -400,7 +401,10 @@ def next_steps(result: dict, payer_call: dict | None, *, uncertain: bool = False
     if support_needed:
         steps.append(_support_step(result))
     if result.get("patient_question"):
-        steps.append({"why": "visit_scope", "action": result["patient_question"], "value_to_check": "Planned services"})
+        if result.get("recovery_reason") == "coverage_inactive":
+            steps.append({"why": "coverage_inactive", "action": result["patient_question"], "value_to_check": "Current insurer and member ID for the planned visit date"})
+        else:
+            steps.append({"why": "visit_scope", "action": result["patient_question"], "value_to_check": "Planned services"})
     elif result.get("offer_patient_card") and not any("identity" in item["why"] for item in steps):
         steps.append({"why": "patient_identity", "action": "Send the patient a secure current insurance-card request.",
                       "value_to_check": "Current patient name, subscriber details and member ID"})

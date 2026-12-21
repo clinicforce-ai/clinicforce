@@ -59,6 +59,7 @@ class LinkMetadata(BaseModel):
     expires_at: str
     status: str
     patient_specific: bool
+    prebooking: bool = False
     fields: CardFieldSuggestions = Field(description="Existing clinic fields for a private patient link; empty for a generic or received link.")
 
 
@@ -278,7 +279,7 @@ class PrebookingRecoveryStatus(BaseModel):
 
 
 @router.get("/api/staff/prebooking/card-recovery/{link_id}", response_model=PrebookingRecoveryStatus,
-            description="Read the original staff-requested estimate after the linked Medicare card is verified. Polling never sends payer inquiries.")
+            description="Read the original staff-requested estimate after the linked insurance card is verified. Polling never sends payer inquiries.")
 async def card_recovery_status(link_id: UUID, request: Request):
     actor = await staff.require_staff(request)
     row = await call(links.owned_request, str(link_id), actor["practice_id"])
@@ -287,6 +288,14 @@ async def card_recovery_status(link_id: UUID, request: Request):
     if row["status"] == "revoked" or row.get("prebooking_resume") is None:
         return JSONResponse({"state": "expired", "result": None}, headers=HEADERS)
     return JSONResponse(prebooking_card_resume_store.status(row), headers=HEADERS)
+
+
+@router.post("/api/staff/prebooking/card-recovery/retry/{job_id}",
+             description="Retry a missing secure patient information link for the original owner-scoped completed estimate. This action makes no payer inquiry.")
+async def retry_prebooking_card_link(job_id: UUID, request: Request):
+    actor = await staff.require_staff(request)
+    from app.api.services.prebooking_card_resume import retry_link
+    return JSONResponse(await call(retry_link, str(job_id), actor), headers=HEADERS)
 
 
 @router.post("/api/staff/upload-links/{link_id}/revoke")
@@ -302,6 +311,7 @@ async def get_metadata(clinic_code: LegacyClinicCode, upload_code: UploadCode):
     row = await call(links.metadata, clinic_code, upload_code)
     return JSONResponse({"clinic_name": row["clinic_name"], "expires_at": row["expires_at"], "status": row["status"],
                          "patient_specific": bool(row["expected_patient_id"]),
+                         **({"prebooking": True} if row.get("prebooking_resume") else {}),
                          "fields": await call(links.prefill_for_link, row)}, headers=HEADERS)
 
 
@@ -326,11 +336,16 @@ async def read_patient_card(clinic_code: LegacyClinicCode, upload_code: UploadCo
 
 @router.post("/api/insurance-upload/{clinic_code}/{upload_code}")
 async def submit(clinic_code: LegacyClinicCode, upload_code: UploadCode, request: Request, background_tasks: BackgroundTasks,
-                 files: list[UploadFile] = File(...), given_name: str = Form(default="", max_length=100),
+                 files: list[UploadFile] = File(default=[]), given_name: str = Form(default="", max_length=100),
                  family_name: str = Form(default="", max_length=100), birth_date: date | None = Form(default=None),
                  consent: bool = Form(...), member_id: str = Form(default="", max_length=80),
                  submission_id: str | None = Form(default=None, max_length=100),
-                 email: str = Form(default="", max_length=254), link_account: bool = Form(default=False)):
+                 email: str = Form(default="", max_length=254), link_account: bool = Form(default=False),
+                 insurer: str = Form(default="", max_length=200),
+                 relationship: Literal["self", "dependent"] | None = Form(default=None),
+                 subscriber_given_name: str = Form(default="", max_length=100),
+                 subscriber_family_name: str = Form(default="", max_length=100),
+                 subscriber_birth_date: date | None = Form(default=None)):
     """Save PDF/images and receipt; a patient-specific link uses its requested clinic record.
 
     Automatic OCR runs after receipt without staff confirmation. Generic links
@@ -349,10 +364,22 @@ async def submit(clinic_code: LegacyClinicCode, upload_code: UploadCode, request
         member_id = known.get("member_id", "")
     if birth_date and not date(1850, 1, 1) <= birth_date <= date.today():
         raise HTTPException(422, "Enter the patient's name and a valid date of birth.", headers=HEADERS)
-    prepared = await prepared_cards(files)
+    prepared = [] if row.get("prebooking_resume") and not files else await prepared_cards(files)
     fields = {} if row["expected_patient_id"] else {"given_name": given_name.strip(), "family_name": family_name.strip(), "birth_date": birth_date.isoformat()}
     if member_id.strip():
         fields["member_id"] = member_id.strip()
+    if row.get("prebooking_resume") and insurer.strip():
+        fields["insurer"] = insurer.strip()
+    if row.get("prebooking_resume") and relationship:
+        fields["relationship"] = relationship
+        if relationship == "dependent":
+            if not subscriber_given_name.strip() or not subscriber_family_name.strip():
+                raise HTTPException(422, "Enter the name printed on the policyholder's card.", headers=HEADERS)
+            fields.update(subscriber_given_name=subscriber_given_name.strip(), subscriber_family_name=subscriber_family_name.strip())
+            if subscriber_birth_date:
+                if not date(1850, 1, 1) <= subscriber_birth_date <= date.today():
+                    raise HTTPException(422, "Enter a valid policyholder birth date.", headers=HEADERS)
+                fields["subscriber_birth_date"] = subscriber_birth_date.isoformat()
     if email.strip():
         try:
             fields["email"] = clinic_email._address(email)

@@ -4,6 +4,8 @@ from __future__ import annotations
 import hashlib
 from datetime import datetime
 
+from app.insurance.ecw.ecw_card_packets import inspect_card_in_worker
+
 
 def _latest_ecw_card_set(cards: list[dict]) -> list[dict]:
     """Select the newest document when eCW dates order the returned card sets."""
@@ -83,8 +85,8 @@ async def _read_card_hints(session: dict, patient_id: str | None, *, allow_pendi
                     if not isinstance(data, bytes) or len(data) > 10_000_000:
                         return {'status': 'unavailable', 'fields': {}, 'count': len(cards),
                                 'failure_reason': 'card_unavailable'}
-                    await _api.run_in_threadpool(inspect_file, data)
-                    pages = await _api.asyncio.to_thread(v1_sources.read_pages, data, 2)
+                    await inspect_card_in_worker(inspect_file, data)
+                    pages = await inspect_card_in_worker(v1_sources.read_pages, data, 2)
                     fields, evidence = v1_sources.card_fields(pages)
                     prepared.append((data, fields, evidence))
                 complete = [(data, fields, evidence) for data, fields, evidence in prepared
@@ -121,8 +123,8 @@ async def _read_card_hints(session: dict, patient_id: str | None, *, allow_pendi
         if any(len(content) > 10_000_000 for content in contents):
             return {'status': 'unavailable', 'fields': {}, 'count': len(contents), 'failure_reason': 'card_too_large'}
         for content in contents:
-            await _api.run_in_threadpool(inspect_file, content)
-        fields, evidence, _ = await _api.asyncio.wait_for(_api.asyncio.to_thread(v1_sources.read_card_fields, contents, **({"find_plan_id": True} if find_plan_id else {})), timeout=35)
+            await inspect_card_in_worker(inspect_file, content)
+        fields, evidence, _ = await _api.asyncio.wait_for(inspect_card_in_worker(v1_sources.read_card_fields, contents, **({"find_plan_id": True} if find_plan_id else {})), timeout=35)
         if submitted_member_id and not fields.get('member_id') and not v1_sources.pharmacy_heading(str(submitted_member_id)):
             fields['member_id'] = submitted_member_id
         return {'status': 'read', 'fields': fields, 'evidence': evidence, 'count': len(contents),

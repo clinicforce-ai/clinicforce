@@ -87,6 +87,22 @@ export default function StaffPrebookingScreen({
         : 'unavailable',
     )
     if (!estimate.recovery_pending && estimate.collection.decision !== 'unavailable') {
+      const payerId = estimate.payer_route_id
+      const memberId = estimate.patient_registration?.member_id
+      if (
+        (estimate.eligibility_verification === 'verified_active' ||
+          estimate.eligibility_verification === 'verified_inactive') &&
+        payerId &&
+        memberId
+      ) {
+        setInsurer(estimate.payer)
+        setForm((current) => ({
+          ...current,
+          payer_id: payerId,
+          member_id: memberId,
+          payer_eligibility_support: null,
+        }))
+      }
       const scope = estimate.visit_classification
       if (scope) {
         if (scope.effective !== 'unknown') setVisitType(scope.effective)

@@ -11,7 +11,7 @@ from typing import Literal
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from app.api.routers.patient_clinic_account import _profile
 from app.api.routers.patient_uploads import prepared_cards
@@ -32,6 +32,18 @@ class PatientPrebookingRequest(PrebookingPlanRequest):
     insurer: str = Field(default="", max_length=200)
     service_date: date | None = Field(default=None, description="Optional intended visit date; defaults to the clinic current date.")
     member_id: str = Field(default="", max_length=80)
+    relationship: Literal["self", "dependent"] = "self"
+    subscriber_given_name: str = Field(default="", max_length=100)
+    subscriber_family_name: str = Field(default="", max_length=100)
+    subscriber_birth_date: date | None = None
+
+    @model_validator(mode="after")
+    def validate_policyholder(self):
+        if self.relationship == "dependent" and not (self.subscriber_given_name.strip() and self.subscriber_family_name.strip()):
+            raise ValueError("Enter the policyholder's first and last names for dependent coverage.")
+        if self.relationship == "self" and (self.subscriber_given_name or self.subscriber_family_name or self.subscriber_birth_date):
+            raise ValueError("Provide separate policyholder details only for dependent coverage.")
+        return self
 
 
 class PatientPrebookingContact(BaseModel):
@@ -49,7 +61,7 @@ class PatientPrebookingResult(BaseModel):
     estimated_patient_responsibility_cents: int | None = Field(default=None, ge=0,
         description="Complete supported patient estimate. Null when responsibility is undetermined.")
     eligibility_verification: Literal["verified_active", "verified_inactive", "rejected", "unverified"] = "unverified"
-    decision: Literal["insured", "partial", "deposit", "self_pay", "protected", "deferred", "pending", "unavailable"]
+    decision: Literal["insured", "partial", "deposit", "self_pay", "protected", "deferred", "hold", "pending", "unavailable"]
     message: str
     question: str | None = None
     question_kind: Literal["visit", "card"] | None = None
@@ -183,6 +195,7 @@ def _patient_view(result: dict, clinic_name: str) -> dict:
                       if result.get("cost_share_protected") else
                       "The payer reports QMB protection for Medicare cost sharing on covered services."),
         "deferred": collection.get("reason") or "Collect $0 upfront. Reconcile after claim processing.",
+        "hold": collection.get("reason") or "Hold collection at $0; patient responsibility is unknown.",
     }
     call = result.get("payer_call")
     contact = {key: call.get(key) for key in ("name", "phone", "questions")} if call else None

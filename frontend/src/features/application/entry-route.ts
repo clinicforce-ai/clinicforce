@@ -6,7 +6,7 @@ export function parseEntryRoute(location: Pick<Location, 'pathname' | 'search'>)
   const invitation = query.get('join') || (parts[0] === 'join' ? parts[1] : '') || ''
   const clinic =
     query.get('clinic') ||
-    (/^[a-z][a-z0-9-]{2,39}$/.test(parts[0] || '') &&
+    (/^(?:[a-z][a-z0-9-]{2,39}|[0-9]{10})$/.test(parts[0] || '') &&
     !['api', 'assets', 'join', 'upload', 'staff', 'patient', 'manifest'].includes(parts[0]) &&
     parts.length <= 2
       ? parts[0]

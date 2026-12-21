@@ -220,6 +220,7 @@ async def finalize_with_review(result: dict, practice_id: str, payer: dict, serv
     recovery_pending = (result.get("benefit_review") or {}).get("stop_reason") in {"request_deadline", "tool_budget_exhausted"}
     if (researcher and evidence_facts["financial_state"] and not recovery_pending
             and not researcher.financial_research_selected and researcher.seconds_left() > 11.2):
+        researcher.role = "insurance_researcher"
         tool, ref = await researcher.select(["review_calculated_evidence"], evidence_facts)
         researcher.record(ref, "evidence_reviewed" if tool else "source_unavailable")
     native_candidate = await review(result, practice_id, payer, selected, payload)

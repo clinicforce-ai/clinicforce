@@ -66,6 +66,7 @@ async def discover(practice: str, details: dict, payer: dict, day: str, *, confi
     indexed = None
     live = None
     use_fallbacks = stedi_payers.original_medicare_route(payer) or allow_demographic_fallback
+    live_payer = None if allow_demographic_fallback and not stedi_payers.original_medicare_route(payer) else payer
     use_live = use_fallbacks and ecw_backend.configured()
     use_index = (prebooking_ecw_index.network_participation.is_nmct_practice(practice)
                  and bool(prebooking_ecw_index.secret_key()) and ecw_backend.configured())
@@ -81,7 +82,7 @@ async def discover(practice: str, details: dict, payer: dict, day: str, *, confi
     async def chart():
         nonlocal ecw
         try:
-            ecw, code = await asyncio.wait_for(exact_ecw_policy(practice, details, payer, day), 6)
+            ecw, code = await asyncio.wait_for(exact_ecw_policy(practice, details, live_payer, day), 6)
         except (TimeoutError, httpx.HTTPError, ecw_backend.EcwBackendError, ValueError, TypeError):
             code = "ecw_member_search_unavailable"
         classifications["search_ecw_coverage"] = code
@@ -89,7 +90,7 @@ async def discover(practice: str, details: dict, payer: dict, day: str, *, confi
     async def demographics():
         nonlocal live
         try:
-            live, code = await asyncio.wait_for(prebooking_live_identity.resolve(practice, details, payer, day), 7)
+            live, code = await asyncio.wait_for(prebooking_live_identity.resolve(practice, details, live_payer, day), 7)
         except (TimeoutError, httpx.HTTPError, ecw_backend.EcwBackendError, DatabaseError, ValueError, TypeError):
             code = "ecw_demographic_search_unavailable"
         classifications["search_ecw_demographics"] = code
@@ -98,7 +99,7 @@ async def discover(practice: str, details: dict, payer: dict, day: str, *, confi
         nonlocal indexed
         try:
             indexed, code = await asyncio.wait_for(
-                prebooking_ecw_index.resolve(practice, details, payer, day), 8)
+                prebooking_ecw_index.resolve(practice, details, live_payer, day), 8)
         except (TimeoutError, httpx.HTTPError, ecw_backend.EcwBackendError, DatabaseError, ValueError, TypeError):
             code = "ecw_identity_index_unavailable"
         classifications["search_ecw_identity_index"] = code

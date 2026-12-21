@@ -44,6 +44,7 @@ export const getPatientUpload = (code: string, token: string) =>
     expires_at: string
     status: 'pending' | 'received'
     patient_specific: boolean
+    prebooking?: boolean
     fields: InsuranceCardFields
   }>(`/api/insurance-upload/${encodeURIComponent(code)}/${encodeURIComponent(token)}`)
 export const readPatientInsuranceCard = (code: string, token: string, body: FormData) =>

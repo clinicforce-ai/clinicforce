@@ -162,11 +162,26 @@ def apply(terms: dict, payload: dict, stc: str, code: str, day: str, rules: dict
             remaining, source = 0, ind_id if ind == 0 else fam_id
         elif mode == "embedded":
             remaining, source = None, None
+        elif (kind == "oop" and tier == "in_network" and fam == 0 and fam_id and not fam_conflict
+              and type(family.get("annual_cents")) is int and family["annual_cents"] > 0
+              and family.get("annual_source_id") and family.get("network_scope") == "tier"
+              and family.get("accumulated_cents") in {None, family["annual_cents"]}
+              and not terms.get("separate_copay_limit")
+              and not terms.get("oop_remaining_conflict_ids") and not terms.get("oop_annual_conflict_ids")
+              and exact_office_medical_limit(scoped.get("family", []), entries,
+                   payload, code, category, rules.get("place_of_service"))):
+            # The family medical ceiling applies under either household
+            # structure. Once exhausted, every covered member has zero
+            # remaining applicable medical cost sharing for this scope.
+            remaining, source = 0, fam_id
+            terms["oop_annual_cents"] = family["annual_cents"]
+            terms["oop_annual_id"] = family["annual_source_id"]
+            mode = "family_limit_met"
         elif (kind == "oop" and tier == "in_network" and ind == 0
               and type(individual.get("annual_cents")) is int and individual["annual_cents"] > 0
               and terms.get("oop_id") == ind_id and terms.get("oop_remaining_cents") == 0
               and (terms.get("oop_annual_cents") == individual["annual_cents"]
-                   or _exact_office_individual_limit(scoped.get("individual", []), entries,
+                   or exact_office_medical_limit(scoped.get("individual", []), entries,
                         payload, code, category, rules.get("place_of_service")))
               and not terms.get("separate_copay_limit") and not terms.get("individual_oop_limit_not_applicable")
               and not terms.get("oop_remaining_conflict_ids") and not terms.get("oop_annual_conflict_ids")
@@ -216,9 +231,9 @@ def apply(terms: dict, payload: dict, stc: str, code: str, day: str, rules: dict
 
 
 
-def _exact_office_individual_limit(scoped: list[dict], entries: list[dict], payload: dict,
+def exact_office_medical_limit(scoped: list[dict], entries: list[dict], payload: dict,
                                    code: str, category: str, pos: str | None) -> bool:
-    """A named medical plan may return its individual ceiling under office scope."""
+    """A named plan may report a general or applicable office medical ceiling."""
     if (pos != "11" or category not in {"98", "BY"} or not scoped
             or code not in {str(value) for value in (*range(99202, 99206), *range(99212, 99216))}):
         return False
@@ -228,7 +243,9 @@ def _exact_office_individual_limit(scoped: list[dict], entries: list[dict], payl
     # The annual and remaining rows are from the very same selected office
     # category, plan, actual tier and setting. They do not stand in for a
     # missing plan-wide annual value or a different family's accumulator.
-    if any(row.get("code") != "G" or set(row.get("serviceTypeCodes") or []) != {category}
+    general = all(set(row.get("serviceTypeCodes") or []) == {"30"} for row in scoped)
+    scope = "30" if general else category
+    if any(row.get("code") != "G" or set(row.get("serviceTypeCodes") or []) != {scope}
             or _procedure(row) or _network_indicator(row) not in IN_NETWORK
             or row.get("diagnosis") or row.get("quantity")
             or row.get("placesOfService") and {str(place.get("code")) for place in row["placesOfService"] if isinstance(place, dict)} != {pos}
@@ -237,6 +254,10 @@ def _exact_office_individual_limit(scoped: list[dict], entries: list[dict], payl
     for row in scoped:
         labels = [label.strip() for note in _benefit_notes([row.get("messages"), row.get("additionalInformation")])
                   for label in note.split(";") if label.strip()]
+        if general:
+            if any(not re.fullmatch(r"(?:embedded individual|aggregate family|non[- ]?embedded family) out[- ]of[- ]pocket(?: (?:limit|maximum))?", label, re.I) for label in labels):
+                return False
+            continue
         office = [label for label in labels if re.fullmatch(
             r"(?:OFFICE VISIT|PHYSICIAN OFFICE VISIT|SPECIALIST(?: OFFICE VISIT)?|PHY VISIT - SPECIALIST)"
             r"(?:\s*-\s*PROFESSIONAL)?", label, re.I)]

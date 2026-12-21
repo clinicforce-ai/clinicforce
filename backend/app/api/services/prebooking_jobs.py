@@ -87,6 +87,9 @@ async def _execute(job: dict, *, reclaimed: bool = False) -> JSONResponse:
     finally:
         request_id.reset(trace)
     answer_scope = body.pop("_payer_answer_scope", None)
+    if retry_context := body.pop("_card_link_retry_context", None):
+        body["card_link_retry_token"] = job["id"]
+        job = {**job, "card_link_retry_context": retry_context}
     if actor.get("patient_self_service"):
         body["clinic_name"] = actor["practice_name"]
     restartable = body.pop("_recovery_restartable", False)
@@ -127,11 +130,14 @@ async def _execute(job: dict, *, reclaimed: bool = False) -> JSONResponse:
             "coinsurance": "coinsurance_basis_points" in fields,
             "cost_share_sequence": bool(answer_scope.get("sequence_allowed"))}
         job = {**job, "payer_answer_scope": answer_scope}
-    await run_in_threadpool(store.finish, job, body)
+    if await run_in_threadpool(store.finish, job, body) is False:
+        # Another worker now owns the lease. Return the same recovery token,
+        # leaving its result and any card-upload continuation to that worker.
+        return JSONResponse(await fallback(value, actor, pending=job["id"]), headers={"Cache-Control": "no-store"})
     if link_id := actor.get("prebooking_resume_link"):
         from app.core import prebooking_card_resume_store
         await run_in_threadpool(prebooking_card_resume_store.finish,
-            {"id": link_id, "practice_id": actor["practice_id"]}, "checking", "complete", body)
+            {"id": link_id, "practice_id": actor["practice_id"], "recovery_job_id": job["id"]}, "checking", "complete", body)
     body.pop("clinic_name", None)
     return JSONResponse(body, headers={"Cache-Control": "no-store"})
 
@@ -147,6 +153,10 @@ async def start(value: PrebookingEstimateRequest, actor: dict) -> JSONResponse:
         job, created = await run_in_threadpool(store.reserve, inputs, {**actor, "audit_request_id": request_id.get()}, fingerprint)
     except (DatabaseError, RuntimeError):
         body = await fallback(value, actor)
+        if actor.get('prebooking_resume_link') and actor.get('prebooking_resume_claim'):
+            # The card claim kept the request intact until job reservation. Let
+            # the bounded durable worker reclaim it without submitting a payer inquiry.
+            body['recovery_pending'] = True
         body["collection"]["reason"] = "ClinicForce could not safely persist eligibility recovery. Check Stedi activity before retrying."
         return JSONResponse(body, headers={"Cache-Control": "no-store"})
     if created:

@@ -17,7 +17,6 @@ _ARITHMETIC_REASONS = ('Confirm the remaining individual deductible', 'Confirm w
     'The payer returned conflicting remaining individual out-of-pocket', 'The payer returned a conflicting annual individual out-of-pocket')
 _EXACT_RATE_BASES = {'clinic_contract', 'aetna_fee_schedule', 'payer_fee_schedule', 'medicare_fee_schedule', 'payer_out_of_network'}
 
-
 def _candidates(terms, kind):
     scope = terms.get(f'{kind}_balance_scope')
     if scope not in {'family_rule_unverified', 'conflict'}:
@@ -36,7 +35,6 @@ def _candidates(terms, kind):
         values.update(choices)
     return sorted(values)
 
-
 def _balance_options(terms, kind, ceiling):
     candidates = _candidates(terms, kind)
     if candidates:
@@ -48,7 +46,6 @@ def _balance_options(terms, kind, ceiling):
     # These are counterfactual mathematical bounds, not payer accumulator
     # facts. No balance larger than the selected allowed charge can alter it.
     return [0, ceiling], True
-
 
 def collection_outcomes(terms: dict, line: dict, rules: dict) -> dict | None:
     """Evaluate one selected service's liability range without changing payer facts.
@@ -268,7 +265,31 @@ def ordinary_office_scope_confirmed(payload: dict, rows: list[dict], applicable:
                       r'PHYSICIAN OFFICE VISIT (?:SPECIALIST|PCP)|SPECIALIST OFFICE VISIT)', re.I)
     copays = [row for row in applicable if row.get('code') == 'B' and _network_indicator(row) in IN_NETWORK]
     if not copays:
-        return False
+        # The member need not have a separately reported copay when the
+        # ordinary office coinsurance row already establishes covered service
+        # scope and the current medical ceiling is exhausted. The caller has
+        # checked that ceiling independently; never invent a missing copay.
+        shares = [row for row in applicable if row.get('code') == 'A' and _network_indicator(row) in IN_NETWORK]
+        if not shares:
+            return False
+        ordinary = re.compile(r'(?:SPECIALIST(?: OFFICE VISIT| VISIT)?|PHYSICIAN OFFICE VISIT(?: SPECIALIST)?|'
+                              r'OFFICE VISIT(?: - PROFESSIONAL)?|DIAGNOSTIC MEDICAL PROCEDURE - PROFESSIONAL)', re.I)
+        for row in shares:
+            notes = [label.strip() for note in _benefit_notes([row.get('messages'), row.get('additionalInformation')])
+                     for label in note.split(';') if label.strip()]
+            places = {str(place.get('code')) for place in row.get('placesOfService') or [] if isinstance(place, dict)}
+            try:
+                percent = Decimal(str(row.get('percent', row.get('benefitPercent'))))
+                valid = percent.is_finite() and 0 <= percent <= 100
+            except (InvalidOperation, TypeError, ValueError):
+                valid = False
+            if (row.get('plan_index') not in plans or _procedure(row) or row.get('diagnosis') or row.get('quantity')
+                    or places and places != {pos} or not valid or any(not ordinary.fullmatch(note) for note in notes)
+                    or any('DIAGNOSTIC' in note.upper() for note in notes) and not any('OFFICE' in note.upper() for note in notes)
+                    or str(row.get('authOrCertIndicator') or row.get('priorAuthIndicator') or '').upper()
+                        not in {'', 'N', 'NO', 'NOT_REQUIRED', 'U', 'UNKNOWN'}):
+                return False
+        return True
     for row in copays:
         notes = _benefit_notes([row.get('messages'), row.get('additionalInformation')])
         places = {str(place.get('code')) for place in row.get('placesOfService') or [] if isinstance(place, dict)}

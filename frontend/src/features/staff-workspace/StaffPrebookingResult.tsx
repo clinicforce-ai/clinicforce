@@ -94,7 +94,10 @@ export default function StaffPrebookingResult({
   safety?: ReactNode
   onEstimate: (estimate: PrebookingEstimate) => void
 }) {
-  const unresolvedEligibility = result.collection.basis === 'eligibility_unresolved'
+  const unresolvedEligibility = ['eligibility_unresolved', 'eligibility_inactive'].includes(
+    result.collection.basis,
+  )
+  const hold = result.collection.decision === 'hold'
   const labels = new Map(
     plan.groups.flatMap((group) => group.codes.map((item) => [item.code, item.label] as const)),
   )
@@ -135,13 +138,14 @@ export default function StaffPrebookingResult({
           : result.coverage.status === 'payer_rejected'
             ? 'Insurer rejected inquiry'
             : 'Insurer gave no coverage answer'
-  const resultLabel =
-    result.collection.basis === 'verified_zero_share'
+  const resultLabel = hold
+    ? 'Collection hold · Responsibility unknown'
+    : result.collection.basis === 'verified_zero_share'
       ? 'Verified $0 patient responsibility'
       : result.collection.decision === 'protected'
         ? 'Billing protection applies'
         : result.collection.decision === 'deferred'
-          ? 'Claim-first collection'
+          ? 'Collection hold · Remaining responsibility pending'
           : result.collection.decision === 'partial'
             ? 'Partial collection'
             : result.collection.decision === 'self_pay'
@@ -185,7 +189,7 @@ export default function StaffPrebookingResult({
           </p>
         </div>
       </header>
-      {unresolvedEligibility ? (
+      {unresolvedEligibility && !hold ? (
         <div role="alert" className="prebooking-unavailable">
           <strong>Collection amount undetermined</strong>
           <span>{result.collection.reason}</span>
@@ -310,17 +314,21 @@ export default function StaffPrebookingResult({
             )}
           </p>
           {result.payer_call.source && <a href={result.payer_call.source}>Payer contact source</a>}
-          {!result.recovery_pending && result.payer_call.provider_portal && (
-            <div>
-              <a href={result.payer_call.provider_portal.url} target="_blank" rel="noreferrer">
-                {result.payer_call.provider_portal.name} provider instructions
-              </a>
-              <p>{result.payer_call.provider_portal.instructions}</p>
-              <p className="staff-small staff-muted">
-                {result.payer_call.provider_portal.evidence_to_record}
-              </p>
-            </div>
-          )}
+          {!result.recovery_pending &&
+            result.payer_call.provider_portal &&
+            !/availity/i.test(
+              `${result.payer_call.provider_portal.name} ${result.payer_call.provider_portal.url}`,
+            ) && (
+              <div>
+                <a href={result.payer_call.provider_portal.url} target="_blank" rel="noreferrer">
+                  {result.payer_call.provider_portal.name} provider instructions
+                </a>
+                <p>{result.payer_call.provider_portal.instructions}</p>
+                <p className="staff-small staff-muted">
+                  {result.payer_call.provider_portal.evidence_to_record}
+                </p>
+              </div>
+            )}
           <p>
             <strong>What to say:</strong> “{result.payer_call.script}”
           </p>

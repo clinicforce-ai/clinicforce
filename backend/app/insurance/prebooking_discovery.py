@@ -2,9 +2,16 @@
 
 from __future__ import annotations
 
-import httpx
+import asyncio
+import re
 
-from app.insurance import identity, prebooking_transactions, stedi_discovery, stedi_payers
+import httpx
+from fastapi.concurrency import run_in_threadpool
+from psycopg import Error as DatabaseError
+
+from app.core import prebooking_discovery_receipts
+from app.logs.collection_audit import collection_event
+from app.insurance import identity, prebooking_runtime, prebooking_transactions, stedi_discovery, stedi_payers
 
 
 async def lookup(details: dict, provider_npi: str, api_key: str,
@@ -18,22 +25,50 @@ async def lookup(details: dict, provider_npi: str, api_key: str,
     request = stedi_discovery.request_body(inputs, {"rendering_npi": provider_npi})
     if request is None:
         return {"status": "unavailable", "message": "Stedi discovery needs the patient name, birth date and clinic provider."}
-    url = stedi_discovery.URL
-    if details.get("discovery_id"):
-        url += "/" + details["discovery_id"]
+    discovery_id = details.get('discovery_id')
+    execution = prebooking_runtime.current.get()
+    practice = execution.practice_id if execution else None
+    key = prebooking_discovery_receipts.scope_key(practice, request) if practice and transport is None else None
+    may_submit = True
+    if key:
+        try:
+            may_submit, cached = await run_in_threadpool(prebooking_discovery_receipts.reserve, practice, key)
+        except DatabaseError:
+            return {'status': 'unavailable', 'message': 'The discovery receipt could not be reconciled.'}
+        if discovery_id and cached and discovery_id != cached:
+            return {'status': 'unavailable', 'message': 'This discovery receipt belongs to a different request.'}
+        discovery_id = cached or discovery_id
+    if discovery_id and not prebooking_discovery_receipts.valid_id(discovery_id):
+        return {'status': 'unavailable', 'message': 'The discovery receipt could not be validated.'}
     async def fetch():
         async with httpx.AsyncClient(timeout=httpx.Timeout(30, connect=5), transport=transport) as client:
-            response = (await client.get(url, headers={"Authorization": api_key})
-                        if details.get("discovery_id") else
-                        await client.post(url, headers={"Authorization": api_key}, json=request))
+            response = (await client.get(stedi_discovery.URL + '/' + discovery_id, headers={'Authorization': api_key})
+                        if discovery_id else await client.post(stedi_discovery.URL, headers={'Authorization': api_key}, json=request))
             response.raise_for_status()
             return response.json()
 
-    payload = await fetch() if details.get("discovery_id") else await prebooking_transactions.recorded(
-        "discovery", request, fetch)
+    async def withheld():
+        # A previously reserved request without an ID may already have reached
+        # Stedi. A same-job journal can still supply its definitive response;
+        # never issue another POST from a different job to resolve uncertainty.
+        return {'status': 'ERROR', 'submission_state': 'uncertain'}
+
+    payload = await fetch() if discovery_id else await prebooking_transactions.recorded(
+        'discovery', request, fetch if may_submit else withheld)
+    if key and isinstance(payload, dict) and prebooking_discovery_receipts.valid_id(payload.get('discoveryId')):
+        try:
+            await run_in_threadpool(prebooking_discovery_receipts.remember, practice, key, payload['discoveryId'])
+        except DatabaseError:
+            # Retain the original journal if storage is temporarily unavailable.
+            pass
     if not isinstance(payload, dict):
         raise ValueError("Invalid Stedi discovery response")
-    discovery_id = payload.get("discoveryId") or details.get("discovery_id")
+    discovery_id = payload.get("discoveryId") or discovery_id
+    warning_codes = [row.get('code') for row in payload.get('warnings') or [] if isinstance(row, dict)
+                     and re.fullmatch(r'[a-zA-Z0-9:_-]{1,100}', str(row.get('code') or ''))]
+    if 'discovery::enrollment::not_enrolled' in warning_codes:
+        collection_event('prebooking_recovery_attempt', stage='eligibility', source='insurance_discovery',
+                         outcome='limited_enrollment', reason_code='discovery_enrollment_not_enrolled')
     if payload.get("status") == "PENDING":
         return {"status": "pending", "message": "Stedi is still searching for this patient's coverage.",
                 "discovery_id": discovery_id if isinstance(discovery_id, str) else None}
@@ -92,3 +127,41 @@ async def lookup(details: dict, provider_npi: str, api_key: str,
                 if subscriber.get("dateOfBirth") else None,
             "payer_eligibility_support": "NOT_SUPPORTED" if
                 (payer.get("transactionSupport") or {}).get("eligibilityCheck") == "NOT_SUPPORTED" else None}
+
+
+async def recover_policy(details: dict, npi: str, api_key: str, service_date: str,
+                   payer: dict | None = None, *, replacement: bool = False,
+                   named_payer: str | None = None, transport=None) -> tuple[dict, dict] | None:
+    if not all(details.get(key) for key in ("given_name", "family_name", "birth_date")):
+        return None
+    inquiry = {**details, "service_date": service_date,
+               "member_id": "" if replacement else details.get("member_id", "")}
+    lookup_options = {}
+    if named_payer:
+        lookup_options.update(named_payer=named_payer, transport=transport)
+    try:
+        execution = prebooking_runtime.current.get()
+        timeout = min(32, max(6, execution.seconds_left() - 10)) if execution else 32
+        match = await asyncio.wait_for(lookup(inquiry, npi, api_key, **lookup_options), timeout)
+        for _ in range(3):
+            if match.get('status') != 'pending' or not match.get('discovery_id') or execution and execution.seconds_left() < 9:
+                break
+            match = await asyncio.wait_for(lookup({**inquiry, 'discovery_id': match['discovery_id']}, npi, api_key, **lookup_options), 6)
+        if match.get("status") != "matched" or not match.get("member_id"):
+            return None
+        if (payer and payer.get("stediId") == match["payer_id"]
+                and identity.normalized(details.get("member_id")) == identity.normalized(match["member_id"])
+                and details.get("relationship") == match.get("relationship")
+                and all(identity.normalized(details.get(field)) == identity.normalized(match.get(field))
+                        for field in ("subscriber_given_name", "subscriber_family_name", "subscriber_birth_date")
+                        if details.get("relationship") == "dependent")):
+            return None
+        routed = await stedi_payers.search_payer("", [match["payer_id"]], api_key, **({"transport": transport} if named_payer else {}))
+        if not routed or routed.get("stediId") != match["payer_id"]:
+            return None
+    except (asyncio.TimeoutError, httpx.HTTPError, ValueError, TypeError, KeyError):
+        return None
+    return {**details, **{key: match.get(key) or "" for key in (
+        "payer_id", "member_id", "subscriber_given_name", "subscriber_family_name")},
+        "relationship": "dependent" if match.get("relationship") == "dependent" else "self",
+        "subscriber_birth_date": match.get("subscriber_birth_date")}, routed

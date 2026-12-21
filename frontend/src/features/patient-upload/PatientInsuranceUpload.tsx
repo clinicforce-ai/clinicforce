@@ -56,6 +56,7 @@ export default function PatientInsuranceUpload({
   const [token, setToken] = useState(uploadCode)
   const [expiresAt, setExpiresAt] = useState('')
   const [patientSpecific, setPatientSpecific] = useState(false)
+  const [prebooking, setPrebooking] = useState(false)
   const [linkFields, setLinkFields] = useState<InsuranceCardFields>({})
   const [lookup, setLookup] = useState('')
   const [files, setFiles] = useState<File[]>([])
@@ -101,6 +102,7 @@ export default function PatientInsuranceUpload({
             setClinic({ npi: clinicCode, name: metadata.clinic_name })
             setExpiresAt(metadata.expires_at)
             setPatientSpecific(metadata.patient_specific)
+            setPrebooking(Boolean(metadata.prebooking))
             setLinkFields(metadata.fields || {})
             setReceived(metadata.status === 'received')
           }
@@ -212,7 +214,7 @@ export default function PatientInsuranceUpload({
   async function send(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!clinic || inFlight.current) return
-    if (patientCardFileProblem(files)) {
+    if ((!prebooking || files.length > 0) && patientCardFileProblem(files)) {
       setError('Choose one or two JPG, PNG, or PDF card files, each no larger than 10 MB.')
       return
     }
@@ -307,7 +309,13 @@ export default function PatientInsuranceUpload({
             <div>
               <div className="staff-eyebrow">Patient insurance · No account needed</div>
               <h1 ref={heading} tabIndex={-1}>
-                {received ? 'Your card has been received' : 'Upload your insurance card'}
+                {prebooking
+                  ? received
+                    ? 'Your insurance information has been received'
+                    : 'Provide your insurance details'
+                  : received
+                    ? 'Your card has been received'
+                    : 'Upload your insurance card'}
               </h1>
               <p className="staff-muted">
                 {clinic
@@ -319,6 +327,7 @@ export default function PatientInsuranceUpload({
           {alerts}
           {received ? (
             <PatientUploadReceipt
+              prebooking={prebooking}
               clinic={clinic}
               receipt={receipt}
               patientSpecific={patientSpecific}
@@ -336,6 +345,7 @@ export default function PatientInsuranceUpload({
             )
           ) : (
             <PatientUploadForm
+              prebooking={prebooking}
               clinic={clinic}
               account={account}
               files={files}

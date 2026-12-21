@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from time import monotonic
 from typing import Awaitable, Callable
@@ -83,7 +84,8 @@ class Recovery:
                     if checkpoint:
                         await checkpoint()
                     break
-                if len(names) > 1 or any(snapshot.get("tool_inputs", {}).get(name) for name in names):
+                if (len(names) > 1 or any(snapshot.get("tool_inputs", {}).get(name) for name in names)
+                        or snapshot.get("coverage_status") == "inactive_today" and execution.role == "eligibility_identity_specialist"):
                     proposed, step_ref = await execution.select(names, {**snapshot, "attempts": self.attempts.copy()})
                     if proposed in names:
                         chosen = proposed
@@ -109,10 +111,11 @@ class Recovery:
             self.scopes.add(keys[chosen])
             start = monotonic()
             try:
-                if execution and self.stage == "financial_evidence":
-                    result = await asyncio.wait_for(available[chosen](), timeout=min(75 if chosen == "discover_plan_identity" else 50 if chosen == "research_plan_documents" else 25, execution.seconds_left()))
-                else:
-                    result = await available[chosen]()
+                with execution.tool_exchange(step_ref, chosen) if execution else nullcontext():
+                    if execution and self.stage == "financial_evidence":
+                        result = await asyncio.wait_for(available[chosen](), timeout=min(75 if chosen == "discover_plan_identity" else 50 if chosen == "research_plan_documents" else 25, execution.seconds_left()))
+                    else:
+                        result = await available[chosen]()
             except asyncio.TimeoutError:
                 if chosen != "discover_plan_identity" and chosen in _RETRYABLE_READS | {"targeted_service_inquiry", "targeted_category_inquiry", "check_payer_coordination",
                                "verify_secondary_benefits", "check_medicare_protection"}:
@@ -155,12 +158,23 @@ class Recovery:
                 self._stopped()
                 return result
         else:
-            self.stop_reason = "tool_budget_exhausted"
+            # The final action may have resolved the investigation or exhausted
+            # every applicable source. Only untried scoped actions need another lease.
+            reason = stop() if stop else None
+            if reason:
+                self.stop_reason = reason
+            else:
+                remaining = actions() if callable(actions) else actions
+                self.stop_reason = ("tool_budget_exhausted" if any(
+                    (name, revision(name) if revision else "") not in self.scopes for name in remaining)
+                    else "no_available_tools")
         self._stopped()
         return None
 
     def _stopped(self) -> None:
         execution = prebooking_runtime.current.get()
+        if execution:
+            execution.note_delegated(self.stage, self.attempts, self.stop_reason)
         collection_event("prebooking_recovery_stopped", stage=self.stage, source="agent",
                          reason_code=self.stop_reason, count=len(self.scopes),
                          step=execution.trace_step if execution else None, lease=execution.job_attempt if execution else None)

@@ -151,6 +151,19 @@ def test_patient_route_owns_plan_and_returns_only_the_decision(monkeypatch):
             assert value.service_date is None and value.payment_preference == "insurance"
             assert value.subscriber_given_name == "" and value.relationship == "self"
             assert actor["patient_self_service"] is True
+            dependent = {**body, "insurer": "Example", "member_id": "SYNTHETIC",
+                         "relationship": "dependent", "subscriber_given_name": "Pat",
+                         "subscriber_family_name": "Policyholder", "subscriber_birth_date": "1965-02-02"}
+            result = await client.post(route, json=dependent)
+            assert result.status_code == 200, result.text
+            value, actor = decide.await_args.args
+            assert value.given_name == "Casey" and value.relationship == "dependent"
+            assert value.subscriber_given_name == "Pat" and value.subscriber_family_name == "Policyholder"
+            assert value.subscriber_birth_date.isoformat() == "1965-02-02"
+            assert "Policyholder" not in result.text
+            before = decide.await_count
+            result = await client.post(route, json={**body, "relationship": "dependent"})
+            assert result.status_code == 422 and decide.await_count == before
     asyncio.run(run())
 
 

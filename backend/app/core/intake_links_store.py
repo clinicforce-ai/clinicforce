@@ -242,7 +242,9 @@ def submit(clinic_code: str, code: str, fields: dict, prepared: list[tuple[str, 
                 if secrets.compare_digest(row["submission_hash"] or "", digest):
                     return receipt(row), False
                 raise UploadLinkError("This link has already received an upload. Contact the clinic if you need to send a correction.")
-            if not object_store.enabled():
+            if not prepared and not row.get("prebooking_resume"):
+                raise UploadLinkError("A card is required for this upload link.", 422)
+            if prepared and not object_store.enabled():
                 raise UploadLinkError("Card storage is unavailable. Your card has not been saved. Please try again later.", 503)
             intake_id, stamp = str(uuid4()), staff_store.now()
             for filename, content, content_type in prepared:
@@ -250,7 +252,7 @@ def submit(clinic_code: str, code: str, fields: dict, prepared: list[tuple[str, 
                 key = object_store.put_staff_document(row["practice_id"], intake_id, "source" + suffix, content, content_type)
                 documents.append({"id": str(uuid4()), "filename": Path(filename).name[:200], "content_type": content_type,
                                   "size_bytes": len(content), "sha256": hashlib.sha256(content).hexdigest(), "created_at": stamp, "object_key": key})
-            event = staff_store._event("Patient uploaded insurance card", "Patient upload")
+            event = staff_store._event("Patient uploaded insurance card" if prepared else "Patient supplied pre-booking insurance details", "Patient upload")
             event["upload_link_id"] = row["id"]
             event["consent"] = "Patient agreed to send insurance information to this clinic"
             expected = connection.execute("SELECT * FROM staff_patients WHERE id=%s AND practice_id=%s", (row["expected_patient_id"], row["practice_id"])).fetchone() if row["expected_patient_id"] else None
