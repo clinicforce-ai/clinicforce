@@ -235,3 +235,66 @@ def test_conflicting_nameless_receipts_remain_hold_after_bound_name_recovery(mon
     assert '_scope' not in result
     client.check.assert_not_called()
     assert evidence.consume_prior(revised.copy(), payer, {'npi': npi}, '2026-12-21') is None
+
+
+@pytest.mark.parametrize('explicit,dated_proof,expected', [(False, True, True), (False, False, False), (True, True, False)])
+def test_text_only_insurer_can_choose_unique_date_bound_alternate(monkeypatch, explicit, dated_proof, expected):
+    from app.insurance import prebooking_patient_route as evidence
+    details = {**DETAILS, 'member_id': '123456789', 'insurer_text': 'Blue Cross', 'payer_id': 'BLUE' if explicit else ''}
+    monkeypatch.setattr(evidence, 'retained', AsyncMock(return_value=None))
+    revised = {**details, 'given_name': 'Jane', 'family_name': 'Example'}
+    if dated_proof:
+        revised['_prebooking_route_recovery_outcome'] = 'exact_date_bound_route'
+    lookup = AsyncMock(return_value=(revised, ALTERNATE))
+    monkeypatch.setattr(evidence, 'recent_receipts', lookup)
+    actual, payer = asyncio.run(prebooking_payer_selection.reconcile_patient_route('clinic', details, SELECTED,
+        'key', '2026-12-21', allowed_npis={'1234567893'}, rendering_npi='1234567893'))
+    assert (payer == ALTERNATE) is expected
+    if explicit:
+        lookup.assert_not_awaited()
+    else:
+        assert lookup.await_args.kwargs['route_day_only'] is True
+        assert not lookup.await_args.kwargs.get('allow_pattern')
+
+
+@pytest.mark.parametrize('defect', [None, 'date', 'dob', 'rendering_npi', 'inactive', 'wrong_request_payer'])
+def test_dated_route_only_receipt_cannot_supply_unmatched_financial_scope(monkeypatch, defect):
+    import httpx
+    from app.insurance import prebooking_patient_route as evidence, prebooking
+    day, npi = '2026-12-21', '1234567893'
+    details = {**DETAILS, 'member_id': '123456789'}
+    patient = {**details, 'given_name': 'Jane', 'family_name': 'Example'}
+    original = prebooking.request_body(patient, ALTERNATE, {'npi': npi}, service_type='98', service_date=day)
+    response = {'id': 'ec_safe', 'payerId': '60054', 'provider': {'npi': npi},
+        'subscriber': {'memberId': details['member_id'], 'dateOfBirth': details['birth_date'],
+                       'name': {'person': {'firstName': 'Jane', 'lastName': 'Example'}}},
+        'plans': [{'benefits': {'statuses': [{'status': 'ACTIVE_COVERAGE',
+            'service': {'system': 'STC', 'value': '30'}, 'dates': {'service': {'start': day}}}]}}]}
+    if defect == 'date':
+        original['encounter']['dates']['service']['start'] = '2026-12-20'
+    elif defect == 'dob':
+        original['subscriber']['dateOfBirth'] = '1980-01-02'
+    elif defect == 'rendering_npi':
+        original['provider']['npi'] = '1234567890'
+        response['provider']['npi'] = '1234567890'
+    elif defect == 'inactive':
+        response['plans'][0]['benefits']['statuses'][0]['status'] = 'INACTIVE_COVERAGE'
+    elif defect == 'wrong_request_payer':
+        original['payerId'] = 'BLUE'
+    def handler(request):
+        if request.url.path.endswith('/v4/request'):
+            return httpx.Response(200, json={'document': original})
+        if request.url.path.endswith('/v4/response'):
+            return httpx.Response(200, json={'document': response})
+        return httpx.Response(200, json={'items': [{'id': 'ec_safe', 'subscriberMemberId': details['member_id'],
+            'provider': {'npi': original['provider']['npi']}, 'submittedAt': day+'T12:00:00Z'}]})
+    init = httpx.AsyncClient
+    monkeypatch.setattr(evidence.httpx, 'AsyncClient', lambda **kwargs: init(transport=httpx.MockTransport(handler), **kwargs))
+    monkeypatch.setattr(evidence.stedi_payers, 'search_payer', AsyncMock(return_value=ALTERNATE))
+    revised = asyncio.run(evidence.recent_receipts(details, SELECTED, 'key', {npi, '1234567890'}, npi=npi, day=day, route_day_only=True))
+    if defect:
+        assert revised is None
+    else:
+        bound, payer = revised
+        assert payer == ALTERNATE and bound['_prebooking_route_recovery_outcome'] == 'exact_date_bound_route'
+        assert '_prebooking_prior_general_reply' not in bound  # STC98 is not the STC30 financial request.
