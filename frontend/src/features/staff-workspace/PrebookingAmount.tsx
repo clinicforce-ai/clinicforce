@@ -139,9 +139,9 @@ export function BenefitTerms({
   network: PrebookingEstimate['network_status']
 }) {
   if (terms.service_noncovered_public) {
-    const sources = (terms.prospective_public_plan_rule?.sources ?? []).filter((source) =>
-      source.url?.startsWith('https://'),
-    )
+    const sources = (terms.prospective_public_plan_rule?.sources ?? [])
+      .flatMap((source) => (source.variant_sources?.length ? source.variant_sources : [source]))
+      .filter((source) => source.url?.startsWith('https://'))
     return (
       <div>
         <p role="note">

@@ -80,7 +80,12 @@ export type PrebookingTerms = {
   service_coverage_confirmed?: boolean | null
   service_noncovered_public?: boolean | null
   prospective_public_plan_rule?: {
-    sources?: Array<{ url?: string; page?: number; sha256?: string }>
+    sources?: Array<{
+      url?: string
+      page?: number
+      sha256?: string
+      variant_sources?: Array<{ url: string; page?: number; sha256: string }>
+    }>
   } | null
   copay_cents: number | null
   coinsurance_percent: string | null
