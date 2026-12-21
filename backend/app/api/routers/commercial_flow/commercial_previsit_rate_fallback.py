@@ -17,7 +17,9 @@ def reconcile_oon_allowance_issue(issues: list[str], selected: list[dict], price
     lines = priced.get('lines') or []
     if (OON_ALLOWANCE_ISSUE in issues and source.get('prebooking') is True
             and network_participation.verified_out_of_network(benefits)
-            and bool(selected) and len(lines) == len(selected) and all(
+            and bool(selected) and len(lines) == len(selected)
+            and {line.get('id') for line in lines} == {line.get('id') for line in selected}
+            and all(
                 (line.get('benefits') or {}).get('service_noncovered_public') is True
                 and (line.get('benefits') or {}).get('service_coverage_confirmed') is False
                 for line in lines)):
