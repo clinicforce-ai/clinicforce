@@ -223,7 +223,12 @@ export type PrebookingEstimate = {
   recovery_job_id?: string | null
   recovery_pending?: boolean
   eligibility_verification?: EligibilityVerification
-  eligibility_recovery?: { route?: string; provider?: string; identity?: string; discovery?: string }
+  eligibility_recovery?: {
+    route?: string
+    provider?: string
+    identity?: string
+    discovery?: string
+  }
   offer_patient_card?: boolean
   card_recovery?: { link_id: string; url: string } | null
   patient_card_clinic_npi?: string | null

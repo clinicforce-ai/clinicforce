@@ -24,20 +24,61 @@ function issueText(issue: string) {
 }
 
 const recoveryLabels: Record<string, { label: string; outcomes: Record<string, string> }> = {
-  route: { label: 'Payer route', outcomes: { verified: 'Verified for electronic eligibility', unsupported: 'Electronic eligibility unsupported', unavailable: 'Verification unavailable' } },
-  provider: { label: 'Provider access', outcomes: { configured_no_enrollment_required: 'Configured; enrollment not required', enrolled: 'Enrollment verified', enrollment_required: 'Enrollment required', invalid_configuration: 'Configuration could not be verified', unavailable: 'Verification unavailable' } },
-  identity: { label: 'Patient identity', outcomes: { matched: 'Verified in authorized records', missing: 'No verified identity found', conflict: 'Conflicting identity evidence', unavailable: 'No match; a source was unavailable' } },
-  discovery: { label: 'Insurance Discovery', outcomes: { verified_demographics_required: 'Verified first and last name required', no_verified_replacement: 'No verified replacement coverage', candidate: 'Candidate coverage needs validation', verified: 'Replacement coverage verified' } },
+  route: {
+    label: 'Payer route',
+    outcomes: {
+      verified: 'Verified for electronic eligibility',
+      unsupported: 'Electronic eligibility unsupported',
+      unavailable: 'Verification unavailable',
+    },
+  },
+  provider: {
+    label: 'Provider access',
+    outcomes: {
+      configured_no_enrollment_required: 'Configured; enrollment not required',
+      enrolled: 'Enrollment verified',
+      enrollment_required: 'Enrollment required',
+      invalid_configuration: 'Configuration could not be verified',
+      unavailable: 'Verification unavailable',
+    },
+  },
+  identity: {
+    label: 'Patient identity',
+    outcomes: {
+      matched: 'Verified in authorized records',
+      missing: 'No verified identity found',
+      conflict: 'Conflicting identity evidence',
+      unavailable: 'No match; a source was unavailable',
+    },
+  },
+  discovery: {
+    label: 'Insurance Discovery',
+    outcomes: {
+      verified_demographics_required: 'Verified first and last name required',
+      no_verified_replacement: 'No verified replacement coverage',
+      candidate: 'Candidate coverage needs validation',
+      verified: 'Replacement coverage verified',
+    },
+  },
 }
 
-function EligibilityRecoveryDetails({ recovery }: { recovery: PrebookingEstimate['eligibility_recovery'] }) {
+function EligibilityRecoveryDetails({
+  recovery,
+}: {
+  recovery: PrebookingEstimate['eligibility_recovery']
+}) {
   const checks = Object.entries(recoveryLabels).flatMap(([key, { label, outcomes }]) => {
     const status = recovery?.[key as keyof NonNullable<typeof recovery>]
     return status && outcomes[status] ? [{ label, text: outcomes[status] }] : []
   })
   return checks.length ? (
     <div className="prebooking-status-row" aria-label="Eligibility recovery checks">
-      {checks.map(({ label, text }) => <div key={label}><span>{label}</span><strong>{text}</strong></div>)}
+      {checks.map(({ label, text }) => (
+        <div key={label}>
+          <span>{label}</span>
+          <strong>{text}</strong>
+        </div>
+      ))}
     </div>
   ) : null
 }
@@ -160,7 +201,9 @@ export default function StaffPrebookingResult({
           collectionBasis={result.collection.basis}
         />
       )}
-      {unresolvedEligibility && <EligibilityRecoveryDetails recovery={result.eligibility_recovery} />}
+      {unresolvedEligibility && (
+        <EligibilityRecoveryDetails recovery={result.eligibility_recovery} />
+      )}
       {safety}
       {result.planning_provisional && (
         <p className="staff-alert" role="note">
@@ -332,8 +375,8 @@ export default function StaffPrebookingResult({
             {unresolvedEligibility
               ? 'What remains necessary to verify eligibility'
               : result.collection.decision === 'deposit'
-              ? 'What remains unverified for insurance'
-              : 'What is needed to calculate the amount'}
+                ? 'What remains unverified for insurance'
+                : 'What is needed to calculate the amount'}
           </h3>
           <ol>
             {result.next_steps?.map((step, index) => (
