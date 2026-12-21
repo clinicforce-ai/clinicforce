@@ -140,7 +140,9 @@ export function BenefitTerms({
 }) {
   if (terms.service_noncovered_public) {
     const sources = (terms.prospective_public_plan_rule?.sources ?? [])
-      .flatMap((source) => (source.variant_sources?.length ? source.variant_sources : [source]))
+      .flatMap<{ url?: string; page?: number; sha256?: string }>((source) =>
+        source.variant_sources?.length ? source.variant_sources : [source],
+      )
       .filter((source) => source.url?.startsWith('https://'))
     return (
       <div>
