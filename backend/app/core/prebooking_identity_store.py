@@ -127,6 +127,20 @@ def chart_candidates(practices: list[str], member_id: str, birth_date: str, limi
     return sorted(charts)[:limit]
 
 
+def historical_birth_responses(practices: list[str], dob: str) -> list[dict]:
+    """Locate dated, practice-owned raw evidence for a reverse Medicare MBI lookup."""
+    births = [_case_pair(*paths)[1] for paths in _CASE_PAIRS]
+    predicate = " OR ".join(f"{birth} IN (%s, %s)" for birth in births)
+    with patient_store._connection() as db:
+        db.execute("SET LOCAL statement_timeout = '2500ms'")
+        return db.execute(f"""SELECT practice_id, id,
+            workflow_json::jsonb->>'previsit_raw_object_key' AS object_key,
+            workflow_json::jsonb->>'previsit_raw_sha256' AS digest
+            FROM insurance_cases WHERE practice_id = ANY(%s) AND expires_at IS NULL AND {_RAW_CASE}
+                AND ({predicate}) LIMIT %s""",
+            (practices, *((dob, dob.replace("-", "")) * len(births)), MAX_CANDIDATES + 1)).fetchall()
+
+
 def intake_candidates(practices: list[str], member: str, dob: str) -> list[dict]:
     queries = []
     for column in ("fields", "ocr_fields"):

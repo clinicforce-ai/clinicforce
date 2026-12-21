@@ -19,7 +19,7 @@ from psycopg import Error as DatabaseError
 
 from app.core import object_store, prebooking_identity_store as store
 from app.insurance import (commercial, identity, prebooking, prebooking_271, prebooking_ecw, prebooking_identity,
-                           prebooking_requirements, stedi_payers)
+                           prebooking_medicare_alias, prebooking_requirements, stedi_payers)
 from app.insurance.prebooking_transaction_lookup import ROOT, _dated_scope, conflict_reply, equivalent_receipts
 from app.insurance.stedi_request_scope import same_request
 from app.logs.collection_audit import collection_event
@@ -315,6 +315,8 @@ async def recent_receipts(details: dict, payer: dict, api_key: str, allowed_npis
     pattern = member_pattern(details['member_id']) if allow_pattern else None
     cohorts = {}
     attempts = []
+    alias_rows = []
+    search_alias = not route_day_only and prebooking_medicare_alias.names_needed(details)
     try:
         params = {'pageSize': 100}
         async with httpx.AsyncClient(timeout=httpx.Timeout(4, connect=2), headers={'Authorization': api_key}) as reader:
@@ -334,6 +336,9 @@ async def recent_receipts(details: dict, payer: dict, api_key: str, allowed_npis
                     member = row.get('subscriberMemberId') or ''
                     indexed_member = identity.normalized(member)
                     if indexed_member != number:
+                        recorded_birth = identity.birth_date(row.get('subscriberDateOfBirth'))
+                        if search_alias and (not recorded_birth or recorded_birth == details['birth_date']):
+                            alias_rows.append(row)
                         identifier = row.get('payerId')
                         if pattern and identifier and member_pattern(member) == pattern:
                             cohort = cohorts.setdefault(identifier, {})
@@ -379,6 +384,12 @@ async def recent_receipts(details: dict, payer: dict, api_key: str, allowed_npis
                             resolved[0].pop('_prebooking_prior_general_reply', None)
                             resolved[0]['_prebooking_route_recovery_outcome'] = 'exact_date_bound_route'
                         return resolved
+                    if alias_rows:
+                        aliases = await prebooking_medicare_alias.manager_matches(reader, alias_rows, details, api_key, allowed_npis)
+                        if aliases:
+                            # These are name candidates for a fresh CMS check, never
+                            # receipts or coverage evidence from the other plan.
+                            return await _resolve_candidate([Candidate('CMS', None, item) for item in aliases], details, payer, api_key)
                     if allow_pattern:
                         alternate = await _cohort_route(reader, cohorts, details, payer, api_key, allowed_npis)
                         if alternate and not any(_same_visit_receipt(row, details, alternate[1], npi, day) for row in attempts):

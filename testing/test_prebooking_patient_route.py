@@ -307,3 +307,94 @@ def test_dated_route_only_receipt_cannot_supply_unmatched_financial_scope(monkey
         bound, payer = revised
         assert payer == ALTERNATE and bound['_prebooking_route_recovery_outcome'] == 'exact_date_bound_route'
         assert '_prebooking_prior_general_reply' not in bound  # Financial lookup must consider all exact replies.
+
+
+@pytest.mark.parametrize('source, defect', [
+    ('subscriber', None), ('plan', None), ('benefit', None), ('raw', None), ('plan', 'metadata_dob_missing'),
+    ('subscriber', 'wrong_dob'),
+    ('plan', 'wrong_request_dob'), ('plan', 'wrong_provider'), ('benefit', 'wrong_member'),
+    ('plan', 'conflicting_alias'), ('subscriber', 'wrong_mbi'), ('plan', 'payer_rejection'),
+    ('raw', 'conflicting_alias'), ('raw', 'related_entity_alias'),
+])
+def test_manager_recovers_medicare_names_from_a_different_policy_without_reusing_benefits(monkeypatch, source, defect):
+    import httpx
+    from app.insurance import prebooking_patient_route as evidence
+
+    mbi = '1AA2DD3CC45'
+    cms = {'stediId': 'JDNSN', 'primaryPayerId': 'CMS', 'displayName': 'Original Medicare',
+           'transactionSupport': {'eligibilityCheck': 'ENROLLMENT_REQUIRED'}}
+    details = {**DETAILS, 'member_id': mbi}
+    npi = '1234567893'
+    original = {'payerId': 'AETNA', 'provider': {'npi': npi}, 'subscriber': {
+        'memberId': 'OTHERPOLICY123', 'dateOfBirth': details['birth_date'],
+        'name': {'person': {'firstName': 'Jane', 'lastName': 'Example'}}}}
+    payload = {'id': 'ec_other', 'payerId': 'AETNA', 'provider': {'npi': npi},
+               'subscriber': {**original['subscriber']}, 'plans': [{'name': 'Example Medicare Advantage PPO'}]}
+    if source == 'subscriber':
+        payload['subscriber']['additionalInformation'] = {'mbi': mbi}
+    elif source == 'plan':
+        payload['planInformation'] = {'hicNumber': mbi}
+    elif source == 'benefit':
+        payload['benefitsInformation'] = [{'code': 'R', 'serviceTypeCodes': ['30'],
+                                           'benefitsAdditionalInformation': {'hicNumber': mbi}}]
+    else:
+        reference = f'REF*F6*{mbi}~'
+        if defect == 'related_entity_alias':
+            reference = f'LS*2120~NM1*PR*2*RELATED*****PI*OTHER~{reference}LE*2120~'
+        payload['x12'] = ('ST*271*0001~HL*1**20*1~NM1*PR*2*EXAMPLE*****PI*AETNA~'
+                          f'HL*2*1*21*1~NM1*1P*2*CLINIC*****XX*{npi}~HL*3*2*22*0~'
+                          'NM1*IL*1*Example*Jane****MI*OTHERPOLICY123~DMG*D8*19800101~'
+                          f'{reference}SE*10*0001~')
+    if defect == 'wrong_dob': payload['subscriber']['dateOfBirth'] = '1980-01-02'
+    if defect == 'wrong_request_dob': original['subscriber']['dateOfBirth'] = '1980-01-02'
+    if defect == 'wrong_provider': payload['provider'] = {'npi': '1234567890'}
+    if defect == 'wrong_member': payload['subscriber']['memberId'] = 'DIFFERENT'
+    if defect == 'conflicting_alias': payload['subscriber']['additionalInformation'] = {'mbi': '2AA2DD3CC45'}
+    if defect == 'wrong_mbi': payload['subscriber']['additionalInformation'] = {'mbi': '2AA2DD3CC45'}
+    if defect == 'payer_rejection': payload['errors'] = [{'code': '73'}]
+    def handle(request):
+        assert request.method == 'GET'
+        if request.url.path.endswith('/v4/request'):
+            return httpx.Response(200, json={'document': original})
+        if request.url.path.endswith('/v4/response'):
+            return httpx.Response(200, json={'document': payload})
+        return httpx.Response(200, json={'items': [{'id': 'ec_other', 'subscriberMemberId': 'OTHERPOLICY123',
+            'subscriberDateOfBirth': None if defect == 'metadata_dob_missing' else details['birth_date'],
+            'provider': {'npi': npi}, 'payerId': 'AETNA'}]})
+    init = httpx.AsyncClient
+    monkeypatch.setattr(evidence.httpx, 'AsyncClient', lambda **kwargs: init(transport=httpx.MockTransport(handle), **kwargs))
+    monkeypatch.setattr(evidence.stedi_payers, 'search_payer', AsyncMock(return_value=cms))
+    found = asyncio.run(evidence.recent_receipts(details, cms, 'key', {npi}, npi=npi, billing_npi=npi))
+    if defect and defect != 'metadata_dob_missing':
+        assert found is None
+    else:
+        resolved, payer = found
+        assert payer == cms and resolved['member_id'] == mbi
+        assert (resolved['given_name'], resolved['family_name']) == ('Jane', 'Example')
+        assert '_prebooking_prior_general_reply' not in resolved
+
+
+def test_clinic_identity_recovers_embedded_mbi_in_checksum_verified_saved_271(monkeypatch):
+    from app.insurance import prebooking_identity as evidence, prebooking_medicare_alias
+    from app.core import object_store, prebooking_identity_store as store
+
+    cms = {'stediId': 'JDNSN', 'primaryPayerId': 'CMS'}
+    details = {**DETAILS, 'member_id': '1AA2DD3CC45'}
+    payload = {'payerId': 'OLDMA', 'provider': {'npi': '1234567893'}, 'subscriber': {
+        'memberId': 'OTHERPOLICY123', 'dateOfBirth': details['birth_date'],
+        'name': {'person': {'firstName': 'Jane', 'lastName': 'Example'}},
+        'additionalInformation': {'mbi': details['member_id']}}, 'plans': [{}]}
+    row = {'practice_id': 'clinic', 'id': 'retained-case', 'object_key': 'clinic-owned', 'digest': 'digest'}
+    monkeypatch.setattr(store, 'historical_responses', lambda *_: [])
+    monkeypatch.setattr(store, 'historical_birth_responses', lambda practices, dob: [row] if practices == ['clinic'] and dob == details['birth_date'] else [])
+    monkeypatch.setattr(object_store, 'owns_staff_document', lambda key, practice, case: (key, practice, case) == ('clinic-owned', 'clinic', 'retained-case'))
+    monkeypatch.setattr(object_store, 'verified_json', lambda key, digest: payload if (key, digest) == ('clinic-owned', 'digest') else None)
+    monkeypatch.setattr(evidence, '_intake_names', lambda *_: [])
+    monkeypatch.setattr(evidence, '_recent', lambda *_: [])
+    monkeypatch.setattr(evidence.prebooking_ecw, 'corroborate', AsyncMock(return_value=None))
+    found = asyncio.run(evidence.resolve('clinic', details, cms, '2026-12-21'))
+    assert found.outcome == 'matched' and found.retained_payer_identity
+    assert found.details == {'given_name': 'Jane', 'family_name': 'Example', 'relationship': 'self'}
+    # The candidate cannot acquire old payer, member or financial fields.
+    assert prebooking_medicare_alias.candidate(payload, {**details, 'birth_date': '1980-01-02'}) is None
+    assert prebooking_medicare_alias.candidate(payload, {**details, 'given_name': 'Different'}) is None

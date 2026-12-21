@@ -30,8 +30,10 @@ def result(practice_id: str, details: dict, payer: dict, service_date: str,
                          "Coverage, this member's benefits and the insured arrival amount are unverified.")
     issues = [message]
     missing = prebooking_requirements.missing(details, payer)
+    required_identity_fields = []
     if (stedi_payers.original_medicare_route(payer) and missing and set(missing) <= {"given_name", "family_name"}
             and recovery_reason in {"identity_not_found", "identity_source_unavailable", "patient_identity"}):
+        required_identity_fields = list(missing)
         name = "first and last name" if len(missing) == 2 else "first name" if "given_name" in missing else "last name"
         details = {**details, "patient_question": f"Enter the beneficiary’s {name} as printed on the Medicare card in the secure patient information link. A card upload is optional."}
     collection = {"amount_cents": None, "basis": "needs_review", "components": None,
@@ -53,6 +55,7 @@ def result(practice_id: str, details: dict, payer: dict, service_date: str,
               "collection_blocker": details.get("collection_blocker"),
               "recovery_reason": recovery_reason,
               "identity_dependencies": details.get("identity_dependencies") or [],
+              "required_patient_identity_fields": required_identity_fields,
               "offer_patient_card": details.get("offer_patient_card", False),
               "deposit_protected": details.get("deposit_protected", False),
               "patient_question": details.get("patient_question") or ("Which insurer and member ID are printed on your current insurance card?"

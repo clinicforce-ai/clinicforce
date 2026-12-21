@@ -131,6 +131,23 @@
   color: var(--staff-muted);
 }
 
+.staff-workspace .prebooking-required-name {
+  font-size: clamp(24px, 3.5vw, 30px);
+  line-height: 1.2;
+  color: var(--staff-blue);
+}
+
+.prebooking-name-action {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 10px 16px;
+  margin-right: 12px;
+  border-radius: 8px;
+  font-weight: 700;
+  text-decoration: none;
+}
+
 .prebooking-cost-card > strong {
   color: var(--staff-blue);
   font-size: clamp(23px, 3vw, 31px);
