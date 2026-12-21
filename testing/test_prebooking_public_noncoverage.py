@@ -233,3 +233,32 @@ def test_retained_complete_catalogue_fallback_supports_product_and_benefit_year(
     doc, = prebooking_public_programs.catalog_documents(payload, PAYER, "2027-01-02").values()
     assert len(doc["variant_urls"]) == 2
     assert all("/2027/TX/sbc/" in url for url in doc["variant_urls"])
+
+
+def test_excluded_services_do_not_request_a_payer_allowance(monkeypatch):
+    from app.api.routers.commercial_estimator import _previsit_range
+    from app.api.routers.commercial_flow import commercial_previsit_rate_fallback
+
+    payload = receipt()
+    rule, = prebooking_document_rules.candidates({"doc": document(payload, monkeypatch)}, payload, None,
+                                                  DAY, LINES, PROVIDER, "11").values()
+    payload["_prebooking_document_rules"] = {"99204": rule}
+    benefits = {"active": True, "network_status": "out_of_network", "network_source": "clinic_no_insurer_contract",
+                "plan_details": commercial.plan_details(payload)}
+    source = {"prebooking": True, "rendering_provider": {"npi": "1234567893", "roles": ["Neurology"]}}
+    inputs = {"service_date": DAY, "place_of_service": "11"}
+    monkeypatch.setattr(commercial_previsit_rate_fallback, "apply_missing_commercial_rates",
+                        lambda selected, rates, rules, issues, *args: issues)
+
+    for lines, document_rules, expect_allowance in (
+        (LINES, {"99204": rule}, False),
+        (LINES, {}, True),
+        ([*LINES, {"id": "diagnostic", "code": "95907", "units": 1}], {"99204": rule}, True),
+    ):
+        payload["_prebooking_document_rules"] = document_rules
+        priced, issues = _previsit_range(
+            "synthetic", inputs, source, PAYER["stediId"], lines, benefits, payload=payload,
+            review={"selected_ids": [line["id"] for line in lines]}, payer_name=PAYER["displayName"])
+        office = priced["lines"][0]
+        assert bool(office["benefits"].get("service_noncovered_public")) == bool(document_rules)
+        assert any("Obtain the payer out-of-network allowed amount" in issue for issue in issues) == expect_allowance
