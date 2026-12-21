@@ -9,6 +9,7 @@ def _status(status: str, *reasons: str) -> dict:
 
 def _service_checks(selected: list[dict], scope: dict, network: str) -> list[str]:
     rows = scope.get("priced_rows") or {}
+    verified_requirements = scope.get("requirement_evidence") or {}
     reasons = []
     for service in selected:
         code = service["code"]
@@ -24,9 +25,13 @@ def _service_checks(selected: list[dict], scope: dict, network: str) -> list[str
             requirement = (terms.get("requirements") or {}).get(kind) or {}
             if requirement.get("cleared"):
                 continue
-            if requirement.get("required") == "required" or requirement.get("status") in {"denied", "expired", "pending"}:
+            if (requirement.get("required") == "required" or requirement.get("payer_signal") == "required"
+                    or requirement.get("status") in {"denied", "expired", "pending", "conflict"}):
                 reasons.append(f"Confirm a current {kind} for CPT {code} before scheduling that service.")
             else:
+                published = verified_requirements.get(kind) or {}
+                if published.get("status") == "Not required" and published.get("sources"):
+                    continue
                 reasons.append(f"Verify whether CPT {code} requires {kind}.")
     return reasons
 

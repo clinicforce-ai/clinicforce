@@ -421,7 +421,7 @@ def plan(reason: str, visit_type: str, suggestions: dict, policy: dict | None = 
                            "reason": "Explicit CPT in the visit reason.", "role": cpt_rules.service_definition(code)["role"],
                            "service_type": visit_estimate.service_type(code, {}), "selected_by_default": True,
                            "default_units": 1}]})
-    separate_office = bool(re.search(r"\b(?:separate|also|plus)\b.{0,35}\b(?:consult\w*|evaluat\w*|office visit)\b", reason, re.I))
+    separate_office = cpt_rules.separate_office_requested(reason)
     include_office = bool(explicit_office or separate_office or
                           (not explicit_procedures and (not scenario or scenario["kind"] == "other"))
                           or scenario and scenario["kind"] == "emg_ncs" and scenario.get("separate_office"))
@@ -454,7 +454,13 @@ class ServicePlanNeedsRebuild(ValueError):
     """The visit description can be used to rebuild an inconsistent selection."""
 
 
+class ServiceUnitsNeedConfirmation(ValueError):
+    """The submitted count is missing or outside the supported clinical scope."""
+
+
 def validate_services(services: list[dict], visit_type: str, reason: str) -> list[dict]:
+    if any(type(row.get("units")) is not int or not 1 <= row["units"] <= 4 for row in services):
+        raise ServiceUnitsNeedConfirmation("Confirm the exact planned procedure and units. The selected procedure count must be between one and four.")
     codes = [row["code"] for row in services]
     if (visit_estimate.is_emg_visit({'reason': reason})
             and not set(codes) & cpt_rules.NCS_CODES):

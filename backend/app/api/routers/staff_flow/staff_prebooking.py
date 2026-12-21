@@ -14,7 +14,7 @@ from app.api.schemas.prebooking import (PrebookingContextsResponse, PrebookingEs
                                         PrebookingEstimateResponse, PrebookingPlanRequest, PrebookingPlanResponse)
 from app.core import clinic_store
 from app.insurance import (commercial, commercial_store, identity, prebooking, prebooking_271,
-                           prebooking_benefit_review, prebooking_cash, prebooking_ecw, prebooking_identity, prebooking_identity_recovery, prebooking_medicare, prebooking_payer_selection,
+                           prebooking_benefit_review, prebooking_bootstrap, prebooking_cash, prebooking_ecw, prebooking_identity, prebooking_identity_recovery, prebooking_medicare, prebooking_payer_selection,
                            prebooking_reason, prebooking_recovery, prebooking_requirements, prebooking_runtime, prebooking_unavailable,
                            provider_specialty, stedi, stedi_financial, stedi_payers, visit_estimate)
 from app.insurance.prebooking_collection import _terms, _unresolved_collection, _prospective_collection
@@ -25,6 +25,7 @@ from app.api.services import prebooking_card_resume, prebooking_jobs
 from app.logs.collection_audit import collection_event
 from app.api.routers.staff_flow.staff_prebooking_pricing import _estimate_from_payer, append_estimate_issues, apply_independent_office_component
 from app.api.routers.staff_flow.staff_prebooking_financial_recovery import reprice
+from app.api.routers.staff_flow.staff_prebooking_eligibility import origin_ip_chain
 router = _staff.router
 @router.get("/prebooking-estimate/contexts", response_model=PrebookingContextsResponse, description="List this clinic's configured provider/location choices for an unsaved prospective estimate. A listed context does not establish participation in a patient's plan.")
 async def prebooking_estimate_contexts(request: Request):
@@ -40,13 +41,13 @@ async def prebooking_estimate_plan(value: PrebookingPlanRequest, request: Reques
                          "example": '{"phase":"searching_records"}\n'}}}},
              description="Calculate ClinicForce’s upfront collection decision for planned services. "
              "A supported payer and patient policy are reconciled against bound historical evidence before a materially justified first inquiry. ClinicForce matches the returned member and patient before using the result. "
-             "Payers requiring additional identity use retained 271, clinic records and eCW. Directory-bound response aliases preserve independently matched payer evidence. Bedrock reviews applicable "
+             "Exact member and DOB recovery supports numeric identifiers and verified Medicare routing independently of issuer prefixes. Payers requiring additional identity use retained 271, clinic records and eCW. Directory-bound response aliases preserve independently matched payer evidence. Bedrock reviews applicable "
              "gaps before and after pricing, including exact service and QMB evidence, and uses explicit remote POS with verified provider identity. Collection is a nonnegative amount with its insured, refundable deposit, "
-             "self-pay, billing protection or claim-first basis. A Bedrock research specialist can propose a supported cost-sharing scenario. The billing decision specialist can request a distinct applicable source check when missing evidence could change the decision and review the updated scenario. A bounded refundable advance can leave final claim liability unresolved. Applicable signed payer collection restrictions control fee-only deposits. "
+             "self-pay, billing protection or claim-first basis. A Bedrock research specialist can propose a supported cost-sharing scenario. The billing decision specialist can request a distinct applicable source check when missing evidence could change the decision and review the updated scenario. A bounded refundable advance can leave final claim liability unresolved. A proven office copay may be collected independently of provisional diagnostic testing; verified fixed copays take precedence over larger fee-only advances. Applicable signed payer collection restrictions and current HETS protection govern collection. "
              "A bound Aetna commercial office inquiry with an earlier payer date echo and applicable plan period can support a refundable fixed copay using the actual snapshot. "
              "An active enrollment starting on the exact requested date confirms coverage across calendar years. Missing next-year financial terms remain a recovery dependency. "
              "When recovery continues beyond the interactive window, the response has a pending decision and null amount; poll recovery_job_id for the completed decision or explicit unavailable result. An unresolved insurance identity can include "
-             "a private one-use card upload link and a staff-only continuation ID. "
+             "a private one-use card upload link and a staff-only continuation ID. If planned services or units cannot be confirmed, the response retains independent eligibility and asks a planning question without pricing guessed services. The owner-bound planning_resume_job_id reuses exact transaction receipts when the answer is submitted for the same patient and date. "
              "Send Accept: application/x-ndjson for phase events and a terminal result or error. "
              "The check creates no appointment or payment.")
 async def prebooking_estimate_check(value: PrebookingEstimateRequest, request: Request):
@@ -56,10 +57,6 @@ async def prebooking_estimate_check(value: PrebookingEstimateRequest, request: R
     staff = {**staff, "origin_ip_chain": origin_ip_chain(request)}
     return await prebooking_progress.response(request, lambda: estimate_prebooking(value, staff))
 
-def origin_ip_chain(request: Request) -> str | None:
-    from app.api.routers.commercial_estimator import _request_ip_chain
-
-    return _request_ip_chain(request)
 async def estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) -> JSONResponse:
     if prebooking_jobs.enabled() and staff.get("id"):
         return await prebooking_jobs.start(value, staff)
@@ -108,14 +105,14 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
         insurer = ecw_policy["insurer_text"]
     fallback_payer = {"stediId": value.payer_id, "displayName": insurer or value.payer_id or "No insurer entered"}
     async def unavailable(message: str, payer: dict | None = None,
-                          support: str | None = None, reason: str | None = None) -> JSONResponse:
+                          support: str | None = None, reason: str | None = None, receipts: list[str] | None = None) -> JSONResponse:
         chosen = payer or fallback_payer
         prebooking_progress.publish("calculating_collection")
         answer = await run_in_threadpool(prebooking_unavailable.result,
             staff["practice_id"], details, chosen, service_date, lines, message, support,
             planning_provisional, reason)
         await prebooking_card_resume.attach(answer, staff, config[0] if config else None, value, chosen, details)
-        return JSONResponse({**answer, "visit_classification": prebooking_office_history.classification(value.visit_type, details, lines)}, headers=_staff.NO_STORE)
+        return JSONResponse({**answer, "check_ids": receipts or answer["check_ids"], "visit_classification": prebooking_office_history.classification(value.visit_type, details, lines)}, headers=_staff.NO_STORE)
     if details.get("payment_preference") == "self_pay":
         known_policy = ecw_policy or await prebooking_ecw.policy(
             staff["practice_id"], details, service_date, portal_patient_id=portal_patient_id)
@@ -131,14 +128,16 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
     remote_pos, modality = prebooking.visit_setting(details["reason"])
     if visit_estimate.is_telehealth({"reason": details["reason"]}):
         if not remote_pos or not modality:
-            details["patient_question"] = "Will the remote visit be by video or telephone, and will you be at home?"
+            details["planning_question"] = "Will the remote visit be by video or telephone, and will you be at home?"
             details["collection_blocker"] = "ClinicForce needs the remote visit setting to apply the correct benefits."
-            return await unavailable("The remote visit setting is incomplete.", reason="visit_setting")
-        details.update(remote_pos=remote_pos, telehealth_modality=modality)
+            lines, planning_provisional, remote_pos = [], True, None
+        else:
+            details.update(remote_pos=remote_pos, telehealth_modality=modality)
     context = selected_context(contexts, value.network_context_id, service_date, remote_pos)
     if context is None and (remote_pos or value.network_context_id):
         return await unavailable("The selected clinic provider and office cannot be verified for this visit date and setting.",
                                  reason="provider_configuration")
+    details["_prebooking_hets_visit_scope"] = prebooking_payer_selection.hets_visit_scope(lines, context, provisional=planning_provisional)
     rendering_npi = (context or {}).get("rendering_npi") or clinic.get("npi")
     billing_npi = (context or {}).get("billing_npi") or clinic.get("npi")
     if (os.getenv("STEDI_EXECUTION_MODE", "off") != "commercial_pilot"
@@ -158,7 +157,7 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
     if payer and value.payer_id and not prebooking_requirements.route_contains(payer, value.payer_id):
         payer = None
     if not patient_self_service and not staff.get("prebooking_verified_card"):
-        details, payer = await prebooking_payer_selection.reconcile_patient_route(staff["practice_id"], details, payer, api_key, service_date, allowed_npis={rendering_npi, billing_npi} - {None}, rendering_npi=rendering_npi)
+        details, payer = await prebooking_payer_selection.reconcile_patient_route(staff["practice_id"], details, payer, api_key, service_date, allowed_npis={rendering_npi, billing_npi} - {None}, rendering_npi=rendering_npi, billing_npi=billing_npi)
     if ecw_policy and ecw_policy.get("member_id") and payer and prebooking_ecw.matches_payer(
             ecw_policy.get("insurer_text") or "", payer):
         details.update({key: ecw_policy[key] for key in (
@@ -166,14 +165,17 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
             "subscriber_family_name", "subscriber_birth_date") if key in ecw_policy})
     discovery_used = False
     if (not patient_self_service and (not payer or not details["member_id"])
+            and details.get("given_name") and details.get("family_name")
             and clinic_store.valid_npi(str(rendering_npi or ""))):
-        discovery_used = bool(details.get("given_name") and details.get("family_name"))
+        discovery_used = True
         recovered = await prebooking_runtime.required("insurance_discovery", lambda:
             prebooking_recovery.discover(details, rendering_npi, api_key, service_date, payer))
         if recovered:
             details, payer = recovered
     if not payer:
-        return await unavailable("ClinicForce could not identify a single payer route for this visit.", reason="payer_route")
+        details["offer_patient_card"] = not patient_self_service
+        details["patient_question"] = "What patient name, insurer and member ID are printed on your current insurance card?"
+        return await unavailable("ClinicForce could not identify a single payer route from the available records.", reason="payer_route")
     details = prebooking_requirements.normalize_member(details, payer)
     if not prebooking_requirements.date_supported(payer, today, service_date):
         details["collection_blocker"] = "Original Medicare cannot check a visit more than four months in advance."
@@ -212,26 +214,14 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
                 details["offer_patient_card"], details["identity_dependencies"] = True, list(identity_resolution.dependencies)
             return await unavailable("The selected payer does not support real-time Stedi eligibility.",
                                      payer, "NOT_SUPPORTED", reason="payer_unsupported")
-    if planning_provisional and details["given_name"] and details["family_name"] and (not patient_self_service or ecw_policy):
-        ordered = await prebooking_runtime.required("read_ecw_orders", lambda:
-            prebooking_ecw.planned_study(staff["practice_id"], details, service_date,
-                ecw_patient_id=((ecw_policy or {}).get("source") or {}).get("_patient_id"),
-                allow_clinic_lookup=not patient_self_service))
-        if ordered:
-            office = [{"code": row["code"], "units": row["units"]}
-                      for row in lines if visit_estimate.clinical_group(row["code"]) == "visit"]
-            candidate = details["reason"] + "\nDated eCW order lists " + " and ".join(row["code"] for row in ordered)
-            if not prebooking.provisional_scope(candidate, None):
-                try:
-                    lines = prebooking.validate_services([*office, *ordered], details["visit_type"], candidate)
-                    details["reason"], planning_provisional = candidate, False
-                except ValueError:
-                    pass
+    lines, planning_provisional = await prebooking_bootstrap.recover_order_scope(
+        staff["practice_id"], details, service_date, lines, planning_provisional, ecw_policy, patient_self_service)
     missing = prebooking_requirements.missing(details, payer)
     if missing:
         if identity_resolution:
             details["identity_dependencies"] = list(identity_resolution.dependencies)
         details["offer_patient_card"] = not patient_self_service
+        details["patient_question"] = "What patient and policyholder names and member ID are printed on the current insurance card?"
         reason = "identity_source_unavailable" if identity_resolution and identity_resolution.outcome == "unavailable" else "identity_not_found" if identity_resolution and identity_resolution.outcome == "missing" else "patient_identity"
         message = ("ClinicForce could not reach the identity sources for this check."
                    if reason == "identity_source_unavailable" else
@@ -263,6 +253,8 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
             client = stedi.Client(stedi.Settings("production", api_key), forwarded_for=chain)
             response = await prebooking_recovery.check(
                 client, details, payer, provider, inquiry_date, check_ids, after_credential_refresh=True)
+    if response.get("outcome") == "retained_receipt_conflict":
+        return await unavailable(prebooking_unavailable.RECEIPT_CONFLICT, payer, reason="retained_receipt_conflict", receipts=response.get("receipt_ids"))
     payload = prebooking_recovery.payload_of(response)
     trial_details = prebooking.fill_payer_name(payload, details) if response.get("outcome") == "complete" else details
     trial_coverage = prebooking.evaluate(payload, trial_details, service_date)["status"]
@@ -286,6 +278,8 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
         if isinstance(recovered, tuple):
             details, payer, provider, response = recovered
             ecw_policy = details.pop("_recovered_ecw_policy", ecw_policy)
+    if response.get("outcome") == "retained_receipt_conflict":
+        return await unavailable(prebooking_unavailable.RECEIPT_CONFLICT, payer, reason="retained_receipt_conflict", receipts=response.get("receipt_ids"))
     if not provider.get("npi"):
         return await unavailable(response.get("message") or "ClinicForce could not route this eligibility inquiry.",
                                  payer, reason="provider_access")
@@ -393,9 +387,16 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
             base["patient_question"] = "Which insurer and member ID are printed on your current insurance card?"
         base["collection"]["reason"] += " " + coverage["message"]
         answer = {**base, "issues": [coverage["message"]]}
-        finalized = await run_in_threadpool(prebooking_cash.finalize, answer, staff["practice_id"], payer, service_date, lines, payload)
+        finalized = (prebooking_unavailable.planning_hold(answer, details["planning_question"]) if details.get("planning_question")
+                     else await run_in_threadpool(prebooking_cash.finalize, answer, staff["practice_id"], payer, service_date, lines, payload))
         await prebooking_card_resume.attach(finalized, staff, config[0], value, payer, details)
         return JSONResponse(finalized, headers=_staff.NO_STORE)
+    if question := details.get("planning_question"):
+        names = commercial.plan_details(payload).get("names") or []
+        base.update(plan_name=names[0] if len(names) == 1 else None, plan_type=prebooking.plan_type(payload))
+        answer = prebooking_unavailable.planning_hold(base, question)
+        await prebooking_card_resume.attach(answer, staff, config[0], value, payer, details)
+        return JSONResponse(answer, headers=_staff.NO_STORE)
     lines, base["visit_classification"] = await prebooking_office_history.resolve(value.visit_type, details, staff["practice_id"], service_date, context, ecw_policy, lines)
     prebooking_progress.publish("checking_benefits")
     from app.insurance import prebooking_variable_copay
@@ -409,7 +410,7 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
     categories = list(dict.fromkeys(visit_estimate.service_type(row["code"], {}) for row in lines))
     issues = []
     unresolved_categories = set()
-    administrator = await prebooking_recovery.benefits_administrator(payload, payer, provider["npi"], api_key)
+    from app.insurance import prebooking_service_route
     if payload.get("x12") and any(category and category != "30" and not prebooking.explicit_service_benefits(
             payload, category, service_date, lines, provider, context) for category in categories):
         payload = await prebooking_runtime.required("inspect_raw_271", lambda:
@@ -425,8 +426,8 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
             continue
         if prebooking.explicit_service_benefits(payload, category, service_date, lines, provider, context) and not enriched_practitioner:
             continue
-        reply = await prebooking_recovery.check(client, details, administrator or payer, provider,
-                                                inquiry_date, check_ids, category, retry=True)
+        administrator, reply = await prebooking_service_route.check(client, details, payer, provider,
+            inquiry_date, check_ids, category, payload, api_key)
         service_payload = prebooking_recovery.payload_of(reply)
         if reply.get("outcome") != "complete" or not isinstance(reply.get("payload"), dict):
             category_reason = prebooking.evaluate(service_payload, details, service_date)

@@ -17,11 +17,11 @@ from app.insurance.requirements.fep_sources import FEP_PSHB_2026_SOURCE, FEP_STA
 from app.insurance.requirements import bcbstx_ppo
 BCBSTX_PAYER_NAMES = bcbstx_ppo.PAYER_NAMES
 # Saved estimates re-evaluate requirement decisions when a published rule changes.
-PUBLISHED_RULESET_VERSION = '2026-12-17-uhc-tx-qmb-office-v26'
+PUBLISHED_RULESET_VERSION = '2026-12-21-bcbstx-office-referral-v27'
 BLUECARD_PPO_REFERRAL_SOURCE = {
     'label': 'BCBSTX BlueCard provider manual, PPO definition',
     'url': 'https://www.bcbstx.com/content/dam/hcsc/docs/provider/tx/claims/bluecard/bluecard-program-prov-manual.pdf',
-    'source_version': 'March 2025 manual', 'verified_at': '2026-11-03',
+    'source_version': 'June 2026 manual, PPO definition p. 66', 'verified_at': '2026-12-21',
     'effective_from': '2026-01-01', 'effective_to': '2026-12-31',
 }
 BLUECARD_PA_SOURCE = {
@@ -107,8 +107,8 @@ BCBSTX_2026_REFERRAL_SOURCE = {
 }
 BCBSTX_PPO_REFERRAL_SOURCE = {
     'label': 'BCBSTX PPO referral guidance',
-    'url': 'https://connect.bcbstx.com/ask-bcbstx/w/frequently-asked-questions/69/how-to-know-if-you-need-a-referral-and-how-to-get-one',
-    'source_version': 'PPO referral guidance, checked 2026-10-26',
+    'url': 'https://www.bcbstx.com/docs/provider/tx/standards/manuals/ppo-provider-manual/ppo-secb-a-network-id.pdf',
+    'source_version': 'PPO Provider Manual Section B(a), updated 11-11-2025; checked 2026-12-21',
     'verified_at': '2026-10-26', 'effective_from': '2026-10-26',
     'effective_to': '2026-12-31',
 }
@@ -261,9 +261,9 @@ def _published_rule(kind: str, result: dict, context: dict, plans: list[str], co
         return rule('Not required', 'Routine CPT 99213 is absent from Aetna’s November 2026 participating-provider precertification list' + ('; this in-network planning decision remains conditional on the unresolved provider tier.' if not in_network else '.'), AETNA_2026_OFFICE_PRECERT_SOURCE, check=not in_network)
     bluecard_ppo_office = (kind in {'referral', 'authorization'} and in_network and office
         and str(context.get('pos') or '') == '11' and names & BCBSTX_PAYER_NAMES
-        and len(exact) == 1 and len(plans) == 1
-        and re.search(r'\bPPO\b', plans[0], re.I)
-        and re.search(r'\b(?:ALTNET|BlueCard)\b', plans[0], re.I)
+        and len(plans) == 1 and (len(exact) == 1 and re.search(r'\bPPO\b', plans[0], re.I)
+            and re.search(r'\b(?:ALTNET|BlueCard)\b', plans[0], re.I)
+            or kind == 'referral' and _key(plans[0]) in {'preferredproviderorgppo', 'preferredproviderorganizationppo'})
         and bool((benefits.get('plan_details') or {}).get('verification_payer')))
     prudent_buyer_99203 = (in_network and office and codes == {'99203'}
         and str(context.get('pos') or '') == '11' and bool(context.get('rendering_npi'))
@@ -350,7 +350,7 @@ def _published_rule(kind: str, result: dict, context: dict, plans: list[str], co
         if kind == 'authorization' and day >= '2026-10-01':
             return rule('Verification required', 'CPT 11104/11105 is absent from the central October 2026 participating-provider list; confirm the member and any delegated authorization rule.', UHC_MA_2026_AUTH_SOURCE, check=True)
     bcbstx_ppo_follow_up = bcbstx_ppo.office_follow_up(exact, in_network, office, day, names, plans)
-    if bcbstx_ppo_follow_up and not exact and kind == 'referral' and codes <= bcbstx_ppo.ROUTINE_OFFICE_CODES:
+    if bcbstx_ppo_follow_up and kind == 'referral' and codes <= bcbstx_ppo.ROUTINE_OFFICE_CODES:
         product = bcbstx_ppo.member_product_key(plans, exact)
         return rule('Not required', 'BCBSTX PPO plans do not require a referral for an in-network specialist office visit.', BCBSTX_PPO_REFERRAL_SOURCE)
     aetna_plan = benefits.get('plan_details') or {}

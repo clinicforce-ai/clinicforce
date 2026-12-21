@@ -20,3 +20,17 @@ export const isPrebookingRateReference = (basis?: string | null) =>
     'tic_published_reference',
     'historical_adjudicated_reference',
   ].includes(basis ?? '')
+
+export function issueText(issue: string) {
+  const explanations: Record<string, string> = {
+    'Confirm the remaining individual deductible that applies to this visit.':
+      'No remaining individual deductible was matched to this visit in the insurer’s response.',
+    'Confirm the remaining individual out-of-pocket maximum.':
+      'No remaining individual out-of-pocket maximum was matched to this visit in the insurer’s response.',
+    'Confirm which copay or coinsurance term applies, including any visit-count conditions.':
+      'The insurer did not establish one applicable copay or coinsurance term for this visit.',
+    'Verify the active clinic contract rate and exact plan mapping for this code, modifier and visit.':
+      'NMCT has no matched contract rate for this service and plan.',
+  }
+  return explanations[issue] || issue
+}

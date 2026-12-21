@@ -388,6 +388,8 @@ def test_exact_procedure_deductible_waiver_overrides_plan_wide_deductible():
 
 def test_medicare_protection_uses_payer_returned_mbi_and_dated_enrollment(monkeypatch):
     from app.insurance import prebooking_secondary, prebooking_recovery, stedi_payers, stedi
+    from app.insurance import prebooking_transaction_lookup
+    monkeypatch.setattr(prebooking_transaction_lookup, "retained_exact", AsyncMock(return_value=[]))
     mbi = "1EG4TE5MK72"
     primary = payer_response("30")
     primary["plans"][0]["name"] = "Example Medicare Advantage PPO"
@@ -410,10 +412,32 @@ def test_medicare_protection_uses_payer_returned_mbi_and_dated_enrollment(monkey
     assert primary["subscriber"]["memberId"] == PERSON["member_id"]
 
 
+@pytest.mark.parametrize("source,expected", [
+    ("plan_information", "1EG4TE5MK72"),
+    ("benefits_information", "1EG4TE5MK72"),
+    ("conflicting", None),
+    ("unrelated_member", None),
+])
+def test_medicare_protection_recovers_documented_legacy_mbi_sources(source, expected):
+    """Stedi's supported 271 layouts expose HIC numbers for the bound member."""
+    primary = payer_response("30")
+    primary["plans"][0]["name"] = "Example Medicare Advantage PPO"
+    if source in {"plan_information", "conflicting", "unrelated_member"}:
+        primary["planInformation"] = {"hicNumber": "1EG4TE5MK72"}
+    if source in {"benefits_information", "conflicting"}:
+        primary["benefitsInformation"] = [{"code": "R", "serviceTypeCodes": ["30"],
+            "benefitsAdditionalInformation": {"hicNumber": "1EG4TE5MK72" if source == "benefits_information" else "2EG4TE5MK72"}}]
+    if source == "unrelated_member":
+        primary["subscriber"]["memberId"] = "ANOTHER-MEMBER"
+    assert prebooking_secondary.medicare_member_identifier(primary, PERSON) == expected
+
+
 def test_hets_clearance_contains_verification_timestamp(monkeypatch):
     from datetime import datetime
     from app.insurance import prebooking_secondary, prebooking_recovery, prebooking_271, stedi_payers, stedi
 
+    from app.insurance import prebooking_transaction_lookup
+    monkeypatch.setattr(prebooking_transaction_lookup, "retained_exact", AsyncMock(return_value=[]))
     mbi = "1EG4TE5MK72"
     primary = payer_response("30")
     primary["plans"][0]["name"] = "Example Medicare Advantage PPO"
@@ -434,6 +458,49 @@ def test_hets_clearance_contains_verification_timestamp(monkeypatch):
     assert proof["status"] == "not_qmb" and proof["service_date"] == DAY
     assert proof["reference"] == secondary["id"]
     assert datetime.fromisoformat(proof["verified_at"]).tzinfo is not None
+
+
+@pytest.mark.parametrize("variant,expected", [("agreement", "not_qmb"), ("qmb_conflict", "unconfirmed"),
+                                                ("unbound", "unconfirmed"), ("protected", "qmb")])
+def test_hets_protection_reconciles_exact_retained_receipts_without_repeating_inquiry(monkeypatch, variant, expected):
+    from app.insurance import prebooking_recovery, prebooking_transaction_lookup, stedi, stedi_payers
+
+    mbi = "1EG4TE5MK72"
+    primary = payer_response("30")
+    primary["plans"][0]["name"] = "Example Medicare Advantage PPO"
+    primary["subscriber"]["additionalInformation"] = {"mbi": mbi}
+    cms = {"stediId": "CMS", "primaryPayerId": "CMS", "displayName": "Medicare Part B"}
+    monkeypatch.setattr(stedi_payers, "search_payer", AsyncMock(return_value=cms))
+
+    def retained(index, qmb=False):
+        payload = payer_response("30")
+        payload.update(id=f"ec_synthetic-hets-{index}", payerId="CMS", payer={"identification": "CMS"})
+        payload["subscriber"]["memberId"] = mbi
+        payload["subscriber"]["dates"] = {"service": {"start": DAY}}
+        payload["plans"][0]["benefits"]["statuses"][0]["insuranceTypeCode"] = "MB"
+        payload["x12"] = (
+            "ST*271*0001~HL*1**20*1~NM1*PR*2*CMS*****PI*CMS~"
+            f"HL*2*1*21*1~NM1*1P*2*EXAMPLE CLINIC*****XX*{NPI}~"
+            f"HL*3*2*22*0~NM1*IL*1*EXAMPLE*PAT****MI*{mbi}~DMG*D8*19800101~"
+            "EB*1**30*MB~SE*9*0001~")
+        if qmb:
+            payload["plans"][0]["benefits"]["otherOrAdditionalPayer"] = [{"insuranceTypeCode": "QM",
+                "dates": {"coordinationOfBenefits": {"start": "2026-01-01", "end": DAY}}}]
+        return payload
+
+    replies = [retained(1, variant == "protected"), retained(2, variant in {"qmb_conflict", "protected"})]
+    if variant == "unbound":
+        replies[1]["subscriber"]["dateOfBirth"] = "1980-02-02"
+    lookup = AsyncMock(return_value=replies)
+    monkeypatch.setattr(prebooking_transaction_lookup, "retained_exact", lookup)
+    inquiry = AsyncMock(return_value=({"npi": NPI}, {"outcome": "unavailable"}))
+    monkeypatch.setattr(prebooking_recovery, "general_check", inquiry)
+    client = stedi.Client(stedi.Settings("production", "example"))
+    proof = asyncio.run(prebooking_secondary.verify_medicare_protection(client, primary, PERSON, OFFICE, DAY, DAY, []))
+    assert proof["status"] == expected
+    assert lookup.await_args.kwargs["day"] == DAY
+    assert lookup.await_args.args[1]["provider"]["npi"] == OFFICE["billing_npi"]
+    inquiry.assert_not_awaited()
 
 
 def test_independent_billing_review_reassesses_evidence_before_new_inquiry(monkeypatch):
@@ -496,3 +563,49 @@ def test_independent_billing_review_reassesses_evidence_before_new_inquiry(monke
     assert reviews[1]["financial_state"][0]["allowed_cents"] == 10000
     assert all("discover_provider_contact" not in names for names in menus)
     inquiry.assert_awaited_once()
+
+
+def test_provisional_service_scope_still_recovers_independent_medicare_protection(monkeypatch):
+    from app.insurance import prebooking_runtime
+
+    recovery = staff_prebooking_financial_recovery
+    primary = payer_response("30")
+    primary["plans"][0]["name"] = "Example Medicare Advantage PPO"
+    primary["subscriber"]["additionalInformation"] = {"mbi": "1EG4TE5MK72"}
+    proof = {"status": "not_qmb", "reference": "ec_synthetic-hets", "service_date": DAY}
+    menus = []
+
+    def price(*args):
+        evidence = args[-3]
+        return {"collection": {"amount_cents": None}, "financial_gaps": ["cost_sharing"] if
+                evidence.get("_prebooking_medicare_protection") else ["billing_protection", "cost_sharing"]}
+
+    def model(messages, names):
+        menus.append(names)
+        name = "check_medicare_protection"
+        assert name in names
+        return {"stopReason": "tool_use", "output": {"message": {"content": [
+            {"toolUse": {"name": name, "toolUseId": "protection", "input": {}}}]}}}
+
+    monkeypatch.setattr(prebooking_runtime, "_converse", model)
+    lookup = AsyncMock(return_value=proof)
+    monkeypatch.setattr(recovery.prebooking_secondary, "verify_medicare_protection", lookup)
+    speculative = AsyncMock()
+    monkeypatch.setattr(recovery.prebooking_recovery, "check", speculative)
+
+    async def run():
+        token = prebooking_runtime.current.set(prebooking_runtime.Execution({}))
+        try:
+            return await recovery.reprice(price, practice_id="synthetic", details=PERSON.copy(),
+                context=OFFICE, payer=PAYER, provider={"npi": NPI}, payload=primary, service_date=DAY,
+                lines=[{"id": "ncs", "code": "95907", "units": 1}], client=None, check_ids=[],
+                unresolved=set(), provisional=True, uncertain=False, portal=True)
+        finally:
+            prebooking_runtime.current.reset(token)
+
+    result, evidence, _ = asyncio.run(run())
+    assert evidence["_prebooking_medicare_protection"] == proof
+    assert result["financial_gaps"] == ["cost_sharing"]
+    assert all("targeted_service_inquiry" not in names and "targeted_category_inquiry" not in names for names in menus)
+    lookup.assert_awaited_once()
+    speculative.assert_not_awaited()

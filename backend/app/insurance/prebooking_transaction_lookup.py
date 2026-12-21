@@ -68,3 +68,272 @@ async def reconcile(client, body, *, reserved_at: str, aliases: dict | None = No
     if len(found) == 1:
         return {'outcome': 'complete', 'http_status': 200, 'payload': found[0], 'submission_state': 'reconciled'}
     return None
+
+
+def _dated_scope(body: dict, day: str, *, submitted_at: str | None = None) -> dict | None:
+    """Normalize explicit and implicit *same-day* service scopes without extending ranges."""
+    import copy
+    import os
+    from zoneinfo import ZoneInfo
+
+    scoped = copy.deepcopy(body)
+    encounter = scoped.get('encounter') or {}
+    dates = encounter.get('dates') or {}
+    service = dates.get('service') or {}
+    if service:
+        if (identity.birth_date(service.get('start')) != day
+                or service.get('end') and identity.birth_date(service['end']) != day):
+            return None
+    elif submitted_at is not None:
+        try:
+            submitted = datetime.fromisoformat(submitted_at.replace('Z', '+00:00'))
+            if not submitted.tzinfo or submitted.astimezone(ZoneInfo(os.getenv('COMMERCIAL_PRACTICE_TIMEZONE', 'America/New_York'))).date().isoformat() != day:
+                return None
+        except (ValueError, TypeError):
+            return None
+    encounter['dates'] = {**dates, 'service': {**service, 'start': day, 'end': day}}
+    scoped['encounter'] = encounter
+    return scoped
+
+
+def _planned_request(original: dict, expected: dict, planned: dict) -> dict | None:
+    """Reconstruct the medically selected request in its actual retained order."""
+    import copy
+
+    services = (original.get('encounter') or {}).get('services') or []
+    if (not isinstance(services, list) or not all(isinstance(row, dict) and row.get('system') == 'STC' for row in services)
+            or sorted(row.get('value') or '' for row in services) != planned['service_types']):
+        return None
+    scoped = copy.deepcopy(expected)
+    scoped['encounter']['services'] = [{'system': 'STC', 'value': row['value']} for row in services]
+    scoped['encounter']['placeOfService'] = {'code': planned['pos']}
+    return scoped
+
+
+async def retained_exact(client, body: dict, *, day: str, aliases: dict | None = None, planned_visit: dict | None = None, general_matches: list[dict] | None = None) -> list[dict] | None:
+    """Read all exact, same-day original request-bound receipts without submitting.
+
+    None means history was incomplete; an empty list means no exact receipt.
+    Callers independently validate returned patient/coverage/financial evidence
+    and reconcile conflicts across all returned receipts.
+    """
+    from app.insurance import prebooking_271
+
+    settings = getattr(client, 'settings', None)
+    if not settings or settings.mode != 'production' or not settings.api_key or client.transport is not None:
+        return None
+    requested = _dated_scope(body, day)
+    if requested is None:
+        return None
+    params = {'pageSize': 100}
+    matched, seen = [], set()
+    member = identity.normalized((body.get('subscriber') or {}).get('memberId'))
+    provider = (body.get('provider') or {}).get('npi')
+    if not member or not provider:
+        return None
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(4, connect=2), headers={'Authorization': settings.api_key}) as reader:
+            for _ in range(20):
+                response = await reader.get(ROOT, params=params)
+                response.raise_for_status()
+                data = response.json()
+                if not isinstance(data.get('items'), list):
+                    return None
+                for row in data['items']:
+                    receipt = row.get('id') or ''
+                    if (row.get('isTest') or receipt in seen or not re.fullmatch(r'ec_[A-Za-z0-9-]{1,80}', receipt)
+                            or (row.get('provider') or {}).get('npi') != provider
+                            or identity.normalized(row.get('subscriberMemberId')) != member):
+                        continue
+                    seen.add(receipt)
+                    original = await reader.get(f'{ROOT}/{receipt}/v4/request')
+                    original.raise_for_status()
+                    original_scope = _dated_scope(original.json()['document'], day,
+                        submitted_at=str(row.get('submittedAt') or row.get('createdAt') or ''))
+                    if original_scope is None:
+                        continue
+                    expected = _planned_request(original_scope, requested, planned_visit) if planned_visit else requested
+                    exact = bool(expected and same_request(original_scope, expected, aliases))
+                    general = general_matches is not None and same_request(original_scope, requested, aliases)
+                    if not exact and not general:
+                        continue
+                    response = await reader.get(f'{ROOT}/{receipt}/v4/response')
+                    response.raise_for_status()
+                    payload = response.json()['document']
+                    if not isinstance(payload, dict) or payload.get('id') not in (None, receipt):
+                        return None
+                    if ((payload.get('provider') or {}).get('npi') not in (None, provider)
+                            or not prebooking_271.raw_provider_npis(payload) <= {provider}):
+                        return None
+                    bound = {**payload, 'id': receipt}
+                    if exact:
+                        matched.append(bound)
+                    if general:
+                        general_matches.append(bound)
+                token = data.get('nextPageToken')
+                if not token:
+                    return matched
+                if token == params.get('pageToken'):
+                    return None
+                params['pageToken'] = token
+    except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError):
+        return None
+    return None
+
+
+def _substantive_x12(raw):
+    """Ignore only X12 envelope control and transaction trace fields."""
+    from app.insurance.prebooking_271 import _segments
+
+    segments, _, _ = _segments(raw)
+    if [row[:2] for row in segments if row[0] == 'ST'] != [['ST', '271']]:
+        return raw
+    # Do not conceal a malformed or contradictory control envelope.
+    for head, tail, position in (('ISA', 'IEA', 13), ('GS', 'GE', 6), ('ST', 'SE', 2)):
+        opening = [row for row in segments if row[0] == head]
+        closing = [row for row in segments if row[0] == tail]
+        if not opening and not closing:
+            continue
+        if (len(opening) != 1 or len(closing) != 1 or len(opening[0]) <= position
+                or len(closing[0]) <= 2 or opening[0][position] != closing[0][2]):
+            return raw
+    controls = {'ISA': (9, 10, 13), 'IEA': (2,), 'GS': (4, 5, 6), 'GE': (2,),
+                'ST': (2,), 'SE': (2,), 'BHT': (3, 4, 5)}
+    loop = ''
+    for row in segments:
+        if row[0] == 'HL' and len(row) > 3:
+            loop = row[3]
+        indices = (2,) if row[0] == 'TRN' and loop in {'22', '23'} else controls.get(row[0], ())
+        for index in indices:
+            if len(row) > index:
+                row[index] = ''
+    return segments
+
+
+def equivalent_receipts(payloads: list[dict]) -> bool:
+    """Compare all evidence except documented receipt/transport identifiers.
+
+    Stedi documentation maps X12 control numbers and BHT03/TRN02 to transport
+    and trace information. Every financial, clinical, warning, payer,
+    subscriber, provider, and benefit-date field remains significant.
+    """
+    def evidence(payload):
+        result = {key: value for key, value in payload.items()
+                  if key not in {'id', 'eligibilitySearchId', 'controlNumber'}}
+        meta = result.get('meta')
+        if isinstance(meta, dict):
+            # Keep unknown metadata, originating company and trace type.
+            meta = {key: value for key, value in meta.items() if key not in {'traceId', 'outboundTraceId'}}
+            if isinstance(meta.get('subscriberTraceNumbers'), list):
+                meta['subscriberTraceNumbers'] = [
+                    {key: value for key, value in row.items() if key != 'referenceIdentification'}
+                    if isinstance(row, dict) else row for row in meta['subscriberTraceNumbers']]
+            if meta:
+                result['meta'] = meta
+            else:
+                result.pop('meta')
+        if 'x12' in result:
+            result['x12'] = _substantive_x12(result['x12'])
+        return result
+
+    if not payloads:
+        return True
+    baseline = evidence(payloads[0])
+    return all(evidence(payload) == baseline for payload in payloads[1:])
+
+
+def conflict_reply(matches: list[dict]) -> dict:
+    return {'outcome': 'retained_receipt_conflict', 'http_status': 409, 'submission_state': 'confirmed_failure',
+            'payload': {'code': 'retained_receipt_conflict'}, 'receipt_ids': [match['id'] for match in matches],
+            'message': 'The retained exact eligibility receipts disagree. ClinicForce cannot verify one current coverage answer from them.'}
+
+
+async def retained_general(client, body: dict, details: dict, payer: dict, day: str, *, timeout: float, planned_visit: dict | None = None):
+    """Reuse only an exact, coherent, independently identity-bound general receipt."""
+    import asyncio
+    from app.insurance import prebooking_requirements
+
+    aliases = {identifier: identity.normalized(payer['stediId']) for identifier in prebooking_requirements.route_ids(payer)}
+    try:
+        matches = await asyncio.wait_for(retained_exact(client, body, day=day, aliases=aliases, planned_visit=planned_visit), timeout)
+    except TimeoutError:
+        return None
+    return _bound_reply(matches, body, details, payer, planned_visit=planned_visit)
+
+
+def _bound_reply(matches, body, details, payer, *, planned_visit: dict | None = None, bind_provider: bool = False):
+    from app.insurance import prebooking, prebooking_271, prebooking_requirements, prebooking_rejections
+
+    if not matches:
+        return None
+    if not equivalent_receipts(matches):
+        return conflict_reply(matches)
+    payload = matches[0]
+    if prebooking_rejections.codes(payload) or prebooking_rejections.warning_actions(payload) or prebooking_271.rejection_rows(payload):
+        return None
+    if not prebooking_requirements.same_payer(payload, payer):
+        return None
+    npi = body['provider']['npi']
+    payload = prebooking_271.recover_self_subscriber(payload, details, npi)
+    bound = prebooking.fill_payer_name(payload, details)
+    if not all(bound.get(key) for key in ('given_name', 'family_name', 'member_id', 'birth_date')) or not prebooking.matches_identity(payload, bound):
+        return None
+    if not prebooking_271.raw_provider_npis(payload) <= {npi} or (payload.get('provider') or {}).get('npi') not in (None, npi):
+        return None
+    if (planned_visit or bind_provider) and not (payload.get('provider') or {}).get('npi'):
+        payload = {**payload, 'provider': {**(payload.get('provider') or {}), 'npi': npi},
+                   '_prebooking_provider_binding': 'original_request'}
+    return {'outcome': 'complete', 'http_status': 200, 'payload': payload, 'submission_state': 'reconciled',
+            **({'retained_request_scope': planned_visit} if planned_visit else {})}
+
+
+async def retained_hets_visit(client, details: dict, payer: dict, provider: dict, inquiry_date: str | None):
+    """Read actual date- and visit-bound HETS evidence without another submission.
+
+    CMS supports medically relevant multiple STCs. The saved request must
+    match exactly the independently selected categories and verified POS.
+    The original coverage and benefit rows are returned in their own scope.
+    """
+    import asyncio
+    from app.insurance import prebooking, prebooking_bootstrap, prebooking_requirements, prebooking_runtime, stedi_payers
+
+    planned = details.get('_prebooking_hets_visit_scope')
+    execution = prebooking_runtime.current.get()
+    if (not planned or not stedi_payers.original_medicare_route(payer) or prebooking_requirements.missing(details, payer)
+            or not execution or not execution.practice_id or execution.seconds_left() <= 15):
+        return None
+    body = prebooking.request_body(details, payer, provider, service_date=inquiry_date)
+    day = inquiry_date or prebooking_bootstrap.today()
+    aliases = {identifier: identity.normalized(payer['stediId']) for identifier in prebooking_requirements.route_ids(payer)}
+    general_matches = []
+    try:
+        matches = await asyncio.wait_for(retained_exact(client, body, day=day, aliases=aliases, planned_visit=planned,
+            general_matches=general_matches), min(15, execution.seconds_left() - 10))
+    except TimeoutError:
+        return None
+    if matches is None:
+        return None
+    booked = _bound_reply(matches, body, details, payer, planned_visit=planned)
+    general = _bound_reply(general_matches, body, details, payer, bind_provider=True)
+    for candidate in (booked, general):
+        if candidate and candidate.get('outcome') == 'retained_receipt_conflict':
+            return candidate
+    if booked and general:
+        statuses = {prebooking.evaluate(reply['payload'], details, day)['status'] for reply in (booked, general)}
+        if statuses >= {'active_today', 'inactive_today'}:
+            return conflict_reply(matches + general_matches)
+        booked['receipt_ids'] = list(dict.fromkeys([item['id'] for item in matches + general_matches]))
+    return booked or general
+
+
+async def retained_or_submit(client, body: dict, details: dict, payer: dict, inquiry_date: str | None, *, enabled: bool):
+    """Reconcile exact retained evidence through the normal transaction journal."""
+    from app.insurance import prebooking_bootstrap, prebooking_runtime
+
+    execution = prebooking_runtime.current.get()
+    if enabled and execution and execution.practice_id and execution.seconds_left() > 15:
+        retained = await retained_general(client, body, details, payer, inquiry_date or prebooking_bootstrap.today(),
+                                          timeout=min(15, execution.seconds_left() - 10))
+        if retained:
+            return retained
+    return await client.check(body)

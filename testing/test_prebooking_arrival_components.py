@@ -268,3 +268,44 @@ def test_no_value_alternate_plan_conflict_preserves_missing_product_recovery(pri
     evidence, _ = prebooking_financial_tools.observe_reply({'outcome': 'complete', 'payload': response(alternate_name)},
         'targeted_service_inquiry', primary, primary, details, payer, npi, set())
     assert bool(evidence.get('_prebooking_additional_financial_conflict')) is conflict
+
+
+@pytest.mark.parametrize("reason,protected,expected", [
+    ("EMG planned plus separate office visit", False, 4500),
+    ("EMG planned; CPT 99214 plus nerve testing", False, 4500),
+    ("EMG planned", False, 0),
+    ("EMG planned plus separate office visit", True, 0),
+])
+def test_provisional_testing_preserves_only_independently_confirmed_office_copay(monkeypatch, reason, protected, expected):
+    from app.api.routers.staff_flow import staff_prebooking_pricing as pricing
+    from app.insurance import prebooking_cash
+
+    selected = [{"id": "office", "code": "99214", "units": 1},
+                {"id": "ncs", "code": "95907", "units": 1}]
+    estimate = {"collection": {"amount_cents": None, "basis": "needs_review", "reason": "Incomplete"},
+                "coverage": {"status": "active_today"}, "planning_provisional": True,
+                "patient_given_name": "Pat", "patient_family_name": "Example",
+                "estimate_status": "conditional", "patient_min_cents": 4500, "patient_max_cents": 9000,
+                "network_status": "in_network", "place_of_service": "11", "qmb_protected": protected,
+                "financial_gaps": ["cost_sharing"], "_pricing_scope": {"review": {}}, "lines": []}
+    calls = []
+
+    def standalone(*args, **kwargs):
+        calls.append(args[-1])
+        return {"collection": {"amount_cents": 4500, "basis": "office_copay", "reason": "Verified office copay"},
+                "network_status": "in_network"}
+
+    monkeypatch.setattr(pricing, "_estimate_from_payer", standalone)
+    pricing.apply_independent_office_component(estimate, "practice", {"reason": reason}, {"place_of_service": "11"},
+        {"stediId": "example"}, {}, {}, "2026-12-18", selected, provisional=True)
+    result = prebooking_cash.finalize(estimate, "practice", {"stediId": "example", "displayName": "Example"},
+                                      "2026-12-18", selected)
+    assert result["collection"]["amount_cents"] == expected
+    if expected:
+        assert calls == [selected[:1]]
+        assert result["collection"]["basis"] == "independent_component"
+        assert result["collection"]["decision"] == "partial"
+        assert result["collection"]["estimated_patient_responsibility_cents"] is None
+        assert result["patient_question"] == result["planning_question"]
+    else:
+        assert not calls

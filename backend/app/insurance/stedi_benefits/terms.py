@@ -194,6 +194,16 @@ def select_cost_share_rows(entries: list[dict[str, Any]], payload: dict[str, Any
             # describe the same usable balance. Keep different amounts or
             # other restrictions distinct in the signature check below.
             nonfinancial.add('messages')
+        # A fully unqualified benefit already establishes the applicable
+        # term. An additional provider-only row with exactly the same terms
+        # corroborates it, even if the named provider cannot be identified.
+        # Retain different amounts, plan, provider-only restrictions without
+        # a general anchor, and non-provider entities as independent evidence.
+        if (code in {'A', 'B'} and any(not row.get('relatedEntities') for row in selected)
+                and all(all(isinstance(entity, dict) and entity.get('type') == 'PROVIDER'
+                            for entity in row.get('relatedEntities') or []) for row in selected)):
+            nonfinancial.add('relatedEntities')
+            selected.sort(key=lambda row: bool(row.get('relatedEntities')))
         signatures = {json.dumps({k: v for k, v in row.items()
                                   if k != 'evidence_path' and k not in nonfinancial}, sort_keys=True)
                       for row in selected}

@@ -125,6 +125,7 @@ def test_provisional_scope_never_turns_into_a_collectible_deposit():
                                          '2026-12-16', selected(plan('emg')))
     assert finalized['collection']['amount_cents'] == 0
     assert finalized['collection']['basis'] == 'provisional_service_plan'
+    assert finalized['planning_question'] == finalized['patient_question']
     assert finalized['estimate_status'] == 'conditional'
     assert finalized['payer_call'] is None
 

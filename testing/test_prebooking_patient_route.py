@@ -136,3 +136,102 @@ def test_cross_payer_preflight_can_use_exact_confirmed_card_evidence(monkeypatch
     details, payer = asyncio.run(prebooking_payer_selection.reconcile_patient_route('clinic', DETAILS, SELECTED, 'key'))
     assert (payer == ALTERNATE) is expected
     assert (details['given_name'] == 'Jane') is expected
+
+
+@pytest.mark.parametrize('selected', [None, SELECTED])
+def test_exact_cms_receipt_recovers_route_for_mbi_without_selected_medicare(monkeypatch, selected):
+    from app.insurance import prebooking_patient_route as evidence
+    details = {**DETAILS, 'member_id': '1AA2DD3CC45'}
+    cms = {'stediId': 'JDNSN', 'primaryPayerId': 'CMS', 'displayName': 'CMS',
+           'transactionSupport': {'eligibilityCheck': 'ENROLLMENT_REQUIRED'}}
+    monkeypatch.setattr(evidence, 'retained_matches', lambda *_: [evidence.Candidate('CMS', None,
+        {'given_name': 'Jane', 'family_name': 'Example', 'relationship': 'self'})])
+    monkeypatch.setattr(evidence, 'card_matches', lambda *_: [])
+    monkeypatch.setattr(evidence.stedi_payers, 'search_payer', AsyncMock(return_value=cms))
+    recovered, payer = asyncio.run(prebooking_payer_selection.reconcile_patient_route('clinic', details, selected, 'key'))
+    assert payer == cms
+    assert recovered['given_name'] == 'Jane' and recovered['payer_id'] == 'JDNSN'
+
+
+@pytest.mark.parametrize('member', ['000123456789', '1AA2DD3CC45'])
+def test_exact_manager_lookup_does_not_depend_on_letter_prefix(monkeypatch, member):
+    from app.insurance import prebooking_patient_route as evidence
+    details = {**DETAILS, 'member_id': member}
+    monkeypatch.setattr(evidence, 'retained', AsyncMock(return_value=None))
+    route = ALTERNATE if member.startswith('0') else {'stediId': 'JDNSN', 'primaryPayerId': 'CMS'}
+    manager = AsyncMock(return_value=({**details, 'given_name': 'Jane', 'family_name': 'Example'}, route))
+    monkeypatch.setattr(evidence, 'recent_receipts', manager)
+    recovered, payer = asyncio.run(prebooking_payer_selection.reconcile_patient_route('clinic', details, None, 'key',
+        allowed_npis={'1234567893'}, rendering_npi='1234567893'))
+    assert payer == route
+    assert recovered['given_name'] == 'Jane'
+    assert manager.await_args.kwargs['allow_pattern'] is False
+
+
+def test_mbi_format_alone_does_not_assign_original_medicare(monkeypatch):
+    from app.insurance import prebooking_patient_route as evidence
+    details = {**DETAILS, 'member_id': '1AA2DD3CC45'}
+    monkeypatch.setattr(evidence, 'retained', AsyncMock(return_value=None))
+    monkeypatch.setattr(evidence, 'recent_receipts', AsyncMock(return_value=None))
+    directory = AsyncMock()
+    monkeypatch.setattr(evidence.stedi_payers, 'search_payer', directory)
+    recovered, payer = asyncio.run(prebooking_payer_selection.reconcile_patient_route('clinic', details, None, 'key',
+        allowed_npis={'1234567893'}, rendering_npi='1234567893'))
+    assert payer is None and not recovered['given_name']
+    directory.assert_not_called()
+
+
+def test_named_exact_receipt_is_reused_only_after_independent_binding(monkeypatch):
+    from app.insurance import prebooking_patient_route as evidence, prebooking
+    patient = {**DETAILS, 'given_name': 'Jane', 'family_name': 'Example'}
+    response = {'id': 'ec_safe', 'payerId': '60054', 'provider': {'npi': '1234567893'},
+                'subscriber': {'memberId': DETAILS['member_id'], 'dateOfBirth': DETAILS['birth_date'],
+                               'name': {'person': {'firstName': 'Jane', 'lastName': 'Example'}}}, 'plans': [{}]}
+    original = prebooking.request_body(patient, ALTERNATE, {'npi': '1234567893'}, service_date='2026-12-20')
+    candidate = evidence._receipt_candidate(response, DETAILS, {'request': original, 'payload': response})
+    monkeypatch.setattr(evidence.stedi_payers, 'search_payer', AsyncMock(return_value=ALTERNATE))
+    revised, payer = asyncio.run(evidence._resolve_candidate([candidate], DETAILS, SELECTED, 'key', npi='1234567893', day='2026-12-20'))
+    assert revised['given_name'] == 'Jane'
+    assert revised['_prebooking_prior_general_reply']['payload']['id'] == 'ec_safe'
+    # Wrong date and other patient scope are still not reconciled.
+    wrong_date, _ = asyncio.run(evidence._resolve_candidate([candidate], DETAILS, SELECTED, 'key', npi='1234567893', day='2026-12-21'))
+    assert '_prebooking_prior_general_reply' not in wrong_date
+
+
+@pytest.mark.parametrize('status', ['1', '6'])
+def test_legacy_cms_mac_response_is_route_evidence_only(status):
+    from app.insurance import prebooking_patient_route as evidence
+
+    details = {**DETAILS, 'member_id': '1AA2DD3CC45'}
+    payload = {'payerId': '04412', 'payer': {'name': 'CMS'},
+               'provider': {'npi': '1234567893'},
+               'subscriber': {'memberId': details['member_id'], 'dateOfBirth': details['birth_date'],
+                              'name': {'person': {'firstName': 'Jane', 'lastName': 'Example'}}},
+               'benefitsInformation': [{'code': status, 'insuranceTypeCode': 'MB', 'serviceTypeCodes': ['30']}]}
+    result = evidence._receipt_candidate(payload, details)
+    assert result.payer_id == 'CMS' and result.details['given_name'] == 'Jane'
+    assert not evidence.stedi_payers.original_medicare_271({**payload, 'payer': {'name': 'Other'}})
+    assert not evidence.stedi_payers.original_medicare_271({**payload, 'benefitsInformation': [{'code': status, 'insuranceTypeCode': 'MA', 'serviceTypeCodes': ['30']}]})
+
+
+def test_conflicting_nameless_receipts_remain_hold_after_bound_name_recovery(monkeypatch):
+    from app.insurance import prebooking_patient_route as evidence, prebooking_recovery, prebooking
+
+    npi = '1234567893'
+    day = '2026-12-20'
+    original = prebooking.request_body(DETAILS, ALTERNATE, {'npi': npi}, service_date=day)
+    first = {'id': 'ec_first', 'payerId': '60054', 'provider': {'npi': npi},
+             'subscriber': {'memberId': DETAILS['member_id'], 'dateOfBirth': DETAILS['birth_date'],
+                            'name': {'person': {'firstName': 'Jane', 'lastName': 'Example'}}}, 'plans': [{}]}
+    second = {**first, 'id': 'ec_second', 'plans': [{'different_benefits': True}]}
+    candidates = [evidence._receipt_candidate(payload, DETAILS, {'request': original, 'payload': payload})
+                  for payload in (first, second)]
+    monkeypatch.setattr(evidence.stedi_payers, 'search_payer', AsyncMock(return_value=ALTERNATE))
+    revised, payer = asyncio.run(evidence._resolve_candidate(candidates, DETAILS, SELECTED, 'key', npi=npi, day=day))
+    client = AsyncMock()
+    _, result = asyncio.run(prebooking_recovery.general_check(client, revised.copy(), payer, npi, None, 'key', day, []))
+    assert result['outcome'] == 'retained_receipt_conflict'
+    assert result['receipt_ids'] == ['ec_first', 'ec_second']
+    assert '_scope' not in result
+    client.check.assert_not_called()
+    assert evidence.consume_prior(revised.copy(), payer, {'npi': npi}, '2026-12-21') is None

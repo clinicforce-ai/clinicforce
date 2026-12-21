@@ -65,6 +65,7 @@ export type PrebookingEstimateDetails = PrebookingEstimateIdentity & {
   network_context_id: string | null
   selected_services: Array<{ code: string; units: number }>
   planning_source?: string | null
+  planning_resume_job_id?: string
 }
 
 export type PrebookingAccumulator = {
@@ -87,6 +88,7 @@ export type PrebookingTerms = {
   separate_copay_limit?: boolean | null
   oop_scope?: 'family' | null
   deductible_applicability: string | null
+  deductible_default_source?: string | null
   authorization_signal: string | null
   referral_signal: string | null
   resolved_service_type: string | null
@@ -342,6 +344,8 @@ export type PrebookingEstimate = {
     cost_share_sequence?: boolean
   } | null
   patient_question?: string | null
+  planning_question?: string | null
+  planning_resume_job_id?: string | null
   cash_reference?: {
     amount_cents: number
     source: string

@@ -52,6 +52,12 @@ def planned_cpt_codes(reason: str) -> set[str]:
     return found
 
 
+
+def separate_office_requested(reason: str) -> bool:
+    """Recognize a stated assessment separate from the planned testing."""
+    return bool(re.search(r"\b(?:separate|also|plus)\b.{0,35}\b(?:consult\w*|evaluat\w*|office visit)\b",
+                          reason, re.I))
+
 def documented_ncs_code(reason: str) -> str | None:
     """Use a stated study count or one explicit planned CPT, never an anatomical guess."""
     match = re.search(r'\b(\d{1,2})\s+(?:nerve[ -]?conduction|ncs)\s+stud(?:y|ies)\b', reason, re.I)

@@ -54,11 +54,14 @@ def bound_plus_surname_warning(identity: dict, benefits: dict, context: dict,
 def office_follow_up(exact: set[str], in_network: bool, office: bool, day: str,
                      names: set[str], plans: list[str]) -> bool:
     plan_keys = {_key(plan) for plan in plans}
-    return (exact <= {'bluechoiceppo'} and in_network and office and day >= '2026-10-26'
+    # Stedi may return an explicit standard PPO insurance-type label rather
+    # than the marketing product name. Neither HMO nor Medicare PPO clears
+    # this local commercial physician-office rule.
+    ppo_labels = {'bluechoiceppo', 'preferredproviderorgppo', 'preferredproviderorganizationppo'}
+    return (exact <= ppo_labels and in_network and office and day >= '2026-10-26'
             and bool(names & PAYER_NAMES)
-            and (bool({'preferredprovideroptionmedical', 'preferredprovideroptionplusmedical'} & plan_keys)
-                 or exact == {'bluechoiceppo'})
-            and all(generic_plan_label(plan) or _key(plan) == 'bluechoiceppo' for plan in plans))
+            and bool((ppo_labels | {'preferredprovideroptionmedical', 'preferredprovideroptionplusmedical'}) & plan_keys)
+            and all(generic_plan_label(plan) or _key(plan) in ppo_labels for plan in plans))
 
 
 def member_product_key(plans: list[str], exact: set[str]) -> str:

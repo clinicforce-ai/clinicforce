@@ -169,3 +169,13 @@ def infer(kind: str, evidence: dict) -> str:
     except Exception as exc:
         log_warning("Prebooking reason", "Explanation fallback (%s).", type(exc).__name__)
         return observed + _FALLBACK[kind]
+
+
+def append_estimate_issues(estimate: dict, issues: list[str]) -> None:
+    estimate["issues"] = list(dict.fromkeys([*issues, *estimate["issues"]]))[:20]
+    if (estimate.get("collection") or {}).get("amount_cents") is None and estimate["issues"]:
+        estimate["collection"]["reason"] += " " + estimate["issues"][0]
+        inferred_issue = next((issue for issue in estimate["issues"]
+                               if "Likely explanation (" in issue), None)
+        if inferred_issue and inferred_issue != estimate["issues"][0]:
+            estimate["collection"]["reason"] += " " + inferred_issue

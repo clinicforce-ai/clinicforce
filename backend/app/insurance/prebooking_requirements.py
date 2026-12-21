@@ -12,6 +12,11 @@ _MBI = re.compile(rf"[1-9]{_MBI_LETTER}(?:{_MBI_LETTER}|[0-9])[0-9]"
                   rf"{_MBI_LETTER}(?:{_MBI_LETTER}|[0-9])[0-9]{_MBI_LETTER}{{2}}[0-9]{{2}}")
 
 
+def mbi_format(member: str | None) -> bool:
+    """Validate the CMS identifier shape; shape does not establish a payer."""
+    return bool(member and _MBI.fullmatch(re.sub(r"[ -]", "", member).upper()))
+
+
 def normalize_member(details: dict, payer: dict) -> dict:
     if not stedi_payers.original_medicare_route(payer):
         return details
@@ -25,7 +30,7 @@ def missing(details: dict, payer: dict) -> tuple[str, ...]:
     fields = ["birth_date"]
     if stedi_payers.original_medicare_route(payer):
         member = details.get("member_id") or ""
-        if member and not _MBI.fullmatch(member):
+        if member and not mbi_format(member):
             return ("member_format",)
         fields.extend(("member_id", "given_name", "family_name"))
         if details.get("relationship") == "dependent":

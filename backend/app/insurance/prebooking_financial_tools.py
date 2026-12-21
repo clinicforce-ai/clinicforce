@@ -115,6 +115,24 @@ def available_inquiries(gaps, context, protected, evidence, payer, details, regi
     return names
 
 
+
+def provisional_menu(gaps, context, current, evidence, payer, details, portal, coordination_checked,
+                     tools, verify_medicare, read_policy, verify_coordination):
+    """Research independent protections while the caller confirms testing scope."""
+    tools.pop("propose_financial_scenario", None)
+    protected = current and (current.get("qmb_protected") or current.get("cost_share_protected"))
+    if protected:
+        return tools
+    if context and "billing_protection" in gaps and prebooking_secondary.medicare_member_identifier(evidence, details):
+        tools["check_medicare_protection"] = verify_medicare
+    if not portal and gaps & {"billing_protection", "secondary_coverage"}:
+        tools["read_financial_policy"] = read_policy
+    if (context and gaps & {"billing_protection", "secondary_coverage"}
+            and not evidence.get("_prebooking_hets_msp") and not coordination_checked
+            and (payer.get("transactionSupport") or {}).get("coordinationOfBenefits") == "SUPPORTED"):
+        tools["check_payer_coordination"] = verify_coordination
+    return tools
+
 def revision(name, evidence, registered, plan_identity, research_topics_attempted, cpt_attempts, category_attempts, details, gaps, documents):
     services = evidence.get("_service_payloads") or {}
     procedures = evidence.get("_procedure_payloads") or {}

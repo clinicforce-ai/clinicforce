@@ -233,14 +233,23 @@ def medicare_member_identifier(payload: dict, details: dict) -> str | None:
             continue
         person = source.get("dependent") or source.get("subscriber") or {}
         evidence = [person.get("additionalInformation") or {}]
-        evidence.extend(row.get("additionalInformation") or {} for row in _stedi_entries(source)
+        rows = _stedi_entries(source)
+        evidence.extend(row.get("additionalInformation") or {} for row in rows
                         if row.get("code") == "R")
+        # Stedi also documents legacy HIC-number locations in the 271. A
+        # syntactically valid number is only an inquiry identifier. HETS must
+        # still establish current entitlement and billing protection.
+        if not (source.get("dependent") or source.get("dependents")):
+            evidence.append(source.get("planInformation") or {})
+            evidence.extend(row.get("benefitsAdditionalInformation") or {} for row in rows
+                            if coverage_kind(row, source) != "supplementary")
         for item in evidence:
             if not isinstance(item, dict):
                 continue
-            member = re.sub(r"[ -]", "", str(item.get("mbi") or "")).upper()
-            if _MBI.fullmatch(member):
-                identifiers.add(member)
+            for key in ("mbi", "hicNumber"):
+                member = re.sub(r"[ -]", "", str(item.get(key) or "")).upper()
+                if _MBI.fullmatch(member):
+                    identifiers.add(member)
     return next(iter(identifiers)) if len(identifiers) == 1 else None
 
 
@@ -260,15 +269,55 @@ async def verify_medicare_protection(client, payload: dict, details: dict, conte
     if not stedi_payers.original_medicare_route(route):
         return None
     scope = {**details, "member_id": member, "relationship": "self"}
-    provider, reply = await prebooking_recovery.general_check(client, scope, route, context.get("rendering_npi"),
-        context.get("billing_npi"), settings.api_key, inquiry_date, ids)
-    source = prebooking_recovery.payload_of(reply)
-    if (reply.get("outcome") != "complete" or not prebooking_requirements.same_payer(source, route)
-            or not provider.get("npi") or (source.get("provider") or {}).get("npi") != provider["npi"]
-            or not prebooking.matches_identity(source, scope) or commercial.eligibility_errors(source)
-            or prebooking_recovery.warning_actions(source)):
+    from app.core import clinic_store
+    from app.insurance import identity, prebooking_271, prebooking_transaction_lookup
+    from app.logs.collection_audit import collection_event
+    import asyncio
+
+    npi = context["billing_npi"]
+    if not clinic_store.valid_npi(npi) or prebooking_requirements.missing(scope, route):
+        return None
+
+    def assess(source):
+        source = prebooking_271.recover_self_subscriber(source, scope, npi)
+        if (not prebooking_requirements.same_payer(source, route)
+                or (source.get("provider") or {}).get("npi") != npi
+                or not prebooking.matches_identity(source, scope) or commercial.eligibility_errors(source)
+                or prebooking_recovery.warning_actions(source)):
+            return {"status": "unconfirmed"}
+        return scoped_hets_protection(source, scope, npi, day, inquiry_date)
+
+    # Multiple exact retained HETS receipts can differ in unrelated financial
+    # details. Reconcile their protection assertions independently, without
+    # selecting a financial reply or widening request/date/provider scope.
+    requested_provider = {"npi": npi}
+    if scope.get("remote_pos"):
+        requested_provider["prebooking_pos"] = scope["remote_pos"]
+    body = prebooking.request_body(scope, route, requested_provider, service_date=inquiry_date)
+    aliases = {value: identity.normalized(route["stediId"]) for value in prebooking_requirements.route_ids(route)}
+    try:
+        retained = await asyncio.wait_for(prebooking_transaction_lookup.retained_exact(
+            client, body, day=day, aliases=aliases), 12)
+    except asyncio.TimeoutError:
+        retained = None
+    if retained:
+        proofs = [assess(source) for source in retained]
+        for source in retained:
+            prebooking_recovery.track_check(ids, {"payload": source})
+        statuses = {proof["status"] for proof in proofs}
+        if statuses in ({"qmb"}, {"not_qmb"}):
+            collection_event("prebooking_medicare_protection", stage="financial_evidence", source="retained_hets",
+                             outcome=proofs[0]["status"], count=len(proofs))
+            return {**proofs[0], "corroborating_receipts": [proof["reference"] for proof in proofs]}
+        collection_event("prebooking_medicare_protection", stage="financial_evidence", source="retained_hets",
+                         outcome="unconfirmed", count=len(proofs))
         return {"status": "unconfirmed"}
-    return scoped_hets_protection(source, scope, provider["npi"], day, inquiry_date)
+
+    provider, reply = await prebooking_recovery.general_check(client, scope, route, context.get("rendering_npi"),
+        npi, settings.api_key, inquiry_date, ids, retained_lookup=False)
+    if reply.get("outcome") != "complete" or provider.get("npi") != npi:
+        return {"status": "unconfirmed"}
+    return assess(prebooking_recovery.payload_of(reply))
 
 
 def scoped_hets_protection(source: dict, scope: dict, npi: str, day: str, inquiry_date: str | None) -> dict:

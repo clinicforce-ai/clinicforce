@@ -64,8 +64,8 @@ def error_facts(payload: dict) -> list[dict]:
 def failure_kind(reply: dict) -> str:
     payload = payload_of(reply)
     rejected = codes(payload)
-    if payload.get("code") == "historical_replay_miss":
-        return "historical_replay_miss"
+    if payload.get("code") in {"historical_replay_miss", "retained_receipt_conflict"}:
+        return payload["code"]
     if reply.get("submission_state") == "unsubmitted":
         return "unsubmitted_request"
     if reply.get("submission_state") == "uncertain":

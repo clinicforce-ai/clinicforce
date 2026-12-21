@@ -31,16 +31,32 @@ def original_medicare_271(payload: dict | None) -> bool:
     if payer_id != '04412':
         return False
     payer = payload.get('payer') or {}
-    name = payer.get('name') if isinstance(payer, dict) else None
-    if not isinstance(name, dict) or str(name.get('organization') or '').upper() != 'CMS':
+    if not isinstance(payer, dict):
         return False
-    return any(row.get('insuranceType') == 'MEDICARE_PART_B'
-               and row.get('status') == 'ACTIVE_COVERAGE'
-               and isinstance(row.get('service'), dict)
-               and row['service'].get('value') == '30'
-               for plan in payload.get('plans') or [] if isinstance(plan, dict)
-               for benefits in [plan.get('benefits')] if isinstance(benefits, dict)
-               for row in benefits.get('statuses') or [] if isinstance(row, dict))
+    name = payer.get('name') or payer.get('lastName')
+    if isinstance(name, dict):
+        name = name.get('organization')
+    if str(name or '').strip().upper() != 'CMS':
+        return False
+    from app.insurance.stedi_benefits.fields import _stedi_entries
+    # The CMS Texas MAC response can carry the legacy or current Stedi
+    # projection. Inactive Part B identifies the route, not active coverage.
+    if any(str(row.get('insuranceTypeCode') or row.get('insuranceType') or '').upper() in {'MB', 'MEDICARE_PART_B', 'MEDICARE PART B'}
+           and str(row.get('status') or row.get('code') or '').upper() in {'1', '6', 'ACTIVE', 'ACTIVE_COVERAGE', 'INACTIVE', 'INACTIVE_COVERAGE'}
+           and '30' in (row.get('serviceTypeCodes') or []) for row in _stedi_entries(payload)):
+        return True
+    from app.insurance.prebooking_271 import _segments
+    segments, _, repeat = _segments(payload.get('x12'))
+    if [segment[:2] for segment in segments if segment[0] == 'ST'] != [['ST', '271']]:
+        return False
+    loop = ''
+    for row in segments:
+        if row[0] == 'HL' and len(row) > 3:
+            loop = row[3]
+        elif (loop == '22' and row[0] == 'EB' and len(row) > 4 and row[1] in {'1', '6'}
+              and row[4] == 'MB' and '30' in row[3].split(repeat)):
+            return True
+    return False
 
 
 def active_part_b_271(payload: dict | None, service_date: str, service_category: str = "30") -> bool:

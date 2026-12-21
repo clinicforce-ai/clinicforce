@@ -18,9 +18,9 @@ from fastapi.concurrency import run_in_threadpool
 from psycopg import Error as DatabaseError
 
 from app.core import object_store, prebooking_identity_store as store
-from app.insurance import (commercial, identity, prebooking, prebooking_ecw, prebooking_identity,
+from app.insurance import (commercial, identity, prebooking, prebooking_271, prebooking_ecw, prebooking_identity,
                            prebooking_requirements, stedi_payers)
-from app.insurance.prebooking_transaction_lookup import ROOT
+from app.insurance.prebooking_transaction_lookup import ROOT, conflict_reply, equivalent_receipts
 from app.insurance.stedi_request_scope import same_request
 from app.logs.collection_audit import collection_event
 
@@ -34,16 +34,27 @@ class Candidate:
 
 
 def _receipt_candidate(payload: dict, details: dict, prior: dict | None = None) -> Candidate | None:
-    if (not isinstance(payload, dict) or payload.get('_ecw_response') or commercial.eligibility_errors(payload)
-            or not (payload.get('plans') or payload.get('benefitsInformation')) or not payload.get('payerId')):
+    if not isinstance(payload, dict) or payload.get('_ecw_response') or commercial.eligibility_errors(payload) or prebooking_271.rejection_rows(payload):
         return None
-    candidate = prebooking.fill_payer_name(payload, {**details, 'given_name': '', 'family_name': '', 'relationship': 'self'})
+    medicare = stedi_payers.original_medicare_271(payload)
+    if not payload.get('payerId') or not (payload.get('plans') or payload.get('benefitsInformation') or medicare and payload.get('x12')):
+        return None
+    if medicare and (not prebooking_requirements.mbi_format(details.get('member_id')) or details.get('relationship') == 'dependent'):
+        return None
+    inquiry = {**details, 'given_name': '', 'family_name': '', 'relationship': 'self'}
+    if medicare and (raw_npis := prebooking_271.raw_provider_npis(payload)) and len(raw_npis) == 1:
+        payload = prebooking_271.recover_self_subscriber(payload, inquiry, next(iter(raw_npis)))
+        if payload.get('_prebooking_identity_conflict'):
+            return None
+    candidate = prebooking.fill_payer_name(payload, inquiry)
     if not (candidate.get('given_name') and candidate.get('family_name') and prebooking.matches_identity(payload, candidate)):
-        return None
+        candidate = prebooking_271.medicare_subscriber_identity(payload, inquiry) if medicare else None
+        if not candidate:
+            return None
     if any(details.get(key) and identity.normalized(details[key]) != identity.normalized(candidate.get(key))
            for key in ('given_name', 'family_name')):
         return None
-    return Candidate(str(payload['payerId']), None, prebooking_identity._projection({**candidate, **prebooking_identity._subscriber_suffix(payload)}), prior)
+    return Candidate('CMS' if medicare else str(payload['payerId']), None, prebooking_identity._projection({**candidate, **prebooking_identity._subscriber_suffix(payload)}), prior)
 
 
 def retained_matches(practice: str, details: dict) -> list[Candidate]:
@@ -86,7 +97,21 @@ def card_matches(practice: str, details: dict) -> list[Candidate]:
     return candidates
 
 
-def _same_visit_receipt(entry: dict, details: dict, route: dict, npi: str | None, day: str | None) -> bool:
+def original_medicare_label(value: str | None) -> bool:
+    """Recognize only the explicit Original Medicare/card labels, never Advantage or supplement names."""
+    return identity.normalized(value) in {
+        'medicare', 'originalmedicare', 'medicarepartb', 'originalmedicarepartb', 'cms',
+        'medicaretexas', 'medicaretx', 'medicareoftexas', 'medicareoftexaspartb',
+        'medicaretexaspartb', 'medicaretxpartb', 'traditionalmedicare',
+        'centersformedicaremedicaidservices', 'centersformedicareandmedicaidservices',
+    }
+
+
+def _same_coverage_responses(entries: list[dict]) -> bool:
+    return equivalent_receipts([row['payload'] for row in entries])
+
+
+def _same_visit_receipt(entry: dict, details: dict, route: dict, npi: str | None, day: str | None, *, provider: dict | None = None) -> bool:
     if not npi or not day:
         return False
     original = entry['request']
@@ -101,7 +126,7 @@ def _same_visit_receipt(entry: dict, details: dict, route: dict, npi: str | None
         # corroborates the newly supplied name. Never erase conflicting names.
         if not original.get('dependent') and not (original.get('subscriber') or {}).get('name') and details.get('relationship') != 'dependent':
             scoped.update(given_name='', family_name='')
-        expected = prebooking.request_body(scoped, route, {'npi': npi, 'prebooking_pos': details.get('remote_pos')},
+        expected = prebooking.request_body(scoped, route, provider or {'npi': npi, 'prebooking_pos': details.get('remote_pos')},
             service_date=day if service_dates else None)
         aliases = {ident: identity.normalized(route['stediId']) for ident in prebooking_requirements.route_ids(route)}
         return same_request(original, expected, aliases)
@@ -110,7 +135,7 @@ def _same_visit_receipt(entry: dict, details: dict, route: dict, npi: str | None
 
 
 async def _resolve_candidate(candidates: list[Candidate], details: dict, payer: dict | None, api_key: str,
-                             *, npi: str | None = None, day: str | None = None):
+                             *, npi: str | None = None, billing_npi: str | None = None, day: str | None = None, provider: dict | None = None):
     if not candidates or len({prebooking_identity._person_key(row.details) for row in candidates}) != 1:
         return None
     for candidate in candidates:
@@ -121,12 +146,15 @@ async def _resolve_candidate(candidates: list[Candidate], details: dict, payer: 
     for candidate in candidates:
         identifier = candidate.payer_id
         label = candidate.payer_name
+        if not identifier and original_medicare_label(label) and prebooking_requirements.mbi_format(details.get('member_id')):
+            identifier = 'CMS'
         locator = (identifier, label)
         if locator not in routes:
             routes[locator] = await stedi_payers.search_payer(label or '', [identifier] if identifier else [], api_key)
         route = routes[locator]
         if (not route or identifier and not prebooking_requirements.route_contains(route, identifier)
-                or stedi_payers.original_medicare_route(route) != stedi_payers.original_medicare_route(payer or {})):
+                or stedi_payers.original_medicare_route(route) and (not prebooking_requirements.mbi_format(details.get('member_id'))
+                    or candidate.details.get('relationship') == 'dependent')):
             return None
         if (route.get('transactionSupport') or {}).get('eligibilityCheck') not in {'SUPPORTED', 'ENROLLMENT_REQUIRED'}:
             return None
@@ -134,14 +162,44 @@ async def _resolve_candidate(candidates: list[Candidate], details: dict, payer: 
     if any(not prebooking_requirements.same_route(resolved[0], route) for route in resolved[1:]):
         return None
     enriched = {**details, **candidates[0].details, 'payer_id': resolved[0]['stediId']}
-    exact = [c.prior for c in candidates if c.prior and _same_visit_receipt(c.prior, details, resolved[0], npi, day)]
+    required_npi = (billing_npi or npi) if stedi_payers.original_medicare_route(resolved[0]) else npi
+    exact = [c.prior for c in candidates if c.prior and _same_visit_receipt(c.prior, enriched, resolved[0], required_npi, day, provider=provider)]
+    # Preserve a conflict between distinct substantive exact responses, even
+    # when a prior member-only request was subsequently bound to its names.
     if exact:
-        payload = max(exact, key=lambda row: str(row.get('submitted_at') or ''))['payload']
-        if ((payload.get('provider') or {}).get('npi') == npi and prebooking_requirements.same_payer(payload, resolved[0])
-                and prebooking.matches_identity(payload, enriched)):
-            enriched['_prebooking_prior_general_reply'] = {'outcome': 'complete', 'http_status': 200,
-                'payload': prebooking_requirements.bind_route(payload, resolved[0]), 'submission_state': 'reconciled'}
+        scope = prebooking.request_body(enriched, resolved[0],
+            provider or {'npi': required_npi, 'prebooking_pos': enriched.get('remote_pos')}, service_date=day)
+        if not _same_coverage_responses(exact):
+            enriched['_prebooking_prior_general_reply'] = {
+                **conflict_reply([row['payload'] for row in exact]), '_scope': scope}
+        else:
+            payload = max(exact, key=lambda row: str(row.get('submitted_at') or ''))['payload']
+            payload = prebooking_271.recover_self_subscriber(payload, enriched, required_npi)
+            if ((payload.get('provider') or {}).get('npi') == required_npi and prebooking_requirements.same_payer(payload, resolved[0])
+                    and prebooking.matches_identity(payload, enriched)):
+                enriched['_prebooking_prior_general_reply'] = {'outcome': 'complete', 'http_status': 200,
+                    'payload': prebooking_requirements.bind_route(payload, resolved[0]), 'submission_state': 'reconciled',
+                    '_scope': scope}
     return enriched, resolved[0]
+
+
+def consume_prior(details: dict, payer: dict, provider: dict, day: str | None) -> dict | None:
+    """A preflight receipt marker cannot cross a changed request scope."""
+    from app.insurance import prebooking_bootstrap
+
+    prior = details.pop('_prebooking_prior_general_reply', None)
+    if not prior or not prior.get('_scope'):
+        return None
+    expected = prebooking.request_body(details, payer, provider, service_date=day or prebooking_bootstrap.today())
+    aliases = {identifier: identity.normalized(payer['stediId']) for identifier in prebooking_requirements.route_ids(payer)}
+    if not same_request(prior['_scope'], expected, aliases):
+        return None
+    payload = prior.get('payload') or {}
+    if (prior.get('outcome') == 'retained_receipt_conflict'
+            or (payload.get('provider') or {}).get('npi') == provider['npi']
+            and prebooking_requirements.same_payer(payload, payer) and prebooking.matches_identity(payload, details)):
+        return {key: value for key, value in prior.items() if key != '_scope'}
+    return None
 
 
 async def retained(practice: str, details: dict, payer: dict | None, api_key: str):
@@ -169,6 +227,24 @@ async def verified_chart(policy: dict, details: dict, payer: dict, api_key: str)
         return await asyncio.wait_for(_resolve_candidate([candidate], details, payer, api_key), 4)
     except (TimeoutError, httpx.HTTPError, ValueError, TypeError, KeyError):
         return None
+
+
+async def chart_route(practice: str, details: dict, payer: dict | None, api_key: str, day: str):
+    """Read an independently exact indexed or live chart policy without assuming its payer."""
+    from app.insurance import prebooking_ecw_index, prebooking_live_identity
+
+    if not prebooking_identity.network_participation.is_nmct_practice(practice) or not prebooking_ecw.ecw_backend.configured():
+        return None
+    for search in (prebooking_ecw_index.resolve, prebooking_live_identity.resolve):
+        try:
+            policy, outcome = await asyncio.wait_for(search(practice, details, None, day), 8)
+            if outcome == 'identity_conflict':
+                return None
+            if policy:
+                return await verified_chart(policy, details, payer, api_key)
+        except (TimeoutError, httpx.HTTPError, prebooking_ecw.ecw_backend.EcwBackendError, DatabaseError, ValueError, TypeError, KeyError):
+            continue
+    return None
 
 
 def member_pattern(member_id: str) -> str | None:
@@ -224,7 +300,8 @@ async def _cohort_route(reader, cohorts: dict, details: dict, payer: dict, api_k
 
 
 async def recent_receipts(details: dict, payer: dict, api_key: str, allowed_npis: set[str], *, allow_pattern: bool = False,
-                          npi: str | None = None, day: str | None = None):
+                          npi: str | None = None, billing_npi: str | None = None, day: str | None = None,
+                          selected_only: bool = False, provider: dict | None = None):
     """Search bounded manager history, binding any result to practice providers.
 
     A member format alone cannot establish a patient's identity. Only a returned
@@ -249,6 +326,8 @@ async def recent_receipts(details: dict, payer: dict, api_key: str, allowed_npis
                     if (row.get('isTest') or not re.fullmatch(r'ec_[A-Za-z0-9-]{1,80}', receipt)
                             or (row.get('provider') or {}).get('npi') not in allowed_npis):
                         continue
+                    if selected_only and row.get('payerId') and not prebooking_requirements.route_contains(payer, row['payerId']):
+                        continue
                     member = row.get('subscriberMemberId') or ''
                     indexed_member = identity.normalized(member)
                     if indexed_member != number:
@@ -262,12 +341,15 @@ async def recent_receipts(details: dict, payer: dict, api_key: str, allowed_npis
                     request.raise_for_status()
                     original = request.json()['document']
                     if ((original.get('provider') or {}).get('npi') not in allowed_npis
-                            or identity.normalized((original.get('subscriber') or {}).get('memberId')) != number):
+                            or identity.normalized((original.get('subscriber') or {}).get('memberId')) != number
+                            or selected_only and not prebooking_requirements.route_contains(payer, original.get('payerId'))):
                         continue
                     result = await reader.get(f'{ROOT}/{receipt}/v4/response')
                     result.raise_for_status()
                     payload = result.json()['document']
-                    if payload.get('id') not in (None, receipt) or (payload.get('provider') or {}).get('npi') not in allowed_npis:
+                    if payload.get('id') not in (None, receipt) or ((payload.get('provider') or {}).get('npi') not in allowed_npis and
+                            not (stedi_payers.original_medicare_271(payload) and
+                                 prebooking_271.raw_provider_npis(payload) == {(original.get('provider') or {}).get('npi')})):
                         continue
                     prior = {'request': original, 'payload': {**payload, 'id': receipt}, 'submitted_at': row.get('submittedAt') or row.get('createdAt')}
                     attempts.append(prior)
@@ -278,7 +360,7 @@ async def recent_receipts(details: dict, payer: dict, api_key: str, allowed_npis
                 token = data.get('nextPageToken')
                 if not token:
                     if candidates:
-                        return await _resolve_candidate(candidates, details, payer, api_key, npi=npi, day=day)
+                        return await _resolve_candidate(candidates, details, payer, api_key, npi=npi, billing_npi=billing_npi, day=day, provider=provider)
                     if allow_pattern:
                         alternate = await _cohort_route(reader, cohorts, details, payer, api_key, allowed_npis)
                         if alternate and not any(_same_visit_receipt(row, details, alternate[1], npi, day) for row in attempts):
@@ -318,7 +400,7 @@ async def current_chart_candidate(practice: str, bound: dict, payer: dict, api_k
             return None
         current, route = alternate
         existing = await asyncio.wait_for(recent_receipts(current, route, api_key,
-            {npi for npi in (rendering_npi, billing_npi) if npi}, npi=rendering_npi, day=day), 22)
+            {npi for npi in (rendering_npi, billing_npi) if npi}, npi=rendering_npi, billing_npi=billing_npi, day=day), 22)
         if existing and existing[0].get('_prebooking_prior_general_reply') and prebooking_requirements.same_route(existing[1], route):
             current = existing[0]
         current['_recovered_ecw_policy'] = policy

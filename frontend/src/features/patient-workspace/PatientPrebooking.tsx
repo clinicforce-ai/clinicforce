@@ -19,6 +19,7 @@ type CheckInput = {
   insurer: string
   member_id: string
   service_date?: string
+  planning_resume_job_id?: string
   relationship?: 'dependent'
   subscriber_given_name?: string
   subscriber_family_name?: string
@@ -36,6 +37,8 @@ type Decision = {
   message: string
   question?: string
   question_kind?: 'visit' | 'card'
+  planning_resume_job_id?: string | null
+  card_question?: string | null
   payer_contact?: { name?: string | null; phone?: string | null; questions: string[] } | null
 }
 
@@ -85,6 +88,7 @@ export default function PatientPrebooking({ clinicNpi }: { clinicNpi: string }) 
           ...previous,
           insurer: card.insurer || previous.insurer,
           member_id: card.member_id || previous.member_id,
+          planning_resume_job_id: undefined,
         }
         if (corrected.insurer !== previous.insurer || corrected.member_id !== previous.member_id) {
           const field = (key: string) =>
@@ -137,6 +141,17 @@ export default function PatientPrebooking({ clinicNpi }: { clinicNpi: string }) 
       insurer: field('insurer'),
       member_id: field('member_id'),
       ...(field('service_date') ? { service_date: field('service_date') } : {}),
+      ...(completedResult?.planning_resume_job_id &&
+      lastCheck.current?.clinic_npi === field('clinic_npi') &&
+      lastCheck.current?.member_id === field('member_id') &&
+      lastCheck.current?.insurer === field('insurer') &&
+      (lastCheck.current?.relationship || 'self') === relationship &&
+      (lastCheck.current?.subscriber_given_name || '') === field('subscriber_given_name') &&
+      (lastCheck.current?.subscriber_family_name || '') === field('subscriber_family_name') &&
+      (lastCheck.current?.subscriber_birth_date || '') === field('subscriber_birth_date') &&
+      (lastCheck.current?.service_date || '') === field('service_date')
+        ? { planning_resume_job_id: completedResult.planning_resume_job_id }
+        : {}),
       ...(relationship === 'dependent'
         ? {
             relationship: 'dependent' as const,
@@ -360,6 +375,7 @@ export default function PatientPrebooking({ clinicNpi }: { clinicNpi: string }) 
             completedResult.question_kind !== 'visit' && (
               <p role="status">{completedResult.question}</p>
             )}
+          {completedResult?.card_question && <p role="status">{completedResult.card_question}</p>}
           <button className="staff-primary">
             {busy ? 'Checking…' : result ? 'Update estimate' : 'Get estimate'}
           </button>

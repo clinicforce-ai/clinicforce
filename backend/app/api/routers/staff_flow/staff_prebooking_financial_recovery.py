@@ -52,8 +52,6 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
         details["verified_diagnoses_by_code"] = saved["verified_diagnoses_by_code"]
     current, evidence = await prebooking_runtime.required("calculate_collection", lambda: price(payload)), payload
     coordination, secondary_contact = saved.get("coordination") or {}, saved.get("secondary_contact")
-    if provisional:
-        return current, evidence, unresolved
     recovered_categories: set[str | None] = set(saved.get("recovered_categories", []))
     diagnostic_facts: dict = {}
     coordination_checked = bool(saved.get("coordination_checked"))
@@ -91,7 +89,7 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
             return current
         return None
     def arrival_decision():
-        if uncertain or execution and "uncertain" in execution.transaction_states.values():
+        if provisional or uncertain or execution and "uncertain" in execution.transaction_states.values():
             return None
         return prebooking_benefit_review.arrival_candidate(current, gaps_now())
     def stop():
@@ -172,7 +170,6 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
                         and not (unresolved - recovered_categories)):
                     return result
         return None
-
     async def targeted_category():
         nonlocal current, evidence, uncertain
         pending = pending_categories()
@@ -392,6 +389,9 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
         has_raw = evidence.get("x12") or any(source.get("x12") for source in (evidence.get("_service_payloads") or {}).values())
         if has_raw:
             tools["inspect_raw_271"] = inspect_raw
+        if provisional:
+            return prebooking_financial_tools.provisional_menu(gaps, context, current, evidence, payer, details,
+                portal, coordination_checked, tools, verify_medicare_protection, read_financial_policy, check_coordination)
         if gaps & (_PAYER_GAPS | {"clinic_rate", "network_tier"}):
             tools["read_clinical_library"] = refresh_library
         if gaps & (_PAYER_GAPS | {"clinic_rate"}):
