@@ -1,3 +1,4 @@
+import asyncio
 from unittest.mock import AsyncMock
 
 import pytest
@@ -5,7 +6,6 @@ import pytest
 from app.insurance import prebooking_recovery, prebooking_service_route
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize('primary,alternate_expected', [
     ({'outcome': 'complete', 'payload': {'id': 'ec_active'}}, False),
     ({'outcome': 'unavailable', 'submission_state': 'uncertain'}, False),
@@ -13,14 +13,14 @@ from app.insurance import prebooking_recovery, prebooking_service_route
     ({'outcome': 'rejected', 'payload': {'code': 'historical_replay_miss'}}, True),
     ({'outcome': 'rejected', 'payload': {'code': 'retained_receipt_conflict'}}, False),
 ])
-async def test_active_issuer_route_is_primary_and_alternate_is_justified(monkeypatch, primary, alternate_expected):
+def test_active_issuer_route_is_primary_and_alternate_is_justified(monkeypatch, primary, alternate_expected):
     issuer, verifier = {'stediId': 'issuer'}, {'stediId': 'verified-alternate'}
     alternate = {'outcome': 'complete', 'payload': {'id': 'ec_alternate'}}
     check = AsyncMock(side_effect=[primary, alternate])
     lookup = AsyncMock(return_value=verifier)
     monkeypatch.setattr(prebooking_recovery, 'check', check)
     monkeypatch.setattr(prebooking_recovery, 'benefits_administrator', lookup)
-    used, actual = await prebooking_service_route.check(None, {}, issuer, {'npi': '123'}, '2026-10-02', [], '98', {}, 'key')
+    used, actual = asyncio.run(prebooking_service_route.check(None, {}, issuer, {'npi': '123'}, '2026-10-02', [], '98', {}, 'key'))
     assert check.await_args_list[0].args[2] == issuer
     assert (used, actual) == ((verifier, alternate) if alternate_expected else (None, primary))
     assert check.await_count == (2 if alternate_expected else 1)
