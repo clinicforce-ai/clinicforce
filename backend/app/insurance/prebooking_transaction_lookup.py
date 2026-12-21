@@ -342,10 +342,12 @@ async def retained_hets_visit(client, details: dict, payer: dict, provider: dict
     return booked or general
 
 
-async def retained_or_submit(client, body: dict, details: dict, payer: dict, inquiry_date: str | None, *, enabled: bool, targeted: bool = False):
+async def retained_or_submit(client, body: dict, details: dict, payer: dict, inquiry_date: str | None, *, enabled: bool, targeted: bool = False, preloaded: dict | None = None):
     """Reconcile exact retained evidence through the normal transaction journal."""
     from app.insurance import prebooking_bootstrap, prebooking_runtime
 
+    if preloaded is not None:
+        return preloaded
     execution = prebooking_runtime.current.get()
     if enabled and execution and execution.practice_id and execution.seconds_left() > 15:
         retained = await retained_general(client, body, details, payer, inquiry_date or prebooking_bootstrap.today(),
