@@ -22,7 +22,9 @@ def _reported_product_conflict(primary, additional) -> bool:
     return bool(names and other_names and names.isdisjoint(other_names))
 
 
-def observe_reply(reply, tool, primary, evidence, details, payer, provider_npi, signatures):
+def observe_reply(reply, tool, primary, evidence, details, payer, provider_npi, signatures, category=None):
+    if category is not None:
+        record_retained_conflict(reply, evidence, category)
     fresh = prebooking_recovery.payload_of(reply)
     if not fresh or reply.get("outcome") != "complete":
         return evidence, False
@@ -165,3 +167,17 @@ async def discover_provider_contact(evidence: dict, payer: dict, estimate: dict 
                                    public_program_reported(evidence, commercial.plan_details(evidence)))
     diagnostics["provider_contact"] = "verified" if found else "not_verified"
     return {**evidence, "_prebooking_provider_contact": found} if found else evidence
+
+
+def record_retained_conflict(reply: dict, evidence: dict, category: str | None) -> bool:
+    """Keep a conflicting exact service receipt distinct from a merely missing reply."""
+    if reply.get('outcome') != 'retained_receipt_conflict':
+        return False
+    prior = evidence.get('_prebooking_retained_scope_conflicts') or []
+    evidence['_prebooking_retained_scope_conflicts'] = list(dict.fromkeys([*prior, category or '30']))
+    return True
+
+
+def unresolved_scope(unresolved: set, recovered: set, evidence: dict) -> set:
+    # A broad category reply cannot settle conflicting exact scoped receipts.
+    return (unresolved - recovered) | set(evidence.get('_prebooking_retained_scope_conflicts') or [])

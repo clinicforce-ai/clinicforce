@@ -410,7 +410,7 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
     categories = list(dict.fromkeys(visit_estimate.service_type(row["code"], {}) for row in lines))
     issues = []
     unresolved_categories = set()
-    from app.insurance import prebooking_service_route
+    from app.insurance import prebooking_financial_tools, prebooking_service_route
     if payload.get("x12") and any(category and category != "30" and not prebooking.explicit_service_benefits(
             payload, category, service_date, lines, provider, context) for category in categories):
         payload = await prebooking_runtime.required("inspect_raw_271", lambda:
@@ -429,6 +429,7 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
         administrator, reply = await prebooking_service_route.check(client, details, payer, provider,
             inquiry_date, check_ids, category, payload, api_key)
         service_payload = prebooking_recovery.payload_of(reply)
+        prebooking_financial_tools.record_retained_conflict(reply, payload, category)
         if reply.get("outcome") != "complete" or not isinstance(reply.get("payload"), dict):
             category_reason = prebooking.evaluate(service_payload, details, service_date)
             if category_reason["status"] == "payer_rejected" and category_reason["message"] not in {

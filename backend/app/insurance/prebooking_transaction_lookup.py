@@ -125,59 +125,75 @@ async def retained_exact(client, body: dict, *, day: str, aliases: dict | None =
     requested = _dated_scope(body, day)
     if requested is None:
         return None
-    params = {'pageSize': 100}
-    matched, seen = [], set()
+    from app.insurance import prebooking_runtime
+
     member = identity.normalized((body.get('subscriber') or {}).get('memberId'))
     provider = (body.get('provider') or {}).get('npi')
     if not member or not provider:
         return None
+    execution = prebooking_runtime.current.get()
+    cache = execution.retained_request_history if execution else {}
+    key = (member, provider, day)
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(4, connect=2), headers={'Authorization': settings.api_key}) as reader:
-            for _ in range(20):
-                response = await reader.get(ROOT, params=params)
+            if key not in cache:
+                candidates = await _retained_requests(reader, member, provider, day)
+                if candidates is None:
+                    return None
+                cache[key] = candidates
+            matched = []
+            for receipt, original_scope in cache[key]:
+                expected = _planned_request(original_scope, requested, planned_visit) if planned_visit else requested
+                exact = bool(expected and same_request(original_scope, expected, aliases))
+                general = general_matches is not None and same_request(original_scope, requested, aliases)
+                if not exact and not general:
+                    continue
+                response = await reader.get(f'{ROOT}/{receipt}/v4/response')
                 response.raise_for_status()
-                data = response.json()
-                if not isinstance(data.get('items'), list):
+                payload = response.json()['document']
+                if not isinstance(payload, dict) or payload.get('id') not in (None, receipt):
                     return None
-                for row in data['items']:
-                    receipt = row.get('id') or ''
-                    if (row.get('isTest') or receipt in seen or not re.fullmatch(r'ec_[A-Za-z0-9-]{1,80}', receipt)
-                            or (row.get('provider') or {}).get('npi') != provider
-                            or identity.normalized(row.get('subscriberMemberId')) != member):
-                        continue
-                    seen.add(receipt)
-                    original = await reader.get(f'{ROOT}/{receipt}/v4/request')
-                    original.raise_for_status()
-                    original_scope = _dated_scope(original.json()['document'], day,
-                        submitted_at=str(row.get('submittedAt') or row.get('createdAt') or ''))
-                    if original_scope is None:
-                        continue
-                    expected = _planned_request(original_scope, requested, planned_visit) if planned_visit else requested
-                    exact = bool(expected and same_request(original_scope, expected, aliases))
-                    general = general_matches is not None and same_request(original_scope, requested, aliases)
-                    if not exact and not general:
-                        continue
-                    response = await reader.get(f'{ROOT}/{receipt}/v4/response')
-                    response.raise_for_status()
-                    payload = response.json()['document']
-                    if not isinstance(payload, dict) or payload.get('id') not in (None, receipt):
-                        return None
-                    if ((payload.get('provider') or {}).get('npi') not in (None, provider)
-                            or not prebooking_271.raw_provider_npis(payload) <= {provider}):
-                        return None
-                    bound = {**payload, 'id': receipt}
-                    if exact:
-                        matched.append(bound)
-                    if general:
-                        general_matches.append(bound)
-                token = data.get('nextPageToken')
-                if not token:
-                    return matched
-                if token == params.get('pageToken'):
+                if ((payload.get('provider') or {}).get('npi') not in (None, provider)
+                        or not prebooking_271.raw_provider_npis(payload) <= {provider}):
                     return None
-                params['pageToken'] = token
+                bound = {**payload, 'id': receipt}
+                if exact:
+                    matched.append(bound)
+                if general:
+                    general_matches.append(bound)
+            return matched
     except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError):
         return None
+
+
+async def _retained_requests(reader, member: str, provider: str, day: str):
+    """Cache only a completed, execution-local manager history for this visit."""
+    params, candidates, seen = {'pageSize': 100}, [], set()
+    for _ in range(20):
+        response = await reader.get(ROOT, params=params)
+        response.raise_for_status()
+        data = response.json()
+        if not isinstance(data.get('items'), list):
+            return None
+        for row in data['items']:
+            receipt = row.get('id') or ''
+            if (row.get('isTest') or receipt in seen or not re.fullmatch(r'ec_[A-Za-z0-9-]{1,80}', receipt)
+                    or (row.get('provider') or {}).get('npi') != provider
+                    or identity.normalized(row.get('subscriberMemberId')) != member):
+                continue
+            seen.add(receipt)
+            original = await reader.get(f'{ROOT}/{receipt}/v4/request')
+            original.raise_for_status()
+            original_scope = _dated_scope(original.json()['document'], day,
+                submitted_at=str(row.get('submittedAt') or row.get('createdAt') or ''))
+            if original_scope is not None:
+                candidates.append((receipt, original_scope))
+        token = data.get('nextPageToken')
+        if not token:
+            return candidates
+        if token == params.get('pageToken'):
+            return None
+        params['pageToken'] = token
     return None
 
 
@@ -326,14 +342,14 @@ async def retained_hets_visit(client, details: dict, payer: dict, provider: dict
     return booked or general
 
 
-async def retained_or_submit(client, body: dict, details: dict, payer: dict, inquiry_date: str | None, *, enabled: bool):
+async def retained_or_submit(client, body: dict, details: dict, payer: dict, inquiry_date: str | None, *, enabled: bool, targeted: bool = False):
     """Reconcile exact retained evidence through the normal transaction journal."""
     from app.insurance import prebooking_bootstrap, prebooking_runtime
 
     execution = prebooking_runtime.current.get()
     if enabled and execution and execution.practice_id and execution.seconds_left() > 15:
         retained = await retained_general(client, body, details, payer, inquiry_date or prebooking_bootstrap.today(),
-                                          timeout=min(15, execution.seconds_left() - 10))
+                                          timeout=min(5 if targeted else 15, execution.seconds_left() - 10))
         if retained:
             return retained
     return await client.check(body)

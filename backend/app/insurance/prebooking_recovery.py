@@ -63,7 +63,7 @@ async def check(client, details: dict, payer: dict, provider: dict, inquiry_date
         try:
             reply = await prebooking_transactions.recorded("eligibility", body, lambda:
                 prebooking_transaction_lookup.retained_or_submit(client, body, details, payer, inquiry_date,
-                    enabled=retained_lookup and category == "30" and not procedure),
+                    enabled=retained_lookup, targeted=category != "30" or bool(procedure)),
                 retry_number=attempt + 2 if after_credential_refresh else attempt,
                 reconcile=lambda reserved_at: prebooking_transaction_lookup.reconcile(client, body, reserved_at=reserved_at,
                     aliases={identifier: identity.normalized(payer["stediId"]) for identifier in prebooking_requirements.route_ids(payer)}))

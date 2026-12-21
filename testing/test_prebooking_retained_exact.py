@@ -244,3 +244,68 @@ def test_booked_hets_receipt_cannot_hide_conflict_between_independent_general_re
         assert result['receipt_ids'] == ['ec_general1', 'ec_general2']
     finally:
         prebooking_runtime.current.reset(token)
+
+
+def test_retained_category_and_cpt_reuse_completed_general_history(monkeypatch):
+    from app.insurance import prebooking_recovery, prebooking_runtime
+    category = prebooking.request_body(DETAILS, PAYER, PROVIDER, service_type='98', service_date=DAY)
+    cpt = copy.deepcopy(category)
+    cpt['encounter']['services'] = [{'system': 'CPT', 'value': '99213'}]
+    cpt['encounter']['placeOfService'] = {'code': '11'}
+    calls = install_manager(monkeypatch, {'ec_general': BODY, 'ec_category': category, 'ec_procedure': cpt})
+    monkeypatch.setattr(CLIENT, 'check', AsyncMock(side_effect=AssertionError('Unexpected payer POST')))
+    token = prebooking_runtime.current.set(prebooking_runtime.Execution({}, practice_id='practice', budget_seconds=60))
+    async def run():
+        ids = []
+        for scope, expected in [({}, 'ec_general'), ({'category': '98'}, 'ec_category'),
+                ({'category': '98', 'procedure': {'code': '99213'}, 'pos': '11'}, 'ec_procedure')]:
+            actual = await prebooking_recovery.check(CLIENT, DETAILS.copy(), PAYER, PROVIDER, DAY, ids, **scope)
+            assert actual['submission_state'] == 'reconciled'
+            assert actual['payload']['id'] == expected
+        assert ids == ['ec_general', 'ec_category', 'ec_procedure']
+    try:
+        asyncio.run(run())
+        assert sum(call.url.path.endswith('/eligibility-checks') for call in calls) == 1
+        CLIENT.check.assert_not_called()
+    finally:
+        prebooking_runtime.current.reset(token)
+
+
+def test_exact_targeted_conflict_is_not_replaced_by_broad_category(monkeypatch):
+    from app.insurance import prebooking_financial_tools, prebooking_recovery, prebooking_runtime
+    target = prebooking.request_body(DETAILS, PAYER, PROVIDER, service_type='98', service_date=DAY)
+    responses = {name: response(name) for name in ('ec_target1', 'ec_target2')}
+    responses['ec_target2']['plans'] = [{'different': True}]
+    install_manager(monkeypatch, {name: target for name in responses}, responses)
+    monkeypatch.setattr(CLIENT, 'check', AsyncMock(side_effect=AssertionError('Unexpected paid inquiry')))
+    token = prebooking_runtime.current.set(prebooking_runtime.Execution({}, practice_id='practice', budget_seconds=60))
+    try:
+        ids = []
+        reply = asyncio.run(prebooking_recovery.check(CLIENT, DETAILS.copy(), PAYER, PROVIDER, DAY, ids, category='98'))
+        assert reply['outcome'] == 'retained_receipt_conflict'
+        assert set(ids) == set(responses)
+        evidence, _ = prebooking_financial_tools.observe_reply(reply, 'targeted_category_inquiry', {}, {},
+            DETAILS, PAYER, PROVIDER['npi'], set(), '98')
+        assert prebooking_financial_tools.unresolved_scope({'98', '73'}, {'98', '73'}, evidence) == {'98'}
+        CLIENT.check.assert_not_called()
+    finally:
+        prebooking_runtime.current.reset(token)
+
+
+def test_retained_cpt_different_pos_does_not_reuse(monkeypatch):
+    from app.insurance import prebooking_recovery, prebooking_runtime
+    target = prebooking.request_body(DETAILS, PAYER, PROVIDER, service_type='98', service_date=DAY)
+    target['encounter']['services'] = [{'system': 'CPT', 'value': '99213'}]
+    target['encounter']['placeOfService'] = {'code': '11'}
+    install_manager(monkeypatch, {'ec_other_pos': target})
+    fallback = AsyncMock(return_value={'outcome': 'unavailable', 'submission_state': 'unsubmitted'})
+    monkeypatch.setattr(CLIENT, 'check', fallback)
+    token = prebooking_runtime.current.set(prebooking_runtime.Execution({}, practice_id='practice', budget_seconds=60))
+    try:
+        ids = []
+        asyncio.run(prebooking_recovery.check(CLIENT, DETAILS.copy(), PAYER, PROVIDER, DAY, ids,
+            category='98', procedure={'code': '99213'}, pos='22'))
+        assert ids == []
+        fallback.assert_awaited_once()
+    finally:
+        prebooking_runtime.current.reset(token)
