@@ -90,3 +90,24 @@ async def recover_stored(practice_id: str, details: dict, payer: dict) -> tuple[
     if unavailable:
         return None, "card_source_unavailable"
     return (matches[0], "identity_verified") if matches else (None, "card_match_missing")
+
+
+def cached_ecw_card_bytes(practice_id: str, chart_id: str) -> list[bytes]:
+    """Read the same fresh private patient-card preview used by staff."""
+    from botocore.exceptions import BotoCoreError, ClientError
+    from app.core import ecw_card_refresh, object_store
+
+    try:
+        row = ecw_card_refresh.status(practice_id, chart_id)
+        if not row or not ecw_card_refresh._fresh(row, ecw_card_refresh._now()):
+            return []
+        cards = row.get("cards") or []
+        # Cache metadata does not retain dates of distinct source documents.
+        # Do not pick an older card when a scan contains multiple card sets.
+        if (not 1 <= len(cards) <= 2 or not all(item.get("id") and item.get("object_key") for item in cards)
+                or len({item["id"].split(":", 1)[0] for item in cards}) != 1):
+            return []
+        contents = [object_store.get_object_bytes(item["object_key"]) for item in cards]
+        return contents if all(isinstance(content, bytes) and len(content) <= 10_000_000 for content in contents) else []
+    except (DatabaseError, BotoCoreError, ClientError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
+        return []

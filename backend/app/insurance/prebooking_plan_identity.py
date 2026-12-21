@@ -404,12 +404,12 @@ async def corroborate_bluecard_network(practice_id: str, details: dict, payer: d
     import asyncio
     from app.api.routers.commercial_flow import commercial_previsit_card_hints
     from app.insurance.ecw.ecw_card_packets import inspect_card_in_worker
-    from app.insurance import ecw_backend, prebooking, prebooking_evidence, prebooking_requirements, prebooking_runtime, v1_sources
+    from app.insurance import ecw_backend, prebooking, prebooking_bootstrap, prebooking_card_evidence, prebooking_evidence, prebooking_requirements, prebooking_runtime, v1_sources
     from app.logs.collection_audit import collection_event
     from psycopg import Error as DatabaseError
 
     home = commercial.plan_details(payload).get("verification_payer") or {}
-    if (portal or not network_participation.is_nmct_practice(practice_id) or not home.get("evidence_path")
+    if (portal or day < prebooking_bootstrap.today() or not network_participation.is_nmct_practice(practice_id) or not home.get("evidence_path")
             or prebooking.plan_type(payload) or not prebooking_requirements.route_contains(payer, "84980")
             or not lines or any(not row.get("code", "").startswith("992") for row in lines)
             or not prebooking.matches_identity(payload, details)
@@ -419,7 +419,7 @@ async def corroborate_bluecard_network(practice_id: str, details: dict, payer: d
     execution = prebooking_runtime.current.get()
     saved = execution.checkpoint if execution and execution.job_id else {}
     prior = (saved.get("evidence") or {}).get("_prebooking_card_bluecard_ppo")
-    if provider and context and prior in {"ecw_card_visible", "uploaded_card"}:
+    if provider and context and prior in {"ecw_card_visible", "ecw_card_cache", "uploaded_card"}:
         binding = prebooking_evidence.checkpoint_binding(practice_id, details, context, payer, provider, day, lines, payload)
         if all(saved.get(key) == value for key, value in binding.items()):
             collection_event("prebooking_card_network", stage="financial_evidence", source=prior,
@@ -430,22 +430,36 @@ async def corroborate_bluecard_network(practice_id: str, details: dict, payer: d
         return any(_bluecard_network_on_bound_page(text, details, payer, home)
                    for content in contents for _, text in v1_sources.read_pages(content, 2, high_resolution_card=True))
 
+    async def cached_card(chart):
+        contents = await run_in_threadpool(prebooking_card_evidence.cached_ecw_card_bytes, practice_id, chart)
+        return bool(contents and await inspect_card_in_worker(inspect, contents))
+
     async def current_card():
         try:
+            patient = await run_in_threadpool(prebooking_ecw._linked_patient, practice_id, details, None, True)
+        except (DatabaseError, RuntimeError, ValueError, TypeError):
+            patient = None
+        linked_chart = (patient or {}).get("ecw_patient_id")
+        if linked_chart and await cached_card(linked_chart):
+            return "ecw_card_cache"
+        try:
             policy = registered if registered and registered.get("service_date") == day else None
-            if not policy and ecw_backend.configured():
-                policy = await prebooking_ecw._demographic_policy(details, None, day)
+            if not policy and not linked_chart and ecw_backend.configured():
+                policy = await asyncio.wait_for(prebooking_ecw._demographic_policy(details, None, day), timeout=6)
             chart = ((policy or {}).get("source") or {}).get("_patient_id")
-            if chart and identity.normalized(policy.get("member_id")) == identity.normalized(details.get("member_id")):
+            if not policy:
+                chart = linked_chart
+            if chart and (not policy or identity.normalized(policy.get("member_id")) == identity.normalized(details.get("member_id"))):
+                if chart != linked_chart and await cached_card(chart):
+                    return "ecw_card_cache"
                 cards = commercial_previsit_card_hints._latest_ecw_card_set(await ecw_backend.insurance_cards(chart, include_bytes=True))
                 contents = [item.get("_content") for item in cards]
                 if 1 <= len(contents) <= 2 and all(isinstance(content, bytes) and len(content) <= 10_000_000 for content in contents):
                     if await inspect_card_in_worker(inspect, contents):
                         return "ecw_card_visible"
-        except (DatabaseError, httpx.HTTPError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
+        except (DatabaseError, httpx.HTTPError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, TimeoutError):
             pass
         # Existing uploaded OCR evidence remains useful without an eCW chart.
-        patient = await run_in_threadpool(prebooking_ecw._linked_patient, practice_id, details, None, True)
         if patient and patient.get("id"):
             card = await commercial_previsit_card_hints._read_card_hints(
                 {"practice_id": practice_id, "patient_id": patient["id"]}, patient.get("ecw_patient_id"))
