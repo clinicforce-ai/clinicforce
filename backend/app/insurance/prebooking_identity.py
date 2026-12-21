@@ -61,18 +61,23 @@ def _historical_candidate(row: dict, details: dict, payer: dict) -> tuple[dict |
         payload = object_store.verified_json(row["object_key"], row["digest"])
         if payload is None:
             return None, "invalid_digest"
-        if (payload.get("_ecw_response") or commercial.eligibility_errors(payload)
+        if (payload.get("_ecw_response") or commercial.eligibility_errors(payload) or prebooking_271.rejection_rows(payload)
                 or not (payload.get("plans") or payload.get("benefitsInformation")
                         or (stedi_payers.original_medicare_route(payer) and payload.get("x12")))
                 or not prebooking_requirements.same_payer(payload, payer)):
             return None, "payer_evidence_mismatch"
         # Clear supplied names for the exact-match search so conflicts remain visible.
-        candidate = prebooking.fill_payer_name(payload, {
-            "member_id": details["member_id"], "birth_date": details["birth_date"],
-            "given_name": "", "family_name": "", "relationship": "self",
-        })
+        inquiry = {"member_id": details["member_id"], "birth_date": details["birth_date"],
+                   "given_name": "", "family_name": "", "relationship": "self"}
+        if (raw_npis := prebooking_271.raw_provider_npis(payload)) and len(raw_npis) == 1:
+            if (payload.get("provider") or {}).get("npi") not in (None, next(iter(raw_npis))):
+                return None, "payer_evidence_mismatch"
+            payload = prebooking_271.recover_self_subscriber(payload, inquiry, next(iter(raw_npis)))
+            if payload.get("_prebooking_identity_conflict"):
+                return None, "payer_evidence_mismatch"
+        candidate = prebooking.fill_payer_name(payload, inquiry)
         if candidate["given_name"] and prebooking.matches_identity(payload, candidate):
-            return {**candidate, **_subscriber_suffix(payload)}, "matched"
+            return {**candidate, **_subscriber_suffix(payload)}, "matched_raw_271" if payload.get("_prebooking_identity_source") == "raw_271" else "matched"
         if stedi_payers.original_medicare_route(payer):
             raw = prebooking_271.medicare_subscriber_identity(payload, candidate)
             if raw:

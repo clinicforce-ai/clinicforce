@@ -146,7 +146,7 @@ def finish_recovery(current, recovery, documents, diagnostics, evidence, generic
 
 
 _ELIGIBILITY_DEPENDENCIES = {
-    "patient_identity", "dependent_identity", "identity_not_found", "identity_conflict",
+    "patient_identity", "dependent_identity", "birth_date_mismatch", "identity_not_found", "identity_conflict",
     "identity_source_unavailable", "payer_identity_conflict", "provider_configuration", "provider_access",
     "payer_route", "payer_unsupported", "payer_rejected", "payer_restricted", "request_rejected",
     "uncertain_submission", "unsubmitted_request", "payer_unavailable", "throttled", "eligibility_disabled", "visit_date",

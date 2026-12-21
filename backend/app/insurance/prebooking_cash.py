@@ -213,7 +213,7 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
                 reason='Confirm the planned EMG/NCS scope from the order before collecting.')
             result['estimate_status'] = 'conditional' if result.get('patient_max_cents') is not None else 'needs_review'
         return finish()
-    identity_problem = result.get("recovery_reason") in {"patient_identity", "identity_not_found", "identity_conflict", "identity_source_unavailable"}
+    identity_problem = result.get("recovery_reason") in {"patient_identity", "birth_date_mismatch", "identity_not_found", "identity_conflict", "identity_source_unavailable"}
     unnamed = "patient_given_name" in result and not (result.get("patient_given_name") and result.get("patient_family_name"))
     if payment_preference != "self_pay" and (identity_problem or unnamed):
         collection.update(amount_cents=None, basis="clinic_identity_deferral" if identity_problem else "clinic_claim_deferral", components=None,

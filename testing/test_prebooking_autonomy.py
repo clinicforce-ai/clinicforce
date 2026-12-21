@@ -828,3 +828,60 @@ def test_correctable_commercial_stored_card_can_finish_document_read(monkeypatch
     result = asyncio.run(recovery.discover("clinic", entered, PAYER, DAY, allow_demographic_fallback=True))
     assert result.outcome == "matched"
     assert result.details == found
+
+
+def test_same_payer_manager_identity_can_correct_nameless_rejection(monkeypatch):
+    from testing.test_prebooking_financial_agent import PERSON, PAYER, DAY, NPI, payer_response
+    from app.insurance import prebooking_identity, prebooking_identity_recovery, prebooking_agent
+
+    entered = {**PERSON, "given_name": "", "family_name": "", "relationship": "self"}
+    rejected = {"outcome": "complete", "payload": {"errors": [
+        {"code": "73", "location": "SUBSCRIBER", "followupAction": "C"}]}}
+    monkeypatch.setattr(prebooking_identity_recovery, "discover", AsyncMock(return_value=prebooking_identity.Resolution("missing")))
+    monkeypatch.setattr(prebooking_recovery.prebooking_patient_route, "retained", AsyncMock(return_value=None))
+    manager = AsyncMock(return_value=({**entered, **PERSON, "relationship": "self"}, PAYER))
+    monkeypatch.setattr(prebooking_recovery.prebooking_patient_route, "recent_receipts", manager)
+    monkeypatch.setattr(prebooking_recovery, "discover", AsyncMock(return_value=None))
+    monkeypatch.setattr(prebooking_agent, "_choose", lambda names, _: names[0])
+    checks = AsyncMock(return_value=({"npi": NPI}, {"outcome": "complete", "payload": payer_response("30")}))
+    monkeypatch.setattr(prebooking_recovery, "general_check", checks)
+    client = SimpleNamespace(settings=SimpleNamespace(mode="production"), transport=None)
+    result = asyncio.run(prebooking_recovery.recover(client, entered, dict(entered), PAYER, {"npi": NPI}, rejected, [],
+        practice_id="clinic", rendering_npi=NPI, billing_npi=NPI, api_key="synthetic", service_date=DAY,
+        today=DAY, inquiry_date=DAY, origin_ip_chain=None, trial_coverage="payer_rejected", discovery_used=False,
+        can_read_clinic_identity=True, staff_check=True, on_start=lambda: None))
+    assert result and result[1] == PAYER and result[0]["given_name"] == PERSON["given_name"]
+    manager.assert_awaited_once()
+    checks.assert_awaited_once()
+    assert checks.call_args.args[1]["family_name"] == PERSON["family_name"]
+
+
+@pytest.mark.parametrize('transposition', [True, False])
+def test_aaa71_returns_specific_birth_date_correction_with_no_identity_disclosure(monkeypatch, transposition):
+    from testing.test_prebooking_financial_agent import fixture_app, REQUEST, PAYER, payer_response
+    from app.insurance import stedi
+
+    app, _, _ = fixture_app(monkeypatch)
+    rejected = payer_response('30')
+    rejected['subscriber'].pop('name')
+    rejected['errors'] = [{'code': '71', 'location': 'SUBSCRIBER', 'followupAction': 'C'}]
+    rejected.pop('plans')
+    check = AsyncMock(return_value={'outcome': 'complete', 'payload': rejected})
+    monkeypatch.setattr(stedi.Client, 'check', check)
+    async def recovery(client, details, *_args, **_kwargs):
+        if transposition:
+            details['_prebooking_birth_date_correction'] = 'month_day_swap_verified'
+        return None
+    monkeypatch.setattr(prebooking_recovery, 'recover', recovery)
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
+            return await client.post('/api/staff/prebooking-estimate/check', json=REQUEST)
+    answer = asyncio.run(run())
+    assert answer.status_code == 200
+    result = answer.json()
+    assert result['recovery_reason'] == 'birth_date_mismatch'
+    assert result['eligibility_recovery']['birth_date'] == ('month_day_swap_verified' if transposition else 'confirmation_required')
+    assert result['patient_given_name'] == '' and result['patient_family_name'] == ''
+    assert not result.get('offer_patient_card') and not result.get('card_recovery')
+    assert result['collection']['basis'] == 'eligibility_unresolved' and result['patient_min_cents'] is None
+    check.assert_awaited_once()

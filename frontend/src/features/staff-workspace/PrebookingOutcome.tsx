@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { request } from '../../services/api/client'
 import type { StaffIntake } from '../../services/api/staff-contracts'
 import type { PrebookingEstimate, PrebookingPlan } from '../../services/api/prebooking-eligibility'
@@ -6,6 +6,9 @@ import StaffPrebookingResult from './StaffPrebookingResult'
 import PrebookingCardRequest from './PrebookingCardRequest'
 import PrebookingCardRecovery from './PrebookingCardRecovery'
 import PrebookingRegistration from './PrebookingRegistration'
+import PrebookingBirthDateCorrection from './PrebookingBirthDateCorrection'
+import PrebookingMedicareCoverage from './PrebookingMedicareCoverage'
+import PrebookingBookingReadiness from './PrebookingBookingReadiness'
 
 type Props = {
   result: PrebookingEstimate | null
@@ -16,7 +19,8 @@ type Props = {
   cardSession: number
   onCardReceived: () => void
   onEstimate: (estimate: PrebookingEstimate) => void
-  safety?: ReactNode
+  onCorrectBirthDate: (date: string) => void
+  onMedicareConfirmed: (token: string) => void
 }
 
 function CardLinkUnavailable({
@@ -94,6 +98,8 @@ function CardLinkUnavailable({
 
 export default function PrebookingOutcome(props: Props) {
   const { result, plan, ecwIntake, ecwStatus, cardRefresh, cardSession, onCardReceived } = props
+  const correctBirthDate =
+    result?.recovery_reason === 'birth_date_mismatch' && !result.recovery_pending
   const requiredNames = result?.required_patient_identity_fields || []
   const nameRequirement =
     result?.collection.basis === 'eligibility_unresolved' &&
@@ -124,13 +130,34 @@ export default function PrebookingOutcome(props: Props) {
   ) : null
   return (
     <>
+      {correctBirthDate && result && (
+        <PrebookingBirthDateCorrection
+          key={cardSession}
+          result={result}
+          onCorrect={props.onCorrectBirthDate}
+        />
+      )}
       {nameRequirement && continuation}
       {result && plan && (
         <StaffPrebookingResult
           result={result}
           plan={plan}
-          focusCollection={!nameRequirement}
-          safety={props.safety}
+          focusCollection={!nameRequirement && !correctBirthDate}
+          safety={
+            <>
+              {result.medicare_scheduling && (
+                <PrebookingMedicareCoverage
+                  key={cardSession}
+                  coverage={result.medicare_scheduling}
+                  onConfirmed={() => {
+                    const token = result.medicare_scheduling?.confirmation_token
+                    if (token) props.onMedicareConfirmed(token)
+                  }}
+                />
+              )}
+              <PrebookingBookingReadiness result={result} />
+            </>
+          }
           onEstimate={props.onEstimate}
         />
       )}

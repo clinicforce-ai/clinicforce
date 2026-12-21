@@ -14,8 +14,6 @@ import PrebookingIssueReport from './PrebookingIssueReport'
 import PrebookingPatientFields from './PrebookingPatientFields'
 import PrebookingInsurerField from './PrebookingInsurerField'
 import PrebookingOutcome from './PrebookingOutcome'
-import PrebookingMedicareCoverage from './PrebookingMedicareCoverage'
-import PrebookingBookingReadiness from './PrebookingBookingReadiness'
 import { checkEstimate } from './prebookingCheck'
 import { usePrebookingEcwLookup } from './usePrebookingEcwLookup'
 import { usePrebookingRecovery } from './usePrebookingRecovery'
@@ -212,10 +210,17 @@ export default function StaffPrebookingScreen({
     })
     clearResult()
   }
-  async function check(event?: FormEvent<HTMLFormElement>, answer?: string) {
+  async function check(
+    event?: FormEvent<HTMLFormElement>,
+    answer?: string,
+    correctedBirthDate?: string,
+  ) {
     event?.preventDefault()
     if (checkRunning.current || recoveryPending) return
-    if (!answer && !form.birth_date) {
+    const checkedForm = correctedBirthDate ? { ...form, birth_date: correctedBirthDate } : form
+    const correctedVisitDate = correctedBirthDate ? result?.checked_on : undefined
+    if (correctedBirthDate) setForm(checkedForm)
+    if (!answer && !checkedForm.birth_date) {
       setError("Enter the patient's birth date.")
       return
     }
@@ -243,19 +248,20 @@ export default function StaffPrebookingScreen({
       }
       const included = useExistingPlan ? selected : defaultSelection(planned)
       if (!useExistingPlan) setSelected(included)
-      if (!form.birth_date) {
+      if (!checkedForm.birth_date) {
         setError('Plan updated. Enter the patient’s birth date to check coverage.')
         return
       }
       setBusy('checking')
       const estimate = await checkEstimate(
-        form,
+        checkedForm,
         insurer.trim(),
         {
           reason: nextReason,
           visitType,
           contextId: contextId || null,
-          serviceDate: serviceDate || planningContinuation.current?.date || '',
+          serviceDate:
+            serviceDate || correctedVisitDate || planningContinuation.current?.date || '',
           planningResumeJobId: planningContinuation.current?.id,
           selected: included,
           planningSource:
@@ -414,16 +420,21 @@ export default function StaffPrebookingScreen({
             onAnswer={(answer) => void check(undefined, answer)}
           />
         )}
-        <button className="staff-primary prebooking-submit" disabled={formLocked}>
+        <button
+          className="staff-primary prebooking-submit"
+          disabled={formLocked || result?.recovery_reason === 'birth_date_mismatch'}
+        >
           {busy === 'planning'
             ? 'Finding visit services…'
             : busy === 'checking'
               ? 'Checking with insurer…'
               : recoveryPending
                 ? 'Estimate in progress…'
-                : result
-                  ? 'Update estimate'
-                  : 'Check insurance and estimate visit'}
+                : result?.recovery_reason === 'birth_date_mismatch'
+                  ? 'Confirm date of birth below'
+                  : result
+                    ? 'Update estimate'
+                    : 'Check insurance and estimate visit'}
         </button>
         <p className="staff-small staff-muted">
           ClinicForce proposes services from the reason. Answer or adjust a known study count, then
@@ -461,32 +472,17 @@ export default function StaffPrebookingScreen({
           cardSession={cardSession}
           onCardReceived={onCardReceived}
           onEstimate={showResult}
-          safety={
-            <>
-              {completedResult?.medicare_scheduling && (
-                <PrebookingMedicareCoverage
-                  key={cardSession}
-                  coverage={completedResult.medicare_scheduling}
-                  onConfirmed={() => {
-                    setResult((current) =>
-                      current?.medicare_scheduling?.confirmation_token &&
-                      current.medicare_scheduling.confirmation_token ===
-                        completedResult.medicare_scheduling?.confirmation_token
-                        ? {
-                            ...current,
-                            medicare_scheduling: {
-                              ...current.medicare_scheduling,
-                              status: 'verified',
-                            },
-                          }
-                        : current,
-                    )
-                  }}
-                />
-              )}
-              {completedResult && <PrebookingBookingReadiness result={completedResult} />}
-            </>
-          }
+          onCorrectBirthDate={(date) => void check(undefined, undefined, date)}
+          onMedicareConfirmed={(token) => {
+            setResult((current) =>
+              current?.medicare_scheduling?.confirmation_token === token
+                ? {
+                    ...current,
+                    medicare_scheduling: { ...current.medicare_scheduling, status: 'verified' },
+                  }
+                : current,
+            )
+          }}
         />
       )}
       <section className="staff-panel" aria-label="Pre-booking support">
