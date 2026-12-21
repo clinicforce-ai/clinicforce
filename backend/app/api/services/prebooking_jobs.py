@@ -87,8 +87,9 @@ async def _execute(job: dict, *, reclaimed: bool = False) -> JSONResponse:
         collection_event("prebooking_job_stopped", stage="prebooking", reason_code="retryable_source_failure")
         body = await fallback(value, actor)
         body["_recovery_restartable"] = job["attempts"] < 4
-    except Exception:
-        collection_event("prebooking_job_stopped", stage="prebooking", reason_code="source_failure")
+    except Exception as exc:
+        collection_event("prebooking_job_stopped", stage="prebooking", reason_code="source_failure",
+                         resource=type(exc).__name__.casefold())
         body = await fallback(value, actor)
     finally:
         request_id.reset(trace)

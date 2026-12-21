@@ -358,10 +358,7 @@ async def from_card(practice_id: str, details: dict, payer: dict, service_date: 
                 await ecw_backend.insurance_cards(chart, include_bytes=True))
             contents = [item.get("_content") for item in cards]
             if 1 <= len(contents) <= 2 and all(isinstance(content, bytes) and len(content) <= 10_000_000 for content in contents):
-                def inspect_visible_plan():
-                    with CARD_INSPECTION_LOCK:
-                        return _visible_plan(contents, details, payer)
-                found = await run_in_threadpool(inspect_visible_plan)
+                found = await inspect_card_in_worker(_visible_plan, contents, details, payer)
                 if found.get("cms_plan_id") or found.get("card_financial_conflict"):
                     return {**found, "policy": policy}
                 found = {**found, "policy": policy}

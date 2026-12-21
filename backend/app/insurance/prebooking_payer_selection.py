@@ -57,6 +57,19 @@ async def reconcile_patient_route(practice_id: str, details: dict, payer: dict |
                           or medicare and needs_names
                           or not prebooking_requirements.same_route(payer, candidate[1])):
             return candidate
+    # A carrier name supplied without a directory selection can refer to an
+    # administrator with a different route. Use only exact current-date,
+    # provider- and patient-bound active receipts to correct that ambiguity.
+    if (payer and not recovered and not (mismatch or unsupported or medicare)
+            and not details.get('payer_id') and details.get('insurer_text') and service_date and allowed_npis):
+        try:
+            candidate = await asyncio.wait_for(prebooking_patient_route.recent_receipts(
+                details, payer, api_key, allowed_npis, npi=rendering_npi, billing_npi=billing_npi,
+                day=service_date, route_day_only=True), 12)
+        except TimeoutError:
+            candidate = None
+        if candidate and candidate[0].get('_prebooking_route_recovery_outcome') == 'exact_date_bound_route':
+            return candidate
     # A selected, valid CMS route already has a dedicated identity-recovery
     # path downstream. Chart lookup here is for unresolved routing only.
     if (unsupported or mismatch) and service_date:

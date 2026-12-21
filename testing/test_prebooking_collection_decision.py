@@ -331,3 +331,16 @@ def test_patient_view_preserves_conditional_range_and_separate_arrival_amount():
     assert view['amount_cents'] == 2000
     assert view['conditional_patient_share_range_cents'] == (2000, 10000)
     assert view['estimated_patient_responsibility_cents'] is None
+
+
+@pytest.mark.parametrize('gap', ['billing_protection', 'secondary_coverage', 'service_coverage'])
+def test_pending_protection_or_coverage_keeps_modeled_share_separate_from_complete_liability(gap):
+    result = prebooking_cash.finalize({'coverage': {'status': 'active_today'}, 'network_status': 'in_network',
+        'estimate_status': 'priced', 'patient_min_cents': 30499, 'patient_max_cents': 30499,
+        'financial_gaps': [gap], 'collection': {'amount_cents': None, 'reason': 'Await verified protection or coverage.'}},
+        'primary', {'stediId': 'EXAMPLE'}, '2026-12-21', [])
+    assert result['collection']['amount_cents'] == 0
+    assert result['collection']['decision'] == 'deferred'
+    assert result['collection']['estimated_patient_responsibility_cents'] is None
+    assert result['estimate_status'] == 'conditional'
+    assert result['patient_min_cents'] == result['patient_max_cents'] == 30499

@@ -20,7 +20,7 @@ from psycopg import Error as DatabaseError
 from app.core import object_store, prebooking_identity_store as store
 from app.insurance import (commercial, identity, prebooking, prebooking_271, prebooking_ecw, prebooking_identity,
                            prebooking_requirements, stedi_payers)
-from app.insurance.prebooking_transaction_lookup import ROOT, conflict_reply, equivalent_receipts
+from app.insurance.prebooking_transaction_lookup import ROOT, _dated_scope, conflict_reply, equivalent_receipts
 from app.insurance.stedi_request_scope import same_request
 from app.logs.collection_audit import collection_event
 
@@ -301,13 +301,14 @@ async def _cohort_route(reader, cohorts: dict, details: dict, payer: dict, api_k
 
 async def recent_receipts(details: dict, payer: dict, api_key: str, allowed_npis: set[str], *, allow_pattern: bool = False,
                           npi: str | None = None, billing_npi: str | None = None, day: str | None = None,
-                          selected_only: bool = False, provider: dict | None = None):
+                          selected_only: bool = False, provider: dict | None = None, route_day_only: bool = False):
     """Search bounded manager history, binding any result to practice providers.
 
     A member format alone cannot establish a patient's identity. Only a returned
     named subscriber/dependent with matching DOB and member may seed recovery.
     """
-    if not details.get('member_id') or not details.get('birth_date') or not allowed_npis:
+    if (not details.get('member_id') or not details.get('birth_date') or not allowed_npis
+            or route_day_only and (not day or not npi)):
         return None
     candidates = []
     number = identity.normalized(details['member_id'])
@@ -321,7 +322,9 @@ async def recent_receipts(details: dict, payer: dict, api_key: str, allowed_npis
                 response = await reader.get(ROOT, params=params)
                 response.raise_for_status()
                 data = response.json()
-                for row in data.get('items') or []:
+                if not isinstance(data.get('items'), list):
+                    return None
+                for row in data['items']:
                     receipt = row.get('id') or ''
                     if (row.get('isTest') or not re.fullmatch(r'ec_[A-Za-z0-9-]{1,80}', receipt)
                             or (row.get('provider') or {}).get('npi') not in allowed_npis):
@@ -344,6 +347,11 @@ async def recent_receipts(details: dict, payer: dict, api_key: str, allowed_npis
                             or identity.normalized((original.get('subscriber') or {}).get('memberId')) != number
                             or selected_only and not prebooking_requirements.route_contains(payer, original.get('payerId'))):
                         continue
+                    original_person = original.get('dependent') or original.get('subscriber') or {}
+                    if route_day_only and ((original.get('provider') or {}).get('npi') != npi
+                            or identity.birth_date(original_person.get('dateOfBirth')) != details['birth_date']
+                            or _dated_scope(original, day, submitted_at=str(row.get('submittedAt') or row.get('createdAt') or '')) is None):
+                        continue
                     result = await reader.get(f'{ROOT}/{receipt}/v4/response')
                     result.raise_for_status()
                     payload = result.json()['document']
@@ -354,13 +362,23 @@ async def recent_receipts(details: dict, payer: dict, api_key: str, allowed_npis
                     prior = {'request': original, 'payload': {**payload, 'id': receipt}, 'submitted_at': row.get('submittedAt') or row.get('createdAt')}
                     attempts.append(prior)
                     if candidate := _receipt_candidate(payload, details, prior):
-                        candidates.append(candidate)
+                        if not route_day_only or ((payload.get('provider') or {}).get('npi') == npi
+                                and prebooking_271.raw_provider_npis(payload) <= {npi}
+                                and prebooking.evaluate(payload, {**details, **candidate.details}, day)['status'] == 'active_today'):
+                            candidates.append(candidate)
                     if len(candidates) > store.MAX_CANDIDATES:
                         return None
                 token = data.get('nextPageToken')
                 if not token:
                     if candidates:
-                        return await _resolve_candidate(candidates, details, payer, api_key, npi=npi, billing_npi=billing_npi, day=day, provider=provider)
+                        resolved = await _resolve_candidate(candidates, details, payer, api_key, npi=npi, billing_npi=billing_npi, day=day, provider=provider)
+                        if route_day_only:
+                            if not resolved or any(not prebooking_requirements.route_contains(resolved[1], row.prior['request'].get('payerId')) for row in candidates):
+                                return None
+                            # The route search filters coverage statuses. Financial reuse must reconcile all exact replies.
+                            resolved[0].pop('_prebooking_prior_general_reply', None)
+                            resolved[0]['_prebooking_route_recovery_outcome'] = 'exact_date_bound_route'
+                        return resolved
                     if allow_pattern:
                         alternate = await _cohort_route(reader, cohorts, details, payer, api_key, allowed_npis)
                         if alternate and not any(_same_visit_receipt(row, details, alternate[1], npi, day) for row in attempts):
