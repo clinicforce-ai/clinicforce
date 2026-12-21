@@ -185,7 +185,7 @@ def price_lines(codes: list[dict], rates: list[dict], benefits: dict, rules: dic
         if rules.get("prospective_accumulators") and ((payload or {}).get("_prebooking_plan_research") or (payload or {}).get("_prebooking_document_rules")):
             prebooking_published_terms.apply(applied, payload, payload.get("_prebooking_plan_research") or {},
                                              code["code"], service_date, rules, direct)
-            if applied.get("prospective_public_plan_rule"):
+            if applied.get("prospective_public_plan_rule") and applied.get("cost_share"):
                 line_rules["cost_share"] = applied["cost_share"]
         # A payer-reported family accumulator can bound this member's share,
         # but it must remain labeled as family evidence rather than an
@@ -281,6 +281,12 @@ def price_lines(codes: list[dict], rates: list[dict], benefits: dict, rules: dic
                 'issues': [reason for reason in applied.get('review_reasons', []) if not _workflow_condition(reason)], 'calculation': None}
         if applied.get('prospective_public_plan_rule'):
             line['benefit_source'] = 'Official plan documents'
+        if applied.get('service_noncovered_public'):
+            line.update(allowed_cents=None, allowed_basis=None, calculation=None,
+                        benefit_basis='Routine out-of-network service excluded by official plan terms',
+                        issues=['The official plan excludes this routine out-of-network office service.'])
+            lines.append(line)
+            continue
         if applied.get('published_diagnostic_rule'):
             line['benefit_source'] = applied['published_diagnostic_rule']['label']
         if name_difference:

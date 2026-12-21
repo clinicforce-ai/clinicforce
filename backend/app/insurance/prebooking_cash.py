@@ -100,6 +100,7 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
         if deferred:
             collection["amount_cents"] = 0
         collection["decision"] = ("protected" if qmb or payer_protected else
+                                  "hold" if basis == "out_of_network_service_excluded" else
                                   "self_pay" if basis == "clinic_self_pay" else
                                   "deposit" if basis in {"refundable_clinic_deposit", "refundable_reference_advance", "medicare_verified_office_advance"} else
                                   "partial" if basis == "covered_oon_share" or basis in {"office_copay", "independent_component", "diagnostic_day_copay"}
@@ -139,7 +140,10 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
             if needs_reconciliation else None)
         result["next_steps"] = (prebooking_payer_call.next_steps(result, result["payer_call"],
             uncertain=bool(recovery.get("uncertain_submission"))) if needs_reconciliation else [])
-        if deferred and not prebooking_benefit_review.mark_unresolved_eligibility(result):
+        if basis == "out_of_network_service_excluded":
+            result["next_steps"] = [{"why": "service_noncovered", "action": "Offer the patient an in-network provider or ask whether they explicitly elect self-pay at the clinic’s approved quote.",
+                                     "value_to_check": "Patient payment preference or documented payer authorization for an out-of-network exception"}]
+        elif deferred and not prebooking_benefit_review.mark_unresolved_eligibility(result):
             collection["reason"] = f"Collect $0 upfront. {str(collection['reason']).rstrip('.')}. Reconcile after claim processing."
         collection_event("prebooking_collection_decided", practice_id=practice_id, stage="prebooking",
                          outcome=collection["decision"], basis=collection["basis"],
@@ -216,7 +220,9 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
             reason=(result.get("coverage") or {}).get("message") or
             "ClinicForce could not match one patient and policy from the available records.")
         return finish()
-    if payment_preference == "self_pay" and not (protected or result.get("collection_blocker")):
+    if (payment_preference == "self_pay" and not protected and (not result.get("collection_blocker") or
+            result.get("collection_blocker") == prebooking_collection.PUBLIC_NONCOVERAGE_BLOCKER
+            and prebooking_benefit_review.public_noncoverage(result))):
         try:
             reference = (quote(practice_id, service_date, selected, include_items=True)
                          or quote(practice_id, service_date, selected, include_items=True, reference=True))
@@ -231,6 +237,12 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
         result["recovery_reason"] = "clinic_cash_price"
         collection.update(amount_cents=None, basis="clinic_price_unavailable_deferral", components=None,
             reason="The clinic’s approved self-pay schedule does not price every planned service.")
+        return finish()
+    if payment_preference != "self_pay" and prebooking_benefit_review.public_noncoverage(result):
+        result.update(estimate_status="needs_review", allowed_total_cents=None, plan_total_cents=None,
+                      patient_min_cents=None, patient_max_cents=None, financial_gaps=["service_noncovered"])
+        collection.update(amount_cents=None, basis="out_of_network_service_excluded", components=None,
+            reason="The member’s medical plan is active. The official plan excludes the selected routine out-of-network service. Hold insured collection until the patient elects an approved self-pay quote or a payer-authorized exception is documented.")
         return finish()
     from app.insurance.prebooking_benefit_review import unresolved_zero_component
     if unresolved_zero_component(result):

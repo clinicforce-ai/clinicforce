@@ -426,6 +426,12 @@ def next_steps(result: dict, payer_call: dict | None, *, uncertain: bool = False
     if result.get("patient_question"):
         if result.get("recovery_reason") == "coverage_inactive":
             steps.append({"why": "coverage_inactive", "action": result["patient_question"], "value_to_check": "Current insurer and member ID for the planned visit date"})
+        elif result.get("recovery_reason") in {"patient_identity", "dependent_identity", "identity_not_found",
+                                               "identity_source_unavailable", "identity_conflict", "payer_identity_conflict", "payer_route"}:
+            reason = result["recovery_reason"]
+            steps = [step for step in steps if step["why"] != reason]
+            steps.append({"why": reason, "action": result["patient_question"],
+                          "value_to_check": "Missing patient or insurance information for the existing check"})
         else:
             steps.append({"why": "visit_scope", "action": result["patient_question"], "value_to_check": "Planned services"})
     elif result.get("offer_patient_card") and not any("identity" in item["why"] for item in steps):

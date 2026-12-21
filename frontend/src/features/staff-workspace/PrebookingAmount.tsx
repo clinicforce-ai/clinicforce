@@ -42,7 +42,9 @@ export default function PrebookingAmount({
   const deferred = decision === 'deferred' || decision === 'hold'
   const status =
     decision === 'hold'
-      ? 'Collection hold · Responsibility unknown'
+      ? collectionBasis === 'out_of_network_service_excluded'
+        ? 'Collection hold · Out-of-network service not covered'
+        : 'Collection hold · Responsibility unknown'
       : collectionBasis === 'verified_zero_share'
         ? 'Verified $0 patient responsibility'
         : decision === 'deferred'
@@ -136,6 +138,32 @@ export function BenefitTerms({
   terms: PrebookingTerms
   network: PrebookingEstimate['network_status']
 }) {
+  if (terms.service_noncovered_public) {
+    const sources = (terms.prospective_public_plan_rule?.sources ?? [])
+      .flatMap<{ url?: string; page?: number; sha256?: string }>((source) =>
+        source.variant_sources?.length ? source.variant_sources : [source],
+      )
+      .filter((source) => source.url?.startsWith('https://'))
+    return (
+      <div>
+        <p role="note">
+          The official plan excludes this routine out-of-network service. No applicable copay,
+          coinsurance or deductible is calculated for the excluded service.
+        </p>
+        {sources.length > 0 && (
+          <ul>
+            {sources.map((source) => (
+              <li key={`${source.url}:${source.page}`}>
+                <a href={source.url} target="_blank" rel="noreferrer">
+                  Official plan document{source.page ? ` · Page ${source.page}` : ''}
+                </a>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    )
+  }
   const deductible = terms.accumulator_evidence?.deductible?.[network]
   const family = deductible?.family
   const individual = deductible?.individual

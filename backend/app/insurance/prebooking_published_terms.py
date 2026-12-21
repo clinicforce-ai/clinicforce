@@ -9,6 +9,44 @@ from decimal import Decimal, InvalidOperation
 from app.insurance import prebooking_pbp
 
 
+def _oon_service_evidence(payload: dict, code: str, day: str) -> bool:
+    """An applicable payer-authorized or priced OON office service supersedes a generic exclusion."""
+    from app.insurance.stedi_benefits.fields import _network_indicator, _procedure, _stedi_entries
+    from app.insurance.stedi_benefits.status import dated_rows
+
+    for source in [payload, *(payload.get("_service_payloads") or {}).values(), *(payload.get("_procedure_payloads") or {}).values()]:
+        rows, invalid = dated_rows(source, _stedi_entries(source), day)
+        if invalid:
+            return True
+        for row in rows:
+            procedure = _procedure(row)
+            if procedure and procedure != code or not procedure and not {"1", "98"}.intersection(row.get("serviceTypeCodes") or []):
+                continue
+            if _network_indicator(row) not in {"N", "NO", "OUT_OF_NETWORK", "W", "IN_AND_OUT_OF_NETWORK"}:
+                continue
+            if (row.get("code") in {"1", "2", "3", "4", "5", "A", "B"}
+                    or row.get("status") in {"ACTIVE", "ACTIVE_COVERAGE"}):
+                return True
+    return False
+
+
+def _apply_noncoverage(terms: dict, payload: dict, specific: dict, code: str, day: str) -> None:
+    authorization = (terms.get("requirements") or {}).get("authorization") or {}
+    if (authorization.get("status") == "valid" or _oon_service_evidence(payload, code, day)
+            or terms.get("service_coverage_confirmed") is True):
+        terms["service_noncoverage_conflict"] = True
+        terms.setdefault("review_reasons", []).append(
+            "The official plan exclusion and applicable payer coverage or authorization require reconciliation.")
+        terms["requires_review"] = True
+        return
+    terms.update(service_coverage_confirmed=False, service_noncovered_public=True,
+                 prospective_public_plan_rule={"category": specific["category"], "sources": specific["sources"],
+                                               "identified_product": specific.get("identified_product"),
+                                               "kind": "service_noncoverage"})
+    terms.setdefault("review_reasons", []).append("The official plan excludes this routine out-of-network office service.")
+    terms["requires_review"] = True
+
+
 def apply(terms: dict, payload: dict, research: dict, code: str, day: str, rules: dict, direct: bool) -> None:
     if (terms.get("active") is not True
             or rules.get("place_of_service") not in {"11", "02", "10"}
@@ -32,6 +70,13 @@ def apply(terms: dict, payload: dict, research: dict, code: str, day: str, rules
         return
     if (specific and specific.get("network") == terms.get("network_status") and specific.get("year") == day[:4]
             and specific.get("pos") == rules.get("place_of_service")):
+        if specific.get("kind") == "service_noncoverage":
+            if rule:
+                terms.setdefault("review_reasons", []).append("Retrieved plan documents disagree on this service.")
+                terms["requires_review"] = True
+                return
+            _apply_noncoverage(terms, payload, specific, code, day)
+            return
         if rule and any(rule.get(key) != specific.get(key) for key in (
                 "copay_cents", "coinsurance_percent", "deductible_applies", "period")):
             terms.setdefault("review_reasons", []).append("Retrieved plan documents disagree on this service.")

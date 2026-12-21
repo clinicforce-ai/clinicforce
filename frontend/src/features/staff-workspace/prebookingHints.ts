@@ -1,3 +1,5 @@
+import type { PrebookingEstimate } from '../../services/api/prebooking-eligibility'
+
 export function payerLookupHint(insurer: string): string {
   return /\b(phcs|multiplan|sbma)\b/i.test(insurer)
     ? 'PHCS/MultiPlan is the provider network, while SBMA administers the benefits. Stedi has no matching eligibility route for this search. Use the exact member ID on the card in the SBMA provider portal or provider eligibility line; check that the planned office visit or EMG is one of this member’s covered services, the $25 specialist copay applies, and the selected NMCT clinician participates in this PHCS product.'
@@ -33,4 +35,25 @@ export function issueText(issue: string) {
       'NMCT has no matched contract rate for this service and plan.',
   }
   return explanations[issue] || issue
+}
+
+export function identityAwaitingInquiry(result: PrebookingEstimate) {
+  return (
+    !result.check_ids.length &&
+    [
+      'identity_not_found',
+      'identity_source_unavailable',
+      'patient_identity',
+      'identity_conflict',
+    ].includes(result.recovery_reason ?? '')
+  )
+}
+
+export function prebookingCoverageLabel(result: PrebookingEstimate) {
+  if (result.payer === 'No insurer entered') return 'No insurer checked'
+  if (result.coverage.status === 'active_today') return 'Active for checked date'
+  if (result.coverage.status === 'inactive_today') return 'Inactive for checked date'
+  if (result.coverage.status === 'payer_rejected') return 'Insurer rejected inquiry'
+  if (identityAwaitingInquiry(result)) return 'Eligibility not yet requested · Identity needed'
+  return 'Insurer gave no coverage answer'
 }

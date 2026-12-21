@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from app.insurance import prebooking_booking, prebooking_cash, prebooking_medicare
+from app.insurance import prebooking_booking, prebooking_cash, prebooking_medicare, prebooking_requirements, stedi_payers
 
 RECEIPT_CONFLICT = "Conflicting retained Stedi replies for this exact inquiry require Stedi reconciliation before another submission."
 
@@ -29,6 +29,11 @@ def result(practice_id: str, details: dict, payer: dict, service_date: str,
     message = reason or ("Stedi does not support real-time eligibility for this insurer. "
                          "Coverage, this member's benefits and the insured arrival amount are unverified.")
     issues = [message]
+    missing = prebooking_requirements.missing(details, payer)
+    if (stedi_payers.original_medicare_route(payer) and missing and set(missing) <= {"given_name", "family_name"}
+            and recovery_reason in {"identity_not_found", "identity_source_unavailable", "patient_identity"}):
+        name = "first and last name" if len(missing) == 2 else "first name" if "given_name" in missing else "last name"
+        details = {**details, "patient_question": f"Enter the beneficiary’s {name} as printed on the Medicare card in the secure patient information link. A card upload is optional."}
     collection = {"amount_cents": None, "basis": "needs_review", "components": None,
                   "reason": "No insurer-verified patient share was calculated. " + message}
     answer = {"coverage": {"status": "needs_review", "message": message,

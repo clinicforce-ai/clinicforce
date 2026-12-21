@@ -388,7 +388,7 @@ def _attach_previsit_pricing(result: dict, practice_id: str, inputs: dict, sourc
             return
         if nmct:
             apply_nmct_contract_absence(result, benefits, payer_name, nmct_contract,
-                                        service_date, source.get('payer_plan_bound'))
+                                        service_date, source.get('payer_plan_bound') or source.get('payer_medical_scope_bound') is True)
         if inventory and not nmct_contract:
             _apply_inventory_tier(result, benefits, inventory, exclusion)
         if _api.network_participation.verified_out_of_network(benefits):

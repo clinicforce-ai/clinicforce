@@ -68,7 +68,8 @@ def plan_type(payload: dict) -> str | None:
                 or str(row.get("status") or "").upper() not in {"ACTIVE", "ACTIVE_COVERAGE"}):
             continue
         words = set(re.findall(r"[A-Z0-9]+", str(row.get("insuranceType") or row.get("insuranceTypeCode") or "").upper()))
-        found = words & {"PPO", "HMO", "EPO", "POS"}
+        found = words & {"PPO", "HMO", "EPO", "POS"} | {kind for kind, label in (("PPO", "PREFERRED PROVIDER ORGANIZATION"),
+            ("HMO", "HEALTH MAINTENANCE ORGANIZATION"), ("EPO", "EXCLUSIVE PROVIDER ORGANIZATION"), ("POS", "POINT OF SERVICE")) if set(label.split()) <= words}
         types.update(found)
     if not types and (commercial.plan_details(payload) or {}).get("verified_card_network") == "BlueCard PPO":
         return "PPO"

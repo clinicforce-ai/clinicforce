@@ -61,13 +61,31 @@ def unresolved_zero_component(current: dict) -> bool:
             and (type(low) is not int or low != high or current.get("estimate_status") == "needs_review"))
 
 
+def public_noncoverage(current: dict | None) -> bool:
+    """All selected planned lines have a validated applicable public exclusion."""
+    current = current or {}
+    scope = current.get("_pricing_scope") or {}
+    rows = scope.get("priced_rows") or {}
+    selected = set((scope.get("review") or {}).get("selected_ids") or [])
+    benefits = scope.get("benefits") or {}
+    return (current.get("network_status") == "out_of_network" and bool(rows) and set(rows) == selected
+            and network_participation.verified_out_of_network(benefits)
+            and identity.patient_benefits_bound(scope.get("comparison") or {}) and benefits.get("active") is True
+            and benefits.get("service_date_matches") is not False
+            and not any(benefits.get(key) for key in ("has_secondary", "reported_secondary_payer", "coverage_status_conflict",
+                                                      "coverage_dates_invalid", "source_errors", "historical_only"))
+            and not any(current.get(key) for key in ("deposit_protected", "qmb_protected", "cost_share_protected", "original_medicare"))
+            and all((row.get("benefits") or {}).get("service_noncovered_public") is True
+                    and (row.get("benefits") or {}).get("service_coverage_confirmed") is False for row in rows.values()))
+
+
 def supported_collection(current: dict) -> bool:
     collection = current.get("collection") or {}
     amount, basis = collection.get("amount_cents"), collection.get("basis")
     if type(amount) is not int or amount < 0 or collection.get("decision") == "deferred" or unresolved_zero_component(current):
         return False
     if basis in {"clinic_claim_deferral", "clinic_identity_deferral", "clinic_price_unavailable_deferral",
-                 "provisional_service_plan", "needs_review"}:
+                 "provisional_service_plan", "needs_review", "out_of_network_service_excluded"}:
         return False
     if basis == "claim_after_service":
         return (current.get("patient_min_cents") == current.get("patient_max_cents") == 0

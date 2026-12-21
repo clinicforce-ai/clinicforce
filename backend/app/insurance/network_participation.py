@@ -99,3 +99,36 @@ def outcome(benefits: dict, evidence: dict) -> str:
                 if benefits.get('network_source') == 'clinic_contract_inventory'
                 else 'OUT_OF_NETWORK_VERIFIED')
     return 'UNRESOLVED'
+
+
+def payer_wide_scope_bound(payload: dict, payer: dict, context: dict | None, benefits: dict,
+                           comparison: dict, service_date: str) -> bool:
+    """Allow a clinic insurer-wide contract decision without guessing a product rate."""
+    from app.insurance import identity, network_product_roster, prebooking, prebooking_271, prebooking_plan_identity, prebooking_requirements
+    from app.insurance.stedi_benefits.fields import _stedi_entries
+
+    provider = (context or {}).get("rendering_npi")
+    product = benefits.get("plan_details") or {}
+    networks = product.get("network_names") or []
+    if (not provider or (payload.get("provider") or {}).get("npi") != provider
+            or not prebooking_271.raw_provider_npis(payload) <= {provider}
+            or not prebooking_requirements.same_payer(payload, payer)
+            or not identity.patient_plan_applies(benefits, comparison, service_date)
+            or not prebooking_plan_identity.single_active_medical_scope(payload, service_date)
+            or benefits.get("source_errors") or participation_conflict(benefits)
+            or len(networks) != 1 or product.get("verification_payer")):
+        return False
+    # A named leased or administered network can have its own clinic contract.
+    # Only an explicitly typed medical network without alternate payer cues
+    # qualifies for the existing insurer-wide clinic inventory rule.
+    network = str(networks[0]).strip()
+    plan_type = prebooking.plan_type(payload)
+    network_key = network_product_roster.payer_key(network)
+    payer_key = network_product_roster.payer_key(payer.get("displayName") or "")
+    if (not plan_type or not re.search(rf"\b{plan_type}\b", network, re.I)
+            or network_key and network_key != payer_key
+            or re.search(r"\b(?:choice\s*plus|bluecard|leased|administrator|multiplan|phcs)\b", network, re.I)):
+        return False
+    return not any(entity.get("type") in {"PARTY_PERFORMING_VERIFICATION", "PAYER", "OTHER_PAYER"}
+                   and not prebooking_requirements.route_contains(payer, entity.get("payerId"))
+                   for row in _stedi_entries(payload) for entity in row.get("relatedEntities") or [] if isinstance(entity, dict))

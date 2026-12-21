@@ -50,12 +50,9 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
     if saved.get("verified_diagnoses_by_code"):
         details["verified_diagnoses_by_code"] = saved["verified_diagnoses_by_code"]
     current, evidence = await prebooking_runtime.required("calculate_collection", lambda: price(payload)), payload
-    coordination, secondary_contact = saved.get("coordination") or {}, saved.get("secondary_contact")
-    recovered_categories: set[str | None] = set(saved.get("recovered_categories", []))
-    diagnostic_facts: dict = {}
-    coordination_checked = bool(saved.get("coordination_checked"))
-    cpt_attempts = set(saved.get("cpt_attempts", []))
-    category_attempts = set(saved.get("category_attempts", []))
+    coordination, secondary_contact, recovered_categories = saved.get("coordination") or {}, saved.get("secondary_contact"), set(saved.get("recovered_categories", []))
+    diagnostic_facts, coordination_checked = {}, bool(saved.get("coordination_checked"))
+    cpt_attempts, category_attempts = set(saved.get("cpt_attempts", [])), set(saved.get("category_attempts", []))
     plan_identity = saved.get("plan_identity") or prebooking_plan_identity.from_payer(payload)
     received_signatures = {prebooking_evidence.signature(source) for source in
                            [payload, *(payload.get("_service_payloads") or {}).values()]}
@@ -64,8 +61,7 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
     documents.restore(saved.get("documents") or {})
     if documents.restore_historical_rates(details):
         current = await price(evidence) or current
-    research_topics_attempted = set(saved.get("research_topics_attempted", []))
-    accepted_arrival = None
+    research_topics_attempted, accepted_arrival = set(saved.get("research_topics_attempted", [])), None
     requested_evidence, review_round = saved.get("requested_financial_evidence"), saved.get("financial_review_round", 0)
     def argument(name, default=None):
         execution = prebooking_runtime.current.get()
@@ -78,7 +74,7 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
     def unresolved_scope() -> set:
         return prebooking_financial_tools.unresolved_scope(unresolved, recovered_categories, evidence)
     def gaps_now() -> set:
-        gaps = set((current or {}).get("financial_gaps") or [])
+        gaps = {"service_noncovered"} if prebooking_benefit_review.public_noncoverage(current) else set((current or {}).get("financial_gaps") or [])
         if current is None or not gaps and not prebooking_benefit_review.supported_collection(current) and not any((current or {}).get(key) for key in ("qmb_protected", "cost_share_protected")):
             gaps.add("calculation_evidence")
         if unresolved_scope():
@@ -93,6 +89,8 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
             return None
         return prebooking_benefit_review.arrival_candidate(current, gaps_now())
     def stop():
+        if not provisional and not uncertain and prebooking_benefit_review.public_noncoverage(current):
+            return "public_service_excluded"
         if complete() and not gaps_now():
             return "benefits_reconciled"
         if accepted_arrival is not None and accepted_arrival == arrival_decision():
@@ -119,7 +117,6 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
     async def targeted_check():
         nonlocal current, evidence, uncertain
         gaps = gaps_now()
-        # The transaction journal prevents repeated equivalent submissions.
         pos = (context or {}).get("place_of_service")
         if not pos:
             return None
@@ -410,6 +407,9 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
             if documents.validated_rules(evidence, (evidence.get("_prebooking_plan_research") or {}).get("plan_id") or plan_identity.get("cms_plan_id"), lines, provider,
                                         (context or {}).get("place_of_service"), (current or {}).get("network_status")):
                 tools["apply_document_rule"] = apply_document_rule
+            priority = documents.exact_commercial_pending() or ("apply_document_rule" if any(rule.get("kind") == "service_noncoverage" for rule in documents.rules.values()) else None)
+            if priority in tools and (priority, revision(priority)) not in recovery.scopes:
+                return {name: tools[name] for name in ("inspect_raw_271", priority) if name in tools}
         protected = current and (current.get("qmb_protected") or current.get("cost_share_protected"))
         paid_deadline = any(recovery.attempts.get(tool) == "source_deadline" for tool in prebooking_financial_tools.PAID_TOOLS)
         actions = {"check_payer_coordination": check_coordination, "verify_secondary_benefits": verify_secondary,

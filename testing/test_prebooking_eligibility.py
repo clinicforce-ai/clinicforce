@@ -659,8 +659,12 @@ def test_prebooking_plan_type_requires_one_active_medical_type():
               "insuranceType": "HEALTH_MAINTENANCE_ORGANIZATION_HMO_MEDICARE_RISK"}
     payload = {"plans": [{"benefits": {"statuses": [status]}}]}
     assert prebooking.plan_type(payload) == "HMO"
-    status["insuranceType"] = "PREFERRED_PROVIDER_ORGANIZATION_PPO"
-    assert prebooking.plan_type(payload) == "PPO"
+    for insurance_type, expected in (("PREFERRED_PROVIDER_ORGANIZATION_PPO", "PPO"),
+            ("PREFERRED_PROVIDER_ORGANIZATION", "PPO"), ("EXCLUSIVE_PROVIDER_ORGANIZATION", "EPO"),
+            ("POINT_OF_SERVICE", "POS"), ("HEALTH_MAINTENANCE_ORGANIZATION", "HMO")):
+        status["insuranceType"] = insurance_type
+        assert prebooking.plan_type(payload) == expected
+    status["insuranceType"] = "EXCLUSIVE_PROVIDER_ORGANIZATION"
     payload["plans"][0]["benefits"]["statuses"].append({**status, "insuranceType": "HEALTH_MAINTENANCE_ORGANIZATION_HMO"})
     assert prebooking.plan_type(payload) is None
     payload["plans"][0]["benefits"]["statuses"] = [{**status, "status": "INACTIVE_COVERAGE"}]
