@@ -520,15 +520,19 @@ def test_cigna_covered_service_deposit_prohibition_preserves_fee_reference(monke
     assert 'prohibits covered-service deposits' in answer['collection']['reason']
 
 
-@pytest.mark.parametrize('restriction,expected', [
+@pytest.mark.parametrize('restriction,expected,single', [(restriction, expected, False) for restriction, expected in [
     (None, 4500), ('prior_payment', 3500), ('raw_mirror', 4500), ('raw_conflict', 0),
     ('unbound_second_tier', 0), ('family_only_second_tier', 0), ('selected_raw_mirror', 4500), ('limit_exhausted', 0),
     ('unknown_cap', 0), ('different_tier_copay', 0), ('protected', 0),
     ('office_authorization', 0), ('policy_denies', 0), ('different_office', 0),
     ('network_conflict', 0), ('uncertain', 0), ('matching_card', 4500),
     ('different_card', 0), ('unbound_card', 0), ('matching_card_raw_conflict', 0),
-])
-def test_refundable_oon_office_component_keeps_bundle_liability_unknown(monkeypatch, restriction, expected):
+]] + [(restriction, expected, True) for restriction, expected in [
+    (None, 4500), ('prior_payment', 3500), ('matching_card', 4500),
+    ('different_card', 0), ('matching_card_raw_conflict', 0), ('protected', 0), ('uncertain', 0),
+]])
+def test_refundable_oon_office_component_keeps_bundle_liability_unknown(monkeypatch, restriction, expected, single):
+    from app.api.routers import commercial_estimator  # Initialize the normal route modules.
     from app.insurance import prebooking_reference_pricing
 
     office = {'id': 'office', 'code': '99214', 'units': 1}
@@ -561,6 +565,10 @@ def test_refundable_oon_office_component_keeps_bundle_liability_unknown(monkeypa
               'financial_gaps': ['payer_allowance', 'service_coverage'],
               'collection_blocker': 'ClinicForce could not establish coverage for every planned service.',
               '_independent_office': projection}
+    if single:
+        result.pop('_independent_office')
+        result['financial_gaps'] = projection['financial_gaps']
+        result['collection_blocker'] = None
     policy = {}
     if restriction == 'prior_payment':
         review['payments'] = {'reference': 'same-visit-fixture', 'amount_cents': 1000}
@@ -598,9 +606,10 @@ def test_refundable_oon_office_component_keeps_bundle_liability_unknown(monkeypa
     if restriction == 'uncertain':
         result['_financial_recovery'] = {'uncertain_submission': True}
     monkeypatch.setattr(prebooking_collection, 'configured_policy', lambda *_: policy)
-    monkeypatch.setattr(prebooking_reference_pricing, 'references', lambda *_: (
-        [{**office, 'amount_cents': 11156, 'source': 'fixture office reference'},
-         {**imaging, 'amount_cents': 22719, 'source': 'fixture procedure reference'}], True))
+    refs = [{**office, 'amount_cents': 11156, 'source': 'fixture office reference'}]
+    if not single:
+        refs.append({**imaging, 'amount_cents': 22719, 'source': 'fixture procedure reference'})
+    monkeypatch.setattr(prebooking_reference_pricing, 'references', lambda *_: (refs, True))
 
     payer = {'stediId': 'EXAMPLE', 'displayName': 'Example Commercial'}
     payload = {}
@@ -617,7 +626,7 @@ def test_refundable_oon_office_component_keeps_bundle_liability_unknown(monkeypa
         if restriction == 'matching_card_raw_conflict':
             payload['_prebooking_raw_conflicts'] = [{'serviceTypeCodes': ['98']}]
     answer = prebooking_cash.finalize(result, network_participation.NMCT_PRACTICE_ID,
-        payer, '2026-12-18', [office, imaging], payload)
+        payer, '2026-12-18', [office] if single else [office, imaging], payload)
     assert answer['collection']['amount_cents'] == expected
     assert answer['collection']['estimated_patient_responsibility_cents'] is None
     assert '_independent_office' not in answer

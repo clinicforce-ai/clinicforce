@@ -54,6 +54,7 @@ export default function StaffPrebookingScreen({
   const [busy, setBusy] = useState<'planning' | 'checking' | null>(null)
   const [phase, setPhase] = useState<PrebookingPhase>('searching_records')
   const checkRunning = useRef(false)
+  const planningContinuation = useRef<{ id: string; date: string } | null>(null)
   const [error, setError] = useState('')
   const [form, setForm] = useState<PrebookingEstimateIdentity>(empty)
   const [reason, setReason] = useState('')
@@ -79,6 +80,11 @@ export default function StaffPrebookingScreen({
     setEcwStatus('unavailable')
   }
   const showResult = useCallback((estimate: PrebookingEstimate) => {
+    if (!estimate.recovery_pending) {
+      planningContinuation.current = estimate.planning_resume_job_id
+        ? { id: estimate.planning_resume_job_id, date: estimate.checked_on }
+        : null
+    }
     setCardSession((value) => value + 1)
     setEcwIntake(null)
     setEcwStatus(
@@ -93,7 +99,8 @@ export default function StaffPrebookingScreen({
         (estimate.eligibility_verification === 'verified_active' ||
           estimate.eligibility_verification === 'verified_inactive') &&
         payerId &&
-        memberId
+        memberId &&
+        !estimate.planning_question
       ) {
         setInsurer(estimate.payer)
         setForm((current) => ({
@@ -112,6 +119,13 @@ export default function StaffPrebookingScreen({
         setPlan((current) => (current ? reconciledPlan(current, scope) : current))
         if (scope.correction) setAutoCorrectionFrom(scope.requested)
       }
+    }
+    if (estimate.planning_question) {
+      setPlan((current) =>
+        current
+          ? { ...current, planning: { ...current.planning, question: estimate.planning_question! } }
+          : current,
+      )
     }
     setResult(estimate)
   }, [])
@@ -158,6 +172,7 @@ export default function StaffPrebookingScreen({
     }
   }, [insurer, form.payer_id])
   function change(key: keyof PrebookingEstimateIdentity, value: string) {
+    planningContinuation.current = null
     setForm((current) => ({
       ...current,
       [key]: value,
@@ -227,12 +242,6 @@ export default function StaffPrebookingScreen({
         setStudyCorrection(null)
       }
       const included = useExistingPlan ? selected : defaultSelection(planned)
-      if (!Object.keys(included).length) {
-        setError(
-          planned.planning.question || 'Describe the planned visit before checking its price.',
-        )
-        return
-      }
       if (!useExistingPlan) setSelected(included)
       if (!form.birth_date) {
         setError('Plan updated. Enter the patient’s birth date to check coverage.')
@@ -246,7 +255,8 @@ export default function StaffPrebookingScreen({
           reason: nextReason,
           visitType,
           contextId: contextId || null,
-          serviceDate,
+          serviceDate: serviceDate || planningContinuation.current?.date || '',
+          planningResumeJobId: planningContinuation.current?.id,
           selected: included,
           planningSource:
             studyCorrection !== null || (officeEdited && useExistingPlan)
@@ -257,6 +267,7 @@ export default function StaffPrebookingScreen({
       )
       showResult(estimate)
     } catch (caught) {
+      if (caught instanceof ApiError && caught.status === 409) planningContinuation.current = null
       setError(
         caught instanceof ApiError && [0, 408].includes(caught.status)
           ? 'The request may have reached Stedi. Check Stedi activity before sending another inquiry.'
@@ -360,6 +371,7 @@ export default function StaffPrebookingScreen({
             value={serviceDate}
             disabled={formLocked}
             onChange={(event) => {
+              planningContinuation.current = null
               setServiceDate(event.target.value)
               if (autoCorrectionFrom) {
                 setVisitType(autoCorrectionFrom)

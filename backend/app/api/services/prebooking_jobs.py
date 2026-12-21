@@ -10,6 +10,7 @@ import os
 
 import httpx
 
+from fastapi import HTTPException
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from psycopg import Error as DatabaseError
@@ -77,6 +78,11 @@ async def _execute(job: dict, *, reclaimed: bool = False) -> JSONResponse:
             result = await execute_prebooking(value, {**verified_actor, "_recovery_attempt": job["attempts"],
                 "_recovery_checkpoint": job.get("checkpoint") or {}}, job_id=job["id"])
             body = json.loads(result.body)
+    except HTTPException as exc:
+        body = await fallback(value, actor)
+        if exc.status_code in {400, 422} and isinstance(exc.detail, str):
+            body["coverage"]["message"] = body["collection"]["reason"] = exc.detail
+            body["recovery_reason"] = "request_validation"
     except (DatabaseError, httpx.RequestError, TimeoutError):
         collection_event("prebooking_job_stopped", stage="prebooking", reason_code="retryable_source_failure")
         body = await fallback(value, actor)
@@ -87,6 +93,9 @@ async def _execute(job: dict, *, reclaimed: bool = False) -> JSONResponse:
     finally:
         request_id.reset(trace)
     answer_scope = body.pop("_payer_answer_scope", None)
+    if body.get("planning_question") and (scope := store.planning_scope(job["inputs"], body)):
+        body["planning_resume_job_id"] = job["id"]
+        job = {**job, "planning_scope": scope}
     if retry_context := body.pop("_card_link_retry_context", None):
         body["card_link_retry_token"] = job["id"]
         job = {**job, "card_link_retry_context": retry_context}
@@ -151,6 +160,8 @@ async def start(value: PrebookingEstimateRequest, actor: dict) -> JSONResponse:
         sort_keys=True).encode()).hexdigest()
     try:
         job, created = await run_in_threadpool(store.reserve, inputs, {**actor, "audit_request_id": request_id.get()}, fingerprint)
+    except store.PlanningContinuationUnavailable as exc:
+        raise HTTPException(409, str(exc)) from None
     except (DatabaseError, RuntimeError):
         body = await fallback(value, actor)
         if actor.get('prebooking_resume_link') and actor.get('prebooking_resume_claim'):

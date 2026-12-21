@@ -354,3 +354,89 @@ def test_retryable_worker_source_failure_resumes_with_existing_receipt(monkeypat
         assert result["collection"]["amount_cents"] == 6000
         assert submissions == [job["id"]] and leases == [1, 2]
     asyncio.run(run())
+
+
+def test_planning_answer_reuses_only_exact_receipts_owner_and_date_bound(isolated):
+    actor = {"practice_id": "example-clinic", "id": "operator", "practice_name": "Example"}
+    inputs = {"birth_date": "1980-01-01", "service_date": "2026-12-21", "member_id": "SYNTHETIC-1", "relationship": "self"}
+    first, _ = store.reserve(inputs, actor, "initial")
+    calls = []
+
+    async def submit():
+        calls.append("paid")
+        return {"outcome": "complete", "check_id": "ec_fixture"}
+
+    async def inquiry(job, category):
+        token = prebooking_runtime.current.set(prebooking_runtime.Execution({}, job_id=job["id"]))
+        try:
+            return await prebooking_transactions.recorded("eligibility", {"category": category}, submit)
+        finally:
+            prebooking_runtime.current.reset(token)
+
+    asyncio.run(inquiry(first, "30"))
+    question = {"planning_question": "Which visit?", "planning_resume_job_id": first["id"],
+                "patient_birth_date": inputs["birth_date"], "checked_on": inputs["service_date"]}
+    store.finish({**first, "planning_scope": store.planning_scope(inputs, question)}, question)
+    answer = {**inputs, "planning_resume_job_id": first["id"], "reason": "Office visit planned"}
+    with pytest.raises(store.PlanningContinuationUnavailable):
+        store.reserve(answer, {**actor, "id": "someone-else"}, "wrong-owner")
+    with pytest.raises(store.PlanningContinuationUnavailable):
+        store.reserve({**answer, "service_date": "2026-12-22"}, actor, "wrong-day")
+    for altered in ({"member_id": "SYNTHETIC-2"}, {"relationship": "dependent"},
+                    {"planning_resume_job_id": "-" * 36}):
+        with pytest.raises(store.PlanningContinuationUnavailable):
+            store.reserve({**answer, **altered}, actor, "wrong-scope")
+    second, created = store.reserve(answer, actor, "answer")
+    assert created
+    asyncio.run(inquiry(second, "30"))
+    asyncio.run(inquiry(second, "98"))
+    assert calls == ["paid", "paid"]
+    store.finish(second, {"collection": {"decision": "insured"}})
+    repeated, created = store.reserve(answer, actor, "answer")
+    assert repeated["id"] == second["id"] and not created
+
+
+def test_planning_missing_member_requires_verified_exact_patient_names():
+    profile = {"given_name": "Pat", "family_name": "Example", "relationship": "self"}
+    result = {"patient_given_name": "Pat", "patient_family_name": "Example",
+              "patient_registration": {"member_id": "SYNTHETIC"}, "eligibility_verification": "verified_active"}
+    assert store.planning_scope({}, result) is None
+    assert store.planning_scope(profile, {**result, "eligibility_verification": "unverified"}) is None
+    assert store.planning_scope(profile, {**result, "patient_given_name": "Other"}) is None
+    scope = store.planning_scope(profile, result)
+    assert store._same_planning_identity(scope, profile)
+    assert store._same_planning_identity(scope, {**profile, "member_id": "SYNTHETIC"})
+    assert not store._same_planning_identity(scope, {**profile, "member_id": "OTHER"})
+    assert not store._same_planning_identity(scope, {**profile, "family_name": "Other"})
+
+
+def test_nonempty_provisional_partial_result_resumes_exact_inquiries(monkeypatch, isolated):
+    import json
+
+    actor = {"practice_id": "example-clinic", "id": "operator", "practice_name": "Example"}
+    value = PrebookingEstimateRequest(birth_date="1980-01-01", member_id="SYNTHETIC", payer_id="example",
+        service_date="2026-12-21", selected_services=[{"code": "99213", "units": 1}, {"code": "95909", "units": 1}])
+    calls = []
+
+    async def calculate(request, _staff, *, job_id):
+        token = prebooking_runtime.current.set(prebooking_runtime.Execution({}, job_id=job_id))
+        try:
+            for category in ["30", "98"] + (["73"] if request.reason else []):
+                async def submit():
+                    calls.append(category)
+                    return {"outcome": "complete"}
+                await prebooking_transactions.recorded("eligibility", {"category": category}, submit)
+        finally:
+            prebooking_runtime.current.reset(token)
+        return JSONResponse({"patient_birth_date": "1980-01-01", "checked_on": "2026-12-21",
+            "collection": {"amount_cents": 500, "decision": "insured" if request.reason else "partial",
+                           "basis": "independent_component", "estimated_patient_responsibility_cents": 500 if request.reason else None},
+            **({} if request.reason else {"planning_question": "Confirm study count", "planning_provisional": True})})
+
+    monkeypatch.setattr(staff_prebooking, "execute_prebooking", calculate)
+    first = json.loads(asyncio.run(prebooking_jobs.start(value, actor)).body)
+    assert first["planning_resume_job_id"] and first["collection"]["decision"] == "partial"
+    second = json.loads(asyncio.run(prebooking_jobs.start(value.model_copy(update={"planning_resume_job_id": first["planning_resume_job_id"],
+        "reason": "Confirmed testing scope"}), actor)).body)
+    assert second["collection"]["decision"] == "insured"
+    assert calls == ["30", "98", "73"]

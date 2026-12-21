@@ -20,12 +20,11 @@ POTENTIAL_OOP_ZERO_BLOCKER = ("The payer reports a potentially controlling exhau
 
 UNRESOLVED_SERVICE_LIMIT_BLOCKER = ("The payer reports an unresolved benefit limit for the planned service. "
                                     "Confirm whether the service is covered and which remaining limit applies before collecting.")
-
 def _terms(benefits: dict) -> dict:
     values = {key: benefits.get(key) for key in ("copay_cents", "coinsurance_percent",
               "deductible_annual_cents", "deductible_remaining_cents", "oop_annual_cents",
               "oop_remaining_cents", "copay_remaining_cents", "copay_family_remaining_cents", "separate_copay_limit",
-              "deductible_applicability", "authorization_signal",
+              "deductible_applicability", "deductible_default_source", "authorization_signal",
               "referral_signal", "resolved_service_type", "accumulator_evidence", "oop_balance_scope", "deductible_balance_scope")}
     if benefits.get("oop_balance_scope") == "aggregate":
         values["oop_scope"] = "family"
@@ -374,6 +373,7 @@ def contract_blocker(result: dict, benefits: dict, comparison: dict, practice_id
             context, [document] if document else [], include_procedures=False)
     except (ValueError, TypeError, KeyError, RuntimeError, DatabaseError):
         return None
+    result["requirement_evidence"] = requirements
     authorization, referral = requirements["authorization"], requirements["referral"]
     if authorization["status"] == "Required" and authorization.get("approval_status") != "Verified":
         return "The applicable clinic or payer rule requires prior authorization for this planned service."

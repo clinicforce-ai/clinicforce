@@ -11,7 +11,7 @@ from fastapi import HTTPException
 from fastapi.concurrency import run_in_threadpool
 
 from app.core import clinic_store
-from app.insurance import commercial_store, cpt_policy, cpt_suggester, network_participation, prebooking, prebooking_agent, prebooking_emg_plan
+from app.insurance import commercial_store, cpt_policy, cpt_suggester, network_participation, prebooking, prebooking_agent, prebooking_ecw, prebooking_emg_plan, prebooking_runtime, visit_estimate
 
 
 def today() -> str:
@@ -116,12 +116,18 @@ async def _initial_visit(details: dict, practice_id: str, planning_source: str |
         proposed = [{"code": row["code"], "units": row["default_units"]}
                     for group in planned["groups"] for row in group["codes"] if row["selected_by_default"]]
         if not proposed:
-            raise HTTPException(422, planned["planning"].get("question") or str(exc)) from exc
-        try:
-            lines = prebooking.validate_services(proposed, details["visit_type"], details["reason"])
-        except ValueError:
-            raise HTTPException(422, str(exc)) from exc
-        planning_provisional = prebooking.provisional_scope(details["reason"], planned["planning"]["source"])
+            details["planning_question"] = planned["planning"].get("question") or str(exc)
+            lines, planning_provisional = [], True
+        else:
+            try:
+                lines = prebooking.validate_services(proposed, details["visit_type"], details["reason"])
+                planning_provisional = prebooking.provisional_scope(details["reason"], planned["planning"]["source"])
+            except ValueError as invalid:
+                details["planning_question"] = str(invalid)
+                lines, planning_provisional = [], True
+    except prebooking.ServiceUnitsNeedConfirmation as exc:
+        details["planning_question"] = str(exc)
+        lines, planning_provisional = [], True
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     today = clinic_today()
@@ -145,10 +151,30 @@ async def prepare_request(details, staff, planning_source, configure, planner, c
     await prebooking_agent.Recovery(stage="prebooking_setup").run(steps, {"cause": "request_scope"},
         stop=lambda: "request_scope_ready" if len(prepared) == 2 else None,
         report=lambda name, _: ({"outcome": "provider_configured" if prepared["clinic"] else "provider_unavailable"}
-            if name == "start_estimate" else {"outcome": "services_validated",
+            if name == "start_estimate" else {"outcome": "planning_input_needed" if details.get("planning_question") else "services_validated",
                 "service_count": len(prepared["visit"][2]), "provisional": prepared["visit"][3]}))
     if "visit" not in prepared:
         await visit_scope()
     if "clinic" not in prepared:
         await clinic_scope()
     return prepared["clinic"], prepared["visit"]
+
+
+async def recover_order_scope(practice_id, details, service_date, lines, planning_provisional, ecw_policy, patient_self_service):
+    """Use a dated, patient-bound order to resolve a provisional testing scope."""
+    if planning_provisional and not details.get("planning_question") and details["given_name"] and details["family_name"] and (not patient_self_service or ecw_policy):
+        ordered = await prebooking_runtime.required("read_ecw_orders", lambda:
+            prebooking_ecw.planned_study(practice_id, details, service_date,
+                ecw_patient_id=((ecw_policy or {}).get("source") or {}).get("_patient_id"),
+                allow_clinic_lookup=not patient_self_service))
+        if ordered:
+            office = [{"code": row["code"], "units": row["units"]}
+                      for row in lines if visit_estimate.clinical_group(row["code"]) == "visit"]
+            candidate = details["reason"] + "\nDated eCW order lists " + " and ".join(row["code"] for row in ordered)
+            if not prebooking.provisional_scope(candidate, None):
+                try:
+                    lines = prebooking.validate_services([*office, *ordered], details["visit_type"], candidate)
+                    details["reason"], planning_provisional = candidate, False
+                except ValueError:
+                    pass
+    return lines, planning_provisional

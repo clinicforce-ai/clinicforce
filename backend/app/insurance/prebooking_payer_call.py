@@ -53,6 +53,11 @@ def _provider_portal_handoff(payer: dict, result: dict, missing: list[str], prac
     }
 
 
+def _bluecard_verifier(payload: dict) -> bool:
+    from app.insurance.stedi_benefits.fields import plan_details
+    return bool(plan_details(payload).get("verification_payer"))
+
+
 def _phone(value: object) -> str | None:
     if not isinstance(value, str):
         return None
@@ -164,6 +169,7 @@ _QUESTIONS = {
     "cost_sharing": ("Which benefit tier applies to this provider and location, and what copay and coinsurance apply to each service? Do they apply together, in which order, and once per visit or per service?",),
     "deductible": ("Does the deductible apply to each service? What balances remain, and which individual or family accumulator controls?",),
     "out_of_pocket": ("Which out-of-pocket cap applies to each charge, what remains, and are the individual and family thresholds embedded?",),
+    "clinic_rate": ("What is the applicable contracted allowance for these CPTs, provider, POS, modifiers and date, or the payer’s member-specific cost estimate? Does the deductible apply to the office service?",),
     "payer_allowance": ("What is the applicable out-of-network allowance per CPT, modifier, POS and unit, and may the provider balance bill?",),
     "medicare_advantage_eligibility": ("Which active Medicare Advantage product, member ID, effective dates and provider network apply to this visit?",
                                       "What cost sharing or remaining deductible and out-of-pocket balance applies, and is a referral or authorization required?"),
@@ -192,6 +198,7 @@ _QUESTION_IMPACTS = {
     "cost_sharing": "Calculate the applicable fixed copay and percentage coinsurance in the correct order, without counting a shared charge twice.",
     "deductible": "Determine which portion of the allowed fee applies to the remaining deductible before other cost sharing.",
     "out_of_pocket": "Limit the estimate to the remaining applicable member cost-sharing cap.",
+    "clinic_rate": "Resolve the remaining contracted allowance dependency and confirm the modeled member share before collecting.",
     "payer_allowance": "Apply the payer's allowed amount and any permitted separate charge when estimating responsibility.",
     "medicare_advantage_eligibility": "Establish the exact plan, network, protections and visit-specific member share before scheduling or collecting.",
     "secondary_coverage": "Account for the correct payer order, benefits and protections before charging any remaining member share.",
@@ -240,6 +247,10 @@ def guidance(result: dict, payer: dict, selected: list[dict], service_date: str,
         return None
     missing = [key for key in dict.fromkeys([result.get("recovery_reason"),
                                            *(result.get("financial_gaps") or [])]) if key in _QUESTIONS]
+    if "clinic_rate" in missing and not (result.get("estimate_status") == "conditional"
+            and prebooking_knowledge.nmct_blue_cross_member_share(payer, practice_id, result.get("network_status"))
+            and result.get("patient_max_cents") is not None):
+        missing.remove("clinic_rate")
     if not missing:
         return None
     question_set = _QUESTIONS
@@ -332,6 +343,11 @@ def guidance(result: dict, payer: dict, selected: list[dict], service_date: str,
                 name = f"{name} member services"
                 source = next((item["url"] for item in research.get("sources", [])
                                if item.get("url", "").startswith("https://www.cms.gov/")), None)
+    if ("clinic_rate" in missing and payload and not entity
+            and prebooking_knowledge.nmct_blue_cross_member_share(payer, practice_id, result.get("network_status"))
+            and _bluecard_verifier(payload)):
+        name, phone, source = ("BlueCard provider services", "1-800-676-2583",
+            "https://www.bcbstx.com/provider/claims/claims-eligibility/bluecard")
     services = ", ".join(dict.fromkeys(
         f"{row['code']}" + (f" × {row['units']}" if row.get("units", 1) != 1 else "")
         + (" modifiers " + ", ".join(row["modifiers"]) if row.get("modifiers") else "")
@@ -397,7 +413,8 @@ def next_steps(result: dict, payer_call: dict | None, *, uncertain: bool = False
     support_needed = _stedi_support_dependency(result)
     steps = [{"why": key, "action": _LOCAL_ACTIONS[key][0], "value_to_check": _LOCAL_ACTIONS[key][1]}
              for key in dict.fromkeys(keys) if key in _LOCAL_ACTIONS
-             and not (support_needed and key in {"payer_route", "provider_access", "request_rejected"})]
+             and not (support_needed and key in {"payer_route", "provider_access", "request_rejected"})
+             and not (key == "clinic_rate" and payer_call and key in (payer_call.get("missing_information") or []))]
     if support_needed:
         steps.append(_support_step(result))
     if result.get("patient_question"):

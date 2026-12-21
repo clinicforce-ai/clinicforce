@@ -32,6 +32,7 @@ class PatientPrebookingRequest(PrebookingPlanRequest):
     insurer: str = Field(default="", max_length=200)
     service_date: date | None = Field(default=None, description="Optional intended visit date; defaults to the clinic current date.")
     member_id: str = Field(default="", max_length=80)
+    planning_resume_job_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
     relationship: Literal["self", "dependent"] = "self"
     subscriber_given_name: str = Field(default="", max_length=100)
     subscriber_family_name: str = Field(default="", max_length=100)
@@ -60,11 +61,14 @@ class PatientPrebookingResult(BaseModel):
     recovery_pending: bool = False
     estimated_patient_responsibility_cents: int | None = Field(default=None, ge=0,
         description="Complete supported patient estimate. Null when responsibility is undetermined.")
+    conditional_patient_share_cents: int | None = Field(default=None, ge=0, description="Modeled patient share using an approved reference with unresolved actual allowance; distinct from complete responsibility and upfront collection.")
     eligibility_verification: Literal["verified_active", "verified_inactive", "rejected", "unverified"] = "unverified"
     decision: Literal["insured", "partial", "deposit", "self_pay", "protected", "deferred", "hold", "pending", "unavailable"]
     message: str
     question: str | None = None
     question_kind: Literal["visit", "card"] | None = None
+    planning_resume_job_id: str | None = None
+    card_question: str | None = None
     payer_contact: PatientPrebookingContact | None = None
 
 
@@ -111,7 +115,7 @@ async def read_card(request: Request, files: list[UploadFile] = File(...)):
              responses={200: {"content": {prebooking_progress.MEDIA_TYPE: {"schema": {"type": "string"}}}}},
              description="Return the signed-in patient’s pre-booking collection decision. ClinicForce uses the "
              "patient profile, any linked coverage or supplied insurance identifiers, and current benefits. "
-             "The response separates estimated patient responsibility, upfront collection and eligibility. It includes an applicable payer contact and unresolved questions when electronic recovery is exhausted. "
+             "The response separates estimated patient responsibility, upfront collection and eligibility. An unanswered planning question can preserve independent eligibility, hold collection, and return a scoped continuation token for a corrected answer. It includes an applicable payer contact and unresolved questions when electronic recovery is exhausted. "
              "Send Accept: application/x-ndjson to receive phase events before the terminal decision.")
 async def patient_prebooking(value: PatientPrebookingRequest, request: Request):
     check_origin(request)
@@ -144,12 +148,6 @@ async def get_patient_recovery(job_id: UUID, request: Request):
 
 
 async def _check(value: PatientPrebookingRequest, profile, clinic: dict, chain: str | None) -> JSONResponse:
-    def deferred(question: str, kind: str) -> JSONResponse:
-        return JSONResponse({"clinic": clinic["name"], "amount_cents": 0, "decision": "deferred", "basis": "clinic_claim_deferral",
-                             "estimated_patient_responsibility_cents": None, "eligibility_verification": "unverified",
-                             "message": "Collect $0 upfront. The clinic will reconcile any balance after claim processing.",
-                             "question": question, "question_kind": kind}, headers=NO_STORE)
-
     prebooking_progress.publish("searching_records")
     elects_cash = prebooking.cash_election(value.insurer, value.member_id)
     if not elects_cash and not (value.member_id.strip() and value.insurer.strip()):
@@ -162,8 +160,6 @@ async def _check(value: PatientPrebookingRequest, profile, clinic: dict, chain: 
     planned = await run_in_threadpool(plan, value.reason, value.visit_type, clinic["id"])
     services = [{"code": row["code"], "units": row["default_units"]}
                 for group in planned["groups"] for row in group["codes"] if row["selected_by_default"]]
-    if not services:
-        return deferred(planned["planning"].get("question") or "What kind of visit or test are you planning?", "visit")
     try:
         scenario = PrebookingEstimateRequest.model_validate({
             **value.model_dump(exclude={"clinic_npi", "insurer"}),
@@ -199,14 +195,21 @@ def _patient_view(result: dict, clinic_name: str) -> dict:
     }
     call = result.get("payer_call")
     contact = {key: call.get(key) for key in ("name", "phone", "questions")} if call else None
+    conditional = (result.get("patient_max_cents") if result.get("estimate_status") == "conditional"
+                   and collection.get("decision") == "deferred" and "clinic_rate" in (result.get("financial_gaps") or [])
+                   and result.get("patient_min_cents") == result.get("patient_max_cents")
+                   and collection.get("estimated_patient_responsibility_cents") is None else None)
     return {"clinic": clinic_name, "amount_cents": collection.get("amount_cents") or 0,
                          "recovery_job_id": result.get("recovery_job_id"),
                          "recovery_pending": result.get("recovery_pending", False),
                          "payer_contact": contact,
                          "estimated_patient_responsibility_cents": collection.get("estimated_patient_responsibility_cents"),
+                         "conditional_patient_share_cents": conditional,
                          "eligibility_verification": result.get("eligibility_verification", "unverified"),
                          "decision": collection["decision"], "basis": collection.get("basis") or collection["decision"], "message": messages[collection["decision"]],
-                         "question": result.get("patient_question"),
-                         "question_kind": ("visit" if result.get("planning_provisional") or
+                         "question": result.get("planning_question") or result.get("patient_question"),
+                         "question_kind": ("visit" if result.get("planning_question") or result.get("planning_provisional") or
                                             result.get("recovery_reason") == "visit_setting" else "card")
-                         if result.get("patient_question") else None}
+                         if result.get("planning_question") or result.get("patient_question") else None,
+                         "planning_resume_job_id": result.get("planning_resume_job_id"),
+                         "card_question": result.get("patient_question") if result.get("planning_question") and result.get("patient_question") != result.get("planning_question") else None}

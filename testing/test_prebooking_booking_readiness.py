@@ -50,3 +50,14 @@ def test_cash_quote_and_member_binding_are_distinct_paths():
     result["collection"] = {"amount_cents": 12500, "basis": "clinic_self_pay"}
     assert assess(result, {}, selected, "self_pay")["status"] == "ready"
     assert assess(result, {}, selected)["status"] == "verification_required"
+
+
+def test_source_bound_published_referral_clearance_resolves_absent_indicator_only():
+    result, scope, selected = fixture()
+    terms = scope["priced_rows"]["99213:0"]["benefits"]
+    terms["requirements"]["referral"] = {"required": "unknown"}
+    scope["requirement_evidence"] = {"referral": {"status": "Not required",
+        "sources": [{"label": "Verified published plan rule"}]}}
+    assert assess(result, scope, selected)["status"] == "ready"
+    terms["requirements"]["referral"] = {"required": "required", "status": "pending"}
+    assert assess(result, scope, selected)["status"] == "verification_required"

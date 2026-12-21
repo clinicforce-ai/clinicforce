@@ -4,7 +4,22 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from app.insurance import prebooking_cash
+from app.insurance import prebooking_booking, prebooking_cash, prebooking_medicare
+
+RECEIPT_CONFLICT = "Conflicting retained Stedi replies for this exact inquiry require Stedi reconciliation before another submission."
+
+
+def planning_hold(answer: dict, question: str) -> dict:
+    """Keep independently established eligibility while the care scope is unknown."""
+    prebooking_medicare.apply_scheduling(answer)
+    answer.update(planning_question=question, planning_provisional=True, estimate_status="needs_review",
+                  eligibility_verification={"active_today": "verified_active", "inactive_today": "verified_inactive",
+                                            "payer_rejected": "rejected"}.get(answer["coverage"]["status"], "unverified"))
+    answer["collection"] = {"amount_cents": 0, "decision": "hold", "basis": "provisional_service_plan",
+                            "components": None, "estimated_patient_responsibility_cents": None,
+                            "reason": "Hold collection at $0 until the planned services are confirmed. Patient responsibility is unknown. " + question}
+    answer["booking_readiness"] = prebooking_booking.assess(answer, {}, answer.get("payment_preference") or "insurance", [], {}, answer["checked_on"])
+    return answer
 
 
 def result(practice_id: str, details: dict, payer: dict, service_date: str,
@@ -40,4 +55,13 @@ def result(practice_id: str, details: dict, payer: dict, service_date: str,
                                    else None),
               "cash_reference": None, "issues": issues,
               "stedi_eligibility_support": eligibility_support}
+    if question := details.get("planning_question"):
+        return planning_hold(answer, question)
+    if recovery_reason == "retained_receipt_conflict":
+        answer["eligibility_verification"] = "unverified"
+        answer["collection"] = {"amount_cents": 0, "decision": "hold", "basis": "eligibility_unresolved",
+                                "components": None, "estimated_patient_responsibility_cents": None,
+                                "reason": "Hold collection at $0. Patient responsibility is unknown. " + message}
+        answer["booking_readiness"] = prebooking_booking.assess(answer, {}, "insurance", selected, {}, service_date)
+        return answer
     return prebooking_cash.finalize(answer, practice_id, payer, service_date, selected)

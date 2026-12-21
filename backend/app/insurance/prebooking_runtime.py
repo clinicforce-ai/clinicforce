@@ -208,6 +208,7 @@ class Execution:
     completed_delegations: list[dict] = field(default_factory=list)
     transaction_receipts: dict[str, dict | None] = field(default_factory=dict)
     transaction_states: dict[str, str] = field(default_factory=dict)
+    retained_request_history: dict[tuple[str, str, str], list[tuple[str, dict]]] = field(default_factory=dict)
 
     def seconds_left(self) -> float:
         return max(0.0, self.budget_seconds - (monotonic() - self.started))

@@ -1,27 +1,13 @@
 import type { PrebookingEstimate, PrebookingPlan } from '../../services/api/prebooking-eligibility'
 import type { ReactNode } from 'react'
 import PrebookingAmount, { BenefitTerms } from './PrebookingAmount'
-import { isPrebookingRateReference } from './prebookingHints'
+import { isPrebookingRateReference, issueText } from './prebookingHints'
 import PrebookingPayerAnswers from './PrebookingPayerAnswers'
 
 const money = (cents: number | null | undefined) =>
   cents == null
     ? 'Not calculated'
     : new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(cents / 100)
-
-function issueText(issue: string) {
-  const explanations: Record<string, string> = {
-    'Confirm the remaining individual deductible that applies to this visit.':
-      'No remaining individual deductible was matched to this visit in the insurer’s response.',
-    'Confirm the remaining individual out-of-pocket maximum.':
-      'No remaining individual out-of-pocket maximum was matched to this visit in the insurer’s response.',
-    'Confirm which copay or coinsurance term applies, including any visit-count conditions.':
-      'The insurer did not establish one applicable copay or coinsurance term for this visit.',
-    'Verify the active clinic contract rate and exact plan mapping for this code, modifier and visit.':
-      'NMCT has no matched contract rate for this service and plan.',
-  }
-  return explanations[issue] || issue
-}
 
 const recoveryLabels: Record<string, { label: string; outcomes: Record<string, string> }> = {
   route: {
@@ -211,9 +197,12 @@ export default function StaffPrebookingResult({
       {safety}
       {result.planning_provisional && (
         <p className="staff-alert" role="note">
-          ClinicForce used an assumed EMG/NCS scope to explore this visit. The displayed patient
-          share, if available, is conditional. Do not collect from this plan until the testing
-          details are confirmed and the insurer is checked again.
+          {result.collection.basis === 'independent_component' &&
+          result.collection.decision === 'partial'
+            ? 'Collect only the separately verified office visit copay. Confirm the EMG/NCS testing details before calculating any additional amount.'
+            : result.planning_question
+              ? `${result.planning_question} Coverage information is shown independently. Confirm the planned services before collection.`
+              : 'ClinicForce used an assumed EMG/NCS scope to explore this visit. The displayed patient share, if available, is conditional. Confirm the testing details before collection.'}
         </p>
       )}
       {!unresolvedEligibility && (
@@ -232,11 +221,17 @@ export default function StaffPrebookingResult({
             </small>
           </div>
           <div className="prebooking-cost-card is-patient">
-            <span>Estimated patient responsibility</span>
+            <span>
+              {result.estimate_status === 'conditional'
+                ? 'Conditional patient share estimate'
+                : 'Estimated patient responsibility'}
+            </span>
             <strong>{patient || 'Not calculated'}</strong>
             <small>
               {patient
-                ? 'Estimated insured share before verified payments.'
+                ? result.estimate_status === 'conditional'
+                  ? 'Modeled share before verified payments. Final liability remains subject to the applicable allowance and terms.'
+                  : 'Estimated insured share before verified payments.'
                 : 'Complete member cost sharing is undetermined.'}
             </small>
           </div>
@@ -439,7 +434,11 @@ export default function StaffPrebookingResult({
                   <strong>{money(line.allowed_cents)}</strong>
                 </div>
                 <div>
-                  <span>Patient share</span>
+                  <span>
+                    {result.estimate_status === 'conditional'
+                      ? 'Modeled patient share'
+                      : 'Patient share'}
+                  </span>
                   <strong>{money(line.patient_cents)}</strong>
                 </div>
                 <small className="prebooking-rate-source">
@@ -475,7 +474,11 @@ export default function StaffPrebookingResult({
       )}
       {result.estimate_status === 'conditional' && (
         <p className="staff-small staff-muted">
-          Benefit or approval conditions may change the final amount.
+          {result.lines.some(
+            (line) => line.benefits.deductible_default_source === 'clinic_in_network_policy',
+          )
+            ? 'The payer did not specify deductible applicability. The clinic’s in-network deductible assumption was used.'
+            : 'Benefit or approval conditions may change the final amount.'}
         </p>
       )}
       <p className="staff-small staff-muted prebooking-result-footnote">

@@ -546,3 +546,17 @@ def test_prudent_buyer_group_office_99203_needs_no_referral_or_pa():
                     {'plans': ['PPO OTHER']}, {'service_date': '2027-01-01'}):
         other = evaluate(result, {**context, **changes}, [])['procedures'][0]
         assert other['authorization']['status'] != 'Not required'
+
+
+def test_bcbstx_explicit_payer_ppo_technical_plan_clears_routine_specialist_referral():
+    result, context = case('Blue Cross Blue Shield Tx', 'PREFERRED_PROVIDER_ORG_(PPO)', '99213',
+                           day='2026-12-21')
+    assert evaluate(result, context, [])['referral']['status'] == 'Not required'
+    result['benefits']['plan_details'] = {'verification_payer': {'name': 'Example Blue home plan', 'payer_id': '123'}}
+    source = evaluate(result, context, [])['referral']['sources'][0]['url']
+    assert 'bluecard-program-prov-manual' in source
+    result['price_range'] = {'lines': [{'id': '0', 'code': '99213', 'benefits': {
+        'requirements': {'referral': {'payer_signal': 'required'}}}}]}
+    assert evaluate(result, context, [])['referral']['status'] == 'Required'
+    result.pop('price_range')
+    assert evaluate(result, {**context, 'plans': ['Medicare Advantage PPO']}, [])['referral']['status'] != 'Not required'

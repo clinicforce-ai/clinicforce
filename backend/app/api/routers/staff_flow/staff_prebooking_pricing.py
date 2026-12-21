@@ -1,10 +1,11 @@
 """Price an unscheduled visit from bound payer and clinic evidence."""
 from app.api.routers.staff_flow.staff_prebooking_protection import bound_protection
 from app.api.routers.commercial_flow.commercial_previsit_medicare import apply_part_b_met_deductible
-from app.insurance import (commercial, identity, network_participation, payer_allowance, payer_fees,
+from app.insurance import (commercial, cpt_rules, identity, network_participation, payer_allowance, payer_fees,
                            prebooking, prebooking_cash, prebooking_collection, prebooking_reason, stedi_payers,
                            visit_estimate)
 from app.insurance.prebooking_collection import _terms, _unresolved_collection, _prospective_collection
+from app.insurance.prebooking_reason import append_estimate_issues
 from app.insurance import prebooking_saved_financials, prebooking_secondary
 from psycopg import Error as DatabaseError
 from app.insurance.stedi_benefits.payer_order import (reported_medicare_part_b_secondary,
@@ -199,9 +200,10 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
         price, lines, context, details, review, service_date) if collection.get("amount_cents") is None else None)
     if snapshot_advance:
         collection = snapshot_advance
-    operational_blocker = (prebooking_saved_financials.collection_hold(review) or prebooking_collection.operational_blocker(benefits, price, collection)
-                           or prebooking_collection.contract_blocker(result, benefits, comparison,
-                               practice_id, context or {}, details, service_date))
+    contract_blocker = prebooking_collection.contract_blocker(result, benefits, comparison,
+        practice_id, context or {}, details, service_date)
+    operational_blocker = (prebooking_saved_financials.collection_hold(review)
+                           or prebooking_collection.operational_blocker(benefits, price, collection) or contract_blocker)
     if (original_medicare and details.get("ecw_multiple_policies") and not benefits.get("resolved_secondary")
             and not (benefits.get("has_secondary") or benefits.get("reported_secondary_payer"))):
         operational_blocker = "eCW lists multiple active policies. ClinicForce could not establish coordination for this visit."
@@ -436,7 +438,8 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
     secondary_evidence = ({key: coordination.get(key) for key in ("mode", "check_id", "evidence_ids", "rule_source", "percent", "plan")}
                           if benefits.get("resolved_secondary") else None)
     estimate = {"_pricing_scope": {"inputs": inputs, "source": source, "priced_rows": priced_rows, "review": review,
-                                  "benefits": benefits, "comparison": comparison, "arrival_scenarios": price.get("_arrival_scenarios"), "payer_answer_scope": price.get("_payer_answer_scope")},
+                                  "benefits": benefits, "comparison": comparison, "arrival_scenarios": price.get("_arrival_scenarios"), "payer_answer_scope": price.get("_payer_answer_scope"),
+                                  "requirement_evidence": result.get("requirement_evidence")},
             "financial_gaps": list(dict.fromkeys(gaps)), "place_of_service": (context or {}).get("place_of_service"),
             "network_status": network if verified else "unknown",
             "secondary_evidence": secondary_evidence,
@@ -466,10 +469,13 @@ def apply_independent_office_component(estimate: dict, practice_id: str, details
     """Reuse the standalone office decision for a separately selected visit component."""
     estimate.pop("_independent_office", None)
     office = [line for line in lines if visit_estimate.clinical_group(line["code"]) == "visit"]
+    reason = details.get("reason") or ""
+    separate_office = len(office) == 1 and (office[0]["code"] in cpt_rules.planned_cpt_codes(reason)
+                                           or cpt_rules.separate_office_requested(reason))
     if (not context or not estimate.get("_pricing_scope") or len(lines) <= 1 or len(office) != 1
             or office[0].get("units") != 1 or office[0].get("modifiers")
             or (estimate.get("collection") or {}).get("amount_cents") is not None
-            or "98" in (unresolved or set()) or provisional or estimate.get("deposit_protected") or details.get("collection_blocker")
+            or "98" in (unresolved or set()) or (provisional and not separate_office) or estimate.get("deposit_protected") or details.get("collection_blocker")
             or estimate.get("qmb_protected") or estimate.get("cost_share_protected")
             or estimate.get("collection_blocker") not in (None, "ClinicForce could not establish coverage for every planned service.",
                 prebooking_collection.POTENTIAL_OOP_ZERO_BLOCKER, prebooking_collection.UNRESOLVED_SERVICE_LIMIT_BLOCKER)
@@ -485,16 +491,9 @@ def apply_independent_office_component(estimate: dict, practice_id: str, details
         estimate["_independent_office"] = component
     collection = component["collection"]
     if (collection.get("basis") == "office_copay" and type(collection.get("amount_cents")) is int
-            and collection["amount_cents"] > 0 and not component.get("collection_blocker")):
+            and collection["amount_cents"] > 0 and not component.get("collection_blocker")
+            and not (provisional and component.get("network_status") != "in_network")):
         estimate["collection"] = {**collection, "basis": "independent_component",
             "reason": "Collect only the supported office-visit copay. Other planned service responsibility remains unresolved."}
-
-
-def append_estimate_issues(estimate: dict, issues: list[str]) -> None:
-    estimate["issues"] = list(dict.fromkeys([*issues, *estimate["issues"]]))[:20]
-    if (estimate.get("collection") or {}).get("amount_cents") is None and estimate["issues"]:
-        estimate["collection"]["reason"] += " " + estimate["issues"][0]
-        inferred_issue = next((issue for issue in estimate["issues"]
-                               if "Likely explanation (" in issue), None)
-        if inferred_issue and inferred_issue != estimate["issues"][0]:
-            estimate["collection"]["reason"] += " " + inferred_issue
+        if provisional:
+            estimate["collection"]["_provisional_office_copay"] = True

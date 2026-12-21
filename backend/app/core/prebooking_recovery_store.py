@@ -2,14 +2,48 @@
 
 from __future__ import annotations
 
-from uuid import uuid4
+import re
+from uuid import UUID, uuid4
 
 from psycopg.types.json import Jsonb
 
 from app.core import patient_store
+from app.insurance import identity
 
 LEASE_SECONDS = 190
 RETENTION_HOURS = 24
+
+
+class PlanningContinuationUnavailable(ValueError):
+    """The supplied owner-bound planning result cannot be resumed."""
+
+
+def _planning_identity(inputs: dict) -> dict:
+    member = re.sub(r"^\(80840\)\s*:?\s*", "", str(inputs.get("member_id") or ""))
+    fields = ("payer_id", "insurer_text", "given_name", "family_name", "subscriber_given_name", "subscriber_family_name", "subscriber_birth_date")
+    return {"member_id": identity.normalized(member), "relationship": inputs.get("relationship") or "self",
+            **{field: identity.normalized(inputs.get(field)) for field in fields}}
+
+
+def planning_scope(inputs: dict, result: dict) -> dict | None:
+    """Bind the original supplied policy/relationship or exact payer-verified identity."""
+    scope = _planning_identity(inputs)
+    verified = (result.get("patient_registration") or {}).get("member_id")
+    if result.get("eligibility_verification") in {"verified_active", "verified_inactive"} and verified:
+        exact_names = all(scope[field] and scope[field] == identity.normalized(result.get(f"patient_{field}"))
+                          for field in ("given_name", "family_name"))
+        if scope["member_id"] or exact_names:
+            scope["verified_member"] = _planning_identity({"member_id": verified})["member_id"]
+    return scope if scope["member_id"] or scope.get("verified_member") else None
+
+
+def _same_planning_identity(scope: dict, inputs: dict) -> bool:
+    if not scope:
+        return False
+    current = _planning_identity(inputs)
+    allowed_members = {scope.get("member_id"), scope.get("verified_member")} - {None}
+    return (current.pop("member_id") in allowed_members and
+            all(value == scope.get(key) for key, value in current.items()))
 
 
 def initialize(db) -> None:
@@ -60,6 +94,28 @@ def reserve(inputs: dict, actor: dict, fingerprint: str) -> tuple[dict, bool]:
                 return linked, False
             if not isinstance(claimed['prebooking_resume'].get('request'), dict):
                 raise RuntimeError('Original card continuation request was unavailable.')
+        prior_id = inputs.get("planning_resume_job_id")
+        if prior_id:
+            try:
+                identifier = UUID(prior_id)
+                if identifier.version != 4 or str(identifier) != prior_id:
+                    raise ValueError
+            except (ValueError, TypeError, AttributeError):
+                raise PlanningContinuationUnavailable("The planning continuation identifier is invalid.") from None
+            prior = db.execute("""SELECT result,checkpoint FROM prebooking_recovery_jobs WHERE
+                id=%s AND practice_id=%s AND owner_id=%s AND portal=%s AND state='complete' AND expires_at>now()""",
+                (prior_id, *owner[:3])).fetchone()
+            result = (prior or {}).get("result") or {}
+            if (not result.get("planning_question") or result.get("planning_resume_job_id") != prior_id
+                    or result.get("patient_birth_date") != inputs.get("birth_date")
+                    or result.get("checked_on") != inputs.get("service_date")
+                    or not _same_planning_identity(((prior or {}).get("checkpoint") or {}).get("planning_scope") or {}, inputs)):
+                raise PlanningContinuationUnavailable("The previous planning result has expired or its patient or visit date changed.")
+            repeated = db.execute("""SELECT id,state FROM prebooking_recovery_jobs WHERE
+                practice_id=%s AND owner_id=%s AND portal=%s AND fingerprint=%s AND expires_at>now()
+                ORDER BY lease_until DESC LIMIT 1""", owner).fetchone()
+            if repeated:
+                return repeated, False
         existing = db.execute("""SELECT id,state FROM prebooking_recovery_jobs WHERE
             practice_id=%s AND owner_id=%s AND portal=%s AND fingerprint=%s AND state='running'""", owner).fetchone()
         if existing:
@@ -71,6 +127,11 @@ def reserve(inputs: dict, actor: dict, fingerprint: str) -> tuple[dict, bool]:
             VALUES (%s,%s,%s,%s,%s,%s,%s,'running',now()+make_interval(secs=>%s),now()+make_interval(hours=>%s))
             RETURNING id,attempts,inputs,actor,checkpoint""",
             (str(uuid4()), *owner, Jsonb(inputs), Jsonb(actor_fields), LEASE_SECONDS, RETENTION_HOURS)).fetchone()
+        if prior_id:
+            # Only exact transaction fingerprints can be reused by the new execution.
+            db.execute("""INSERT INTO prebooking_recovery_transactions(job_id,fingerprint,reply)
+                SELECT %s,fingerprint,reply FROM prebooking_recovery_transactions WHERE job_id=%s""",
+                (row["id"], prior_id))
         if link:
             linked = db.execute("""UPDATE insurance_upload_links SET prebooking_resume=jsonb_build_object(
                 'state','checking','started_at',now(),'claim_token',%s::text,'recovery_job_id',%s::text)
@@ -92,13 +153,14 @@ def claim() -> dict | None:
 
 
 def finish(job: dict, result: dict) -> bool:
+    terminal_checkpoint = {key: job[key] for key in ("payer_answer_scope", "card_link_retry_context", "planning_scope") if job.get(key)}
     with patient_store._connection() as db:
         saved = db.execute("""UPDATE prebooking_recovery_jobs
             SET state='complete',result=%s,inputs='{}',actor='{}',checkpoint=%s
             WHERE id=%s AND attempts=%s AND state='running'""",
-            (Jsonb(result), Jsonb({key: job[key] for key in ("payer_answer_scope", "card_link_retry_context") if job.get(key)}),
+            (Jsonb(result), Jsonb(terminal_checkpoint),
              job["id"], job["attempts"])).rowcount == 1
-        if saved:
+        if saved and not terminal_checkpoint.get("planning_scope"):
             db.execute("DELETE FROM prebooking_recovery_transactions WHERE job_id=%s", (job["id"],))
         return saved
 

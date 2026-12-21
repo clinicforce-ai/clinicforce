@@ -12,6 +12,7 @@ export type PrebookingScenario = {
   serviceDate: string
   selected: Record<string, number>
   planningSource: string
+  planningResumeJobId?: string
 }
 
 export function checkEstimate(
@@ -33,6 +34,9 @@ export function checkEstimate(
         units,
       })),
       planning_source: scenario.planningSource,
+      ...(scenario.planningResumeJobId
+        ? { planning_resume_job_id: scenario.planningResumeJobId }
+        : {}),
     },
     onProgress,
   )

@@ -25,8 +25,9 @@ SCAN_SECONDS = 15
 def begin(actor: dict, clinic: dict, value: PrebookingEstimateRequest, payer: dict) -> dict:
     intake_links_store.check_rate(actor["id"], actor["practice_id"], "staff-prebooking-card")
     request = value.model_dump(mode="json")
+    request.pop("planning_resume_job_id", None)  # The secure card link has its own continuation scope.
     request["payer_id"] = payer["stediId"]
-    if payer.get("displayName"):
+    if payer.get("stediId") and payer.get("displayName"):
         request["insurer_text"] = payer["displayName"]
     request["member_id"] = prebooking_requirements.normalize_member(request, payer)["member_id"]
     row, code = intake_links_store.create_link(clinic, actor, prebooking_request=request)

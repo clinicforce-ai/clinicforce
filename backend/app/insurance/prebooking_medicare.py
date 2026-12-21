@@ -127,6 +127,20 @@ async def research(client, details: dict, payer: dict, provider: dict, response:
     if stedi_payers.original_medicare_route(payer):
         scheduling = prebooking_hets.enrollment(payload, details, payer, provider["npi"], service_date,
                                                current_inquiry=inquiry_date is None)
+        # An exact HETS reply establishes identity independently of a linked
+        # chart. If the initial chart lookup found nothing, investigate any
+        # other current policies using the verified demographics before pricing.
+        # Unavailable eCW does not invalidate an independently bound HETS reply.
+        bound = prebooking.fill_payer_name(payload, details)
+        if (practice_id and not ecw_policy and not scheduling.get("medicare_advantage")
+                and stedi_payers.active_part_b_271(payload, service_date)
+                and prebooking_requirements.same_payer(payload, payer)
+                and str((payload.get("provider") or {}).get("npi") or "") == provider["npi"]
+                and all(bound.get(key) for key in ("member_id", "birth_date", "given_name", "family_name"))
+                and prebooking.matches_identity(payload, bound)):
+            ecw_policy = await prebooking_runtime.required("read_ecw_policy", lambda:
+                prebooking_ecw.corroborate(practice_id, bound, payer, service_date))
+            prebooking_ecw.update_policy_multiplicity(details, ecw_policy or {})
         if scheduling.get("medicare_secondary"):
             scheduling["hets_msp"] = True
         if enrollment := scheduling.get("medicare_advantage"):

@@ -15,6 +15,11 @@ from app.insurance import commercial, prebooking, prebooking_requirements, stedi
 from app.insurance.prebooking_bootstrap import today as _today
 
 router = _staff.router
+
+def origin_ip_chain(request: Request) -> str | None:
+    from app.api.routers.commercial_estimator import _request_ip_chain
+
+    return _request_ip_chain(request)
 @router.get("/prebooking-eligibility/options", response_model=PrebookingOptions, description="Search Stedi's current medical payer directory, including exact administrators whose eligibility route is unsupported. Unsupported options carry eligibility_support=NOT_SUPPORTED so the estimate route never submits a patient 270 to them. Staff select the exact insurer; no patient or appointment is created.")
 async def prebooking_options(request: Request, query: str = Query(min_length=2, max_length=100)):
     staff = await _staff.require_staff(request)
@@ -50,7 +55,6 @@ async def prebooking_check(value: PrebookingEligibility, request: Request):
     details = value.model_dump(mode="json")
     chain = None
     if stedi_payers.original_medicare_route(payer):
-        from app.api.routers.staff_flow.staff_prebooking import origin_ip_chain
 
         details = prebooking_requirements.normalize_member(details, payer)
         if prebooking_requirements.missing(details, payer):

@@ -152,7 +152,7 @@ def propose(reason: str, policy: dict | None) -> dict:
         r'\b(?:bilateral|both)\b.{0,35}\b(?:hands?|arms?|legs?|extremit(?:y|ies))\b', text, re.I)
         else 1)
     # An unspecified model output cannot establish a separate assessment.
-    separate_office = bool(re.search(r'\b(?:separate|also|plus)\b.{0,35}\b(?:consult\w*|evaluat\w*|office visit)\b', text, re.I))
+    separate_office = cpt_rules.separate_office_requested(text)
     codes = [{'code': ncs, 'units': 1}]
     if chosen_needle:
         codes.append({'code': chosen_needle, 'units': units})
