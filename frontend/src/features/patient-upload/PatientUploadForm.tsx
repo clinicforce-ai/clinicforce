@@ -1,10 +1,11 @@
-import type { FormEvent } from 'react'
+import { useState, type FormEvent } from 'react'
 import { Camera, ShieldCheck } from 'lucide-react'
 import type { UploadClinic } from '../../services/api/insurance-upload'
 import { getInsuranceUploadAccount } from '../../services/api/insurance-upload'
 import type { PatientField } from './patient-upload-types'
 
 interface Props {
+  prebooking?: boolean
   clinic: UploadClinic
   account: Awaited<ReturnType<typeof getInsuranceUploadAccount>>
   files: File[]
@@ -20,6 +21,7 @@ interface Props {
 }
 
 export default function PatientUploadForm({
+  prebooking,
   clinic,
   account,
   files,
@@ -33,6 +35,7 @@ export default function PatientUploadForm({
   onChooseFiles,
   onOpenCamera,
 }: Props) {
+  const [dependent, setDependent] = useState(false)
   return (
     <form onSubmit={onSubmit}>
       <section className="staff-panel">
@@ -41,7 +44,9 @@ export default function PatientUploadForm({
           <ShieldCheck size={22} aria-hidden="true" />
         </div>
         <p className="staff-muted">
-          Add the front and back if available. Use a clear photo or a card PDF.
+          {prebooking
+            ? 'Send a card if available, or provide the details below. ClinicForce will continue the check.'
+            : 'Add the front and back if available. Use a clear photo or a card PDF.'}
         </p>
         <button type="button" onClick={() => onOpenCamera()} disabled={busy}>
           <Camera size={18} /> Scan with camera
@@ -144,6 +149,42 @@ export default function PatientUploadForm({
             <small>Your clinic can use this address to contact you about this submission.</small>
           </label>
         </div>
+        {prebooking && (
+          <>
+            <label className="staff-field">
+              <span>Insurance company (if known)</span>
+              <input name="insurer" maxLength={200} disabled={busy} />
+            </label>
+            <label className="staff-field">
+              <span>Whose insurance is on this card?</span>
+              <select
+                name="relationship"
+                disabled={busy}
+                value={dependent ? 'dependent' : 'self'}
+                onChange={(event) => setDependent(event.target.value === 'dependent')}
+              >
+                <option value="self">Patient is the policyholder</option>
+                <option value="dependent">Patient is a dependent</option>
+              </select>
+            </label>
+            {dependent && (
+              <div className="staff-two-columns">
+                <label className="staff-field">
+                  <span>Policyholder first name *</span>
+                  <input name="subscriber_given_name" maxLength={100} required disabled={busy} />
+                </label>
+                <label className="staff-field">
+                  <span>Policyholder last name *</span>
+                  <input name="subscriber_family_name" maxLength={100} required disabled={busy} />
+                </label>
+                <label className="staff-field">
+                  <span>Policyholder birth date (if known)</span>
+                  <input type="date" name="subscriber_birth_date" disabled={busy} />
+                </label>
+              </div>
+            )}
+          </>
+        )}
         {!patientSpecific && account.available && (
           <label className="staff-confirmation">
             <input type="checkbox" name="link_account" value="true" disabled={busy} />
@@ -159,10 +200,13 @@ export default function PatientUploadForm({
           <input type="checkbox" required disabled={busy} />
           <span>
             I am the patient or am authorized to submit on their behalf. I agree to send this
-            insurance file to {clinic.name}.
+            insurance information to {clinic.name}.
           </span>
         </label>
-        <button className="staff-primary staff-full" disabled={busy || !files.length}>
+        <button
+          className="staff-primary staff-full"
+          disabled={busy || (!prebooking && !files.length)}
+        >
           Send to clinic
         </button>
         {expiresAt && (

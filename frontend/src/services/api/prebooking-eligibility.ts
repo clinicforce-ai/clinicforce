@@ -103,6 +103,7 @@ export type CollectionDecision =
   | 'self_pay'
   | 'protected'
   | 'deferred'
+  | 'hold'
   | 'pending'
   | 'unavailable'
 export type EligibilityVerification =
@@ -231,9 +232,11 @@ export type PrebookingEstimate = {
   }
   offer_patient_card?: boolean
   card_recovery?: { link_id: string; url: string } | null
+  card_link_retry_token?: string | null
   patient_card_clinic_npi?: string | null
   coverage: Pick<PrebookingResult, 'status' | 'message' | 'coverage_start' | 'coverage_end'>
   payer: string
+  payer_route_id?: string | null
   checked_at: string
   checked_on: string
   check_ids: string[]

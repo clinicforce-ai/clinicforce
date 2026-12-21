@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from time import monotonic
@@ -33,6 +34,7 @@ TOOLS = {
     "read_clinical_orders": "Read the exact patient-bound dated clinical order and its associated diagnosis for the selected procedure. Do not infer diagnosis from a procedure or benefit qualifier.",
     "read_financial_policy": "Recheck the chart-bound active coverage and other policies for coordination and protections.",
     "read_card_evidence": "Read bound stored cards with the clinic OCR workflow. Card data are identity and routing evidence.",
+    "investigate_alternate_payer": "Compare prior provider-bound successful member identities and learned identifier format evidence across payer routes. Verify a unique supported directory candidate and attempt at most one materially corrected request; do not submit ambiguous or unrelated payers.",
     "verify_payer_route": "Verify the selected Stedi payer directory route, medical eligibility support and applicable configured provider enrollment. Correct only verified material request fields.",
     "stedi_eligibility": "Run Stedi eligibility using the verified payer route and authorized rendering or HETS billing provider.",
     "demographic_eligibility": "After two conflicting member-bound replies, use the uniquely verified chart name and date of birth in one payer demographic inquiry; require the exact current chart member in the result.",
@@ -191,6 +193,7 @@ class Execution:
     started: float = field(default_factory=monotonic)
     budget_seconds: float = 42
     job_id: str | None = None
+    practice_id: str | None = None
     arguments: dict = field(default_factory=dict)
     checkpoint: dict = field(default_factory=dict)
     job_attempt: int = 1
@@ -200,6 +203,9 @@ class Execution:
     financial_cross_review_done: bool = False
     financial_research_selected: bool = False
     deferred_refs: list[str] = field(default_factory=list)
+    delegated_from: dict = field(default_factory=dict)
+    delegated_reports: list[dict] = field(default_factory=list)
+    completed_delegations: list[dict] = field(default_factory=list)
     transaction_receipts: dict[str, dict | None] = field(default_factory=dict)
     transaction_states: dict[str, str] = field(default_factory=dict)
 
@@ -208,11 +214,11 @@ class Execution:
 
     async def select(self, names: list[str], facts: dict) -> tuple[str | None, str | None]:
         self.arguments = {}
-        if self.unavailable:
-            self.unavailable = False  # Allow a later choice after an independent recovery step.
-            return None, None
+        self.unavailable = False
         self.attempts += 1
-        message = {"role": "user", "content": [{"text": json.dumps({**self.context, **facts, "specialist_role": self.role}, sort_keys=True)}]}
+        message = {"role": "user", "content": [{"text": json.dumps({**self.context, **facts,
+            **({"delegated_from": self.delegated_from} if self.delegated_from else {}),
+            "specialist_role": self.role}, sort_keys=True)}]}
         start = monotonic()
         audit_outcome = "invalid_tool_selection"
         reason = "missing_tool_use"
@@ -254,8 +260,6 @@ class Execution:
                     self.arguments = call["input"]
                     collection_event("prebooking_tool_arguments", stage="prebooking", source=call["name"],
                                      outcome="validated", tool_arguments=self.arguments, step=self.trace_step, lease=self.job_attempt)
-                    if self.role == "insurance_researcher":
-                        self.financial_research_selected = True
                     audit_outcome = "tool_selected"
                     reason = "validated_parallel_choices" if len(valid) > 1 else "validated_arguments"
                     return call["name"], call["toolUseId"]
@@ -263,25 +267,64 @@ class Execution:
         except (asyncio.TimeoutError, TimeoutError):
             self.unavailable = True
             reason = "model_deadline"
+        except ClientError as exc:
+            self.unavailable = True
+            reason = {"ValidationException": "model_request_invalid", "ThrottlingException": "model_throttled",
+                      "ServiceUnavailableException": "model_service_unavailable", "ModelTimeoutException": "model_deadline",
+                      "AccessDeniedException": "model_access_denied"}.get(
+                          (exc.response.get("Error") or {}).get("Code"), "model_unavailable")
         except Exception:
             self.unavailable = True
             reason = "model_unavailable"
         finally:
             collection_event("prebooking_agent_invocation", stage="prebooking", source="bedrock",
                 outcome="deterministic_fallback" if self.unavailable else audit_outcome, reason_code=reason, count=len(names),
-                resource=self.role,
+                resource=self.role, step=self.trace_step, lease=self.job_attempt,
                 duration_ms=round((monotonic() - start) * 1000))
         return None, None
 
+    @contextmanager
+    def tool_exchange(self, ref: str | None, name: str):
+        """Suspend an open native exchange while a delegated investigation selects its own tools."""
+        if not ref:
+            yield
+            return
+        parent_history, parent_deferred, parent_arguments = self.history, self.deferred_refs, self.arguments
+        parent_delegation, parent_reports = self.delegated_from, self.delegated_reports
+        parent_facts = _latest_facts(parent_history)
+        # The parent's assistant tool request is still open. Its result cannot
+        # be supplied to Bedrock until the delegated investigation returns.
+        # Share the validated recovery context without an incomplete tool turn.
+        self.history, self.deferred_refs = [], []
+        self.delegated_from = {"tool": name, **{key: parent_facts[key] for key in
+            ("cause", "aaa", "coverage_status", "medicare_route", "identity_resolved", "source_results")
+            if key in parent_facts}}
+        self.delegated_reports = []
+        try:
+            yield
+        finally:
+            self.completed_delegations = self.delegated_reports
+            self.delegated_from, self.delegated_reports = parent_delegation, parent_reports
+            self.history, self.deferred_refs, self.arguments = parent_history, parent_deferred, parent_arguments
+
+    def note_delegated(self, stage: str, outcomes: dict[str, str], stop_reason: str) -> None:
+        if self.delegated_from and len(self.delegated_reports) < 8:
+            self.delegated_reports.append({"stage": stage, "attempts": dict(outcomes), "stop_reason": stop_reason})
+
     def record(self, ref: str | None, outcome: str, evidence: dict | None = None) -> None:
         if ref:
+            if self.role == "insurance_researcher" and outcome in {
+                    "matched", "evidence_updated", "evidence_reconciled", "evidence_reviewed"}:
+                self.financial_research_selected = True
             content = [{"toolResult": {"toolUseId": ref,
-                "content": [{"json": {"outcome": outcome, **(evidence or {})}}]}}]
+                "content": [{"json": {"outcome": outcome, **(evidence or {}),
+                    **({"delegated_investigations": self.completed_delegations} if self.completed_delegations else {})}}]}}]
             content.extend({"toolResult": {"toolUseId": deferred,
                 "content": [{"json": {"outcome": "deferred_pending_reassessment",
                                       "reason": "Inspect the executed tool result before selecting another action."}}]}}
                 for deferred in self.deferred_refs)
             self.deferred_refs = []
+            self.completed_delegations = []
             self.history.append({"role": "user", "content": content})
 
     async def save_checkpoint(self, snapshot: dict) -> None:

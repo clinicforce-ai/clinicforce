@@ -1,5 +1,4 @@
 """Bounded insurance recovery for one prospective visit."""
-
 from __future__ import annotations
 
 import asyncio
@@ -11,29 +10,24 @@ from typing import Callable
 import httpx
 from fastapi.concurrency import run_in_threadpool
 
-from app.insurance import prebooking_runtime, prebooking_transactions, prebooking_transaction_lookup
+from app.insurance import prebooking_runtime, prebooking_transactions, prebooking_transaction_lookup, prebooking_patient_route
 from app.core import clinic_store
 from app.logs.collection_audit import collection_event
 from app.insurance import (commercial, identity, prebooking, prebooking_271, prebooking_agent,
                            prebooking_card_evidence, prebooking_diagnostics, prebooking_discovery, prebooking_ecw, prebooking_identity, prebooking_knowledge,
                            prebooking_requirements, stedi_payers)
-
-
+from app.insurance.prebooking_discovery import recover_policy as discover
 from app.insurance.prebooking_rejections import (IDENTITY_CODES, PROVIDER_CODES, CONNECTIVITY_CODES, ROUTING_CODES,
     codes, correctable, error_facts, failure_kind, payload_of, warning_actions, _followup)
-
 
 def track_check(ids: list[str], reply: dict) -> None:
     check_id = payload_of(reply).get("id")
     if isinstance(check_id, str) and re.fullmatch(r"ec_[A-Za-z0-9-]{1,80}", check_id) and check_id not in ids:
         ids.append(check_id)
 
-
 def procedure_scope_rejected(reply: dict) -> bool:
-    """A route/provider AAA on a CPT inquiry redirects same-category recovery."""
     rejected = codes(payload_of(reply))
     return bool(rejected and rejected <= PROVIDER_CODES | ROUTING_CODES)
-
 
 def _retryable(reply: dict) -> bool:
     if reply.get("submission_state") == "uncertain":
@@ -47,7 +41,6 @@ def _retryable(reply: dict) -> bool:
     if reply.get("submission_state") == "unsubmitted":
         return True
     return status == 429 and not rejected and not payload.get("id")
-
 
 async def check(client, details: dict, payer: dict, provider: dict, inquiry_date: str | None,
                 ids: list[str], category: str = "30", *, retry: bool = False,
@@ -80,8 +73,7 @@ async def check(client, details: dict, payer: dict, provider: dict, inquiry_date
             payload = {key: value for key, value in payload.items() if not key.startswith("_")}
             reply = {**reply, "payload": payload}
         if raw_errors := prebooking_271.rejection_rows(payload):
-            # The raw response can prohibit a retry permitted by an incomplete
-            # structured projection. Preserve independent rejection evidence.
+            # Preserve raw AAA restrictions that the structured projection omitted.
             structured = commercial.eligibility_errors(payload)
             signatures = {(tuple(sorted(codes({"errors": [row]}))), row.get("location"), _followup(row)) for row in structured}
             additions = [row for row in raw_errors if (tuple(sorted(codes({"errors": [row]}))), row.get("location"), _followup(row)) not in signatures]
@@ -94,9 +86,7 @@ async def check(client, details: dict, payer: dict, provider: dict, inquiry_date
                     and prebooking_requirements.same_payer(payload, payer)):
                 payload = prebooking_271.recover_self_subscriber(payload, details, provider["npi"])
             reply = {**reply, "payload": payload}
-        # A completed, patient/payer-bound reply can omit the JSON provider
-        # echo. Bind its original request only when neither raw nor structured
-        # evidence identifies another provider. This does not confer participation.
+        # A completed bound response can omit the provider echo. Never broaden contradictory raw evidence.
         bound_details = prebooking.fill_payer_name(payload, details) if reply.get("outcome") == "complete" else details
         if (reply.get("outcome") == "complete" and not (payload.get("provider") or {}).get("npi")
                 and not commercial.eligibility_errors(payload) and not warning_actions(payload)
@@ -137,7 +127,6 @@ async def check(client, details: dict, payer: dict, provider: dict, inquiry_date
             return reply
         await asyncio.sleep(0.5)
 
-
 async def general_check(client, details: dict, payer: dict, rendering_npi: str | None,
                         billing_npi: str | None, api_key: str, inquiry_date: str | None,
                         ids: list[str], *, provider_fields: dict | None = None) -> tuple[dict, dict]:
@@ -153,43 +142,11 @@ async def general_check(client, details: dict, payer: dict, rendering_npi: str |
     provider = {"npi": npi, **(provider_fields or {})}
     if details.get("remote_pos"):
         provider["prebooking_pos"] = details["remote_pos"]
+    prior = details.pop('_prebooking_prior_general_reply', None)
+    if prior and (payload := payload_of(prior)) and (payload.get('provider') or {}).get('npi') == npi and prebooking_requirements.same_payer(payload, payer) and prebooking.matches_identity(payload, details):
+        track_check(ids, prior)
+        return provider, prior
     return provider, await check(client, details, payer, provider, inquiry_date, ids, retry=True)
-
-
-async def discover(details: dict, npi: str, api_key: str, service_date: str,
-                   payer: dict | None = None, *, replacement: bool = False,
-                   named_payer: str | None = None, transport=None) -> tuple[dict, dict] | None:
-    if not all(details.get(key) for key in ("given_name", "family_name", "birth_date")):
-        return None
-    inquiry = {**details, "service_date": service_date,
-               "member_id": "" if replacement else details.get("member_id", "")}
-    lookup_options = {}
-    if named_payer:
-        lookup_options.update(named_payer=named_payer, transport=transport)
-    try:
-        match = await asyncio.wait_for(prebooking_discovery.lookup(inquiry, npi, api_key, **lookup_options), 12)
-        if match.get("status") == "pending" and match.get("discovery_id"):
-            match = await asyncio.wait_for(prebooking_discovery.lookup(
-                {**inquiry, "discovery_id": match["discovery_id"]}, npi, api_key, **lookup_options), 6)
-        if match.get("status") != "matched" or not match.get("member_id"):
-            return None
-        if (payer and payer.get("stediId") == match["payer_id"]
-                and identity.normalized(details.get("member_id")) == identity.normalized(match["member_id"])
-                and details.get("relationship") == match.get("relationship")
-                and all(identity.normalized(details.get(field)) == identity.normalized(match.get(field))
-                        for field in ("subscriber_given_name", "subscriber_family_name", "subscriber_birth_date")
-                        if details.get("relationship") == "dependent")):
-            return None
-        routed = await stedi_payers.search_payer("", [match["payer_id"]], api_key, **({"transport": transport} if named_payer else {}))
-        if not routed or routed.get("stediId") != match["payer_id"]:
-            return None
-    except (asyncio.TimeoutError, httpx.HTTPError, ValueError, TypeError, KeyError):
-        return None
-    return {**details, **{key: match.get(key) or "" for key in (
-        "payer_id", "member_id", "subscriber_given_name", "subscriber_family_name")},
-        "relationship": "dependent" if match.get("relationship") == "dependent" else "self",
-        "subscriber_birth_date": match.get("subscriber_birth_date")}, routed
-
 
 def normalize_member(details: dict) -> dict:
     """Remove the printed issuer marker without changing the rest of the member ID."""
@@ -197,10 +154,8 @@ def normalize_member(details: dict) -> dict:
     corrected = re.fullmatch(r"\(80840\)\s*:?\s*([A-Za-z0-9][A-Za-z0-9-]{1,79})", member)
     return {**details, "member_id": corrected[1]} if corrected else details
 
-
 def unsupported(payer: dict) -> bool:
     return (payer.get("transactionSupport") or {}).get("eligibilityCheck") == "NOT_SUPPORTED"
-
 
 async def try_unsupported_route(details, payer, npi, api_key, today, day, *, allow_discovery, discovery_used):
     if (allow_discovery and not discovery_used and clinic_store.valid_npi(str(npi or ""))
@@ -212,7 +167,6 @@ async def try_unsupported_route(details, payer, npi, api_key, today, day, *, all
             matched, route = alternate
             return prebooking_requirements.normalize_member(matched, route), route, discovery_used
     return details, payer, discovery_used
-
 
 async def benefits_administrator(payload: dict, payer: dict, npi: str,
                                  api_key: str) -> dict | None:
@@ -234,7 +188,6 @@ async def benefits_administrator(payload: dict, payer: dict, npi: str,
     except (httpx.HTTPError, ValueError, TypeError):
         return None
 
-
 async def recover(client, details: dict, trial_details: dict, payer: dict, provider: dict,
                   response: dict, check_ids: list[str], *, practice_id: str,
                   rendering_npi: str | None, billing_npi: str | None, api_key: str,
@@ -242,7 +195,6 @@ async def recover(client, details: dict, trial_details: dict, payer: dict, provi
                   trial_coverage: str, discovery_used: bool, can_read_clinic_identity: bool,
                   staff_check: bool, on_start: Callable[[], None],
                   provider_context: dict | None = None, prior_identity=None):
-    """Try valid corrections or an independently bound coverage source once."""
     payload = payload_of(response)
     failure = failure_kind(response)
     attempted = [prebooking.request_body(details, payer, provider or {"npi": ""}, service_date=inquiry_date)]
@@ -251,7 +203,6 @@ async def recover(client, details: dict, trial_details: dict, payer: dict, provi
     identity_resolution = prior_identity
     if prior_identity:
         details.update(_prebooking_identity_recovery_outcome=prior_identity.outcome, identity_dependencies=list(prior_identity.dependencies))
-
     async def confirm_candidate(candidate_details, candidate_payer, *, chart_replacement=False, provider_fields=None):
         candidate_details = prebooking_requirements.normalize_member(candidate_details, candidate_payer)
         if prebooking_requirements.missing(candidate_details, candidate_payer) or (
@@ -276,7 +227,11 @@ async def recover(client, details: dict, trial_details: dict, payer: dict, provi
         if (candidate.get("outcome") != "complete" or not prebooking_requirements.same_payer(fresh, candidate_payer)
                 or (fresh.get("provider") or {}).get("npi") != candidate_provider.get("npi")):
             return None
-        if prebooking.evaluate(fresh, prebooking.fill_payer_name(fresh, candidate_details), service_date)["status"] != "active_today":
+        resolved_details = prebooking.fill_payer_name(fresh, candidate_details)
+        status = prebooking.evaluate(fresh, resolved_details, service_date)['status']
+        if status == 'inactive_today' and (not prebooking_requirements.same_route(candidate_payer, payer) or identity.normalized(candidate_details.get('member_id')) != identity.normalized(details.get('member_id'))):
+            return resolved_details, candidate_payer, candidate_provider, candidate
+        if status != "active_today":
             if not (fresh.get("x12") and candidate_provider.get("npi")):
                 return None
             recovered = await run_in_threadpool(prebooking_271.recover, fresh, candidate_details, candidate_provider["npi"])
@@ -287,6 +242,26 @@ async def recover(client, details: dict, trial_details: dict, payer: dict, provi
                 return None
             candidate = {**candidate, "payload": recovered}
         return candidate_details, candidate_payer, candidate_provider, candidate
+
+    async def pursue_inactive(result, *, check_chart=False):
+        if not result or prebooking.evaluate(payload_of(result[3]), result[0], service_date)['status'] != 'inactive_today':
+            return result
+        if check_chart:
+            chart = await prebooking_patient_route.current_chart_candidate(practice_id, result[0], result[1], api_key, service_date, rendering_npi, billing_npi)
+            result = (await confirm_candidate(*chart) if chart else None) or result
+        if not discovery_used and prebooking.evaluate(payload_of(result[3]), result[0], service_date)['status'] == 'inactive_today':
+            async def replacement_discovery():
+                return await discover(result[0], rendering_npi, api_key, service_date, result[1], replacement=True)
+            investigation = prebooking_agent.Recovery(stage="identity", max_actions=1)
+            found = await investigation.run({"insurance_discovery": replacement_discovery},
+                {"cause": "coverage_inactive", "coverage_status": "inactive_today", "identity_resolved": True})
+            if investigation.stop_reason == "request_deadline":
+                raise asyncio.TimeoutError
+            verified = await confirm_candidate(*found) if found else None
+            result[0]['_prebooking_discovery_recovery_outcome'] = 'verified' if verified and prebooking.evaluate(payload_of(verified[3]), verified[0], service_date)['status'] == 'active_today' else 'no_verified_replacement'
+            if verified and result[0]['_prebooking_discovery_recovery_outcome'] == 'verified':
+                return verified
+        return result
 
     def preserve_identity(resolved):
         details.update(_prebooking_identity_recovery_outcome=resolved.outcome, identity_dependencies=list(resolved.dependencies))
@@ -300,8 +275,6 @@ async def recover(client, details: dict, trial_details: dict, payer: dict, provi
             details["_prebooking_identity_recovery_outcome"] = "conflict"
             details["_prebooking_identity_lookup_conflict"] = details["_prebooking_payer_identity_conflict"] = True
             return False
-        # Preserve independently matched names and policyholder demographics for
-        # later discovery even when the corrected inquiry remains rejected.
         details.update(resolved.details)
         if resolved.policy:
             details.update(deposit_protected=bool(resolved.policy.get("multiple")),
@@ -321,15 +294,20 @@ async def recover(client, details: dict, trial_details: dict, payer: dict, provi
             identity_resolution = await prebooking_identity.resolve(practice_id, details, payer, service_date)
         if not preserve_identity(identity_resolution):
             return None
+        policy = identity_resolution.policy or {}
+        if policy.get('insurer_text') and not prebooking_ecw.matches_payer(policy['insurer_text'], known_payer):
+            alternate = await prebooking_patient_route.verified_chart(policy, details, known_payer, api_key)
+            return await pursue_inactive(await confirm_candidate(*alternate), check_chart=True) if alternate else None
         if failure == "provider_access":
             return None  # A name change alone cannot resolve provider access.
         return await confirm_candidate(dict(details), known_payer)
 
     async def recover_chart_policy():
-        # A current chart ID may differ from the one on the earlier payer
-        # record. Establish the old member's identity independently before
-        # allowing a demographic lookup without the obsolete member filter.
         nonlocal identity_resolution
+        if trial_coverage == 'inactive_today' and prebooking.matches_identity(payload, trial_details) and prebooking_requirements.same_payer(payload, payer) and (payload.get('provider') or {}).get('npi') == provider.get('npi'):
+            current = await prebooking_patient_route.current_chart_candidate(practice_id, trial_details, payer, api_key, service_date, rendering_npi, billing_npi)
+            if current and (verified := await confirm_candidate(*current)):
+                return await pursue_inactive(verified)
         if identity_resolution is None:
             identity_resolution = await prebooking_identity.resolve(practice_id, details, payer, service_date)
         resolved = identity_resolution
@@ -342,9 +320,6 @@ async def recover(client, details: dict, trial_details: dict, payer: dict, provi
         if any(details.get(field) and identity.normalized(details[field]) != identity.normalized(bound.get(field))
                for field in ("given_name", "family_name")):
             return None
-        # A retained receipt can establish a previously verified payer route
-        # for the exact clinic insurance label even if the directory no longer
-        # lists that label. Its only use here is to select the chart candidate.
         chart_payer = {**payer, "names": list(dict.fromkeys([*(payer.get("names") or []), *(bound.get("_retained_payer_labels") or [])]))}
         current = await prebooking_ecw.replacement_policy(practice_id, {**details, **bound}, chart_payer, service_date)
         if (not current or not current.get("member_id") or not current.get("source")
@@ -361,10 +336,6 @@ async def recover(client, details: dict, trial_details: dict, payer: dict, provi
         return confirmed
 
     async def demographic_eligibility():
-        # Two exact member enquiries disagree. A unique chart-bound name/DOB
-        # search may establish the correct current policy independently. Only
-        # accept the member already corroborated by that chart, never a guessed
-        # or contradictory replacement identifier.
         proposed = {**chart_demographics, "member_id": ""}
         confirmed = await confirm_candidate(proposed, payer)
         if not confirmed:
@@ -397,9 +368,24 @@ async def recover(client, details: dict, trial_details: dict, payer: dict, provi
         found = await discover({**trial_details, **{key: value for key, value in details.items() if value != "" and value is not None}}, rendering_npi, api_key, service_date, payer, replacement=True)
         details["_prebooking_discovery_recovery_outcome"] = "candidate" if found else "no_verified_replacement"
         confirmed = await confirm_candidate(*found) if found else None
-        if confirmed:
+        if confirmed and prebooking.evaluate(payload_of(confirmed[3]), confirmed[0], service_date)["status"] == "active_today":
             confirmed[0]["_prebooking_discovery_recovery_outcome"] = "verified"
-        return confirmed
+            return confirmed
+        return None
+
+    async def investigate_alternate_payer():
+        alternate = await prebooking_patient_route.retained(practice_id, details, payer, api_key)
+        if not alternate or prebooking_requirements.same_route(alternate[1], payer):
+            execution = prebooking_runtime.current.get()
+            budget = min(42, max(8, execution.seconds_left() - 12)) if execution else 42
+            alternate = await asyncio.wait_for(prebooking_patient_route.recent_receipts(details, payer, api_key,
+                {npi for npi in (rendering_npi, billing_npi) if npi}, allow_pattern="79" in codes(payload), npi=rendering_npi, day=service_date), budget)
+        if not alternate or prebooking_requirements.same_route(alternate[1], payer):
+            return None
+        details['_prebooking_alternate_recovery_outcome'] = 'candidate'
+        result = await confirm_candidate(*alternate)
+        details['_prebooking_alternate_recovery_outcome'] = 'matched' if result else 'unconfirmed'
+        return await pursue_inactive(result, check_chart=True)
 
     async def verify_payer_route():
         nonlocal known_payer
@@ -426,8 +412,6 @@ async def recover(client, details: dict, trial_details: dict, payer: dict, provi
                 return None
         else:
             details["_prebooking_provider_recovery_outcome"] = "configured_no_enrollment_required"
-        # Only include an additional provider field if the rejection guidance
-        # requests it and this exact clinic context supplies the field.
         fields = {}
         tin = str((provider_context or {}).get("tin") or "")
         context_npi = (provider_context or {}).get("billing_npi" if stedi_payers.original_medicare_route(routed) else "rendering_npi")
@@ -460,6 +444,8 @@ async def recover(client, details: dict, trial_details: dict, payer: dict, provi
     full_identity_search = prebooking_requirements.member_first(details, payer.get("stediId")) or (can_correct and not stedi_payers.original_medicare_route(payer))
     can_recover_identity = (can_search and can_read_clinic_identity and details.get("member_id") and prior_identity is None
                             and (missing_payer_identity or can_correct and (identity_failure or route_failure or ambiguous_failure)))
+    if can_search and can_correct and (route_failure or identity_failure or ambiguous_failure) and not stedi_payers.original_medicare_route(payer) and getattr(getattr(client, "settings", None), "mode", None) == "production" and getattr(client, "transport", None) is None:
+        actions["investigate_alternate_payer"] = investigate_alternate_payer
     if can_search and can_correct and (route_failure or ambiguous_failure or "15" in codes(payload)):
         actions["verify_payer_route"] = verify_payer_route
     if can_recover_identity:
@@ -481,19 +467,22 @@ async def recover(client, details: dict, trial_details: dict, payer: dict, provi
             actions["insurance_discovery"] = discover_policy
         if chart_demographics and details.get("_prebooking_payer_identity_conflict") and not stedi_payers.original_medicare_route(payer):
             actions["demographic_eligibility"] = demographic_eligibility
+        if trial_coverage == 'inactive_today' and 'read_ecw_policy' in actions and ('read_ecw_policy', '') not in recovery.scopes:
+            return {name: tool for name, tool in actions.items() if name != 'insurance_discovery'}
         if can_recover_identity and identity_resolution is None:
             return {name: tool for name, tool in actions.items() if name != "read_ecw_policy"}
         return actions
+    recovery = prebooking_agent.Recovery(max_actions=len(actions) + 3)
     if available():
         on_start()
     def outcomes():
         return {key.removeprefix("_prebooking_"): value for key, value in details.items()
                 if key.startswith("_prebooking_") and key.endswith("_recovery_outcome")}
 
-    return await prebooking_agent.Recovery(max_actions=len(actions) + 2).run(available, lambda: {
+    return await recovery.run(available, lambda: {
         **prebooking_knowledge.facts(failure, original_medicare=stedi_payers.original_medicare_route(payer)),
         "cause": failure, "aaa": aaa, "transaction_diagnostics": diagnostics,
-        "coverage_status": trial_coverage,
+        "coverage_status": trial_coverage, "routing_hypotheses": prebooking_patient_route.routing_hypotheses(details, payer),
         "medicare_route": stedi_payers.original_medicare_route(payer),
         "identity_resolved": bool(details.get("given_name") and details.get("family_name")),
         "source_results": outcomes(),

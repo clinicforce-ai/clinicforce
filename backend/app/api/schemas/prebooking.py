@@ -333,11 +333,11 @@ class PrebookingCollectionScenario(Model):
 class PrebookingCollection(Model):
     """Automatic insured share or separately labeled clinic collection policy."""
 
-    amount_cents: int | None = Field(ge=0, description="Upfront collection in cents, or null during unfinished recovery, unresolved eligibility or a failed calculation. Zero is a completed collection instruction.")
+    amount_cents: int | None = Field(ge=0, description="Upfront collection in cents, or null during unfinished or failed technical recovery; a zero hold represents unresolved eligibility. The decision and liability fields distinguish a hold from verified zero responsibility.")
     estimated_patient_responsibility_cents: int | None = Field(default=None, ge=0,
         description="Complete supported patient estimate in cents. Null when patient responsibility is undetermined, even if the upfront collection decision is $0.")
     basis: str = Field(description="Insured calculation, invariant service share, separately supported copay, authorized refundable advance, billing protection, or explicit clinic deferral basis")
-    decision: Literal["insured", "partial", "deposit", "self_pay", "protected", "deferred", "pending", "unavailable"] = "deferred"
+    decision: Literal["insured", "partial", "deposit", "self_pay", "protected", "deferred", "hold", "pending", "unavailable"] = "deferred"
     reason: str = Field(description="Collection policy and any remaining insurer benefit or pricing uncertainty")
     balance_billing_cents: int | None = Field(default=None, ge=0, description="Additional charge independently authorized for this exact out-of-network visit.")
     secondary_share_cents: int | None = Field(default=None, ge=0, description="Amount covered by a verified secondary plan.")
@@ -421,10 +421,12 @@ class PrebookingEstimateResponse(Model):
     recovery_pending: bool = Field(default=False, description="Background recovery continues without a completed collection decision.")
     offer_patient_card: bool = Field(default=False,
         description="Offer the signed-in patient pre-booking card upload when clinic sources cannot resolve identity.")
-    card_recovery: PrebookingCardRecovery | None = Field(default=None, description="One-use Original Medicare card capture linked to this estimate. ClinicForce resumes after matching trusted card evidence.")
+    card_recovery: PrebookingCardRecovery | None = Field(default=None, description="One-use insurance information capture linked to this estimate. ClinicForce resumes after validating the patient-provided correction.")
+    card_link_retry_token: str | None = Field(default=None, description="Owner-scoped completed estimate token to retry a failed secure patient link without a new payer inquiry.")
     patient_card_clinic_npi: str | None = Field(default=None,
         description="Public clinic NPI for the patient self-service upload link.")
     payer: str
+    payer_route_id: str | None = Field(default=None, description="Directory route actually used for this estimate; may differ from the initial selection when independently corrected.")
     checked_at: datetime
     checked_on: date
     check_ids: list[str]

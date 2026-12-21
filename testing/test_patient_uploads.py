@@ -576,5 +576,198 @@ class PatientUploadTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(receipt, {"state": "card_unverified", "result": None})
 
 
+    async def test_commercial_card_corrects_payer_and_member_and_resumes_original_estimate(self):
+        from unittest.mock import AsyncMock
+        from fastapi.responses import JSONResponse
+        from app.api.routers.staff_flow import staff_prebooking
+        from app.api.schemas.prebooking import PrebookingEstimateRequest
+        from app.api.services import prebooking_card_resume as service
+        from app.core import prebooking_card_resume_store as resume_store
+
+        value = PrebookingEstimateRequest(payer_id="QDTRP", insurer_text="Blue Cross and Blue Shield of Texas",
+                                         member_id="OLD123", birth_date="1990-01-01", visit_type="established")
+        recovery = service.begin(self.actor, self.clinic, value, {"stediId": "QDTRP"})
+        link = {"clinic": {"npi": self.clinic["npi"]}, "upload_code": recovery["url"].rsplit("/", 1)[-1]}
+        with patch.dict(os.environ, {"ECS_CONTAINER_METADATA_URI_V4": "test"}):
+            uploaded = await self.upload(link, data={"member_id": "NEW123"}, content=card_pdf(
+                "Insurer: Aetna\nMember Name: PAT EXAMPLE\nMember ID: NEW123"))
+        self.assertEqual(uploaded.status_code, 201, uploaded.text)
+        rows = resume_store.ready()
+        self.assertEqual(len(rows), 1)
+        estimate = AsyncMock(return_value=JSONResponse({"collection": {"amount_cents": 6000}}))
+        with patch.object(staff_prebooking, "estimate_prebooking", estimate):
+            await service.resume(rows[0])
+            await service.resume(rows[0])
+        estimate.assert_awaited_once()
+        requested, actor = estimate.await_args.args
+        self.assertEqual(requested.member_id, "NEW123")
+        self.assertEqual(requested.insurer_text, "Aetna")
+        self.assertEqual(requested.payer_id, "")
+        self.assertEqual((requested.given_name, requested.family_name), ("Pat", "Example"))
+        self.assertEqual(requested.visit_type, "established")
+        self.assertEqual(actor["prebooking_resume_link"], recovery["link_id"])
+        result = (await self.client.get(f"/api/staff/prebooking/card-recovery/{recovery['link_id']}" )).json()
+        self.assertEqual(result, {"state": "complete", "result": {"collection": {"amount_cents": 6000}}})
+
+
+    async def test_commercial_dependent_card_uses_patient_supplied_subscriber(self):
+        from unittest.mock import AsyncMock
+        from fastapi.responses import JSONResponse
+        from app.api.routers.staff_flow import staff_prebooking
+        from app.api.schemas.prebooking import PrebookingEstimateRequest
+        from app.api.services import prebooking_card_resume as service
+        from app.core import prebooking_card_resume_store as resume_store
+
+        value = PrebookingEstimateRequest(payer_id="QDTRP", insurer_text="Blue Cross and Blue Shield of Texas",
+                                         member_id="OLD123", birth_date="1990-01-01", visit_type="established")
+        recovery = service.begin(self.actor, self.clinic, value, {"stediId": "QDTRP"})
+        link = {"clinic": {"npi": self.clinic["npi"]}, "upload_code": recovery["url"].rsplit("/", 1)[-1]}
+        metadata = (await self.public.get(self.route(link))).json()
+        self.assertTrue(metadata["prebooking"])
+        with patch.dict(os.environ, {"ECS_CONTAINER_METADATA_URI_V4": "test"}):
+            received = await self.upload(link, data={"member_id": "NEW123", "relationship": "dependent",
+                "subscriber_given_name": "Policy", "subscriber_family_name": "Holder", "subscriber_birth_date": "1965-02-02"},
+                content=card_pdf("Insurer: Aetna\nMember Name: POLICY HOLDER\nMember ID: NEW123"))
+        self.assertEqual(received.status_code, 201, received.text)
+        estimate = AsyncMock(return_value=JSONResponse({"collection": {"amount_cents": 6000}}))
+        with patch.object(staff_prebooking, "estimate_prebooking", estimate):
+            for row in resume_store.ready():
+                await service.resume(row)
+        estimate.assert_awaited_once()
+        requested, _ = estimate.await_args.args
+        self.assertEqual((requested.given_name, requested.family_name), ("Pat", "Example"))
+        self.assertEqual(requested.relationship, "dependent")
+        self.assertEqual((requested.subscriber_given_name, requested.subscriber_family_name), ("Policy", "Holder"))
+        self.assertEqual(requested.subscriber_birth_date.isoformat(), "1965-02-02")
+        self.assertEqual(requested.member_id, "NEW123")
+
+
+    async def test_prebooking_patient_can_supply_corrected_details_without_card(self):
+        from unittest.mock import AsyncMock
+        from fastapi.responses import JSONResponse
+        from app.api.routers.staff_flow import staff_prebooking
+        from app.api.schemas.prebooking import PrebookingEstimateRequest
+        from app.api.services import prebooking_card_resume as service
+        from app.core import prebooking_card_resume_store as resume_store
+
+        value = PrebookingEstimateRequest(payer_id="QDTRP", insurer_text="Blue Cross and Blue Shield of Texas",
+                                          member_id="MEMBER123", birth_date="1990-01-01", visit_type="established")
+        recovery = service.begin(self.actor, self.clinic, value, {"stediId": "QDTRP"})
+        link = {"clinic": {"npi": self.clinic["npi"]}, "upload_code": recovery["url"].rsplit("/", 1)[-1]}
+        with patch.dict(os.environ, {"ECS_CONTAINER_METADATA_URI_V4": "test"}):
+            receipt = await self.public.post(self.route(link), data={"given_name": "Pat", "family_name": "Example",
+                "birth_date": "1990-01-01", "member_id": "MEMBER123", "insurer": "Aetna", "consent": "true"})
+        self.assertEqual(receipt.status_code, 201, receipt.text)
+        estimate = AsyncMock(return_value=JSONResponse({"collection": {"amount_cents": 6000}}))
+        with patch.object(staff_prebooking, "estimate_prebooking", estimate):
+            rows = resume_store.ready()
+            await service.resume(rows[0])
+            await service.resume(rows[0])
+        estimate.assert_awaited_once()
+        requested, actor = estimate.await_args.args
+        self.assertEqual((requested.given_name, requested.family_name), ("Pat", "Example"))
+        self.assertEqual(requested.insurer_text, "Aetna")
+        self.assertEqual(requested.payer_id, "")
+        self.assertNotIn("prebooking_verified_card", actor)
+        self.assertEqual(actor["prebooking_resume_link"], recovery["link_id"])
+
+
+    async def test_prebooking_corrected_route_is_baseline_for_later_patient_correction(self):
+        from unittest.mock import AsyncMock
+        from fastapi.responses import JSONResponse
+        from app.api.routers.staff_flow import staff_prebooking
+        from app.api.schemas.prebooking import PrebookingEstimateRequest
+        from app.api.services import prebooking_card_resume as service
+        from app.core import prebooking_card_resume_store as resume_store
+
+        value = PrebookingEstimateRequest(payer_id="QDTRP", insurer_text="Blue Cross and Blue Shield of Texas",
+                                          member_id="MEMBER123", birth_date="1990-01-01", visit_type="established")
+        recovery = service.begin(self.actor, self.clinic, value, {"stediId": "60054", "displayName": "Aetna"})
+        link = {"clinic": {"npi": self.clinic["npi"]}, "upload_code": recovery["url"].rsplit("/", 1)[-1]}
+        with patch.dict(os.environ, {"ECS_CONTAINER_METADATA_URI_V4": "test"}):
+            receipt = await self.public.post(self.route(link), data={"given_name": "Pat", "family_name": "Example",
+                "birth_date": "1990-01-01", "member_id": "MEMBER123", "insurer": "Blue Cross and Blue Shield of Texas", "consent": "true"})
+        self.assertEqual(receipt.status_code, 201, receipt.text)
+        estimate = AsyncMock(return_value=JSONResponse({"collection": {"amount_cents": 6000}}))
+        with patch.object(staff_prebooking, "estimate_prebooking", estimate):
+            await service.resume(resume_store.ready()[0])
+        estimate.assert_awaited_once()
+        requested, _ = estimate.await_args.args
+        self.assertEqual(requested.payer_id, "")
+        self.assertEqual(requested.insurer_text, "Blue Cross and Blue Shield of Texas")
+
+    async def test_unreadable_card_can_use_explicit_patient_details_without_claiming_card_verification(self):
+        from unittest.mock import AsyncMock
+        from fastapi.responses import JSONResponse
+        from app.api.routers.staff_flow import staff_prebooking
+        from app.api.schemas.prebooking import PrebookingEstimateRequest
+        from app.api.services import prebooking_card_resume as service
+        from app.core import prebooking_card_resume_store as resume_store
+
+        value = PrebookingEstimateRequest(payer_id="QDTRP", insurer_text="Blue Cross and Blue Shield of Texas",
+                                          member_id="OLD123", birth_date="1990-01-01")
+        recovery = service.begin(self.actor, self.clinic, value, {"stediId": "QDTRP"})
+        link = {"clinic": {"npi": self.clinic["npi"]}, "upload_code": recovery["url"].rsplit("/", 1)[-1]}
+        with patch.dict(os.environ, {"ECS_CONTAINER_METADATA_URI_V4": "test"}):
+            uploaded = await self.upload(link, data={"member_id": "NEW123", "insurer": "Aetna"}, content=card_pdf("Unclear image"))
+        self.assertEqual(uploaded.status_code, 201)
+        estimate = AsyncMock(return_value=JSONResponse({"collection": {"amount_cents": 6000}}))
+        with patch.object(staff_prebooking, "estimate_prebooking", estimate), patch.object(service.patient_card_extraction, "_pages", side_effect=RuntimeError("fixture OCR unavailable")):
+            await service.resume(resume_store.ready()[0])
+        estimate.assert_awaited_once()
+        requested, actor = estimate.await_args.args
+        self.assertEqual(requested.member_id, "NEW123")
+        self.assertNotIn("prebooking_verified_card", actor)
+
+    async def test_original_medicare_corrected_printed_and_entered_mbi_can_resume(self):
+        from unittest.mock import AsyncMock
+        from fastapi.responses import JSONResponse
+        from app.api.routers.staff_flow import staff_prebooking
+        from app.api.schemas.prebooking import PrebookingEstimateRequest
+        from app.api.services import prebooking_card_resume as service
+        from app.core import prebooking_card_resume_store as resume_store
+
+        value = PrebookingEstimateRequest(payer_id="JDNSN", member_id="1AA2DD3CC45", birth_date="1990-01-01")
+        recovery = service.begin(self.actor, self.clinic, value, {"stediId": "JDNSN"})
+        link = {"clinic": {"npi": self.clinic["npi"]}, "upload_code": recovery["url"].rsplit("/", 1)[-1]}
+        with patch.dict(os.environ, {"ECS_CONTAINER_METADATA_URI_V4": "test"}):
+            uploaded = await self.upload(link, data={"member_id": "1AA2DD3CC46"}, content=card_pdf(
+                "MEDICARE HEALTH INSURANCE\nName: PAT EXAMPLE\nMedicare Number: 1AA2DD3CC46"))
+        self.assertEqual(uploaded.status_code, 201)
+        estimate = AsyncMock(return_value=JSONResponse({"collection": {"amount_cents": 0}}))
+        with patch.object(staff_prebooking, "estimate_prebooking", estimate):
+            await service.resume(resume_store.ready()[0])
+        estimate.assert_awaited_once()
+        self.assertEqual(estimate.await_args.args[0].member_id, "1AA2DD3CC46")
+
+
+    async def test_failed_secure_link_can_retry_original_completed_estimate_without_payer(self):
+        from app.api.schemas.prebooking import PrebookingEstimateRequest
+        from app.core import prebooking_recovery_store as recovery_store
+        from app.insurance import stedi
+        from unittest.mock import AsyncMock
+
+        value = PrebookingEstimateRequest(payer_id="QDTRP", insurer_text="Blue Cross and Blue Shield of Texas",
+                                         member_id="OLD123", birth_date="1990-01-01", visit_type="established")
+        app_job, created = recovery_store.reserve(value.model_dump(mode="json"), self.actor, "synthetic-card-retry")
+        self.assertTrue(created)
+        job_id = app_job["id"]
+        app_job["card_link_retry_context"] = {"request": value.model_dump(mode="json"), "payer": {"stediId": "QDTRP"}}
+        self.assertTrue(recovery_store.finish(app_job, {"card_link_retry_token": job_id}))
+        path = f"/api/staff/prebooking/card-recovery/retry/{job_id}"
+        self.assertEqual((await self.public.post(path)).status_code, 401)
+        paid = AsyncMock()
+        with patch.object(stedi.Client, "check", paid):
+            first = await self.client.post(path)
+            second = await self.client.post(path)
+        self.assertEqual(first.status_code, 200, first.text)
+        self.assertEqual(second.status_code, 200, second.text)
+        self.assertEqual(first.json(), second.json())
+        paid.assert_not_awaited()
+        link = links.owned_request(first.json()["link_id"], self.actor["practice_id"])
+        self.assertEqual(link["prebooking_resume"]["request"]["member_id"], "OLD123")
+        self.assertEqual(link["prebooking_resume"]["request"]["visit_type"], "established")
+
+
 if __name__ == "__main__":
     unittest.main()

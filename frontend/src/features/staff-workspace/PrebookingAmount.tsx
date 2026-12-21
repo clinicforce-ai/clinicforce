@@ -35,21 +35,23 @@ export default function PrebookingAmount({
   staffDecisionLabel?: string
 }) {
   const card = useRef<HTMLDivElement>(null)
-  const deferred = decision === 'deferred'
+  const deferred = decision === 'deferred' || decision === 'hold'
   const status =
-    collectionBasis === 'verified_zero_share'
-      ? 'Verified $0 patient responsibility'
-      : decision === 'deferred'
-        ? 'Collect $0 now · Final responsibility pending'
-        : decision === 'self_pay'
-          ? 'Self-pay price'
-          : decision === 'partial'
-            ? 'Collect the supported portion only'
-            : decision === 'insured'
-              ? 'Estimated insured collection'
-              : decision === 'protected'
-                ? 'Billing protection applies'
-                : null
+    decision === 'hold'
+      ? 'Collection hold · Responsibility unknown'
+      : collectionBasis === 'verified_zero_share'
+        ? 'Verified $0 patient responsibility'
+        : decision === 'deferred'
+          ? 'Collect $0 now · Final responsibility pending'
+          : decision === 'self_pay'
+            ? 'Self-pay price'
+            : decision === 'partial'
+              ? 'Collect the supported portion only'
+              : decision === 'insured'
+                ? 'Estimated insured collection'
+                : decision === 'protected'
+                  ? 'Billing protection applies'
+                  : null
   const label = staffDecisionLabel
     ? 'Amount to collect at the visit'
     : scenario

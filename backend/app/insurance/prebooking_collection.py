@@ -18,10 +18,8 @@ from app.insurance.stedi_benefits.status import dated_rows
 POTENTIAL_OOP_ZERO_BLOCKER = ("The payer reports a potentially controlling exhausted out-of-pocket limit. "
                               "Confirm which individual or family limit governs before collecting.")
 
-
 UNRESOLVED_SERVICE_LIMIT_BLOCKER = ("The payer reports an unresolved benefit limit for the planned service. "
                                     "Confirm whether the service is covered and which remaining limit applies before collecting.")
-
 
 def _terms(benefits: dict) -> dict:
     values = {key: benefits.get(key) for key in ("copay_cents", "coinsurance_percent",
@@ -384,9 +382,8 @@ def contract_blocker(result: dict, benefits: dict, comparison: dict, practice_id
     return None
 
 
-
 def _covered_office_zero(payload: dict, selected: dict, terms: dict, day: str, pos: str) -> bool:
-    """Use the payer's active office-service scope with a proven individual medical cap."""
+    """Use the payer's active office-service scope with a proven medical cap."""
     from app.insurance.stedi_benefits.fields import _benefit_notes, _network_indicator
     from app.insurance.stedi_benefits.selection import select_benefit_rows
 
@@ -401,11 +398,14 @@ def _covered_office_zero(payload: dict, selected: dict, terms: dict, day: str, p
             or any(terms.get(key) == "required" for key in ("authorization_signal", "referral_signal"))
             or payload.get("_prebooking_raw_conflicts") or payload.get("_prebooking_card_financial_conflict")):
         return False
-    individual = (((terms.get("accumulator_evidence") or {}).get("oop") or {}).get("in_network") or {}).get("individual") or {}
-    annual, remaining = individual.get("annual_cents"), individual.get("remaining_cents")
-    if (type(annual) is not int or annual <= 0 or remaining != 0 or individual.get("conflict")
-            or individual.get("network_scope") != "tier" or not individual.get("annual_source_id")
-            or not individual.get("source_id") or individual.get("accumulated_cents") not in {None, annual}):
+    levels = (((terms.get("accumulator_evidence") or {}).get("oop") or {}).get("in_network") or {})
+    family_limit = (terms.get("oop_balance_scope") in {"family_limit_met", "aggregate", "embedded"}
+                    and (levels.get("family") or {}).get("remaining_cents") == 0)
+    accumulator = levels.get("family" if family_limit else "individual") or {}
+    annual, remaining = accumulator.get("annual_cents"), accumulator.get("remaining_cents")
+    if (type(annual) is not int or annual <= 0 or remaining != 0 or accumulator.get("conflict")
+            or accumulator.get("network_scope") != "tier" or not accumulator.get("annual_source_id")
+            or not accumulator.get("source_id") or accumulator.get("accumulated_cents") not in {None, annual}):
         return False
     chosen = select_benefit_rows(payload, category, True, procedure_code=code, office_visit=True,
         service_date=day, selected_ids=None, office_service_types=[category, "98", "BY", "96"],
@@ -418,7 +418,8 @@ def _covered_office_zero(payload: dict, selected: dict, terms: dict, day: str, p
     # office financial terms under the same active medical plan.
     statuses = [row for row in applicable if not _procedure(row) and row.get("code") in {"1", "status"}
         and (row["code"] == "1" or str(row.get("status") or "").upper() in {"ACTIVE_COVERAGE", "ACTIVE"})
-        and _network_indicator(row) in {"IN_NETWORK", "Y", "YES"}
+        and (_network_indicator(row) in {"IN_NETWORK", "Y", "YES"} or _network_indicator(row) in {"W", "IN_AND_OUT_OF_NETWORK"}
+             and not _benefit_notes([row.get("messages"), row.get("additionalInformation")]))
         and str(row.get("authOrCertIndicator") or row.get("priorAuthIndicator") or "").upper()
             in {"", "N", "NO", "NOT_REQUIRED"}]
     if any(row.get("code") in {"I", "6", "7", "8", "Y"}
@@ -429,11 +430,15 @@ def _covered_office_zero(payload: dict, selected: dict, terms: dict, day: str, p
         and not re.search(r"\b(?:no referral|required only for|not required)\b", note, re.I)
         for row in applicable for note in _benefit_notes([row.get("messages"), row.get("additionalInformation")])):
         return False
-    cap_ids = set(individual.get("evidence_ids") or [])
+    cap_ids = set(accumulator.get("evidence_ids") or [])
     cap_rows = [row for row in rows if row.get("evidence_path") in cap_ids]
-    if not (cap_rows and len(cap_rows) == len(cap_ids)
-            and all(row.get("code") == "G" and "30" in (row.get("serviceTypeCodes") or []) for row in cap_rows)):
+    if not cap_rows or len(cap_rows) != len(cap_ids):
         return False
+    general_cap = all(row.get("code") == "G" and "30" in (row.get("serviceTypeCodes") or []) for row in cap_rows)
+    if family_limit or not general_cap:
+        from app.insurance.stedi_benefits.accumulators import exact_office_medical_limit
+        if not exact_office_medical_limit(cap_rows, rows, payload, code, category, pos):
+            return False
     plans = {row.get("plan_index") for row in cap_rows}
     if statuses:
         return plans == {row.get("plan_index") for row in statuses}
@@ -469,7 +474,6 @@ def covered_zero_without_allowance(payload: dict, price: dict, lines: list[dict]
             if not _covered_office_zero(payload, selected, terms, day, pos):
                 return False
     return True
-
 
 
 def payer_cost_share_protection(payload: dict, benefits: dict, comparison: dict, day: str, npi: str) -> bool:

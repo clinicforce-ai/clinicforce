@@ -19,15 +19,15 @@ def exercise_prebooking(request):
         "selected_services": [{"code": "95907", "units": 1}, {"code": "95886", "units": 1}],
     }))
     collection = result["collection"]
-    if (collection["amount_cents"] is not None or collection["decision"] != "unavailable"
+    if (collection["amount_cents"] != 0 or collection["decision"] != "hold"
             or collection["basis"] != "eligibility_unresolved" or not result["planning_provisional"]
             or collection["estimated_patient_responsibility_cents"] is not None
             or result["eligibility_verification"] != "unverified"
             or result["patient_max_cents"] is not None or result["check_ids"]
             or result["patient_given_name"] or result["patient_family_name"]
             or not result.get("patient_question") or result.get("payer_call") is not None):
-        raise RuntimeError("Synthetic pre-booking did not return undetermined eligibility and a scope question")
-    print("PASS synthetic pre-booking undetermined eligibility and service-scope question", flush=True)
+        raise RuntimeError("Synthetic pre-booking did not return zero collection hold and a scope question")
+    print("PASS synthetic pre-booking zero collection hold and service-scope question", flush=True)
 
 
 def main():

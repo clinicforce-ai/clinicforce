@@ -13,6 +13,8 @@ RETENTION_HOURS = 24
 
 
 def initialize(db) -> None:
+    from app.core import prebooking_discovery_receipts
+    prebooking_discovery_receipts.initialize(db)
     db.execute("""CREATE TABLE IF NOT EXISTS prebooking_recovery_jobs (
         id TEXT PRIMARY KEY, practice_id TEXT NOT NULL, owner_id TEXT NOT NULL, portal BOOLEAN NOT NULL,
         fingerprint TEXT NOT NULL, inputs JSONB NOT NULL, actor JSONB NOT NULL,
@@ -34,20 +36,48 @@ def initialize(db) -> None:
 def reserve(inputs: dict, actor: dict, fingerprint: str) -> tuple[dict, bool]:
     owner = (actor["practice_id"], actor["id"], bool(actor.get("patient_self_service")), fingerprint)
     actor_fields = {key: actor.get(key) for key in ("id", "practice_id", "practice_name",
-                    "role", "patient_self_service", "origin_ip_chain", "prebooking_verified_card", "prebooking_resume_link", "audit_request_id")}
+                    "role", "patient_self_service", "origin_ip_chain", "prebooking_verified_card", "prebooking_resume_link", "prebooking_resume_claim", "audit_request_id")}
     with patient_store._connection() as db:
         # Serialize reservations of one scoped request, including the transition to complete.
         db.execute("SELECT pg_advisory_xact_lock(hashtext(%s),hashtext(%s))",
                    (actor["practice_id"], actor["id"]))
+        link = actor.get('prebooking_resume_link')
+        if link:
+            claimed = db.execute("""SELECT l.prebooking_resume FROM insurance_upload_links l
+                JOIN staff_members s ON s.id=l.created_by AND s.practice_id=l.practice_id AND s.disabled_at IS NULL
+                WHERE l.id=%s AND l.practice_id=%s AND l.created_by=%s AND l.status='received'
+                  AND CAST(l.expires_at AS timestamptz)>now() AND l.prebooking_resume->>'state'='checking'
+                  AND l.prebooking_resume->>'claim_token'=%s FOR UPDATE OF l""",
+                (link, actor['practice_id'], actor['id'], actor.get('prebooking_resume_claim'))).fetchone()
+            if not claimed:
+                raise RuntimeError('Unbound card continuation claim.')
+            linked_id = claimed['prebooking_resume'].get('recovery_job_id')
+            if linked_id:
+                linked = db.execute("""SELECT id,state FROM prebooking_recovery_jobs WHERE id=%s AND practice_id=%s
+                    AND owner_id=%s AND NOT portal AND expires_at>now()""", (linked_id, actor['practice_id'], actor['id'])).fetchone()
+                if not linked:
+                    raise RuntimeError('Linked card recovery was unavailable.')
+                return linked, False
+            if not isinstance(claimed['prebooking_resume'].get('request'), dict):
+                raise RuntimeError('Original card continuation request was unavailable.')
         existing = db.execute("""SELECT id,state FROM prebooking_recovery_jobs WHERE
             practice_id=%s AND owner_id=%s AND portal=%s AND fingerprint=%s AND state='running'""", owner).fetchone()
         if existing:
+            if link:
+                raise RuntimeError('Card continuation has an unexpected unlinked recovery.')
             return existing, False
         row = db.execute("""INSERT INTO prebooking_recovery_jobs
             (id,practice_id,owner_id,portal,fingerprint,inputs,actor,state,lease_until,expires_at)
             VALUES (%s,%s,%s,%s,%s,%s,%s,'running',now()+make_interval(secs=>%s),now()+make_interval(hours=>%s))
             RETURNING id,attempts,inputs,actor,checkpoint""",
             (str(uuid4()), *owner, Jsonb(inputs), Jsonb(actor_fields), LEASE_SECONDS, RETENTION_HOURS)).fetchone()
+        if link:
+            linked = db.execute("""UPDATE insurance_upload_links SET prebooking_resume=jsonb_build_object(
+                'state','checking','started_at',now(),'claim_token',%s::text,'recovery_job_id',%s::text)
+                WHERE id=%s AND practice_id=%s AND created_by=%s AND prebooking_resume->>'claim_token'=%s""",
+                (actor['prebooking_resume_claim'], row['id'], link, actor['practice_id'], actor['id'], actor['prebooking_resume_claim'])).rowcount
+            if linked != 1:
+                raise RuntimeError('Could not atomically link the card recovery.')
         return row, True
 
 
@@ -61,16 +91,16 @@ def claim() -> dict | None:
             RETURNING id,attempts,inputs,actor,checkpoint""", (LEASE_SECONDS,)).fetchone()
 
 
-def finish(job: dict, result: dict) -> None:
+def finish(job: dict, result: dict) -> bool:
     with patient_store._connection() as db:
-        db.execute("""UPDATE prebooking_recovery_jobs
+        saved = db.execute("""UPDATE prebooking_recovery_jobs
             SET state='complete',result=%s,inputs='{}',actor='{}',checkpoint=%s
             WHERE id=%s AND attempts=%s AND state='running'""",
-            (Jsonb(result), Jsonb({"payer_answer_scope": job["payer_answer_scope"]} if job.get("payer_answer_scope") else {}),
-             job["id"], job["attempts"]))
-        db.execute("""DELETE FROM prebooking_recovery_transactions WHERE job_id=%s
-            AND EXISTS (SELECT 1 FROM prebooking_recovery_jobs WHERE id=%s AND state='complete')""",
-            (job["id"], job["id"]))
+            (Jsonb(result), Jsonb({key: job[key] for key in ("payer_answer_scope", "card_link_retry_context") if job.get(key)}),
+             job["id"], job["attempts"])).rowcount == 1
+        if saved:
+            db.execute("DELETE FROM prebooking_recovery_transactions WHERE job_id=%s", (job["id"],))
+        return saved
 
 
 def checkpoint(job_id: str, attempt: int, state: dict) -> bool:

@@ -1,7 +1,8 @@
 """Fast, content-bound classification for compact eCW card packets."""
 
+import asyncio
 import re
-from threading import BoundedSemaphore
+from threading import BoundedSemaphore, Event
 
 import fitz
 
@@ -10,6 +11,27 @@ from app.insurance import golden
 
 # A scan can decode multiple large images. Serialize OCR across concurrent requests in this worker.
 CARD_INSPECTION_LOCK = BoundedSemaphore(1)
+
+
+async def inspect_card_in_worker(operation, *args, **kwargs):
+    """Use the shared decoding/OCR memory bound even if the requester times out."""
+    cancelled = Event()
+
+    def run():
+        if not CARD_INSPECTION_LOCK.acquire(timeout=30):
+            raise TimeoutError("Insurance-card decoder is busy")
+        try:
+            if cancelled.is_set():
+                raise TimeoutError("Insurance-card inspection was cancelled")
+            return operation(*args, **kwargs)
+        finally:
+            CARD_INSPECTION_LOCK.release()
+
+    try:
+        return await asyncio.to_thread(run)
+    except asyncio.CancelledError:
+        cancelled.set()
+        raise
 
 _MEMBER_LABEL = re.compile(r'\b(?:member|subscriber|participant|identification|medicare)\s*(?:id|number|no\.?|#)\b', re.I)
 _PAYER_CUE = re.compile(r'\b(?:insurance|health\s*plan|medicare|medicaid|coverage|payer|rx\s*(?:bin|pcn))\b', re.I)

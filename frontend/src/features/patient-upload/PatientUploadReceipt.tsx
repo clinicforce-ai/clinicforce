@@ -4,19 +4,23 @@ export function PatientUploadReceipt({
   clinic,
   receipt,
   patientSpecific,
+  prebooking = false,
 }: {
   clinic: UploadClinic | null
   receipt: UploadReceipt | null
   patientSpecific: boolean
+  prebooking?: boolean
 }) {
   return (
     <section className="staff-panel">
       <CheckCircle2 className="staff-feature-icon" size={34} />
-      <h2>Card received</h2>
+      <h2>{prebooking ? 'Insurance information received' : 'Card received'}</h2>
       <p>
-        {patientSpecific
-          ? `Your file is saved on the clinic record at ${clinic?.name}.`
-          : `${clinic?.name} will review the card and patient details.`}{' '}
+        {prebooking
+          ? 'ClinicForce will use the information to continue the visit estimate.'
+          : patientSpecific
+            ? `Your file is saved on the clinic record at ${clinic?.name}.`
+            : `${clinic?.name} will review the card and patient details.`}{' '}
         This does not confirm coverage or an appointment.
       </p>
       {receipt && (

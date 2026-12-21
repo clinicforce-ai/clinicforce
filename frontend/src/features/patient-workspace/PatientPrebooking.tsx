@@ -12,6 +12,19 @@ import { usePrebookingRecovery } from '../staff-workspace/usePrebookingRecovery'
 import PrebookingRecoveryStatus from '../staff-workspace/PrebookingRecoveryStatus'
 import '../staff-workspace/StaffWorkspace.css'
 
+type CheckInput = {
+  clinic_npi: string
+  reason: string
+  visit_type: string
+  insurer: string
+  member_id: string
+  service_date?: string
+  relationship?: 'dependent'
+  subscriber_given_name?: string
+  subscriber_family_name?: string
+  subscriber_birth_date?: string
+}
+
 type Decision = {
   recovery_job_id?: string | null
   recovery_pending?: boolean
@@ -28,12 +41,15 @@ type Decision = {
 
 export default function PatientPrebooking({ clinicNpi }: { clinicNpi: string }) {
   const running = useRef(false)
+  const lastCheck = useRef<CheckInput | null>(null)
+  const formRef = useRef<HTMLFormElement>(null)
   const [busy, setBusy] = useState(false)
   const [phase, setPhase] = useState<PrebookingPhase>('searching_records')
   const [npi, setNpi] = useState(clinicNpi)
   const [insurer, setInsurer] = useState('')
   const [memberId, setMemberId] = useState('')
   const [readingCard, setReadingCard] = useState(false)
+  const [relationship, setRelationship] = useState<'self' | 'dependent'>('self')
   const [reason, setReason] = useState('')
   const [answer, setAnswer] = useState('')
   const [result, setResult] = useState<Decision | null>(null)
@@ -63,7 +79,39 @@ export default function PatientPrebooking({ clinicNpi }: { clinicNpi: string }) 
       )
       if (card.insurer) setInsurer(card.insurer)
       if (card.member_id) setMemberId(card.member_id)
-      setResult(null)
+      const previous = lastCheck.current
+      if (previous && result && !recoveryPending && !running.current) {
+        const corrected = {
+          ...previous,
+          insurer: card.insurer || previous.insurer,
+          member_id: card.member_id || previous.member_id,
+        }
+        if (corrected.insurer !== previous.insurer || corrected.member_id !== previous.member_id) {
+          const field = (key: string) =>
+            (
+              formRef.current?.elements.namedItem(key) as
+                HTMLInputElement | HTMLSelectElement | null
+            )?.value.trim() || ''
+          // Card corrections resume the completed case only if its clinic and care scope
+          // are unchanged. New visit details require an explicit patient submission.
+          const sameVisit =
+            npi === previous.clinic_npi &&
+            reason.trim() === previous.reason &&
+            !answer.trim() &&
+            field('service_date') === (previous.service_date || '') &&
+            field('visit_type') === previous.visit_type
+          if (!sameVisit) {
+            setResult(null)
+          } else if (relationship === 'dependent' || previous.relationship === 'dependent') {
+            setResult(null)
+            setError('Confirm the policyholder details for this card, then update the estimate.')
+          } else {
+            await check(corrected)
+          }
+        }
+      } else if (!result) {
+        setResult(null)
+      }
     } catch (cause) {
       setSignIn(cause instanceof ApiError && cause.status === 401)
       setError(cause instanceof Error ? cause.message : 'ClinicForce could not read this card.')
@@ -82,7 +130,30 @@ export default function PatientPrebooking({ clinicNpi }: { clinicNpi: string }) 
       setError('Shorten the visit description and your reply to 800 characters total.')
       return
     }
+    await check({
+      clinic_npi: field('clinic_npi'),
+      reason: visitReason,
+      visit_type: field('visit_type'),
+      insurer: field('insurer'),
+      member_id: field('member_id'),
+      ...(field('service_date') ? { service_date: field('service_date') } : {}),
+      ...(relationship === 'dependent'
+        ? {
+            relationship: 'dependent' as const,
+            subscriber_given_name: field('subscriber_given_name'),
+            subscriber_family_name: field('subscriber_family_name'),
+            ...(field('subscriber_birth_date')
+              ? { subscriber_birth_date: field('subscriber_birth_date') }
+              : {}),
+          }
+        : {}),
+    })
+  }
+
+  async function check(input: CheckInput) {
+    if (running.current || recoveryPending) return
     running.current = true
+    lastCheck.current = input
     setPhase('searching_records')
     setBusy(true)
     setError('')
@@ -91,17 +162,10 @@ export default function PatientPrebooking({ clinicNpi }: { clinicNpi: string }) 
     try {
       const decision = await prebookingCheck<Decision>(
         '/api/patient/prebooking/check',
-        {
-          clinic_npi: field('clinic_npi'),
-          reason: visitReason,
-          visit_type: field('visit_type'),
-          insurer: field('insurer'),
-          member_id: field('member_id'),
-          ...(field('service_date') ? { service_date: field('service_date') } : {}),
-        },
+        input,
         setPhase,
       )
-      setReason(visitReason)
+      setReason(input.reason)
       setAnswer('')
       setResult(decision)
     } catch (cause) {
@@ -172,6 +236,7 @@ export default function PatientPrebooking({ clinicNpi }: { clinicNpi: string }) 
         </p>
       )}
       <form
+        ref={formRef}
         className="staff-panel print:hidden"
         onSubmit={(event) => void submit(event)}
         autoComplete="off"
@@ -217,6 +282,39 @@ export default function PatientPrebooking({ clinicNpi }: { clinicNpi: string }) 
                 onChange={(event) => setMemberId(event.target.value)}
               />
             </label>
+            <label className="staff-field">
+              Whose insurance is this?
+              <select
+                value={relationship}
+                onChange={(event) =>
+                  setRelationship(event.target.value === 'dependent' ? 'dependent' : 'self')
+                }
+              >
+                <option value="self">My own insurance</option>
+                <option value="dependent">Someone else's insurance</option>
+              </select>
+            </label>
+            {relationship === 'dependent' && (
+              <>
+                <label className="staff-field">
+                  Policyholder first name
+                  <input name="subscriber_given_name" required maxLength={100} />
+                </label>
+                <label className="staff-field">
+                  Policyholder last name
+                  <input name="subscriber_family_name" required maxLength={100} />
+                </label>
+                <label className="staff-field">
+                  Policyholder date of birth (if known)
+                  <input
+                    name="subscriber_birth_date"
+                    type="date"
+                    min="1850-01-01"
+                    max={new Date().toLocaleDateString('en-CA')}
+                  />
+                </label>
+              </>
+            )}
             <label className="staff-field">
               Planned visit date (optional)
               <input name="service_date" type="date" />

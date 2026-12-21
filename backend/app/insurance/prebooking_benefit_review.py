@@ -137,17 +137,17 @@ _ELIGIBILITY_DEPENDENCIES = {
 
 
 def mark_unresolved_eligibility(result: dict) -> bool:
-    """A rejected or incomplete eligibility check supplies no financial collection decision."""
+    """Record a zero collection hold after eligibility recovery; liability remains unknown."""
     collection = result["collection"]
     coverage = result.get("coverage") or {}
     if (collection.get("decision") != "deferred" or not (
-            coverage.get("status") == "payer_rejected" or
+            coverage.get("status") in {"payer_rejected", "inactive_today"} or
             coverage.get("status") in {"needs_review", "active_today"} and result.get("recovery_reason") in _ELIGIBILITY_DEPENDENCIES)):
         return False
-    collection.update(amount_cents=None, basis="eligibility_unresolved", decision="unavailable",
+    collection.update(amount_cents=0, basis="eligibility_inactive" if coverage.get("status") == "inactive_today" else "eligibility_unresolved", decision="hold",
                       estimated_patient_responsibility_cents=None,
-                      reason="ClinicForce could not establish applicable eligibility. " + (
-                          coverage.get("message") or "The collection amount remains undetermined."))
+                      reason="Hold collection at $0 until current applicable coverage can be established; patient responsibility is unknown. " +
+                          (coverage.get("message") or "Coverage is unresolved."))
     result.update(estimate_status="needs_review", patient_min_cents=None, patient_max_cents=None)
     return True
 
