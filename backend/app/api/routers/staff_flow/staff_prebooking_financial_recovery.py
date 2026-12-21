@@ -66,7 +66,7 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
         current = await price(evidence) or current
     research_topics_attempted = set(saved.get("research_topics_attempted", []))
     accepted_arrival = None
-    requested_evidence = saved.get("requested_financial_evidence")
+    requested_evidence, review_round = saved.get("requested_financial_evidence"), saved.get("financial_review_round", 0)
     def argument(name, default=None):
         execution = prebooking_runtime.current.get()
         return execution.arguments.get(name, default) if execution else default
@@ -429,8 +429,9 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
         if requested_evidence in tools and (requested_evidence, revision(requested_evidence)) not in recovery.scopes:
             check = tools[requested_evidence]
             async def answer_billing_review():
-                nonlocal requested_evidence
+                nonlocal requested_evidence, review_round
                 requested_evidence = None
+                review_round += 1
                 if execution:
                     execution.financial_cross_review_done = False
                 return await check()
@@ -457,7 +458,7 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
                 "recovered_categories": sorted(recovered_categories, key=lambda value: value or ""), "cpt_attempts": sorted(cpt_attempts),
                 "category_attempts": sorted(category_attempts), "generic_categories": sorted(generic_categories),
                 "research_topics_attempted": sorted(research_topics_attempted), "diagnostics": diagnostics,
-                "requested_financial_evidence": requested_evidence, "financial_cross_review_done": execution.financial_cross_review_done,
+                "requested_financial_evidence": requested_evidence, "financial_review_round": review_round, "financial_cross_review_done": execution.financial_cross_review_done,
                 "financial_proposal": execution.financial_proposal, "documents": documents.snapshot(),
                 "phase": prebooking_evidence.progress_phase(recovery.last_action)})
     def facts():
@@ -483,7 +484,8 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
         }
     def revision(name: str) -> str:
         if name in {"propose_financial_scenario", "review_financial_evidence"}:
-            return str((sorted(gaps_now()), prebooking_scenario_decision.proposals(current)))
+            candidates = prebooking_scenario_decision.proposals(current)
+            return str((sorted(gaps_now()), candidates, 0 if candidates else review_round))
         return prebooking_financial_tools.revision(name, evidence, registered, plan_identity,
             research_topics_attempted, cpt_attempts, category_attempts, details, gaps_now(), documents)
     if not stop():
