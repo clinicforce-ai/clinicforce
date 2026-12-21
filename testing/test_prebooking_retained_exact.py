@@ -309,3 +309,31 @@ def test_retained_cpt_different_pos_does_not_reuse(monkeypatch):
         fallback.assert_awaited_once()
     finally:
         prebooking_runtime.current.reset(token)
+
+
+@pytest.mark.parametrize('code,followup,expected_reuse', [('71', 'C', True), ('73', 'PLEASECORRECTANDRESUBMIT', True), ('42', 'R', False), ('71', 'N', True)])
+def test_exact_definitive_identity_rejection_drives_recovery_without_duplicate_post(monkeypatch, code, followup, expected_reuse):
+    from app.insurance import prebooking_recovery, prebooking_runtime
+
+    entered = {**DETAILS, 'given_name': '', 'family_name': ''}
+    body = prebooking.request_body(entered, PAYER, PROVIDER, service_date=DAY)
+    rejected = {'id': 'ec_rejected', 'payerId': 'PAYER', 'provider': PROVIDER,
+                'subscriber': body['subscriber'], 'errors': [{'code': code, 'location': 'SUBSCRIBER', 'followupAction': followup}]}
+    install_manager(monkeypatch, {'ec_rejected': body}, {'ec_rejected': rejected})
+    new_call = AsyncMock(return_value={'outcome': 'complete', 'payload': {'id': 'ec_fresh'}})
+    monkeypatch.setattr(CLIENT, 'check', new_call)
+    token = prebooking_runtime.current.set(prebooking_runtime.Execution({}, practice_id='practice', budget_seconds=60))
+    try:
+        ids = []
+        _, reply = asyncio.run(prebooking_recovery.general_check(CLIENT, entered, PAYER,
+            PROVIDER['npi'], None, 'synthetic-key', DAY, ids))
+        if expected_reuse:
+            assert reply['submission_state'] == 'reconciled' and ids == ['ec_rejected']
+            assert prebooking.evaluate(reply['payload'], entered, DAY)['status'] == 'payer_rejected'
+            new_call.assert_not_awaited()
+        else:
+            new_call.assert_awaited_once()
+        # The positive financial/routing reuse entry point must still reject the rejected evidence.
+        assert asyncio.run(lookup.retained_general(CLIENT, body, entered, PAYER, DAY, timeout=2)) is None
+    finally:
+        prebooking_runtime.current.reset(token)

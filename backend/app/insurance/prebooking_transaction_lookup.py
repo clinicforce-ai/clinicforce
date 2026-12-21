@@ -264,7 +264,7 @@ def conflict_reply(matches: list[dict]) -> dict:
             'message': 'The retained exact eligibility receipts disagree. ClinicForce cannot verify one current coverage answer from them.'}
 
 
-async def retained_general(client, body: dict, details: dict, payer: dict, day: str, *, timeout: float, planned_visit: dict | None = None):
+async def retained_general(client, body: dict, details: dict, payer: dict, day: str, *, timeout: float, planned_visit: dict | None = None, reuse_identity_rejection: bool = False):
     """Reuse only an exact, coherent, independently identity-bound general receipt."""
     import asyncio
     from app.insurance import prebooking_requirements
@@ -274,10 +274,11 @@ async def retained_general(client, body: dict, details: dict, payer: dict, day: 
         matches = await asyncio.wait_for(retained_exact(client, body, day=day, aliases=aliases, planned_visit=planned_visit), timeout)
     except TimeoutError:
         return None
-    return _bound_reply(matches, body, details, payer, planned_visit=planned_visit)
+    return _bound_reply(matches, body, details, payer, planned_visit=planned_visit, reuse_identity_rejection=reuse_identity_rejection)
 
 
-def _bound_reply(matches, body, details, payer, *, planned_visit: dict | None = None, bind_provider: bool = False):
+def _bound_reply(matches, body, details, payer, *, planned_visit: dict | None = None, bind_provider: bool = False,
+                 reuse_identity_rejection: bool = False):
     from app.insurance import prebooking, prebooking_271, prebooking_requirements, prebooking_rejections
 
     if not matches:
@@ -285,16 +286,33 @@ def _bound_reply(matches, body, details, payer, *, planned_visit: dict | None = 
     if not equivalent_receipts(matches):
         return conflict_reply(matches)
     payload = matches[0]
-    if prebooking_rejections.codes(payload) or prebooking_rejections.warning_actions(payload) or prebooking_271.rejection_rows(payload):
-        return None
     if not prebooking_requirements.same_payer(payload, payer):
         return None
     npi = body['provider']['npi']
+    if not prebooking_271.raw_provider_npis(payload) <= {npi} or (payload.get('provider') or {}).get('npi') not in (None, npi):
+        return None
+    raw_rejections = prebooking_271.rejection_rows(payload)
+    if prebooking_rejections.warning_actions(payload):
+        return None
+    if prebooking_rejections.codes(payload) or raw_rejections:
+        # An exact, definitive subscriber/dependent rejection is a negative
+        # answer to this request. Reuse it only in the ordinary check path so
+        # the agent can materially correct the inquiry without charging again.
+        # Positive financial and route recovery callers still require positive
+        # independently bound identity evidence.
+        from app.insurance import commercial
+        rejected = {**payload, 'errors': [*commercial.eligibility_errors(payload), *raw_rejections]}
+        facts = prebooking_rejections.error_facts(rejected)
+        if (reuse_identity_rejection and facts and len(facts) == len(rejected['errors'])
+                and all(row['codes'] and set(row['codes']) <= prebooking_rejections.IDENTITY_CODES
+                        and row['location'].startswith(('SUBSCRIBER', 'DEPENDENT'))
+                        and row['followup'] in {'C', 'N', 'PLEASECORRECTANDRESUBMIT', 'RESUBMISSIONNOTALLOWED'}
+                        for row in facts)):
+            return {'outcome': 'complete', 'http_status': 200, 'payload': payload, 'submission_state': 'reconciled'}
+        return None
     payload = prebooking_271.recover_self_subscriber(payload, details, npi)
     bound = prebooking.fill_payer_name(payload, details)
     if not all(bound.get(key) for key in ('given_name', 'family_name', 'member_id', 'birth_date')) or not prebooking.matches_identity(payload, bound):
-        return None
-    if not prebooking_271.raw_provider_npis(payload) <= {npi} or (payload.get('provider') or {}).get('npi') not in (None, npi):
         return None
     if (planned_visit or bind_provider) and not (payload.get('provider') or {}).get('npi'):
         payload = {**payload, 'provider': {**(payload.get('provider') or {}), 'npi': npi},
@@ -351,7 +369,8 @@ async def retained_or_submit(client, body: dict, details: dict, payer: dict, inq
     execution = prebooking_runtime.current.get()
     if enabled and execution and execution.practice_id and execution.seconds_left() > 15:
         retained = await retained_general(client, body, details, payer, inquiry_date or prebooking_bootstrap.today(),
-                                          timeout=min(5 if targeted else 15, execution.seconds_left() - 10))
+                                          timeout=min(5 if targeted else 15, execution.seconds_left() - 10),
+                                          reuse_identity_rejection=not targeted)
         if retained:
             return retained
     return await client.check(body)
