@@ -42,20 +42,20 @@ router = _staff.router
 def _report(issue_id: UUID, practice_id: str) -> dict:
     report = store.get(str(issue_id), practice_id)
     if not report:
-        raise HTTPException(404, "Issue report not found.")
+        raise HTTPException(404, "Issue report not found.", headers=_staff.NO_STORE)
     return report
 
 
 def _file(issue_id: UUID, file_id: UUID) -> dict:
     item = store.get_file(str(issue_id), str(file_id))
     if not item:
-        raise HTTPException(404, "Issue file not found.")
+        raise HTTPException(404, "Issue file not found.", headers=_staff.NO_STORE)
     return item
 
 
 def _creator_only(report: dict, staff: dict) -> None:
     if report["created_by"] != staff["id"]:
-        raise HTTPException(404, "Issue report not found.")
+        raise HTTPException(404, "Issue report not found.", headers=_staff.NO_STORE)
 
 
 async def require_developer(request: Request) -> dict:
@@ -78,7 +78,7 @@ async def issue_actor(request: Request, issue_id: UUID) -> tuple[dict, dict]:
     report = await run_in_threadpool(store.detail, str(issue_id))
     if not report or (actor["role"] != "developer" and
                       (report["practice_id"] != actor["practice_id"] or report["created_by"] != actor["id"])):
-        raise HTTPException(404, "Issue report not found.")
+        raise HTTPException(404, "Issue report not found.", headers=_staff.NO_STORE)
     return actor, report
 
 
@@ -92,7 +92,7 @@ async def create_issue(value: IssueCreate, request: Request):
     if value.patient_id:
         patient = await run_in_threadpool(_staff.staff_store.get_patient, value.patient_id, staff["practice_id"])
         if not patient or patient.get("identity_status") != "confirmed":
-            raise HTTPException(404, "Clinic patient not found.")
+            raise HTTPException(404, "Clinic patient not found.", headers=_staff.NO_STORE)
         patient_name = " ".join((patient["given_name"], patient["family_name"]))
         account_number = patient.get("ecw_account_number")
         if value.appointment_id:
@@ -150,11 +150,11 @@ async def upload_file_actor(request: Request, issue_id: UUID, file_id: UUID) -> 
         if report:
             _creator_only(report, actor)
     if not report:
-        raise HTTPException(404, "Issue report not found.")
+        raise HTTPException(404, "Issue report not found.", headers=_staff.NO_STORE)
     item = await run_in_threadpool(_file, issue_id, file_id)
     author = item.get("comment_author_id")
     if (author and author != actor["id"]) or (not author and actor["role"] == "developer"):
-        raise HTTPException(404, "Issue file not found.")
+        raise HTTPException(404, "Issue file not found.", headers=_staff.NO_STORE)
     expected_status = "submitted" if author else "draft"
     if report["status"] != expected_status or item.get("update_id"):
         raise HTTPException(409, "This file is no longer accepting uploads.")
@@ -203,7 +203,7 @@ async def submit_issue(issue_id: UUID, request: Request):
     except ValueError as error:
         raise HTTPException(409, str(error)) from None
     if not submitted:
-        raise HTTPException(404, "Issue report not found.")
+        raise HTTPException(404, "Issue report not found.", headers=_staff.NO_STORE)
     return JSONResponse({"id": submitted["id"], "status": "submitted",
         "message": "Issue submitted for ClinicForce review."}, headers=_staff.NO_STORE)
 
@@ -267,7 +267,7 @@ async def change_issue_status(issue_id: UUID, value: IssueStatusChange, request:
     actor, _ = await issue_actor(request, issue_id)
     updated = await run_in_threadpool(store.set_status, str(issue_id), value.status, actor["id"])
     if not updated:
-        raise HTTPException(404, "Issue report not found or being deleted.")
+        raise HTTPException(404, "Issue report not found or being deleted.", headers=_staff.NO_STORE)
     return JSONResponse(updated, headers=_staff.NO_STORE)
 
 
@@ -277,7 +277,7 @@ async def delete_issue(issue_id: UUID, request: Request):
     await issue_actor(request, issue_id)
     files = await run_in_threadpool(store.begin_delete, str(issue_id))
     if files is None:
-        raise HTTPException(404, "Issue report not found.")
+        raise HTTPException(404, "Issue report not found.", headers=_staff.NO_STORE)
     try:
         for item in files:
             await run_in_threadpool(storage.delete_all_versions, item["object_key"])
@@ -296,11 +296,11 @@ async def download_issue_file(issue_id: UUID, file_id: UUID, request: Request):
         raise HTTPException(401, "Sign in to download issue files")
     report = await run_in_threadpool(store.detail, str(issue_id))
     if not report or (actor["role"] != "developer" and report["practice_id"] != actor["practice_id"]):
-        raise HTTPException(404, "Issue report not found.")
+        raise HTTPException(404, "Issue report not found.", headers=_staff.NO_STORE)
     item = await run_in_threadpool(_file, issue_id, file_id)
     if item["status"] != "ready" or (item.get("comment_author_id") and
             (not item.get("update_id") or (actor["role"] != "developer" and report["created_by"] != actor["id"]))):
-        raise HTTPException(404, "Issue file not found.")
+        raise HTTPException(404, "Issue file not found.", headers=_staff.NO_STORE)
     try:
         body = await run_in_threadpool(storage.open_file, item["object_key"])
     except Exception:
@@ -325,7 +325,7 @@ async def preview_issue_file(issue_id: UUID, file_id: UUID, request: Request):
     await issue_actor(request, issue_id)
     item = await run_in_threadpool(_file, issue_id, file_id)
     if item["status"] != "ready" or (item.get("comment_author_id") and not item.get("update_id")):
-        raise HTTPException(404, "Issue file not found.")
+        raise HTTPException(404, "Issue file not found.", headers=_staff.NO_STORE)
     try:
         temporary, path, media_type = await run_in_threadpool(preview.prepare, item)
     except Exception:
@@ -345,7 +345,7 @@ async def view_issue(issue_id: UUID, request: Request, page: int = Query(default
         raise HTTPException(401, "Sign in to view issue files")
     report = await run_in_threadpool(store.detail, str(issue_id))
     if not report or (actor["role"] != "developer" and report["practice_id"] != actor["practice_id"]):
-        raise HTTPException(404, "Issue report not found.")
+        raise HTTPException(404, "Issue report not found.", headers=_staff.NO_STORE)
     total, items = await run_in_threadpool(store.files_page, str(issue_id), page)
     root = f"/api/staff/prebooking-issues/{issue_id}"
     entries = "".join(

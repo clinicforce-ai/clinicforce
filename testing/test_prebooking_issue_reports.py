@@ -264,8 +264,10 @@ def test_bidirectional_issue_conversation_with_private_attachments():
                 assert (await client.post(f"{root}/updates", json={})).status_code == 422
                 reviewer_file = await upload(reviewer, "reviewer.pdf")
                 file_url = f"{root}/files/{reviewer_file}"
-                assert (await client.get(f"{file_url}/download")).status_code == 404
-                assert (await client.get(f"{file_url}/preview")).status_code == 404
+                for path in ("download", "preview"):
+                    unpublished = await client.get(f"{file_url}/{path}")
+                    assert unpublished.status_code == 404
+                    assert unpublished.headers["cache-control"] == "no-store"
                 original = (await client.get(root)).json()
                 assert original["file_count"] == 1
                 assert original["files"][0]["id"] == original_file
