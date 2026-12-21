@@ -126,6 +126,7 @@ async def upload_library(request: Request, background_tasks: BackgroundTasks, fi
 
 @router.get('/library/{document_id}/text')
 async def library_text(document_id: str, request: Request, background_tasks: BackgroundTasks, retry: bool = False):
+    """Show checksum-bound extracted text with source tables, row numbers and preserved columns."""
     staff = await _staff.require_staff(request)
     document = await run_in_threadpool(staff_store.get_library, document_id, staff['practice_id'])
     if not document:
@@ -137,7 +138,11 @@ async def library_text(document_id: str, request: Request, background_tasks: Bac
     saved = document.get('extraction') or {}
     summary = saved.get('summary') or {}
     if saved.get('version') == library_files.EXTRACTION_VERSION and saved.get('pages') and saved.get('sha256') == document.get('sha256'):
-        return Response(library_files.extraction_preview(document, saved), media_type='text/html', headers=headers)
+        try:
+            preview = await run_in_threadpool(library_files.extraction_preview, document, saved)
+        except ValueError as exc:
+            raise HTTPException(503, 'The stored extraction could not be verified against its original.') from exc
+        return Response(preview, media_type='text/html', headers=headers)
     stale = summary.get('started_at') and datetime.fromisoformat(summary['started_at']) < datetime.now(timezone.utc) - timedelta(minutes=30)
     if (summary.get('status') == 'needs_retry' or stale) and not retry:
         return Response('<h1>Text extraction needs another attempt</h1><p>The original document is saved. '

@@ -4,8 +4,8 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
-from app.core import library_files, object_store, staff_store
-from app.insurance import commercial, library_pricing, network_participation
+from app.core import library_files, library_parsing, object_store, staff_store
+from app.insurance import commercial, library_fee_evidence, library_pricing, network_participation
 
 
 def cash_document(practice_id: str, day: str, *, reference: bool = False) -> dict | None:
@@ -95,16 +95,30 @@ def document_catalog(practice_id: str, payer: dict, payload: dict) -> dict:
     """Expose only practice-owned insurer/plan documents with server-assigned handles."""
     names = {commercial._key(name) for name in commercial.plan_details(payload).get("names") or []}
     aliases = {commercial._key(payer.get(key)) for key in ("displayName", "stediId", "primaryPayerId")}
-    documents = [row for row in staff_store.list_library(practice_id)
-                 if row.get("kind") not in {"era_835", "self_pay"} and row.get("sha256")
-                 and commercial._key(row.get("payer")) in (names | aliases) - {""}]
-    return {f"doc_{index}": {"id": row["id"], "kind": row["kind"],
-            "sha256": row["sha256"], "effective_from": row.get("effective_from"),
-            "effective_to": row.get("effective_to")} for index, row in enumerate(documents[:20])}
+    payer_names = [str(payer[key]) for key in ("displayName", "stediId", "primaryPayerId") if payer.get(key)]
+    documents = []
+    for row in staff_store.list_library(practice_id):
+        if row.get("kind") in {"era_835", "self_pay"} or not row.get("sha256"):
+            continue
+        handle = {"id": row["id"], "kind": row["kind"], "sha256": row["sha256"],
+                  "effective_from": row.get("effective_from"), "effective_to": row.get("effective_to")}
+        if row.get("kind") == "fee_schedule" and Path(row.get("filename", "")).suffix.lower() == ".xlsx":
+            # Multi-payer workbooks may intentionally have no single metadata
+            # payer. Their exact fee column headings establish reference scope.
+            metadata = staff_store.get_library(row["id"], practice_id) or {}
+            extracted = metadata.get("extraction") or {}
+            if (extracted.get("sha256") == row["sha256"] and library_fee_evidence.contains_payer(
+                    extracted.get("tables") or [], payer_names)):
+                documents.append({**handle, "fee_workbook_payers": payer_names})
+                continue
+        if commercial._key(row.get("payer")) in (names | aliases) - {""}:
+            documents.append(handle)
+    return {f"doc_{index}": row for index, row in enumerate(documents[:20])}
 
 
 def search_document(practice_id: str, document: dict, topic: str, section: str = "general",
-                    *, additional_scopes: list[tuple[str, str]] | None = None) -> dict:
+                    *, additional_scopes: list[tuple[str, str]] | None = None,
+                    codes: list[str] | None = None) -> dict:
     """Read verified text and page provenance without exposing any storage keys."""
     metadata = staff_store.get_library(document["id"], practice_id)
     if not metadata or metadata.get("sha256") != document["sha256"]:
@@ -112,15 +126,32 @@ def search_document(practice_id: str, document: dict, topic: str, section: str =
     content = object_store.get_object_bytes(metadata["object_key"])
     if hashlib.sha256(content).hexdigest() != document["sha256"]:
         return {"status": "checksum_mismatch"}
+    scopes = list(dict.fromkeys([(topic, section), *(additional_scopes or [])]))
+    if payer_names := document.get("fee_workbook_payers"):
+        # Re-read the checksum-bound original, including merged headers that
+        # older stored extractions did not retain. Never pass other payer rows
+        # or unrelated workbook sheets into this specialist's evidence.
+        _, tables = library_files.structured_content(content, metadata["filename"])
+        rows = library_fee_evidence.source_rows(tables, payer_names, codes or []) if any(
+            requested_topic == "pricing" for requested_topic, _ in scopes) else []
+        return {"status": "read", "sha256": document["sha256"], "kind": document["kind"],
+                "fee_rows": rows[:100], "fee_rows_truncated": len(rows) > 100,
+                "passages": [], "searched_scopes": scopes}
     extracted = metadata.get("extraction") or {}
     if (extracted.get("sha256") == document["sha256"]
             and extracted.get("version") == library_files.EXTRACTION_VERSION and extracted.get("pages")):
-        pages = extracted["pages"]
+        pages, tables = extracted["pages"], extracted.get("tables") or []
     else:
-        pages, _ = library_files.structured_content(content, metadata["filename"])
+        pages, tables = library_files.structured_content(content, metadata["filename"])
     from app.insurance.prebooking_public_plans import search_pages
-    text_pages = [str(page.get("text") or "") for page in pages]
-    scopes = list(dict.fromkeys([(topic, section), *(additional_scopes or [])]))
+    by_page = library_parsing.tables_by_page({"pages": pages, "tables": tables})
+    text_pages = []
+    for index, page in enumerate(pages, 1):
+        text = str(page.get("text") or "")
+        if source_tables := by_page.get(page.get("number", index)):
+            row_text = "\n".join(library_parsing.table_text(table) for table in source_tables)
+            text = text + "\n" + row_text if Path(metadata["filename"]).suffix.lower() == ".pdf" else row_text
+        text_pages.append(text)
     passages = {}
     for requested_topic, requested_section in scopes:
         for passage in search_pages(text_pages, requested_topic, requested_section):
