@@ -1,6 +1,6 @@
 """Review scheduling prerequisites separately from financial collection."""
 
-from app.insurance import identity, stedi_payers
+from app.insurance import identity, prebooking_benefit_review, stedi_payers
 
 
 def _status(status: str, *reasons: str) -> dict:
@@ -58,6 +58,8 @@ def assess(result: dict, scope: dict, payment_preference: str, selected: list[di
     if not identity.patient_benefits_bound(scope.get("comparison") or {}):
         return _status("verification_required", "Match the patient and member policy to the payer’s response.")
 
+    if prebooking_benefit_review.public_noncoverage({**result, "_pricing_scope": scope}):
+        return _status("do_not_schedule", "The plan excludes routine out-of-network coverage for these services. Confirm a payer-authorized exception or an explicit self-pay election before booking.")
     source = scope.get("source") or {}
     benefits = scope.get("benefits") or {}
     network = result.get("network_status") or "unknown"

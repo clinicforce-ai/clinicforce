@@ -59,6 +59,20 @@ def test_incomplete_eligibility_has_explicit_collection_hold(reason):
     assert payload["financial_gaps"] == [reason]
 
 
+@pytest.mark.parametrize("first,last,expected", [("", "", "first and last name"), ("Example", "", "last name"), ("", "Patient", "first name")])
+def test_medicare_missing_identity_asks_only_for_missing_names(first, last, expected):
+    from app.insurance import prebooking_unavailable
+    result = prebooking_unavailable.result("primary", {"member_id": "1AA1AA1AA11", "birth_date": "1970-01-01",
+        "given_name": first, "family_name": last, "offer_patient_card": True},
+        {"stediId": "JDNSN", "displayName": "Medicare of Texas"}, "2026-12-21", [],
+        "Beneficiary identity missing before eligibility.", recovery_reason="identity_not_found")
+    assert result["check_ids"] == [] and result["eligibility_verification"] == "unverified"
+    assert result["collection"]["decision"] == "hold" and result["collection"]["estimated_patient_responsibility_cents"] is None
+    assert expected in result["patient_question"] and "A card upload is optional" in result["patient_question"]
+    assert result["next_steps"] == [{"why": "identity_not_found", "action": result["patient_question"],
+                                     "value_to_check": "Missing patient or insurance information for the existing check"}]
+
+
 @pytest.mark.parametrize("scenario,expected",
     [("approved_commercial_deposit", (18800, "refundable_clinic_deposit", "deposit")),
      ("verified_commercial_share", (7900, "anticipated_services", "insured")),

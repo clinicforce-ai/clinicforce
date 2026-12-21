@@ -29,6 +29,21 @@ def reconcile_identifiers(values: set[str]) -> dict:
     return {"cms_plan_id": next(iter(candidates)) if len(candidates) == 1 else None,
             "conflict": len(candidates) > 1}
 
+def single_active_medical_scope(payload: dict, day: str) -> bool:
+    """Separate a single dated structured medical plan from its display labels."""
+    from app.insurance.stedi_benefits.fields import _stedi_entries, coverage_kind
+    from app.insurance.stedi_benefits.status import dated_rows
+
+    if len(payload.get("plans") or []) != 1 or not day:
+        return False
+    rows = [row for row in _stedi_entries(payload) if row.get("plan_index") == 0
+            and row.get("code") == "status" and "30" in (row.get("serviceTypeCodes") or [])
+            and coverage_kind(row, payload) != "supplementary"]
+    dated, invalid = dated_rows(payload, rows, day)
+    statuses = {str(row.get("status") or "").upper() for row in dated}
+    return not invalid and bool(statuses) and statuses <= {"ACTIVE", "ACTIVE_COVERAGE"}
+
+
 def from_payer(payload: dict) -> dict:
     product = commercial.plan_details(payload)
     candidates = {identifier for value in [product.get("plan_number"), *(product.get("names") or [])]

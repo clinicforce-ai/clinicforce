@@ -165,7 +165,7 @@ def _pdf_pages(content: bytes, *, include_tables: bool = False, prior_pages: lis
                     pass
             if (include_tables and monotonic() < table_deadline
                     and re.search(r"(?:copay|coinsurance|deductible)", document_text, re.I)
-                    and re.search(r"in[- ]network", document_text, re.I)):
+                    and re.search(r"in[- ]network|out[- ]of[- ]network|network provider", document_text, re.I)):
                 try:
                     for table in page.find_tables().tables:
                         for row in prebooking_public_tables.scoped_rows(table.extract()):
@@ -357,7 +357,7 @@ _TOPICS = {
     "out_of_pocket": r"out.of.pocket|maximum",
     "network": r"network|participat",
     "secondary_coverage": r"coordination of benefits|secondary|medicaid|qmb",
-    "service_limits": r"authorization|referral|limit|exclusion",
+    "service_limits": r"authorization|referral|limit|exclusion|not covered",
     "pricing": r"allowance|fee schedule|rate|reimbursement",
     "collection_authority": (r"hold harmless|explanation of estimate|(?:collect|charge|bill|accept)[^.\n]{0,60}"
                              r"(?:deposit|advance payment|prepayment|cost share|cost.sharing|copay|deductible|coinsurance)|"
@@ -455,6 +455,11 @@ def discover_documents(payer: str, product_names: list[str], year: str, director
 
 
 def read_document(payer: str, document: dict, topic: str, section: str = "general", directory_record: dict | None = None) -> dict:
+    if document.get("official_catalog"):
+        if commercial._key(payer) != "oscarhealth":
+            return {"status": "publisher_scope_mismatch"}
+        from app.insurance.prebooking_public_catalog import read_catalog_document
+        return read_catalog_document(document)
     domains = tuple(domain for domain, _ in _publishers(payer, directory_record))
     if not domains:
         return {"status": "publisher_unknown"}

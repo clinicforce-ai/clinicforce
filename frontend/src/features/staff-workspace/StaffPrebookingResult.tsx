@@ -1,7 +1,7 @@
 import type { PrebookingEstimate, PrebookingPlan } from '../../services/api/prebooking-eligibility'
 import type { ReactNode } from 'react'
 import PrebookingAmount, { BenefitTerms } from './PrebookingAmount'
-import { isPrebookingRateReference, issueText } from './prebookingHints'
+import { prebookingCoverageLabel, isPrebookingRateReference, issueText } from './prebookingHints'
 import PrebookingPayerAnswers from './PrebookingPayerAnswers'
 
 const money = (cents: number | null | undefined) =>
@@ -114,18 +114,12 @@ export default function StaffPrebookingResult({
         : result.coverage.status === 'payer_rejected'
           ? 'Cannot check member network'
           : 'NMCT participation not confirmed'
-  const coverageLabel =
-    result.payer === 'No insurer entered'
-      ? 'No insurer checked'
-      : result.coverage.status === 'active_today'
-        ? 'Active for checked date'
-        : result.coverage.status === 'inactive_today'
-          ? 'Inactive for checked date'
-          : result.coverage.status === 'payer_rejected'
-            ? 'Insurer rejected inquiry'
-            : 'Insurer gave no coverage answer'
+  const coverageLabel = prebookingCoverageLabel(result)
+  const serviceExcluded = result.collection.basis === 'out_of_network_service_excluded'
   const resultLabel = hold
-    ? 'Collection hold · Responsibility unknown'
+    ? serviceExcluded
+      ? 'Collection hold · Out-of-network service not covered'
+      : 'Collection hold · Responsibility unknown'
     : result.collection.basis === 'verified_zero_share'
       ? 'Verified $0 patient responsibility'
       : result.collection.decision === 'protected'
@@ -209,15 +203,19 @@ export default function StaffPrebookingResult({
         <div className="prebooking-cost-grid">
           <div className="prebooking-cost-card">
             <span>Total estimated visit cost</span>
-            <strong>{money(result.allowed_total_cents)}</strong>
+            <strong>
+              {serviceExcluded ? 'No covered allowance' : money(result.allowed_total_cents)}
+            </strong>
             <small>
-              {!allowedCostAvailable
-                ? 'Applicable allowed cost could not be calculated.'
-                : result.network_status === 'out_of_network'
-                  ? 'Payer allowance for selected services'
-                  : result.lines.some((line) => isPrebookingRateReference(line.rate_basis))
-                    ? 'Estimated cost includes approved fee references'
-                    : 'Allowed cost for selected services'}
+              {serviceExcluded
+                ? 'The plan excludes routine care at this provider.'
+                : !allowedCostAvailable
+                  ? 'Applicable allowed cost could not be calculated.'
+                  : result.network_status === 'out_of_network'
+                    ? 'Payer allowance for selected services'
+                    : result.lines.some((line) => isPrebookingRateReference(line.rate_basis))
+                      ? 'Estimated cost includes approved fee references'
+                      : 'Allowed cost for selected services'}
             </small>
           </div>
           <div className="prebooking-cost-card is-patient">
@@ -226,13 +224,15 @@ export default function StaffPrebookingResult({
                 ? 'Conditional patient share estimate'
                 : 'Estimated patient responsibility'}
             </span>
-            <strong>{patient || 'Not calculated'}</strong>
+            <strong>{serviceExcluded ? 'No insured estimate' : patient || 'Not calculated'}</strong>
             <small>
-              {patient
-                ? result.estimate_status === 'conditional'
-                  ? 'Modeled share before verified payments. Final liability depends on the remaining benefit evidence and claim adjudication.'
-                  : 'Estimated insured share before verified payments.'
-                : 'Complete member cost sharing is undetermined.'}
+              {serviceExcluded
+                ? 'Any self-pay amount requires an explicit patient election.'
+                : patient
+                  ? result.estimate_status === 'conditional'
+                    ? 'Modeled share before verified payments. Final liability depends on the remaining benefit evidence and claim adjudication.'
+                    : 'Estimated insured share before verified payments.'
+                  : 'Complete member cost sharing is undetermined.'}
             </small>
           </div>
         </div>

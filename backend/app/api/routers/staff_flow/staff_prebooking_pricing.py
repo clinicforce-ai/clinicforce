@@ -11,7 +11,6 @@ from psycopg import Error as DatabaseError
 from app.insurance.stedi_benefits.payer_order import (reported_medicare_part_b_secondary,
                                                      reported_secondary_payer)
 
-
 def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, payer: dict,
                          provider: dict, payload: dict, service_date: str, lines: list[dict],
                          *, component_review: dict | None = None) -> dict:
@@ -78,7 +77,7 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
                                      "roles": provider.get("roles") or []},
               "location_id": (context or {}).get("location_id"),
               "plan": plan, "payer_plan_names": names,
-              "payer_plan_bound": bool(plan and identity.patient_benefits_bound(comparison)),
+              "payer_plan_bound": bool(plan and identity.patient_benefits_bound(comparison)), "payer_medical_scope_bound": network_participation.payer_wide_scope_bound(payload, payer, context, benefits, comparison, service_date),
               "payer_network_names": product.get("network_names") or [],
               "payer_verification_party": product.get("verification_payer")}
     inputs = {"reason": details["reason"], "visit_type": details["visit_type"],
@@ -94,8 +93,6 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
               "codes": lines, "issues": []}
     review = {"selected_ids": [row["id"] for row in lines]}
     if component_review is not None:
-        # A smaller collection component is still the same planned visit;
-        # carry its verified payments/protection and scoped line review.
         review.update(component_review, selected_ids=[row["id"] for row in lines])
     elif context and identity.patient_benefits_bound(comparison):
         try:
@@ -111,6 +108,9 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
     verified = bool(context) and identity.patient_benefits_bound(comparison) and (network_participation.verified_in_network(benefits)
                                   or network_participation.verified_out_of_network(benefits))
     priced_rows = {row["id"]: row for row in price.get("lines") or []}
+    public_products = {rule["identified_product"] for row in priced_rows.values() if (rule := (row.get("benefits") or {}).get("prospective_public_plan_rule")) and rule.get("identified_product")}
+    if not plan and len(public_products) == 1:
+        plan = next(iter(public_products))
     clinic_rates = len(priced_rows) == len(lines) and all(
         (row := priced_rows.get(selected["id"]))
         and row.get("units") == selected["units"]
@@ -232,8 +232,6 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
                         reason="Verified secondary coverage pays the applicable share of the modeled primary patient responsibility.")
     cost_share_protected = prebooking_collection.payer_cost_share_protection(payload, benefits, comparison,
                                                                               service_date, provider["npi"])
-    # A plan's MA HMO/PPO label does not itself establish current QMB clearance.
-    # Preserve the calculated liability while recovering member-specific protection.
     unresolved_protection = (prebooking_cash.public_program_reported(payload, product) and not original_medicare
                              and not clearance and not (protection or {}).get("status")
                              and benefits.get("qmb_status") != "protected" and not cost_share_protected)
@@ -309,7 +307,7 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
                              "patient_cents": patient_amount if (ready or reconciled_line) and not medicare_advance else None,
                              "rate_source": row.get("rate_source") if price_ready or sourced or medicare_advance else None,
                              "rate_basis": row.get("allowed_basis") if price_ready or sourced or medicare_advance else None,
-                             "benefits": _terms(row.get("benefits") or {}),
+                             "benefits": _terms(row.get("benefits") or {} if verified or original_medicare else {"accumulator_evidence": (row.get("benefits") or {}).get("accumulator_evidence")}),
                              "issues": row.get("issues") or [], "conditions": row.get("conditions") or []})
     blockers = []
     if not identity.patient_benefits_bound(comparison):
@@ -330,7 +328,7 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
         blockers.append("Priced prebooking estimates currently support NMCT contracted plans only.")
     elif network == "out_of_network":
         if not out_of_network_ready:
-            blockers.append("This out-of-network visit has no member-bound payer allowance for every selected CPT; an in-network clinic fee is not an out-of-network allowance.")
+            blockers.append(prebooking_collection.PUBLIC_NONCOVERAGE_BLOCKER if any((row.get("benefits") or {}).get("service_noncovered_public") for row in priced_rows.values()) else "This out-of-network visit has no member-bound payer allowance for every selected CPT; an in-network clinic fee is not an out-of-network allowance.")
     elif network != "in_network":
         blockers.append("The selected NMCT provider's network tier remains unconfirmed, so no insured clinic price was used.")
     elif not clinic_rates:
@@ -353,15 +351,20 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
             and office.get("deductible_remaining_cents") != 0 and office.get("deductible_annual_cents") != 0):
         collection["reason"] += " The insurer reports 0% office coinsurance but does not say whether the office visit is subject to the deductible."
     displayed_terms = _terms(benefits)
+    if not verified and not original_medicare:
+        displayed_terms = _terms({"accumulator_evidence": benefits.get("accumulator_evidence")})
+    elif network == "out_of_network":
+        displayed_terms = _terms(commercial.normalize_stedi_271(payload, "30", False, provider_out_of_network_verified=True,
+            service_date=service_date, provider_npi=provider["npi"], place_of_service=(context or {}).get("place_of_service")))
     if verified and len(priced_lines) == 1 and priced_lines[0]["role"] == "visit":
         office_terms = priced_lines[0]["benefits"]
-        if network == "in_network":
-            # General STC 30 can contain coverage while office STC 98 carries terms.
+        if network == "out_of_network":
+            displayed_terms = office_terms.copy()
+        elif network == "in_network":
             for key, value in office_terms.items():
                 if displayed_terms.get(key) is None and value is not None:
                     displayed_terms[key] = value
         if office_terms.get("oop_scope") == "family":
-            # Keep the controlling balance and its annual limit in the same scope.
             displayed_terms.update({key: office_terms[key] for key in (
                 "oop_scope", "oop_annual_cents", "oop_remaining_cents", "accumulator_evidence")})
     if secondary_share is not None:
@@ -419,8 +422,6 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
                          and type(amount) is int and amount >= 0 and collection.get("basis") == "refundable_reference_advance"
                          and not operational_blocker and not unresolved_protection and not cost_share_protected)
     if snapshot_accepted:
-        # This dated clinic advance already proved its governing cap. Neither
-        # the separate general OOP bucket nor a missing exact fee controls it.
         gaps = [gap for gap in gaps if gap not in {"out_of_pocket", "clinic_rate", "service_coverage"}]
     if not (ready or reference_ready or direct_zero or snapshot_accepted) and not gaps:
         gaps.append("service_coverage" if benefits.get("active") is not True
@@ -463,7 +464,6 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
                                            payload, service_date, lines,
                                            provisional=prebooking.provisional_scope(details["reason"], details.get("planning_source")))
     return estimate
-
 def apply_independent_office_component(estimate: dict, practice_id: str, details: dict, context: dict | None,
                                        payer: dict, provider: dict, payload: dict, service_date: str,
                                        lines: list[dict], *, provisional: bool, unresolved: set[str] | None = None) -> None:

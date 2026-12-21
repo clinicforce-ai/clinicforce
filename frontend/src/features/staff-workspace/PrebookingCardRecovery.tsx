@@ -98,7 +98,7 @@ export default function PrebookingCardRecovery({
   return (
     <section
       className="staff-panel prebooking-card-request"
-      aria-label="Secure insurance card capture"
+      aria-label="Secure patient insurance information"
     >
       <h2>Patient insurance information</h2>
       <p role="status">{messages[state]}</p>
@@ -122,7 +122,7 @@ export default function PrebookingCardRecovery({
       {state === 'awaiting_card' && (
         <>
           <a className="staff-text-button" href={recovery.url} target="_blank" rel="noreferrer">
-            Open secure patient card upload
+            Open secure patient information
           </a>
           <button
             type="button"

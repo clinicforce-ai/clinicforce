@@ -13,6 +13,16 @@ from app.insurance import commercial, cpt_rules
 from app.insurance.provider_specialty import office_role
 
 
+def coverage_period_matches(cover: str, day: str) -> bool:
+    periods = re.findall(r"(\d{1,2}/\d{1,2}/\d{4})\s*(?:-|–|through|to)\s*(\d{1,2}/\d{1,2}/\d{4})", cover)
+    try:
+        applicable = any(datetime.strptime(first, "%m/%d/%Y").date() <= date.fromisoformat(day)
+                         <= datetime.strptime(last, "%m/%d/%Y").date() for first, last in periods)
+    except ValueError:
+        return False
+    return applicable
+
+
 def _bound(document: dict, product: dict, plan_identifier: str | None, day: str, payload: dict | None = None) -> bool:
     cover = str(document.get("cover") or "")
     key = commercial._key(cover)
@@ -22,16 +32,10 @@ def _bound(document: dict, product: dict, plan_identifier: str | None, day: str,
         return len(plan_identifier.split("-")) == 3 and commercial._key(plan_identifier) in key
     # Commercial benefit documents must establish a coverage period; a
     # publication year alone does not identify the member's benefit period.
-    periods = re.findall(r"(\d{1,2}/\d{1,2}/\d{4})\s*(?:-|–|through|to)\s*(\d{1,2}/\d{1,2}/\d{4})", cover)
-    try:
-        applicable = any(datetime.strptime(first, "%m/%d/%Y").date() <= date.fromisoformat(day)
-                         <= datetime.strptime(last, "%m/%d/%Y").date() for first, last in periods)
-    except ValueError:
-        return False
-    if not applicable:
+    if not coverage_period_matches(cover, day):
         return False
     from app.insurance.prebooking_public_programs import binding
-    if document.get("official_program"):
+    if document.get("official_program") or document.get("official_catalog"):
         return bool(binding(document, product, day, payload))
     names = [name for name in product.get("names") or [] if len(commercial._key(name)) >= 5]
     identifiers = [str(product.get(field) or "") for field in ("group_number", "plan_number")]
@@ -41,6 +45,19 @@ def _bound(document: dict, product: dict, plan_identifier: str | None, day: str,
             and any(identifier and len(identifier) >= 4 and re.search(
                 rf"(?<![A-Za-z0-9]){re.escape(identifier)}(?![A-Za-z0-9])", cover, re.I)
                 for identifier in identifiers))
+
+
+def _noncoverage_rule(statement: str, document: dict) -> dict | None:
+    """Recognize explicit standard SBC office rows, without implied dollar values."""
+    if "summary of benefits and coverage" not in str(document.get("cover") or "").casefold():
+        return None
+    if re.fullmatch(r"out-of-network specialist visit Not Covered", statement, re.I):
+        category = "specialist_office"
+    elif re.fullmatch(r"out-of-network primary care visit to treat an injury or illness Not Covered", statement, re.I):
+        category = "primary_office"
+    else:
+        return None
+    return {"kind": "service_noncoverage", "network": "out_of_network", "category": category}
 
 
 def _explicit_rule(statement: str) -> dict | None:
@@ -188,12 +205,17 @@ def candidates(documents: dict, payload: dict, plan_id: str | None, day: str, li
             # Individual sentences or table rows must establish all relevant
             # conditions together. Never combine terms from separate rows.
             for sentence in re.split(r"(?<=[.!?])\s+(?=[A-Z])|\s*\|\s*", passage.get("text") or ""):
-                rule = _explicit_rule(sentence) or _family_rule(sentence)
+                rule = _noncoverage_rule(sentence, document) or _explicit_rule(sentence) or _family_rule(sentence)
                 if not rule:
                     continue
                 for line in lines:
                     code = line["code"]
-                    if rule.get("kind") == "accumulator_scope":
+                    if rule.get("kind") == "service_noncoverage":
+                        if (pos != "11" or cpt_rules.service_definition(code)["group"] != "visit"
+                                or rule["category"] != {"specialist": "specialist_office", "primary_care": "primary_office"}.get(role)):
+                            continue
+                        category = rule["category"]
+                    elif rule.get("kind") == "accumulator_scope":
                         category = code
                     elif re.search(rf"\bCPT\s+{re.escape(code)}\b", sentence, re.I):
                         category = code
@@ -215,6 +237,15 @@ def candidates(documents: dict, payload: dict, plan_id: str | None, day: str, li
                     source = {"sha256": document["sha256"], "url": document.get("url"),
                               "page": passage.get("page"), "document_handle": handle, **proof}
                     key = f"rule_{len(rules)}"
+                    if rule.get("kind") == "service_noncoverage":
+                        variant_pages = passage.get("variant_pages") or {}
+                        if proof.get("variant_sources"):
+                            source["variant_sources"] = [{**item, "page": variant_pages.get(item["url"])}
+                                                         for item in proof["variant_sources"]]
+                        from app.insurance.prebooking_public_programs import PROGRAMS
+                        program = PROGRAMS.get(document.get("official_program")) or {}
+                        identified = document.get("identified_product") or program.get("name") or next(iter(product.get("names") or []), None)
+                        rule = {**rule, "identified_product": identified}
                     rules[key] = {**rule, "code": code, "category": category, "pos": pos,
                                   "year": day[:4], "sources": [source]}
     return rules

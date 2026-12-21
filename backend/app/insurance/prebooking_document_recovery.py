@@ -40,7 +40,11 @@ class DocumentRecovery:
     async def catalog_public(self):
         from app.insurance import prebooking_public_programs
         exact = prebooking_public_programs.documents(self.payload, self.payer, self.day)
-        if self.public is None and exact:
+        if self.public is None and prebooking_public_programs.catalog_scope(self.payload, self.day):
+            exact.update(await run_in_threadpool(prebooking_public_programs.catalog_documents,
+                                                  self.payload, self.payer, self.day))
+            self.public_general_searched = True
+        if self.public is None and (exact or self.public_general_searched):
             self.public = exact
         else:
             discovered = await run_in_threadpool(prebooking_public_plans.discover_documents,
@@ -50,6 +54,17 @@ class DocumentRecovery:
             self.public_general_searched = True
         collection_event("prebooking_document_catalog", stage="financial_evidence", source="public_publisher",
                          outcome="catalog_read", count=len(self.public))
+        return None
+
+    def exact_commercial_pending(self) -> str | None:
+        """Prioritize free official catalogue coverage evidence before a paid detail check."""
+        from app.insurance import prebooking_public_programs
+        if not prebooking_public_programs.catalog_scope(self.payload, self.day):
+            return None
+        if self.public is None:
+            return "find_public_documents"
+        if self.pending("public"):
+            return "read_public_document"
         return None
 
     def set_topics(self, gaps: set, lines: list[dict] | None = None, provider: dict | None = None,
@@ -103,6 +118,8 @@ class DocumentRecovery:
                                             additional_scopes=other_scopes, codes=self.codes)
         else:
             found = await run_in_threadpool(prebooking_public_plans.read_document, self.payer["displayName"], catalog[handle], topic, section, self.payer)
+        if found.get("catalog_complete") or catalog[handle].get("official_catalog"):
+            self.searched[source].update(f"{handle}:{field}:{scope}" for field in prebooking_public_plans._TOPICS for scope in self.sections)
         if not found.get("ocr_pages_pending") or found.get("passages"):
             self.searched[source].update(f"{handle}:{field}:{scope}" for field, scope in
                                          found.get("searched_scopes", [(topic, section)]))
@@ -126,7 +143,7 @@ class DocumentRecovery:
             if review_key in self.reviewed_documents or document.get("status") != "read":
                 continue
             self.reviewed_documents.add(review_key)
-            bound = prebooking_document_rules._bound(document, self.product, identifier, self.day)
+            bound = prebooking_document_rules._bound(document, self.product, identifier, self.day, payload)
             accepted = any(any(source.get("document_handle") == handle for source in rule.get("sources", [])) for rule in self.rules.values())
             collection_event("prebooking_document_rule_review", stage="financial_evidence", source="validated_document",
                 outcome="accepted" if accepted else "rejected",
@@ -149,7 +166,7 @@ class DocumentRecovery:
         existing = evidence.get("_prebooking_document_rules") or {}
         prior = existing.get(candidate["code"])
         if prior and any(prior.get(key) != candidate.get(key) for key in (
-                "network", "copay_cents", "coinsurance_percent", "deductible_applies", "period", "cost_share_sequence")):
+                "kind", "network", "copay_cents", "coinsurance_percent", "deductible_applies", "period", "cost_share_sequence")):
             return {**evidence, "_prebooking_document_conflicts": sorted(set(evidence.get("_prebooking_document_conflicts") or []) | {candidate["code"]}), "_prebooking_document_rules": existing}
         if prior:
             candidate = {**candidate, "sources": prior["sources"] + [source for source in candidate["sources"]

@@ -1,5 +1,6 @@
 import type { PrebookingEstimate } from '../../services/api/prebooking-eligibility'
 import InsuranceCards from '../insurance-card/InsuranceCards'
+import { identityAwaitingInquiry } from './prebookingHints'
 
 export default function PrebookingRegistration({
   result,
@@ -68,8 +69,9 @@ export default function PrebookingRegistration({
           </>
         ) : (
           <p>
-            The insurer did not return one patient matching this member ID and birth date.
-            Registration details are unavailable.
+            {identityAwaitingInquiry(result)
+              ? 'ClinicForce could not find identity details in the available records. Eligibility has not been requested.'
+              : 'The insurer did not return one patient matching this member ID and birth date. Registration details are unavailable.'}
           </p>
         )}
       </section>
@@ -87,7 +89,9 @@ export default function PrebookingRegistration({
         )}
         {ecwStatus === 'unavailable' && (
           <p className="staff-small staff-muted">
-            No matching NMCT eCW card is available. Staff can request a card from the caller below.
+            {identityAwaitingInquiry(result)
+              ? 'No matching NMCT eCW card is available. The secure patient information link below accepts details without a card.'
+              : 'No matching NMCT eCW card is available. Staff can request a card from the caller below.'}
           </p>
         )}
       </section>

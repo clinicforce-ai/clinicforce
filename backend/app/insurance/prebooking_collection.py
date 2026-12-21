@@ -15,6 +15,7 @@ from app.insurance.prebooking_evidence import ESTIMATION_REFERENCE_BASES
 from app.insurance.stedi_benefits.fields import _stedi_entries, _dates_apply, _procedure
 from app.insurance.stedi_benefits.status import dated_rows
 
+PUBLIC_NONCOVERAGE_BLOCKER = "The official plan excludes routine out-of-network coverage for the selected service."
 POTENTIAL_OOP_ZERO_BLOCKER = ("The payer reports a potentially controlling exhausted out-of-pocket limit. "
                               "Confirm which individual or family limit governs before collecting.")
 
@@ -25,17 +26,15 @@ def _terms(benefits: dict) -> dict:
               "deductible_annual_cents", "deductible_remaining_cents", "oop_annual_cents",
               "oop_remaining_cents", "copay_remaining_cents", "copay_family_remaining_cents", "separate_copay_limit",
               "deductible_applicability", "deductible_default_source", "authorization_signal",
-              "referral_signal", "resolved_service_type", "accumulator_evidence", "oop_balance_scope", "deductible_balance_scope")}
+              "referral_signal", "resolved_service_type", "accumulator_evidence", "oop_balance_scope", "deductible_balance_scope", "service_coverage_confirmed", "service_noncovered_public", "prospective_public_plan_rule")}
     if benefits.get("oop_balance_scope") == "aggregate":
         values["oop_scope"] = "family"
     return values
-
 
 def _unresolved_collection() -> dict:
     return {"amount_cents": None, "basis": "needs_review", "reason":
             "The amount to collect has not been calculated. Review the missing payer benefit, provider network or selected CPT price below.",
             "components": None}
-
 
 def configured_policy(practice_id: str, payer_id: str) -> dict:
     if not payer_id:
@@ -50,7 +49,6 @@ def configured_policy(practice_id: str, payer_id: str) -> dict:
             and all(policy.get(key) for key in ("approved_by", "approved_at", "reference"))):
         return policy
     return {}
-
 
 def _prospective_collection(practice_id: str, payer_id: str, benefits: dict, comparison: dict,
                             price: dict, lines: list[dict], network_evidence: dict | None,
@@ -271,6 +269,10 @@ def operational_blocker(benefits: dict, price: dict, collection: dict | None = N
     if any(benefits.get(key) for key in ("source_errors", "coverage_dates_invalid", "coverage_status_conflict")):
         return "The payer’s coverage evidence for this visit is incomplete or conflicting."
     scoped_terms = [row.get("benefits") or benefits for row in price.get("lines") or []] or [benefits]
+    if any(terms.get("service_noncoverage_conflict") for terms in scoped_terms):
+        return "Applicable payer coverage or authorization conflicts with the published service exclusion. Reconcile the evidence before collecting."
+    if any(terms.get("service_noncovered_public") for terms in scoped_terms):
+        return PUBLIC_NONCOVERAGE_BLOCKER
     from app.insurance.prebooking_evidence import nonbinding_oop_conflict
     rows = price.get("lines") or []
     amount = (collection or {}).get("amount_cents")
@@ -330,7 +332,6 @@ def operational_blocker(benefits: dict, price: dict, collection: dict | None = N
                     and not _cleared_with_source(requirement)):
                 return f"The payer requires {kind} and ClinicForce found no current approval for this service."
     return None
-
 
 def qmb_clearance(payload: dict, benefits: dict, comparison: dict, service_date: str) -> dict | None:
     if (benefits.get("qmb_status") == "protected" or benefits.get("active") is not True
@@ -474,7 +475,6 @@ def covered_zero_without_allowance(payload: dict, price: dict, lines: list[dict]
             if not _covered_office_zero(payload, selected, terms, day, pos):
                 return False
     return True
-
 
 def payer_cost_share_protection(payload: dict, benefits: dict, comparison: dict, day: str, npi: str) -> bool:
     """Use an explicit current member cost-share protection returned by the payer."""

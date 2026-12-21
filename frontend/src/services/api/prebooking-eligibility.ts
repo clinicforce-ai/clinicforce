@@ -77,6 +77,11 @@ export type PrebookingAccumulator = {
 }
 
 export type PrebookingTerms = {
+  service_coverage_confirmed?: boolean | null
+  service_noncovered_public?: boolean | null
+  prospective_public_plan_rule?: {
+    sources?: Array<{ url?: string; page?: number; sha256?: string }>
+  } | null
   copay_cents: number | null
   coinsurance_percent: string | null
   deductible_annual_cents: number | null
@@ -347,6 +352,7 @@ export type PrebookingEstimate = {
     coinsurance?: boolean
     cost_share_sequence?: boolean
   } | null
+  recovery_reason?: string | null
   patient_question?: string | null
   planning_question?: string | null
   planning_resume_job_id?: string | null
