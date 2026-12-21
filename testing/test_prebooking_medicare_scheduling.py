@@ -259,3 +259,27 @@ def test_staff_msp_research_checks_one_bound_primary_without_replacing_medicare_
             assert "primary_plan_name" not in msp
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize('chart,existing,matched', [
+    ({'member_id': MBI, 'multiple': True, 'other_policies': [{'member_id': 'SYNTHETIC-SECOND'}]}, None, True),
+    (None, None, True),
+    (None, {'member_id': MBI, 'multiple': False}, True),
+    (None, None, False),
+])
+def test_active_hets_research_checks_independent_chart_after_patient_binding(monkeypatch, chart, existing, matched):
+    from app.insurance import prebooking_ecw, prebooking_medicare
+    corroborate = AsyncMock(return_value=chart)
+    monkeypatch.setattr(prebooking_ecw, 'corroborate', corroborate)
+    details = {**DETAILS, 'given_name': '', 'family_name': ''} if matched else {**DETAILS, 'member_id': '1XX2XX3XX45'}
+    reply = {'outcome': 'complete', 'payload': cms_payload()}
+    result = asyncio.run(prebooking_medicare.research(None, details, CMS, {'npi': NPI}, reply,
+        CONTEXT, existing, DAY, DAY, [], allow_discovery=True, practice_id='primary'))
+    if matched and existing is None:
+        assert corroborate.await_count == 1
+        assert corroborate.await_args.args[1]['given_name'] == 'Pat'
+        assert corroborate.await_args.args[3] == DAY
+    else:
+        corroborate.assert_not_awaited()
+    assert result[-1] == (existing or chart)
+    assert bool(details.get('ecw_multiple_policies')) == bool(chart and chart.get('multiple'))
