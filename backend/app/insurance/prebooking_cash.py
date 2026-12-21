@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from app.insurance import practice_prices, prebooking_booking, prebooking_library, prebooking_medicare, prebooking_scenarios
+from app.insurance import practice_prices, prebooking_benefit_review, prebooking_booking, prebooking_library, prebooking_medicare, prebooking_scenarios
 from app.insurance import insurance_product, network_participation, prebooking_collection, prebooking_payer_call, prebooking_plan_identity, stedi_payers
 from app.logs.collection_audit import collection_event
 from psycopg import Error as DatabaseError
@@ -122,8 +122,7 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
                 and not result["financial_gaps"] and result.get("recovery_reason")):
             result["financial_gaps"] = [result["recovery_reason"]]
         if result.get("benefit_review") is not None:
-            from app.insurance.prebooking_benefit_review import completeness
-            result["benefit_review"] = {**result["benefit_review"], **completeness(result)}
+            result["benefit_review"] = {**result["benefit_review"], **prebooking_benefit_review.completeness(result)}
         needs_reconciliation = collection["decision"] in {"deferred", "deposit"} or (
             collection["decision"] == "partial" and bool(result.get("financial_gaps")))
         result["payer_call"] = (prebooking_payer_call.guidance(result, payer, selected, service_date, payload,
@@ -131,10 +130,10 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
             if needs_reconciliation else None)
         result["next_steps"] = (prebooking_payer_call.next_steps(result, result["payer_call"],
             uncertain=bool(recovery.get("uncertain_submission"))) if needs_reconciliation else [])
-        if deferred:
+        if deferred and not prebooking_benefit_review.mark_unresolved_eligibility(result):
             collection["reason"] = f"Collect $0 upfront. {str(collection['reason']).rstrip('.')}. Reconcile after claim processing."
         collection_event("prebooking_collection_decided", practice_id=practice_id, stage="prebooking",
-                         outcome=collection["decision"], basis=basis,
+                         outcome=collection["decision"], basis=collection["basis"],
                          reason_code=result.get("recovery_reason"), amount_cents=collection["amount_cents"], count=len(result.get("check_ids") or []))
         return result
     if type(collection.get("amount_cents")) is not int or not 0 <= collection["amount_cents"] <= 100_000_000:

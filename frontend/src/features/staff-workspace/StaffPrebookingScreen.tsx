@@ -106,7 +106,9 @@ export default function StaffPrebookingScreen({
     showResult,
     setPhase,
   )
-  const estimateUnavailable = result?.collection.decision === 'unavailable'
+  const estimateUnavailable =
+    result?.collection.decision === 'unavailable' &&
+    result.collection.basis !== 'eligibility_unresolved'
   const completedResult = recoveryPending || estimateUnavailable ? null : result
   const formLocked = Boolean(busy) || recoveryPending
   useEffect(() => {

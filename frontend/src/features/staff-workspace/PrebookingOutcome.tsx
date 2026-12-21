@@ -55,15 +55,16 @@ export default function PrebookingOutcome(props: Props) {
           </a>
         </p>
       )}
-      {!result?.card_recovery && (
-        <PrebookingCardRequest
-          key={cardSession}
-          ecwIntakeId={ecwIntake?.id || null}
-          ecwLoading={ecwStatus === 'loading'}
-          suggestedEmail={result?.patient_registration?.email || ''}
-          onCardReceived={onCardReceived}
-        />
-      )}
+      {!result?.card_recovery &&
+        (result?.collection.basis !== 'eligibility_unresolved' || result.offer_patient_card) && (
+          <PrebookingCardRequest
+            key={cardSession}
+            ecwIntakeId={ecwIntake?.id || null}
+            ecwLoading={ecwStatus === 'loading'}
+            suggestedEmail={result?.patient_registration?.email || ''}
+            onCardReceived={onCardReceived}
+          />
+        )}
     </>
   )
 }

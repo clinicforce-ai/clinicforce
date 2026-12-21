@@ -104,19 +104,27 @@ def chart_candidates(practices: list[str], member_id: str, birth_date: str, limi
     """Find addresses for narrow live reads from confirmed patients and saved eCW visits."""
     from app.insurance.identity import normalized
     scope = (practices, normalized(member_id), birth_date, birth_date.replace("-", ""))
-    queries = [f"""SELECT workflow_json::jsonb #>> '{{previsit_context,source,_patient_id}}' AS chart
-                FROM insurance_cases WHERE practice_id = ANY(%s) AND expires_at IS NULL
-                AND {_RAW_CASE} AND {member} = %s AND {birth} IN (%s, %s)"""
-               for member, birth in (_case_pair(*paths) for paths in _CASE_PAIRS)]
+    chart_path = "workflow_json::jsonb #>> '{previsit_context,source,_patient_id}'"
+    # Keep the confirmed-patient lookup separate from each indexed saved-case
+    # expression. A combined UNION/DISTINCT can scan large legacy workflows and
+    # time out before returning an independently available chart locator.
     with patient_store._connection() as db:
         db.execute("SET LOCAL statement_timeout = '1500ms'")
-        rows = db.execute(f"""SELECT DISTINCT chart FROM (
-            SELECT ecw_patient_id AS chart FROM staff_patients WHERE practice_id = ANY(%s)
-                AND birth_date = %s AND identity_status = 'confirmed' AND ecw_patient_id IS NOT NULL
-            UNION ALL {" UNION ALL ".join(queries)}
-            ) AS candidates WHERE chart IS NOT NULL AND chart <> '' ORDER BY chart LIMIT %s""",
-            (practices, birth_date, *(scope * len(queries)), limit)).fetchall()
-    return [row["chart"] for row in rows]
+        rows = db.execute("""SELECT DISTINCT ecw_patient_id AS chart FROM staff_patients
+            WHERE practice_id = ANY(%s) AND birth_date = %s AND identity_status = 'confirmed'
+            AND ecw_patient_id IS NOT NULL AND ecw_patient_id <> '' ORDER BY chart LIMIT %s""",
+            (practices, birth_date, limit)).fetchall()
+        charts = {row["chart"] for row in rows}
+        for member, birth in (_case_pair(*paths) for paths in _CASE_PAIRS):
+            if len(charts) >= limit:
+                break
+            found = db.execute(f"""SELECT DISTINCT {chart_path} AS chart FROM insurance_cases
+                WHERE practice_id = ANY(%s) AND expires_at IS NULL AND {_RAW_CASE}
+                AND {member} = %s AND {birth} IN (%s, %s)
+                AND NULLIF({chart_path}, '') IS NOT NULL ORDER BY chart LIMIT %s""",
+                (*scope, limit)).fetchall()
+            charts.update(row["chart"] for row in found)
+    return sorted(charts)[:limit]
 
 
 def intake_candidates(practices: list[str], member: str, dob: str) -> list[dict]:

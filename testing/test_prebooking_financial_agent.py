@@ -305,7 +305,7 @@ def test_conflicting_current_member_offers_secure_card_despite_saved_active_cove
     assert result["offer_patient_card"] is True
     assert result["eligibility_verification"] == "unverified"
     assert result["financial_gaps"] == ["payer_identity_conflict"]
-    assert result["collection"]["amount_cents"] == 0
+    assert result["collection"]["amount_cents"] is None
     assert result["collection"]["estimated_patient_responsibility_cents"] is None
     saved.assert_not_awaited()
 

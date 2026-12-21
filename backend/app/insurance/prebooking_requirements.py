@@ -56,6 +56,11 @@ def route_contains(payer: dict, identifier: str | None) -> bool:
     return identity.normalized(identifier) in route_ids(payer)
 
 
+def same_route(first: dict, second: dict) -> bool:
+    """Treat one route's verified Stedi ID aliases as equivalent submissions."""
+    return route_contains(first, second.get("stediId")) or route_contains(second, first.get("stediId"))
+
+
 def bind_route(payload: dict, payer: dict) -> dict:
     """Keep the returned payer ID, plus the independently verified request route."""
     payload = {key: value for key, value in payload.items() if key != "_prebooking_payer_route"}

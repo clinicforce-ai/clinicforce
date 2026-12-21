@@ -15,7 +15,7 @@ from app.api.schemas.prebooking import (PrebookingContextsResponse, PrebookingEs
                                         PrebookingEstimateResponse, PrebookingPlanRequest, PrebookingPlanResponse)
 from app.core import clinic_store, intake_links_store
 from app.insurance import (commercial, commercial_store, identity, prebooking, prebooking_271,
-                           prebooking_cash, prebooking_ecw, prebooking_identity, prebooking_identity_recovery, prebooking_medicare, prebooking_payer_selection,
+                           prebooking_benefit_review, prebooking_cash, prebooking_ecw, prebooking_identity, prebooking_identity_recovery, prebooking_medicare, prebooking_payer_selection,
                            prebooking_reason, prebooking_recovery, prebooking_requirements, prebooking_runtime, prebooking_unavailable,
                            provider_specialty, stedi, stedi_financial, stedi_payers, visit_estimate)
 from app.insurance.prebooking_collection import _terms, _unresolved_collection, _prospective_collection
@@ -193,11 +193,12 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
     if (not patient_self_service and details["member_id"] and not details["given_name"]
             and (not member_first or prebooking_requirements.missing(details, payer) or prebooking_recovery.unsupported(payer))):
         prebooking_progress.publish("retrieving_identity")
+        require_demographics = bool(prebooking_requirements.missing(details, payer) or prebooking_recovery.unsupported(payer))
         if confirmed_card := staff.get("prebooking_verified_card"):
             identity_resolution = await prebooking_identity_recovery.discover(
-                staff["practice_id"], details, payer, service_date, confirmed_card=confirmed_card)
+                staff["practice_id"], details, payer, service_date, confirmed_card=confirmed_card, allow_demographic_fallback=require_demographics)
         else:
-            identity_resolution = await prebooking_identity_recovery.discover(staff["practice_id"], details, payer, service_date)
+            identity_resolution = await prebooking_identity_recovery.discover(staff["practice_id"], details, payer, service_date, allow_demographic_fallback=require_demographics)
         if identity_resolution.details:
             details.update(identity_resolution.details)
             if identity_resolution.policy:
@@ -214,6 +215,8 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
             details, payer, rendering_npi, api_key, today, service_date,
             allow_discovery=not patient_self_service, discovery_used=discovery_used)
         if prebooking_recovery.unsupported(payer):
+            if identity_resolution and identity_resolution.outcome == "missing":
+                details["offer_patient_card"], details["identity_dependencies"] = True, list(identity_resolution.dependencies)
             return await unavailable("The selected payer does not support real-time Stedi eligibility.",
                                      payer, "NOT_SUPPORTED", reason="payer_unsupported")
     if planning_provisional and details["given_name"] and details["family_name"] and (not patient_self_service or ecw_policy):
@@ -284,7 +287,7 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
             practice_id=staff["practice_id"], rendering_npi=rendering_npi, billing_npi=billing_npi,
             api_key=api_key, service_date=service_date, today=today, inquiry_date=inquiry_date,
             origin_ip_chain=chain, trial_coverage=trial_coverage, discovery_used=discovery_used,
-            can_read_clinic_identity=not patient_self_service and not value.given_name and identity_resolution is None,
+            can_read_clinic_identity=not patient_self_service, provider_context=context, prior_identity=identity_resolution,
             staff_check=not patient_self_service,
             on_start=lambda: prebooking_progress.publish("recovering_eligibility"))
         if isinstance(recovered, tuple):
@@ -344,12 +347,13 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
             "patient_min_cents": None, "patient_max_cents": None, "estimate_status": "needs_review",
             "collection": _unresolved_collection(),
             "recovery_reason": ("payer_identity_conflict" if details.get("_prebooking_payer_identity_conflict") else prebooking_recovery.failure_kind(response)) if coverage["status"] != "active_today" else None,
+            "eligibility_recovery": prebooking_benefit_review.eligibility_recovery_details(details), "identity_dependencies": details.get("identity_dependencies") or [],
             "offer_patient_card": (not patient_self_service and coverage["status"] != "active_today"
-                                   and (details.get("_prebooking_payer_identity_conflict") or failure in {"patient_identity", "dependent_identity"} or not details["given_name"])),
+                                   and prebooking_benefit_review.needs_patient_card(details, failure)),
             "patient_card_clinic_npi": details.get("patient_card_clinic_npi"),
             "patient_question": ("Which insurer and member ID are printed on your current insurance card?"
-                                 if coverage["status"] != "active_today" and (not details["member_id"]
-                                     or prebooking_recovery.codes(payload) & prebooking_recovery.IDENTITY_CODES) else None),
+                                 if coverage["status"] != "active_today" and (not details["member_id"] or (prebooking_recovery.codes(payload) & prebooking_recovery.IDENTITY_CODES
+                                     and prebooking_benefit_review.needs_patient_card(details, failure))) else None),
             "issues": [], "visit_classification": prebooking_office_history.classification(value.visit_type, details, lines)}
     if coverage["status"] == "payer_rejected" and coverage["message"] in {
             "The insurer rejected the submitted member details. Check the insurance card and try again.",

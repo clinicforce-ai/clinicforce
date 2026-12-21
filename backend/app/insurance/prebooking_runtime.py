@@ -33,6 +33,7 @@ TOOLS = {
     "read_clinical_orders": "Read the exact patient-bound dated clinical order and its associated diagnosis for the selected procedure. Do not infer diagnosis from a procedure or benefit qualifier.",
     "read_financial_policy": "Recheck the chart-bound active coverage and other policies for coordination and protections.",
     "read_card_evidence": "Read bound stored cards with the clinic OCR workflow. Card data are identity and routing evidence.",
+    "verify_payer_route": "Verify the selected Stedi payer directory route, medical eligibility support and applicable configured provider enrollment. Correct only verified material request fields.",
     "stedi_eligibility": "Run Stedi eligibility using the verified payer route and authorized rendering or HETS billing provider.",
     "demographic_eligibility": "After two conflicting member-bound replies, use the uniquely verified chart name and date of birth in one payer demographic inquiry; require the exact current chart member in the result.",
     "medicare_surname_inquiry": "Use the documented HETS surname, member ID and DOB search after a correctable subscriber name rejection.",

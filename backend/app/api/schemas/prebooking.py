@@ -333,7 +333,7 @@ class PrebookingCollectionScenario(Model):
 class PrebookingCollection(Model):
     """Automatic insured share or separately labeled clinic collection policy."""
 
-    amount_cents: int | None = Field(ge=0, description="Upfront collection in cents, or null during unfinished or failed technical recovery. Zero is a completed collection instruction.")
+    amount_cents: int | None = Field(ge=0, description="Upfront collection in cents, or null during unfinished recovery, unresolved eligibility or a failed calculation. Zero is a completed collection instruction.")
     estimated_patient_responsibility_cents: int | None = Field(default=None, ge=0,
         description="Complete supported patient estimate in cents. Null when patient responsibility is undetermined, even if the upfront collection decision is $0.")
     basis: str = Field(description="Insured calculation, invariant service share, separately supported copay, authorized refundable advance, billing protection, or explicit clinic deferral basis")
@@ -455,6 +455,7 @@ class PrebookingEstimateResponse(Model):
     self_pay_items: list[dict[str, Any]] = Field(default_factory=list)
     patient_question: str | None = Field(default=None, description="A missing patient fact ClinicForce can act on after electronic recovery.")
     recovery_reason: str | None = Field(default=None, description="Classified payer or visit evidence gap.")
+    eligibility_recovery: dict[str, str] = Field(default_factory=dict, description="Verified route, provider, identity and insurance discovery outcomes after eligibility recovery. No patient identifiers are included.")
     identity_dependencies: list[str] = Field(default_factory=list, description="Exact electronic identity source outcomes, including the live eCW demographic search and Encounter-derived Coverage index, when identity could not be verified.")
     benefit_review: dict | None = Field(default=None, description="Financial resolution, missing fields, scoped accumulator conflicts, provenance of recovered plan rules, and termination reason.")
     place_of_service: str | None = Field(default=None, description="Place of service used to bind the estimate and any payer inquiry.")

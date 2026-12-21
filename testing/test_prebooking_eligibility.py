@@ -1236,8 +1236,8 @@ def test_prebooking_unsupported_stedi_payer_holds_collection_without_270():
         result = reply.json()
         assert result["coverage"]["status"] == "needs_review"
         assert result["cash_reference"] is None
-        assert result["collection"]["amount_cents"] == 0
-        assert result["collection"]["basis"] == "clinic_claim_deferral"
+        assert result["collection"]["amount_cents"] is None
+        assert result["collection"]["basis"] == "eligibility_unresolved"
         assert result["check_ids"] == []
         assert result["next_steps"][0]["why"] == "payer_contact"
         assert result["payer_call"]["missing_information"] == ["payer_unsupported"]
@@ -1269,8 +1269,8 @@ def test_member_and_birth_date_only_do_not_quote_an_unidentified_person():
                     "reason": "New patient evaluation", "visit_type": "new",
                     "selected_services": [{"code": "99204", "units": 1}]})
         assert reply.status_code == 200, reply.text
-        assert reply.json()["collection"]["amount_cents"] == 0
-        assert reply.json()["collection"]["basis"] == "clinic_claim_deferral"
+        assert reply.json()["collection"]["amount_cents"] is None
+        assert reply.json()["collection"]["basis"] == "eligibility_unresolved"
         assert not reply.json()["patient_given_name"]
         assert not reply.json().get("patient_question")
         check.assert_not_awaited()
@@ -1301,8 +1301,8 @@ def test_blank_insurer_explains_why_names_and_insured_share_are_unavailable():
                     "reason": "New patient evaluation", "visit_type": "new",
                     "selected_services": [{"code": "99204", "units": 1}]})
         assert reply.status_code == 200, reply.text
-        assert reply.json()["collection"]["amount_cents"] == 0
-        assert reply.json()["collection"]["basis"] == "clinic_claim_deferral"
+        assert reply.json()["collection"]["amount_cents"] is None
+        assert reply.json()["collection"]["basis"] == "eligibility_unresolved"
         assert reply.json()["network_status"] == "unknown"
         check.assert_not_awaited()
     asyncio.run(run())
@@ -1331,7 +1331,7 @@ def test_prebooking_clinic_lookup_failure_holds_collection():
                     "reason": "New patient evaluation", "visit_type": "new",
                     "selected_services": [{"code": "99204", "units": 1}]})
         assert reply.status_code == 200, reply.text
-        assert reply.json()["collection"]["amount_cents"] == 0
+        assert reply.json()["collection"]["amount_cents"] is None
         PrebookingEstimateResponse.model_validate(reply.json())
     asyncio.run(run())
 
@@ -1361,7 +1361,7 @@ def test_prebooking_credential_lookup_failure_holds_collection():
                     "reason": "New patient evaluation", "visit_type": "new",
                     "selected_services": [{"code": "99204", "units": 1}]})
         assert reply.status_code == 200, reply.text
-        assert reply.json()["collection"]["amount_cents"] == 0
+        assert reply.json()["collection"]["amount_cents"] is None
         PrebookingEstimateResponse.model_validate(reply.json())
     asyncio.run(run())
 
@@ -1799,7 +1799,7 @@ def test_only_matching_current_medical_coverage_is_active():
     assert "patient’s birth date and member ID" in birth_result["message"]
     assert "temporarily unavailable" in prebooking.evaluate(
         {"errors": [{"code": "42"}]}, PERSON, "2026-10-27")["message"]
-    assert "clinic administrator" in prebooking.evaluate(
+    assert "authorization or access restriction" in prebooking.evaluate(
         {"errors": [{"code": "41"}]}, PERSON, "2026-10-27")["message"]
     dependent = response()
     dependent["dependent"] = {"name": {"person": {"firstName": "Pat", "lastName": "Example"}},
@@ -1957,8 +1957,8 @@ def test_named_scenario_without_member_id_does_not_make_a_payer_inquiry_when_ste
                         "selected_services": [{"code": "99203", "units": 1}],
                     })
                     assert result.status_code == 200, result.text
-                    assert result.json()["collection"]["amount_cents"] == 0
-                    assert result.json()["collection"]["decision"] == "deferred"
+                    assert result.json()["collection"]["amount_cents"] is None
+                    assert result.json()["collection"]["decision"] == "unavailable"
                 check.assert_not_called()
     asyncio.run(run())
 
@@ -1995,8 +1995,8 @@ def test_medicare_prebooking_stops_before_payer_when_hets_enrollment_missing():
                     "selected_services": [{"code": "99204", "units": 1}]})
         assert result.status_code == 200
         assert "CMS HETS enrollment" in result.json()["coverage"]["message"]
-        assert result.json()["collection"]["amount_cents"] == 0
-        assert result.json()["collection"]["decision"] == "deferred"
+        assert result.json()["collection"]["amount_cents"] is None
+        assert result.json()["collection"]["decision"] == "unavailable"
         enrolled.assert_awaited_once_with("CMS", context["billing_npi"], "synthetic-key")
         check.assert_not_called()
     asyncio.run(run())
@@ -2253,7 +2253,7 @@ def test_estimate_route_withholds_registration_when_member_dob_cannot_bind_one_p
                 assert "could not match the policy automatically" in reply.json()["coverage"]["message"]
                 assert reply.json()["patient_registration"] is None
                 assert reply.json()["patient_given_name"] == ""
-                assert reply.json()["collection"]["amount_cents"] == 0
+                assert reply.json()["collection"]["amount_cents"] is None
                 assert check.await_count == 1
                 estimate.assert_not_called()
                 check.return_value = {"outcome": "payer_error", "payload": {
@@ -2263,7 +2263,7 @@ def test_estimate_route_withholds_registration_when_member_dob_cannot_bind_one_p
                 assert rejected.json()["coverage"]["status"] == "payer_rejected"
                 assert "could not match a single patient" in rejected.json()["coverage"]["message"]
                 assert rejected.json()["patient_registration"] is None
-                assert rejected.json()["collection"]["amount_cents"] == 0
+                assert rejected.json()["collection"]["amount_cents"] is None
                 estimate.assert_not_called()
     asyncio.run(run())
 
@@ -2331,8 +2331,8 @@ def test_unknown_payer_rejection_includes_code_and_labeled_ai_hypothesis():
         assert result["coverage"]["status"] == "payer_rejected"
         assert "Insurer rejection code 99" in result["coverage"]["message"]
         assert "Likely explanation (AI inference)" in result["coverage"]["message"]
-        assert result["collection"]["amount_cents"] == 0
-        assert result["collection"]["decision"] == "deferred"
+        assert result["collection"]["amount_cents"] is None
+        assert result["collection"]["decision"] == "unavailable"
         assert result["payer_call"]["missing_information"] == ["incomplete_payer_evidence"]
         assert result["next_steps"][0]["why"] == "payer_contact"
         assert "Likely explanation (AI inference)" in result["collection"]["reason"]
@@ -2920,7 +2920,7 @@ def test_original_medicare_resolves_retained_identity_before_fresh_pricing(monke
         if case in {"new", "conflict", "corrupt"}:
             assert not calls and result.patient_given_name == "" and result.offer_patient_card
             assert result.eligibility_verification == "unverified"
-            assert result.collection.decision == "deferred" and result.collection.amount_cents == 0
+            assert result.collection.decision == "unavailable" and result.collection.amount_cents is None
             assert result.collection.estimated_patient_responsibility_cents is None
         else:
             assert calls and all(body["subscriber"].get("name") for body in calls)
