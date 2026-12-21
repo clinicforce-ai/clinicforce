@@ -21,7 +21,8 @@ def _family(value: str) -> str:
         return 'aetna'
     if re.search(r'\b(?:bcbs(?:tx)?|blue cross|blue shield)\b', text, re.I):
         return 'bcbs'
-    if re.match(r'\s*(?:traditional\s+|original\s+)?medicare\b', text, re.I):
+    if (re.match(r'\s*(?:traditional\s+|original\s+)?medicare\b', text, re.I)
+            and not re.search(r'\b(?:advantage|part\s*[cd])\b', text, re.I)):
         return 'medicare'
     return ''
 
@@ -30,9 +31,13 @@ def _matches(label: str, payer_names: list[str]) -> bool:
     family = _family(label)
     if family:
         return any(_family(name) == family for name in payer_names)
-    heading = commercial._key(label)
-    return any(len(key := commercial._key(name)) >= 4 and heading.startswith(key)
-               for name in payer_names)
+    # An unbranded Medicare Advantage header cannot establish the Original
+    # Medicare fee category. Other issuer names need a complete heading token.
+    if re.match(r'\s*medicare\b', label, re.I):
+        return False
+    heading = ' '.join(re.findall(r'[a-z0-9]+', label.casefold()))
+    return any(len(key := ' '.join(re.findall(r'[a-z0-9]+', name.casefold()))) >= 3
+               and (heading == key or heading.startswith(key + ' ')) for name in payer_names)
 
 
 def _column_index(label: str) -> int:

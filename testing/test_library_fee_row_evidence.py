@@ -84,3 +84,10 @@ def test_horizontal_payer_columns_do_not_inherit_unmerged_blanks():
         ['99213', '75.53', '777.77', '81.90']]}
     assert [(r['cell'], r['value']) for r in library_fee_evidence.source_rows([table], ['Aetna'], ['99213'])] == [('B2','75.53')]
     assert [(r['cell'], r['value']) for r in library_fee_evidence.source_rows([table], ['Cigna'], ['99213'])] == [('D2','81.90')]
+
+
+def test_unbranded_medicare_advantage_is_not_original_medicare_and_short_payer_is_exact():
+    table = {'locator': 'Sheet fees', 'rows': [['CPT', 'Medicare Advantage allowed fee', 'HPI allowed fee'],
+                                                ['99213', '97.00', '85.00']]}
+    assert library_fee_evidence.source_rows([table], ['Medicare'], ['99213']) == []
+    assert [(r['cell'],r['value']) for r in library_fee_evidence.source_rows([table], ['HPI'], ['99213'])] == [('C2','85.00')]
