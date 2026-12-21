@@ -187,6 +187,15 @@ export function applyCostRowCopy(
     const coinsuranceRow = rows.find((row) => row.label === 'Coinsurance')
     if (coinsuranceRow) coinsuranceRow.value = '0% specialist office coinsurance'
   }
+  const officeLine = result.price_range?.lines?.[0]
+  if (officeLine?.benefits?.deductible_default_source === 'bcbstx_heritage_family_deductible') {
+    const individual = rows.find((row) => row.label === 'Individual deductible')
+    if (individual) individual.detail = 'The payer returned a family deductible for this visit.'
+    const family = rows.find((row) => row.label === 'Family deductible')
+    if (family && officeLine.calculation?.deductible_cents != null) {
+      family.detail = `${money(officeLine.calculation.deductible_cents)} applied before coinsurance under the payer’s family deductible rule.`
+    }
+  }
   applyBluePpoFamilyQuote(rows, result)
 }
 

@@ -10,6 +10,7 @@ from app.insurance import published_plan_benefits, prebooking_evidence, prebooki
 from app.insurance.prebooking_evidence import ESTIMATION_REFERENCE_BASES
 from app.insurance.network_participation import verified_out_of_network
 from app.insurance.stedi_benefits.linked import merge_linked_medical_oop
+from app.insurance.pricing import family_deductible
 from app.insurance.pricing.epo_office import _apply_bcbstx_epo_office_terms
 
 
@@ -230,6 +231,9 @@ def price_lines(codes: list[dict], rates: list[dict], benefits: dict, rules: dic
             applied['review_reasons'] = [reason for reason in applied.get('review_reasons', [])
                 if reason != 'Confirm the remaining individual out-of-pocket maximum.']
             applied['requires_review'] = bool(applied['review_reasons'])
+        if (stc == '98' and clinical_role == 'consultation' and len(codes) == 1
+                and units == 1 and not code.get('modifiers') and not alternatives and not selection_valid):
+            family_deductible.apply(applied, line_rules)
         out_of_network = benefits.get('network_status') == 'out_of_network'
         matches = [rate for rate in rates if rate['code'] == code['code']
                    and (rate.get('modifier') or '') == ','.join(code.get('modifiers') or [])

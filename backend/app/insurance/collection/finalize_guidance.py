@@ -3,6 +3,7 @@
 from app.insurance import encounter_summary
 from app.insurance.collection import office_only, medicare_dbs_advance, bcbstx_specialist_floor
 from app.insurance.collection.contract_advance import note_bcbstx_fallback
+from app.insurance.pricing.family_deductible import FAMILY_DEFAULT_SOURCE
 
 
 def finalize(result: dict, guidance: dict, review: dict | None, lines: list[dict],
@@ -53,6 +54,21 @@ def finalize(result: dict, guidance: dict, review: dict | None, lines: list[dict
     if (type(guidance.get('amount_cents')) is int and guidance['amount_cents'] > 0
             and any((line.get('benefits') or {}).get(key) == 'family_fallback'
                     for line in lines for key in ('deductible_balance_scope', 'oop_balance_scope'))):
+        policy = result.get('collection_policy') or {}
+        if (safe and len(lines) == 1 and not note
+                and guidance['basis'] in {'anticipated_services', 'patient_obligations'}
+                and result.get('nmct_bcbstx_refundable_advance_enabled') is True
+                and (result.get('stedi_payer') or {}).get('id') == 'QDTRP'
+                and (result.get('price_range') or {}).get('complete') is True
+                and lines[0].get('allowed_basis') in {'clinic_contract', 'bcbstx_rate_fallback'}
+                and str(lines[0].get('rate_source') or '').startswith('library:')
+                and policy.get('mode') == 'collect_supported_advance'
+                and all(policy.get(key) for key in ('approved_by', 'approved_at', 'reference'))
+                and (lines[0].get('benefits') or {}).get('deductible_default_source') == FAMILY_DEFAULT_SOURCE):
+            guidance['reason'] += (' The payer states that the family deductible applies unless otherwise indicated; '
+                                   'no specialist-office exception was returned. This is a refundable advance. '
+                                   'Apply the payment to the claim and refund any excess.')
+            return guidance
         reconciled_family_limit = all(
             (terms := line.get('benefits') or {}).get('deductible_balance_scope') != 'family_fallback'
             and (terms.get('oop_balance_scope') != 'family_fallback' or

@@ -96,7 +96,7 @@ async def saved_previsit(case_id: str, request: _api.Request) -> dict:
     and 20% coinsurance on each CPT but no individual balances, saved reads may
     return an automatic deductible-first refundable quote with collection_rule.mode
     blue_ppo_family_deductible_quote. Payments are subtracted; no staff lookup is
-    needed, and the processed claim controls final share.
+    needed, and the processed claim controls final share. For a booked SF HDHP HERITAGE specialist office E/M, the explicit payer family deductible default and same-plan individual OOP cap enable the same calculation when no specialist exception applies and the approved clinic advance policy permits it.
     An unlinked payer-reported zero individual out-of-pocket balance sets
     collection_guidance.unconfirmed_zero_oop and withholds a positive advance.
     A linked, applicable zero balance can return basis out_of_pocket_limit
