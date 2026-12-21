@@ -316,7 +316,8 @@ async def recent_receipts(details: dict, payer: dict, api_key: str, allowed_npis
     cohorts = {}
     attempts = []
     alias_rows = []
-    search_alias = not route_day_only and prebooking_medicare_alias.names_needed(details)
+    search_alias = (not route_day_only and (not payer or stedi_payers.original_medicare_route(payer))
+                    and prebooking_medicare_alias.names_needed(details))
     try:
         params = {'pageSize': 100}
         async with httpx.AsyncClient(timeout=httpx.Timeout(4, connect=2), headers={'Authorization': api_key}) as reader:

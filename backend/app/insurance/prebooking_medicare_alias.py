@@ -36,9 +36,14 @@ def candidate(payload: dict, details: dict) -> dict | None:
         return None
     # The documented identifier fields are identity evidence even if the payer
     # omitted a Medicare plan label. They cannot establish current entitlement.
-    aliases = prebooking_secondary.medicare_member_identifiers(payload, bound, require_public_program=False)
+    aliases = prebooking_secondary.medicare_member_identifiers(payload, bound, require_public_program=False,
+                                                               include_related_sources=False)
     aliases |= prebooking_271.raw_medicare_aliases(payload, bound, provider)
-    if {identity.normalized(value) for value in aliases} != {identity.normalized(details["member_id"])}:
+    normalized = {identity.normalized(value) for value in aliases}
+    expected = identity.normalized(details["member_id"])
+    if expected in normalized and len(normalized) != 1:
+        raise ValueError("Conflicting Medicare identifier evidence for this patient.")
+    if normalized != {expected}:
         return None
     if any(details.get(field) and identity.normalized(details[field]) != identity.normalized(bound[field])
            for field in ("given_name", "family_name")):
@@ -61,7 +66,17 @@ def retained_matches(practices: list[str], details: dict) -> list[dict]:
         payload = object_store.verified_json(row["object_key"], row["digest"])
         if payload is None:
             raise RuntimeError("The retained alternate policy evidence could not be verified.")
+        subscriber = payload.get("subscriber") or {}
+        if (not row.get("original_member") or identity.normalized(row["original_member"]) != identity.normalized(subscriber.get("memberId"))
+                or identity.birth_date(row.get("original_dob")) != details["birth_date"]
+                or not row.get("original_provider") or row["original_provider"] != (payload.get("provider") or {}).get("npi")
+                or not row.get("original_payer") or identity.normalized(row["original_payer"]) not in
+                    {identity.normalized(payload.get("payerId")), *prebooking_requirements.bound_route_ids(payload)}):
+            continue
         if found := candidate(payload, details):
+            if any(row.get(key) and identity.normalized(row[key]) != identity.normalized(found[field])
+                   for key, field in (("original_first", "given_name"), ("original_last", "family_name"))):
+                continue
             matches.append(found)
     collection_event("prebooking_recovery_attempt", stage="identity", source="medicare_alias_retained",
                      outcome="matched" if matches else "missing", count=len(matches))

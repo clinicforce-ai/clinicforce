@@ -314,7 +314,8 @@ def test_dated_route_only_receipt_cannot_supply_unmatched_financial_scope(monkey
     ('subscriber', 'wrong_dob'),
     ('plan', 'wrong_request_dob'), ('plan', 'wrong_provider'), ('benefit', 'wrong_member'),
     ('plan', 'conflicting_alias'), ('subscriber', 'wrong_mbi'), ('plan', 'payer_rejection'),
-    ('raw', 'conflicting_alias'), ('raw', 'related_entity_alias'),
+    ('raw', 'conflicting_alias'), ('raw', 'related_entity_alias'), ('plan', 'selected_commercial'),
+    ('plan', 'nested_only_alias'),
 ])
 def test_manager_recovers_medicare_names_from_a_different_policy_without_reusing_benefits(monkeypatch, source, defect):
     import httpx
@@ -352,6 +353,9 @@ def test_manager_recovers_medicare_names_from_a_different_policy_without_reusing
     if defect == 'conflicting_alias': payload['subscriber']['additionalInformation'] = {'mbi': '2AA2DD3CC45'}
     if defect == 'wrong_mbi': payload['subscriber']['additionalInformation'] = {'mbi': '2AA2DD3CC45'}
     if defect == 'payer_rejection': payload['errors'] = [{'code': '73'}]
+    if defect == 'nested_only_alias':
+        payload['_service_payloads'] = {'98': {**payload}}
+        del payload['planInformation']
     def handle(request):
         assert request.method == 'GET'
         if request.url.path.endswith('/v4/request'):
@@ -364,7 +368,8 @@ def test_manager_recovers_medicare_names_from_a_different_policy_without_reusing
     init = httpx.AsyncClient
     monkeypatch.setattr(evidence.httpx, 'AsyncClient', lambda **kwargs: init(transport=httpx.MockTransport(handle), **kwargs))
     monkeypatch.setattr(evidence.stedi_payers, 'search_payer', AsyncMock(return_value=cms))
-    found = asyncio.run(evidence.recent_receipts(details, cms, 'key', {npi}, npi=npi, billing_npi=npi))
+    found = asyncio.run(evidence.recent_receipts(details, SELECTED if defect == 'selected_commercial' else cms,
+                                                'key', {npi}, npi=npi, billing_npi=npi))
     if defect and defect != 'metadata_dob_missing':
         assert found is None
     else:
@@ -384,7 +389,10 @@ def test_clinic_identity_recovers_embedded_mbi_in_checksum_verified_saved_271(mo
         'memberId': 'OTHERPOLICY123', 'dateOfBirth': details['birth_date'],
         'name': {'person': {'firstName': 'Jane', 'lastName': 'Example'}},
         'additionalInformation': {'mbi': details['member_id']}}, 'plans': [{}]}
-    row = {'practice_id': 'clinic', 'id': 'retained-case', 'object_key': 'clinic-owned', 'digest': 'digest'}
+    row = {'practice_id': 'clinic', 'id': 'retained-case', 'object_key': 'clinic-owned', 'digest': 'digest',
+           'original_member': 'OTHERPOLICY123', 'original_dob': details['birth_date'],
+           'original_provider': '1234567893', 'original_payer': 'OLDMA',
+           'original_first': 'Jane', 'original_last': 'Example'}
     monkeypatch.setattr(store, 'historical_responses', lambda *_: [])
     monkeypatch.setattr(store, 'historical_birth_responses', lambda practices, dob: [row] if practices == ['clinic'] and dob == details['birth_date'] else [])
     monkeypatch.setattr(object_store, 'owns_staff_document', lambda key, practice, case: (key, practice, case) == ('clinic-owned', 'clinic', 'retained-case'))
@@ -398,3 +406,8 @@ def test_clinic_identity_recovers_embedded_mbi_in_checksum_verified_saved_271(mo
     # The candidate cannot acquire old payer, member or financial fields.
     assert prebooking_medicare_alias.candidate(payload, {**details, 'birth_date': '1980-01-02'}) is None
     assert prebooking_medicare_alias.candidate(payload, {**details, 'given_name': 'Different'}) is None
+    for field, value in (('original_member', 'WRONG'), ('original_dob', '1980-01-02'),
+                         ('original_provider', '1234567890'), ('original_payer', 'WRONG'),
+                         ('original_first', 'Different')):
+        monkeypatch.setattr(store, 'historical_birth_responses', lambda *_: [{**row, field: value}])
+        assert prebooking_medicare_alias.retained_matches(['clinic'], details) == []

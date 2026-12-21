@@ -223,15 +223,18 @@ def medicare_member_identifier(payload: dict, details: dict) -> str | None:
     return next(iter(identifiers)) if len(identifiers) == 1 else None
 
 
-def medicare_member_identifiers(payload: dict, details: dict, *, require_public_program: bool = True) -> set[str]:
+def medicare_member_identifiers(payload: dict, details: dict, *, require_public_program: bool = True,
+                               include_related_sources: bool = True) -> set[str]:
     """Read all distinct, documented Medicare identifiers for a bound person."""
     from app.insurance.prebooking_requirements import _MBI
     from app.insurance.prebooking_cash import public_program_reported
 
-    sources = [payload, *(payload.get("_service_payloads") or {}).values(),
-               *(payload.get("_procedure_payloads") or {}).values()]
-    if isinstance(payload.get("_prebooking_protection_payload"), dict):
-        sources.append(payload["_prebooking_protection_payload"])
+    sources = [payload]
+    if include_related_sources:
+        sources.extend((payload.get("_service_payloads") or {}).values())
+        sources.extend((payload.get("_procedure_payloads") or {}).values())
+        if isinstance(payload.get("_prebooking_protection_payload"), dict):
+            sources.append(payload["_prebooking_protection_payload"])
     identifiers = set()
     for source in sources:
         if (not prebooking.matches_identity(source, details) or commercial.eligibility_errors(source)

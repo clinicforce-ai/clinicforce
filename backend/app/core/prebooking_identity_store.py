@@ -135,8 +135,17 @@ def historical_birth_responses(practices: list[str], dob: str) -> list[dict]:
         db.execute("SET LOCAL statement_timeout = '2500ms'")
         return db.execute(f"""SELECT practice_id, id,
             workflow_json::jsonb->>'previsit_raw_object_key' AS object_key,
-            workflow_json::jsonb->>'previsit_raw_sha256' AS digest
+            workflow_json::jsonb->>'previsit_raw_sha256' AS digest,
+            workflow_json::jsonb #>> '{{previsit_context,inputs,coverage,member_id}}' AS original_member,
+            workflow_json::jsonb #>> '{{previsit_context,inputs,coverage,patient_birth_date}}' AS original_dob,
+            workflow_json::jsonb #>> '{{previsit_context,inputs,coverage,patient_first}}' AS original_first,
+            workflow_json::jsonb #>> '{{previsit_context,inputs,coverage,patient_last}}' AS original_last,
+            workflow_json::jsonb #>> '{{previsit_context,payer_id}}' AS original_payer,
+            COALESCE(workflow_json::jsonb #>> '{{previsit_context,result,enrollment,provider_npi}}',
+                     workflow_json::jsonb #>> '{{previsit_context,inputs,rendering_provider,npi}}',
+                     workflow_json::jsonb #>> '{{previsit_context,source,rendering_provider,npi}}') AS original_provider
             FROM insurance_cases WHERE practice_id = ANY(%s) AND expires_at IS NULL AND {_RAW_CASE}
+                AND workflow_json::jsonb #>> '{{previsit,request_state}}' = 'complete'
                 AND ({predicate}) LIMIT %s""",
             (practices, *((dob, dob.replace("-", "")) * len(births)), MAX_CANDIDATES + 1)).fetchall()
 
