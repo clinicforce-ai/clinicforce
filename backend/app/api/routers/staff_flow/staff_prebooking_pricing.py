@@ -6,7 +6,7 @@ from app.insurance import (commercial, cpt_rules, identity, network_participatio
                            visit_estimate)
 from app.insurance.prebooking_collection import _terms, _unresolved_collection, _prospective_collection
 from app.insurance.prebooking_reason import append_estimate_issues
-from app.insurance import prebooking_saved_financials, prebooking_secondary
+from app.insurance import prebooking_saved_financials, prebooking_secondary, prebooking_scenarios
 from psycopg import Error as DatabaseError
 from app.insurance.stedi_benefits.payer_order import (reported_medicare_part_b_secondary,
                                                      reported_secondary_payer)
@@ -457,6 +457,7 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
             "collection_blocker": operational_blocker,
             "estimate_status": "conditional" if snapshot_accepted or reference_ready or ready and (contract_gap == "clinic_rate" or price.get("conditional") or collection.get("basis") == "refundable_reference_advance" or "diagnosis_applicability" in gaps or original_medicare and not assigned) else "priced" if ready else "needs_review",
             "issues": issues[:20]}
+    prebooking_scenarios.project_conditional_range(estimate)
     if collection.get("amount_cents") is None:
         apply_independent_office_component(estimate, practice_id, details, context, payer, provider,
                                            payload, service_date, lines,

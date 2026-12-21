@@ -70,6 +70,8 @@ def plan_type(payload: dict) -> str | None:
         words = set(re.findall(r"[A-Z0-9]+", str(row.get("insuranceType") or row.get("insuranceTypeCode") or "").upper()))
         found = words & {"PPO", "HMO", "EPO", "POS"}
         types.update(found)
+    if not types and (commercial.plan_details(payload) or {}).get("verified_card_network") == "BlueCard PPO":
+        return "PPO"
     return next(iter(types)) if len(types) == 1 else None
 
 

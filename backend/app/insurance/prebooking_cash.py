@@ -286,7 +286,7 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
                 collection.update(amount_cents=oon_deposit, basis="refundable_clinic_deposit", components=None,
                     reason="Collect the clinic-approved refundable reference advance for this planned out-of-network physician-office visit. Disclose the nonparticipating status to the patient before payment. Apply the deposit to the processed claim and refund any excess.")
                 return finish()
-        if scenario and not (protected or payer_protected or met_oop or advance_proof) and (
+        if scenario and not (protected or payer_protected or met_oop) and (not advance_proof or scenario.get("basis") == "contracted") and (
                 not blocker or scenario.get("partial_service_coverage") and blocker == "ClinicForce could not establish coverage for every planned service."):
             if decision := prebooking_scenarios.collection_amount(scenario, selected):
                 collection.update(decision)

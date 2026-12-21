@@ -1504,3 +1504,10 @@ def test_cigna_open_access_plus_diagnostics_do_not_require_published_precertific
         for code in ('64612', '64615', 'J0585'):
             decision = published._published_rule('authorization', result, context, ['Open Access Plus'], {code})
             assert decision['status'] == 'Required'
+
+
+def test_bluecard_signed_clause_accepts_pdf_line_breaks_but_requires_both_commitments():
+    from app.insurance.group_contract_support import _signed_bluecard_clause
+    clause = "BlueCard. Provider acknowledges\n and agrees that Provider will provide or\narrange for Covered Services under the program."
+    assert _signed_bluecard_clause({"pages": [{"text": clause}]}) == "Page 1, BlueCard participation clause"
+    assert _signed_bluecard_clause({"pages": [{"text": clause.replace("provide or\narrange", "consider")}]}) is None

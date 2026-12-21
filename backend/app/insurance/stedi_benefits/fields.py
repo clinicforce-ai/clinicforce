@@ -11,6 +11,8 @@ def _deductible_message(note: str) -> bool | None:
     text = note.strip().rstrip('.').casefold()
     if re.fullmatch(r'(?:deductible (?:does not apply|waived)|no deductible|not subject to deductible|copay (?:applies )?before deductible)', text):
         return False
+    if text == "deductible applies to all benefits unless otherwise indicated":
+        return True
     if re.fullmatch(r'(?:(?:\$[\d,.]+ )?copay(?:ment)? )?(?:applies )?(?:after deductible(?: is met)?|subject to deductible|deductible applies)', text):
         return True
     return None
@@ -299,7 +301,7 @@ def plan_details(payload: dict) -> dict:
             "group_name": str((additional.get('group') or {}).get('name') or '').strip() or None,
             "verification_payer": ({'name': verifier[0], 'payer_id': verifier[1],
                                      'evidence_path': verifying_parties[verifier]} if verifier else None),
-            "network_names": network_names, "source": "Stedi",
+            "network_names": network_names, "source": "Stedi", "verified_card_network": "BlueCard PPO" if verifier and payload.get("_prebooking_card_bluecard_ppo") in ("ecw_card_visible", "uploaded_card") else None,
             "identified_product": fep_product,
             "product_evidence": ({'plan': 'plans[0].name',
                                   'enrollment': 'subscriber.additionalInformation.group.number'

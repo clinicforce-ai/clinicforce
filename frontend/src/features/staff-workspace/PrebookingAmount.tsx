@@ -21,6 +21,7 @@ export default function PrebookingAmount({
   decision,
   responsibility,
   conditionalResponsibility,
+  conditionalRange,
   eligibility,
   scenario,
   collectionBasis,
@@ -31,6 +32,7 @@ export default function PrebookingAmount({
   decision?: CollectionDecision
   responsibility?: number | null
   conditionalResponsibility?: number | null
+  conditionalRange?: [number, number] | null
   eligibility?: EligibilityVerification
   scenario?: PrebookingEstimate['collection']['scenario']
   collectionBasis?: string
@@ -96,6 +98,12 @@ export default function PrebookingAmount({
           Final liability remains unverified.
         </small>
       )}
+      {!staffDecisionLabel && conditionalRange && (
+        <small>
+          Conditional patient share {currency.format(conditionalRange[0] / 100)}–
+          {currency.format(conditionalRange[1] / 100)}. Final liability remains unverified.
+        </small>
+      )}
       {!staffDecisionLabel && deferred && responsibility != null && (
         <small>Estimated patient share {currency.format(responsibility / 100)}</small>
       )}
@@ -121,7 +129,31 @@ export default function PrebookingAmount({
 const benefitMoney = (cents: number | null | undefined) =>
   cents == null ? 'No confirmed amount for this visit' : currency.format(cents / 100)
 
-export function BenefitTerms({ terms }: { terms: PrebookingTerms }) {
+export function BenefitTerms({
+  terms,
+  network,
+}: {
+  terms: PrebookingTerms
+  network: PrebookingEstimate['network_status']
+}) {
+  const deductible = terms.accumulator_evidence?.deductible?.[network]
+  const family = deductible?.family
+  const individual = deductible?.individual
+  const familyReported = family && (family.annual_cents != null || family.remaining_cents != null)
+  const householdUnresolved = ['family_rule_unverified', 'conflict'].includes(
+    terms.deductible_balance_scope ?? '',
+  )
+  const familyOnly =
+    familyReported &&
+    householdUnresolved &&
+    individual?.annual_cents == null &&
+    individual?.remaining_cents == null
+  const familySelected = terms.deductible_balance_scope === 'aggregate'
+  const familyOop = terms.accumulator_evidence?.oop?.[network]?.family
+  const showFamilyOop =
+    terms.oop_scope !== 'family' &&
+    familyOop &&
+    (familyOop.annual_cents != null || familyOop.remaining_cents != null)
   return (
     <dl className="prebooking-benefits">
       <div>
@@ -137,13 +169,51 @@ export function BenefitTerms({ terms }: { terms: PrebookingTerms }) {
         </dd>
       </div>
       <div>
-        <dt>Annual deductible</dt>
-        <dd>{benefitMoney(terms.deductible_annual_cents)}</dd>
+        <dt>{familySelected || familyOnly ? 'Family annual deductible' : 'Annual deductible'}</dt>
+        <dd>
+          {benefitMoney(
+            familySelected || familyOnly
+              ? (family?.annual_cents ?? terms.deductible_annual_cents)
+              : householdUnresolved
+                ? (individual?.annual_cents ?? terms.deductible_annual_cents)
+                : terms.deductible_annual_cents,
+          )}
+        </dd>
       </div>
       <div>
-        <dt>Deductible remaining</dt>
-        <dd>{benefitMoney(terms.deductible_remaining_cents)}</dd>
+        <dt>
+          {familySelected || familyOnly ? 'Family deductible remaining' : 'Deductible remaining'}
+        </dt>
+        <dd>
+          {benefitMoney(
+            familySelected || familyOnly
+              ? (family?.remaining_cents ?? terms.deductible_remaining_cents)
+              : householdUnresolved
+                ? (individual?.remaining_cents ?? terms.deductible_remaining_cents)
+                : terms.deductible_remaining_cents,
+          )}
+        </dd>
       </div>
+      {familyReported && !familySelected && !familyOnly && (
+        <>
+          <div>
+            <dt>Family annual deductible</dt>
+            <dd>{benefitMoney(family.annual_cents)}</dd>
+          </div>
+          <div>
+            <dt>Family deductible remaining</dt>
+            <dd>{benefitMoney(family.remaining_cents)}</dd>
+          </div>
+        </>
+      )}
+      {familyReported && householdUnresolved && (
+        <div>
+          <dt>Deductible applicability</dt>
+          <dd>
+            Family amounts reported by the payer. The governing household rule remains unconfirmed.
+          </dd>
+        </div>
+      )}
       <div>
         <dt>
           {terms.oop_scope === 'family'
@@ -160,6 +230,18 @@ export function BenefitTerms({ terms }: { terms: PrebookingTerms }) {
         </dt>
         <dd>{benefitMoney(terms.oop_remaining_cents)}</dd>
       </div>
+      {showFamilyOop && (
+        <>
+          <div>
+            <dt>Family annual out-of-pocket max</dt>
+            <dd>{benefitMoney(familyOop.annual_cents)}</dd>
+          </div>
+          <div>
+            <dt>Family out-of-pocket remaining</dt>
+            <dd>{benefitMoney(familyOop.remaining_cents)}</dd>
+          </div>
+        </>
+      )}
       {terms.separate_copay_limit && (
         <>
           <div>

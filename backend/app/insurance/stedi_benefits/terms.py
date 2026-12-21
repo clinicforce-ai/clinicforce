@@ -260,6 +260,18 @@ def _tier_specific_deductible_anchors(row: dict, wanted: list[tuple[int, dict]])
             and not _benefit_notes([candidate.get('messages'), candidate.get('additionalInformation')])]
 
 
+def blanket_family_deductible_rows(entries, payload, accepted_networks):
+    """Carry the payer's explicit medical family-wide applicability statement separately from balances."""
+    supplementary = separate_supplementary_plan(payload)
+    return [(1, row) for row in entries if row.get('code') == 'C'
+            and str(row.get('coverageLevelCode') or row.get('coverageLevel') or '').upper() in {'FAMILY', 'FAM'}
+            and set(row.get('serviceTypeCodes') or []) == {'30'} and not _procedure(row)
+            and _network_indicator(row) in accepted_networks
+            and (not supplementary or oop_plan_association(row, payload) == 'medical')
+            and any(note.strip().rstrip('.').casefold() == 'deductible applies to all benefits unless otherwise indicated'
+                    for note in _benefit_notes([row.get('messages'), row.get('additionalInformation')]))]
+
+
 def deductible_applicability_signals(wanted, copay, coinsurance, procedure_code, service_type_code, office):
     """Resolve explicit applicability and uncertain conditions at their applicable scope."""
     waived_rows = [row for _, row in wanted if office and row.get('code') == 'F' and any(
@@ -287,7 +299,9 @@ def deductible_applicability_signals(wanted, copay, coinsurance, procedure_code,
             for note in _benefit_notes([row.get('messages'), row.get('additionalInformation')]):
                 for label in note.split(';'):
                     applies = _deductible_message(label)
-                    if applies is not None and (row.get('code') != 'C' or specificity >= 2):
+                    blanket = (label.strip().rstrip('.').casefold() == 'deductible applies to all benefits unless otherwise indicated'
+                               and set(row.get('serviceTypeCodes') or []) == {'30'} and not _procedure(row))
+                    if applies is not None and (row.get('code') != 'C' or specificity >= 2 or blanket):
                         deductible_signals.append((applies, row))
                     elif _deductible_uncertain_message(label):
                         uncertain_deductible_rows.append(row)

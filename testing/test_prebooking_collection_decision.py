@@ -321,3 +321,13 @@ def test_conditional_reference_is_not_complete_patient_liability(monkeypatch):
     assert result['collection']['estimated_patient_responsibility_cents'] is None
     assert _patient_view(result, 'Example')['conditional_patient_share_cents'] == 12345
     assert result['patient_min_cents'] == result['patient_max_cents'] == 12345
+
+
+def test_patient_view_preserves_conditional_range_and_separate_arrival_amount():
+    from app.api.routers.patient_prebooking import _patient_view
+    result = {'estimate_status': 'conditional', 'patient_min_cents': 2000, 'patient_max_cents': 10000,
+              'collection': {'decision': 'deposit', 'amount_cents': 2000, 'estimated_patient_responsibility_cents': None}}
+    view = _patient_view(result, 'Example')
+    assert view['amount_cents'] == 2000
+    assert view['conditional_patient_share_range_cents'] == (2000, 10000)
+    assert view['estimated_patient_responsibility_cents'] is None

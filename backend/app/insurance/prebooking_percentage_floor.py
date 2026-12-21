@@ -64,7 +64,6 @@ def percentage_line_floor(terms: dict, line: dict, rules: dict, upper: int) -> d
             or terms.get('network_status') != 'in_network' or terms.get('active') is not True
             or type(terms.get('copay_cents')) is not int or terms['copay_cents'] != 0
             or not terms.get('copay_id') or not terms.get('coinsurance_id')
-            or str(terms.get('copay_period') or '').upper() not in {'VISIT', '27', 'DAY', '7', 'SERVICE', 'PROCEDURE'}
             or any(terms.get(key) for key in ('has_secondary', 'reported_secondary_payer', 'resolved_secondary',
                 'excluded_service_evidence_ids', 'historical_only', 'unresolved_limit_ids', 'diagnosis_unverified_ids'))
             or terms.get('qmb_status') == 'protected'

@@ -263,7 +263,7 @@ def _published_rule(kind: str, result: dict, context: dict, plans: list[str], co
         and str(context.get('pos') or '') == '11' and names & BCBSTX_PAYER_NAMES
         and len(plans) == 1 and (len(exact) == 1 and re.search(r'\bPPO\b', plans[0], re.I)
             and re.search(r'\b(?:ALTNET|BlueCard)\b', plans[0], re.I)
-            or kind == 'referral' and _key(plans[0]) in {'preferredproviderorgppo', 'preferredproviderorganizationppo'})
+            or kind == 'referral' and (_key(plans[0]) in {'preferredproviderorgppo', 'preferredproviderorganizationppo'} or (benefits.get('plan_details') or {}).get('verified_card_network') == 'BlueCard PPO'))
         and bool((benefits.get('plan_details') or {}).get('verification_payer')))
     prudent_buyer_99203 = (in_network and office and codes == {'99203'}
         and str(context.get('pos') or '') == '11' and bool(context.get('rendering_npi'))

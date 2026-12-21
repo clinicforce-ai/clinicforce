@@ -34,6 +34,7 @@ type Decision = {
   decision: CollectionDecision
   estimated_patient_responsibility_cents?: number | null
   conditional_patient_share_cents?: number | null
+  conditional_patient_share_range_cents?: [number, number] | null
   eligibility_verification?: EligibilityVerification
   message: string
   question?: string
@@ -208,6 +209,7 @@ export default function PatientPrebooking({ clinicNpi }: { clinicNpi: string }) 
           decision={completedResult.decision}
           responsibility={completedResult.estimated_patient_responsibility_cents}
           conditionalResponsibility={completedResult.conditional_patient_share_cents}
+          conditionalRange={completedResult.conditional_patient_share_range_cents}
           eligibility={completedResult.eligibility_verification}
         />
       )}

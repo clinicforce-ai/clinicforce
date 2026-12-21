@@ -169,7 +169,7 @@ _QUESTIONS = {
     "cost_sharing": ("Which benefit tier applies to this provider and location, and what copay and coinsurance apply to each service? Do they apply together, in which order, and once per visit or per service?",),
     "deductible": ("Does the deductible apply to each service? What balances remain, and which individual or family accumulator controls?",),
     "out_of_pocket": ("Which out-of-pocket cap applies to each charge, what remains, and are the individual and family thresholds embedded?",),
-    "clinic_rate": ("What is the applicable contracted allowance for these CPTs, provider, POS, modifiers and date, or the payer’s member-specific cost estimate? Does the deductible apply to the office service?",),
+    "clinic_rate": ("What is the applicable contracted allowance for these CPTs, provider, POS, modifiers and date, or the payer’s member-specific cost estimate?",),
     "payer_allowance": ("What is the applicable out-of-network allowance per CPT, modifier, POS and unit, and may the provider balance bill?",),
     "medicare_advantage_eligibility": ("Which active Medicare Advantage product, member ID, effective dates and provider network apply to this visit?",
                                       "What cost sharing or remaining deductible and out-of-pocket balance applies, and is a referral or authorization required?"),
@@ -223,7 +223,13 @@ def _scoped_financial_questions(result: dict, key: str) -> list[str]:
             elif terms.get("coinsurance_percent") is not None and terms.get("copay_cents") is None:
                 text = "Does a copay apply in addition to the reported coinsurance, and is it per visit or per procedure?"
         elif key == "deductible":
-            if terms.get("deductible_applicability") == "APPLIES" and terms.get("deductible_remaining_cents") is None:
+            family = ((terms.get("accumulator_evidence") or {}).get("deductible") or {}).get(
+                terms.get("network_status"), {}).get("family", {})
+            if (terms.get("deductible_balance_scope") == "family_rule_unverified"
+                    and not family.get("conflict") and type(family.get("remaining_cents")) is int):
+                remaining = family["remaining_cents"] / 100
+                text = f"The payer reported ${remaining:,.2f} remaining on the family deductible. Is the deductible aggregate or embedded, and if embedded, what individual remaining balance governs?"
+            elif terms.get("deductible_applicability") == "APPLIES" and terms.get("deductible_remaining_cents") is None:
                 text = "What applicable deductible balance remains, and does the individual or family balance control?"
             elif type(terms.get("deductible_remaining_cents")) is int and terms.get("deductible_applicability") == "UNKNOWN":
                 text = "Does the reported remaining deductible apply to the selected service?"

@@ -261,6 +261,8 @@ def _bound_card(card: dict, details: dict, payer: dict) -> dict:
     result = {"status": "matched" if identifier else "card_plan_identifier_missing",
               "cms_plan_id": identifier, "source": card.get("source") or "card",
               "card_financial_conflict": financial_conflict}
+    if fields.get("medical_network") == "BlueCard PPO":
+        result["bound_bluecard_ppo"] = True
     if specialist and not any(fields.get(key) for key in ("coinsurance", "deductible")):
         result["bound_specialist_copay_cents"] = int(specialist[1]) * 100 + int(specialist[2] or 0)
     return result
@@ -374,3 +376,77 @@ async def from_card(practice_id: str, details: dict, payer: dict, service_date: 
             if alternate.get("cms_plan_id") or alternate.get("card_financial_conflict"):
                 return alternate
     return found
+
+
+def _bluecard_network_on_bound_page(text: str, details: dict, payer: dict, home: dict) -> bool:
+    """Read the exact printed network label and identity from one current card page."""
+    from app.insurance import stedi_payers, v1_sources
+
+    member = identity.normalized(details.get("member_id"))
+    if not member or not member.isascii() or not _name_visible(text, details):
+        return False
+    member_pattern = r"(?<![A-Za-z0-9])" + r"[\s-]*".join(map(re.escape, member)) + r"(?![A-Za-z0-9])"
+    if not re.search(member_pattern, text, re.I):
+        return False
+    if not re.search(r"\bMedical\s+Network\s*[:\-]?\s*Blue\s*Card\s+PPO\b", text, re.I):
+        return False
+    fields, _ = v1_sources.card_fields([(1, text)])
+    printed_payer = fields.get("payer")
+    return (not fields.get("birth_date") or identity.birth_date(fields["birth_date"]) == details.get("birth_date")) and (
+        not printed_payer or prebooking_ecw.matches_payer(printed_payer, payer)
+        or stedi_payers._same_name(printed_payer, home.get("name") or "", []))
+
+
+async def corroborate_bluecard_network(practice_id: str, details: dict, payer: dict, payload: dict,
+                                        day: str, registered: dict | None, lines: list[dict], *, portal: bool) -> dict:
+    """Resolve a missing BlueCard product type from a verified current card, after active eligibility."""
+    import asyncio
+    from app.api.routers.commercial_flow import commercial_previsit_card_hints
+    from app.insurance.ecw.ecw_card_packets import CARD_INSPECTION_LOCK
+    from app.insurance import ecw_backend, prebooking, prebooking_requirements, prebooking_runtime, v1_sources
+    from app.logs.collection_audit import collection_event
+    from psycopg import Error as DatabaseError
+
+    home = commercial.plan_details(payload).get("verification_payer") or {}
+    if (portal or not network_participation.is_nmct_practice(practice_id) or not home.get("evidence_path")
+            or prebooking.plan_type(payload) or not prebooking_requirements.route_contains(payer, "84980")
+            or not lines or any(not row.get("code", "").startswith("992") for row in lines)
+            or not prebooking.matches_identity(payload, details)
+            or prebooking.evaluate(payload, details, day)["status"] != "active_today"):
+        return payload
+
+    def inspect(contents):
+        with CARD_INSPECTION_LOCK:
+            return any(_bluecard_network_on_bound_page(text, details, payer, home)
+                       for content in contents for _, text in v1_sources.read_pages(content, 2, high_resolution_card=True))
+
+    async def current_card():
+        try:
+            policy = registered if registered and registered.get("service_date") == day else None
+            if not policy and ecw_backend.configured():
+                policy = await prebooking_ecw._demographic_policy(details, None, day)
+            chart = ((policy or {}).get("source") or {}).get("_patient_id")
+            if chart and identity.normalized(policy.get("member_id")) == identity.normalized(details.get("member_id")):
+                cards = commercial_previsit_card_hints._latest_ecw_card_set(await ecw_backend.insurance_cards(chart, include_bytes=True))
+                contents = [item.get("_content") for item in cards]
+                if 1 <= len(contents) <= 2 and all(isinstance(content, bytes) and len(content) <= 10_000_000 for content in contents):
+                    if await run_in_threadpool(inspect, contents):
+                        return "ecw_card_visible"
+        except (DatabaseError, httpx.HTTPError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
+            pass
+        # Existing uploaded OCR evidence remains useful without an eCW chart.
+        patient = await run_in_threadpool(prebooking_ecw._linked_patient, practice_id, details, None, True)
+        if patient and patient.get("id"):
+            card = await commercial_previsit_card_hints._read_card_hints(
+                {"practice_id": practice_id, "patient_id": patient["id"]}, patient.get("ecw_patient_id"))
+            if card.get("status") == "read" and _bound_card(card, details, payer).get("bound_bluecard_ppo"):
+                return "uploaded_card"
+        return None
+
+    try:
+        proof = await prebooking_runtime.required("discover_plan_identity", lambda: asyncio.wait_for(current_card(), timeout=22))
+    except (DatabaseError, httpx.HTTPError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, TimeoutError):
+        proof = None
+    collection_event("prebooking_card_network", stage="financial_evidence", source=proof or "current_card",
+                     outcome="bluecard_ppo_verified" if proof else "unavailable")
+    return {**payload, "_prebooking_card_bluecard_ppo": proof} if proof else payload
