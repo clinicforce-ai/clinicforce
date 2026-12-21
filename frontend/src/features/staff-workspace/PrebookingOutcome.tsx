@@ -32,7 +32,10 @@ function CardLinkUnavailable({
   const [error, setError] = useState('')
   const prompt = useRef<HTMLHeadingElement>(null)
   useEffect(() => {
-    if (nameRequirement) prompt.current?.focus()
+    if (nameRequirement) {
+      prompt.current?.focus({ preventScroll: true })
+      prompt.current?.scrollIntoView({ behavior: 'instant', block: 'start' })
+    }
   }, [nameRequirement])
   async function retry() {
     if (!result.card_link_retry_token || busy) return
@@ -109,6 +112,7 @@ export default function PrebookingOutcome(props: Props) {
       recovery={result.card_recovery}
       onEstimate={props.onEstimate}
       nameRequirement={nameRequirement}
+      requiredNames={requiredNames}
     />
   ) : result?.offer_patient_card ? (
     <CardLinkUnavailable

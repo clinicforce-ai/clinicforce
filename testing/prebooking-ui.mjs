@@ -26,6 +26,9 @@ let cardStatusPolls = 0
 let cardStatusError = 401
 let cardStatusState = 'awaiting_card'
 let cardContinuedResult = null
+let identitySubmitError = true
+let identitySubmitComplete = false
+const identitySubmissions = []
 let patientChecks = 0
 let dependentPatientChecks = 0
 
@@ -53,6 +56,16 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
     assert.equal(route.request().method(), 'POST')
     cardLinkRetries++
     body = { link_id: 'synthetic-card-link', url: '/1234567893/synthetic-secure-link' }
+  } else if (url.pathname === '/api/staff/prebooking/card-recovery/synthetic-card-link/identity') {
+    assert.equal(route.request().method(), 'POST')
+    identitySubmissions.push(route.request().postDataJSON())
+    if (identitySubmitError) {
+      identitySubmitError = false
+      await route.fulfill({ status: 422, json: { detail: 'Synthetic identity submission error.' } })
+      return
+    }
+    cardStatusState = identitySubmitComplete ? 'complete' : 'checking'
+    body = { state: cardStatusState, result: identitySubmitComplete ? cardContinuedResult : null }
   } else if (url.pathname === '/api/staff/prebooking/card-recovery/synthetic-card-link') {
     cardStatusPolls++
     if (cardStatusError) {
@@ -356,36 +369,65 @@ try {
     assert.ok(await heading.evaluate(node => parseFloat(getComputedStyle(node).fontSize) >= 24))
     assert.ok(await heading.evaluate(node => Boolean(node.compareDocumentPosition(document.querySelector('.prebooking-arrival-card')) & Node.DOCUMENT_POSITION_FOLLOWING)))
     await page.getByRole('button', { name: 'Retry secure patient information link' }).click()
-    const link = page.getByRole('link', { name: 'Enter first name and surname' })
+    const link = page.getByRole('link', { name: 'Open secure patient form instead' })
     await link.waitFor()
     await verifyPromptFocus(heading)
     assert.equal(await link.getAttribute('href'), '/1234567893/synthetic-secure-link')
     assert.equal(cardLinkRetries, 1)
     assert.equal(checks, 1)
     await page.getByText(/A card upload is optional/).waitFor()
+    const first = page.getByLabel('First name', { exact: true })
+    const last = page.getByLabel('Surname', { exact: true })
+    const tryAgain = page.getByRole('button', { name: 'Try again', exact: true })
+    assert.ok(await tryAgain.evaluate(node => {
+      const rect = node.getBoundingClientRect()
+      return rect.top >= 0 && rect.bottom <= window.innerHeight
+    }), 'inline name submission should be visible after the prompt receives focus')
+    assert.equal(await tryAgain.isDisabled(), true)
+    await first.fill('Pat')
+    await last.fill('Example')
+    await tryAgain.click()
+    await page.getByRole('alert').filter({ hasText: 'Synthetic identity submission error.' }).waitFor()
+    assert.equal(await first.inputValue(), 'Pat')
+    assert.equal(await last.inputValue(), 'Example')
+    assert.deepEqual(identitySubmissions, [{ given_name: 'Pat', family_name: 'Example' }])
+    assert.equal(checks, 1)
+    await tryAgain.evaluate(button => { button.click(); button.click() })
+    await page.getByText('Patient information received. ClinicForce is checking insurance coverage.').waitFor()
+    assert.equal(await heading.count(), 0)
+    assert.equal(await tryAgain.count(), 0)
+    assert.deepEqual(identitySubmissions, [
+      { given_name: 'Pat', family_name: 'Example' }, { given_name: 'Pat', family_name: 'Example' },
+    ])
+    cardStatusState = 'complete'
+    await page.getByText('$12.34', { exact: true }).first().waitFor({timeout: 12000})
+    assert.equal(await first.count(), 0)
+    assert.equal(checks, 1)
+    cardStatusState = 'awaiting_card'
     await page.getByLabel('Member ID').fill('SYNTHETIC-MEDICARE-NAME-SURNAME')
     await page.getByRole('button', { name: /Check insurance and estimate visit|Update estimate/ }).click()
     const surname = page.getByRole('heading', { name: 'I need the patient’s surname' })
     await surname.waitFor()
     await verifyPromptFocus(surname)
-    const surnameLink = page.getByRole('link', { name: 'Enter surname' })
-    await surnameLink.waitFor()
-    await surnameLink.focus()
+    assert.equal(await first.count(), 0)
+    assert.equal(await last.inputValue(), '')
+    await last.fill('Example')
+    await last.focus()
     const previousPolls = cardStatusPolls
     await page.waitForTimeout(8500)
     assert.ok(cardStatusPolls > previousPolls, 'expected an identity continuation status poll')
-    assert.ok(await surnameLink.evaluate(node => document.activeElement === node), 'polling stole focus from the continuation link')
+    assert.ok(await last.evaluate(node => document.activeElement === node), 'polling stole focus from the surname field')
     assert.equal(await heading.count(), 0)
-    cardStatusState = 'checking'
-    await page.getByText('Patient information received. ClinicForce is checking insurance coverage.').waitFor({timeout: 12000})
-    assert.equal(await surname.count(), 0)
-    cardStatusState = 'complete'
+    identitySubmitComplete = true
+    await tryAgain.click()
     await page.getByText('$12.34', { exact: true }).first().waitFor({timeout: 12000})
     assert.equal(await surname.count(), 0)
+    assert.deepEqual(identitySubmissions.at(-1), { family_name: 'Example' })
+    assert.equal(identitySubmissions.length, 3)
     await page.waitForFunction(() => document.activeElement?.matches('.prebooking-arrival-card'))
     assert.equal(checks, 2)
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
-    console.log('PASS: prominent missing-name request, same secure continuation, pending state and completed estimate')
+    console.log('PASS: inline missing-name fields, same continuation POST, submission error and retry, one-field form, pending and complete state, polling focus')
   } else if (process.env.PREBOOKING_LAYOUT_ONLY === '1') {
     await checkClassificationAndLayout()
     console.log('PASS: classification reconciliation and financial hierarchy')

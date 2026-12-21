@@ -199,11 +199,13 @@ def _card(row: dict, request: dict) -> dict | None:
 
 
 async def resume(row: dict) -> None:
-    from app.api.routers.staff_flow.staff_prebooking import estimate_prebooking
     from app.api.services import prebooking_jobs
     from app.insurance.prebooking_bootstrap import today
 
     job = row["prebooking_resume"]
+    if job.get("input_source") == "staff_names":
+        await resume_staff_names(row)
+        return
     request = job["request"]
     durable = prebooking_jobs.enabled()
     if durable and not await run_in_threadpool(store.claim, row, durable=True):
@@ -224,6 +226,28 @@ async def resume(row: dict) -> None:
         return
     if not durable and not await run_in_threadpool(store.claim, row):
         return
+    await _execute_claimed(row, request, card, durable)
+
+
+async def resume_staff_names(row: dict, already_claimed: bool = False) -> None:
+    """Start or reclaim the same estimate after an authenticated name answer."""
+    from app.api.services import prebooking_jobs
+    from app.insurance.prebooking_bootstrap import today
+
+    durable = prebooking_jobs.enabled()
+    if not already_claimed and (not durable or not await run_in_threadpool(store.claim, row, durable=True)):
+        return
+    request = row["prebooking_resume"]["request"]
+    if request.get("service_date") and request["service_date"] < today():
+        await run_in_threadpool(store.finish, row, "checking", "visit_date_passed")
+        return
+    await _execute_claimed(row, request, {"_patient_provided_only": True}, durable)
+
+
+async def _execute_claimed(row: dict, request: dict, card: dict, durable: bool) -> None:
+    from app.api.routers.staff_flow.staff_prebooking import estimate_prebooking
+
+    job = row["prebooking_resume"]
     claim_token = row["prebooking_resume"].get("claim_token") if durable else None
     token = collection_audit.request_id.set(str(uuid4()))
     try:

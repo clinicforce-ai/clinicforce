@@ -79,7 +79,8 @@ def reserve(inputs: dict, actor: dict, fingerprint: str) -> tuple[dict, bool]:
         if link:
             claimed = db.execute("""SELECT l.prebooking_resume FROM insurance_upload_links l
                 JOIN staff_members s ON s.id=l.created_by AND s.practice_id=l.practice_id AND s.disabled_at IS NULL
-                WHERE l.id=%s AND l.practice_id=%s AND l.created_by=%s AND l.status='received'
+                WHERE l.id=%s AND l.practice_id=%s AND l.created_by=%s
+                  AND (l.status='received' OR (l.status='revoked' AND l.prebooking_resume->>'input_source'='staff_names'))
                   AND CAST(l.expires_at AS timestamptz)>now() AND l.prebooking_resume->>'state'='checking'
                   AND l.prebooking_resume->>'claim_token'=%s FOR UPDATE OF l""",
                 (link, actor['practice_id'], actor['id'], actor.get('prebooking_resume_claim'))).fetchone()
@@ -134,7 +135,9 @@ def reserve(inputs: dict, actor: dict, fingerprint: str) -> tuple[dict, bool]:
                 (row["id"], prior_id))
         if link:
             linked = db.execute("""UPDATE insurance_upload_links SET prebooking_resume=jsonb_build_object(
-                'state','checking','started_at',now(),'claim_token',%s::text,'recovery_job_id',%s::text)
+                'state','checking','started_at',now(),'claim_token',%s::text,'recovery_job_id',%s::text) ||
+                CASE WHEN prebooking_resume->>'input_source'='staff_names'
+                     THEN jsonb_build_object('input_source','staff_names') ELSE '{}'::jsonb END
                 WHERE id=%s AND practice_id=%s AND created_by=%s AND prebooking_resume->>'claim_token'=%s""",
                 (actor['prebooking_resume_claim'], row['id'], link, actor['practice_id'], actor['id'], actor['prebooking_resume_claim'])).rowcount
             if linked != 1:

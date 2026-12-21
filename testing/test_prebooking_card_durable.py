@@ -104,3 +104,97 @@ def test_postgres_timestamp_with_trimmed_fraction_is_valid():
 
     assert card._timestamp('2026-12-20T23:27:17.14568-05:00') == datetime(
         2026, 12, 20, 23, 27, 17, 145680, tzinfo=timezone(timedelta(hours=-5)))
+
+
+def pending_medicare_names(actor):
+    clinic = clinic_store.get_for_practice(actor['practice_id'], actor['practice_name'])
+    request = {'birth_date': '1980-01-01', 'payer_id': 'JDNSN', 'insurer_text': 'Original Medicare',
+               'member_id': '1AA2DD3CC45', 'given_name': '', 'family_name': '', 'relationship': 'self',
+               'service_date': '2026-12-21', 'selected_services': [{'code': '99204', 'units': 1}]}
+    link, _ = intake_links_store.create_link(clinic, actor, prebooking_request=request)
+    return request, link['id']
+
+
+def test_staff_missing_medicare_names_claims_same_link_and_one_durable_job(card_link):
+    actor, _, _ = card_link
+    original, link_id = pending_medicare_names(actor)
+    supplied = {'given_name': 'Jane', 'family_name': 'Example'}
+    with pytest.raises(intake_links_store.UploadLinkError):
+        card.submit_staff_names(link_id, {**actor, 'id': 'not-owner'}, supplied, '203.0.113.1')
+    with pytest.raises(intake_links_store.UploadLinkError):
+        card.submit_staff_names(link_id, actor, {'given_name': 'Jane'}, '203.0.113.1')
+    row, created = card.submit_staff_names(link_id, actor, supplied, '203.0.113.1')
+    assert created and row['prebooking_resume']['request'] == {**original, **supplied}
+    assert row['status'] == 'revoked' and row['intake_id'] is None
+    assert card.status(row) == {'state': 'checking', 'result': None}
+    assert not card.submit_staff_names(link_id, actor, supplied, '203.0.113.1')[1]
+    claim = {**actor, 'prebooking_resume_link': link_id, 'prebooking_resume_claim': row['prebooking_resume']['claim_token']}
+    job, new = jobs.reserve(row['prebooking_resume']['request'], claim, 'staff-name-correction')
+    assert new and jobs.reserve(row['prebooking_resume']['request'], claim, 'staff-name-correction')[0]['id'] == job['id']
+    linked = intake_links_store.owned_request(link_id, actor['practice_id'])
+    assert linked['prebooking_resume']['input_source'] == 'staff_names'
+    assert linked['prebooking_resume']['recovery_job_id'] == job['id']
+    assert card.status(linked)['state'] == 'checking'
+    result = {'collection': {'amount_cents': 1400}}
+    assert jobs.finish(job, result)
+    card.finish({'id': link_id, 'practice_id': actor['practice_id'], 'recovery_job_id': job['id']}, 'checking', 'complete', result)
+    completed, again = card.submit_staff_names(link_id, actor, supplied, '203.0.113.1')
+    assert not again and completed['prebooking_resume']['input_source'] == 'staff_names'
+    assert card.status(completed) == {'state': 'complete', 'result': result}
+
+
+def test_staff_names_claim_can_recover_without_card_or_intake(card_link):
+    actor, _, _ = card_link
+    original, link_id = pending_medicare_names(actor)
+    row, _ = card.submit_staff_names(link_id, actor, {'given_name': 'Jane', 'family_name': 'Example'}, '203.0.113.1')
+    age_claim(link_id)
+    stale = row['prebooking_resume']['claim_token']
+    ready = next(item for item in card.ready(allow_reclaim=True) if item['id'] == link_id)
+    assert card.claim(ready, durable=True)
+    assert ready['prebooking_resume']['claim_token'] != stale
+    assert ready['prebooking_resume']['input_source'] == 'staff_names'
+    assert ready['intake_id'] is None
+
+
+def test_staff_inline_name_endpoint_continues_original_workflow_and_reuses_result(card_link, monkeypatch):
+    import asyncio
+    import httpx
+    from fastapi import FastAPI
+    from fastapi.responses import JSONResponse
+    from unittest.mock import AsyncMock
+    from app.api.routers import patient_uploads, staff
+    from app.api.routers.staff_flow import staff_prebooking
+    from app.api.services import prebooking_jobs
+    from app.insurance import prebooking_bootstrap
+
+    actor, _, _ = card_link
+    original, link_id = pending_medicare_names(actor)
+    dates = []
+    async def calculate(value, scope, *, job_id):
+        dates.append((value.model_dump(mode='json'), scope, job_id))
+        return JSONResponse({'collection': {'amount_cents': 1400, 'decision': 'insured', 'basis': 'anticipated_services'}})
+    monkeypatch.setattr(staff, 'require_staff', AsyncMock(return_value=actor))
+    monkeypatch.setattr(prebooking_jobs, 'enabled', lambda: True)
+    monkeypatch.setattr(prebooking_bootstrap, 'today', lambda: '2026-12-21')
+    monkeypatch.setattr(staff_prebooking, 'execute_prebooking', calculate)
+    monkeypatch.setattr('app.api.routers.staff_flow.staff_prebooking_eligibility.origin_ip_chain', lambda _: '203.0.113.1')
+    app = FastAPI()
+    app.include_router(patient_uploads.router)
+    path = f'/api/staff/prebooking/card-recovery/{link_id}'
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='https://synthetic.example') as client:
+            response = await client.post(path + '/identity', json={'given_name': 'Jane', 'family_name': 'Example'})
+            assert response.status_code == 200 and response.json()['state'] == 'checking'
+            await asyncio.gather(*list(prebooking_jobs._tasks))
+            resumed = (await client.get(path)).json()
+            assert resumed['state'] == 'complete' and resumed['result']['collection']['amount_cents'] == 1400
+            again = await client.post(path + '/identity', json={'given_name': 'Jane', 'family_name': 'Example'})
+            assert again.status_code == 200 and again.json() == resumed
+    asyncio.run(run())
+    assert len(dates) == 1
+    request, scope, job_id = dates[0]
+    assert {key: request[key] for key in ('payer_id', 'member_id', 'birth_date', 'service_date')} == {key: original[key] for key in ('payer_id', 'member_id', 'birth_date', 'service_date')}
+    assert request['given_name'] == 'Jane' and request['family_name'] == 'Example'
+    assert scope['prebooking_resume_link'] == link_id and scope.get('prebooking_verified_card') is None
+    assert scope['origin_ip_chain'] == '203.0.113.1'
+    assert intake_links_store.owned_request(link_id, actor['practice_id'])['intake_id'] is None

@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { ApiError } from '../../services/api/client'
 import {
   getPrebookingCardRecovery,
+  submitPrebookingIdentity,
   type PrebookingEstimate,
 } from '../../services/api/prebooking-eligibility'
 
@@ -40,24 +41,72 @@ export default function PrebookingCardRecovery({
   recovery,
   onEstimate,
   nameRequirement,
+  requiredNames = [],
 }: {
   recovery: NonNullable<PrebookingEstimate['card_recovery']>
   onEstimate: (estimate: PrebookingEstimate) => void
   nameRequirement?: string
+  requiredNames?: NonNullable<PrebookingEstimate['required_patient_identity_fields']>
 }) {
   const [state, setState] = useState<keyof typeof messages>('awaiting_card')
   const [copied, setCopied] = useState(false)
   const [failure, setFailure] = useState<string | null>(null)
   const [retryCount, setRetryCount] = useState(0)
+  const [names, setNames] = useState({ given_name: '', family_name: '' })
+  const [submitting, setSubmitting] = useState(false)
+  const [submissionError, setSubmissionError] = useState<string | null>(null)
+  const submissionPending = useRef(false)
+  const mounted = useRef(true)
   const linkId = recovery.link_id
   const askForName = nameRequirement && state === 'awaiting_card'
   const prompt = useRef<HTMLHeadingElement>(null)
+  const allNamesEntered =
+    requiredNames.length > 0 && requiredNames.every((field) => names[field].trim())
 
   useEffect(() => {
-    if (nameRequirement) prompt.current?.focus()
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
+
+  async function submitNames(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!askForName || !allNamesEntered || submissionPending.current) return
+    const submittedNames = Object.fromEntries(
+      requiredNames.map((field) => [field, names[field].trim()]),
+    )
+    submissionPending.current = true
+    setSubmitting(true)
+    setSubmissionError(null)
+    setFailure(null)
+    try {
+      const value = await submitPrebookingIdentity(linkId, submittedNames)
+      if (!mounted.current) return
+      setState(value.state)
+      if (value.state === 'complete' && value.result) onEstimate(value.result)
+    } catch (cause) {
+      if (mounted.current)
+        setSubmissionError(
+          cause instanceof ApiError
+            ? cause.message
+            : 'ClinicForce could not submit the missing name. Retry these details to resume the existing estimate.',
+        )
+    } finally {
+      submissionPending.current = false
+      if (mounted.current) setSubmitting(false)
+    }
+  }
+
+  useEffect(() => {
+    if (nameRequirement) {
+      prompt.current?.focus({ preventScroll: true })
+      prompt.current?.scrollIntoView({ behavior: 'instant', block: 'start' })
+    }
   }, [nameRequirement])
 
   useEffect(() => {
+    if (submitting) return
     let active = true
     let timer: number | undefined
     let failedReads = 0
@@ -72,9 +121,10 @@ export default function PrebookingCardRecovery({
       }
       try {
         const value = await getPrebookingCardRecovery(linkId)
-        if (!active) return
+        if (!active || submissionPending.current) return
         failedReads = 0
         setState(value.state)
+        if (value.state !== 'awaiting_card') setSubmissionError(null)
         if (value.state === 'complete') {
           if (value.result) onEstimate(value.result)
           else
@@ -84,7 +134,7 @@ export default function PrebookingCardRecovery({
         }
         if (value.state !== 'awaiting_card' && value.state !== 'checking') return
       } catch (cause) {
-        if (!active) return
+        if (!active || submissionPending.current) return
         failedReads++
         if (
           (cause instanceof ApiError && [401, 403, 404].includes(cause.status)) ||
@@ -101,7 +151,7 @@ export default function PrebookingCardRecovery({
       active = false
       window.clearTimeout(timer)
     }
-  }, [linkId, onEstimate, retryCount])
+  }, [linkId, onEstimate, retryCount, submitting])
 
   return (
     <section
@@ -117,9 +167,39 @@ export default function PrebookingCardRecovery({
       </h2>
       <p role="status">
         {askForName
-          ? 'Medicare requires the missing name before verifying coverage and the deductible. Enter it as printed on the Medicare card and confirm the birth date in the secure form. A card upload is optional. ClinicForce will continue this estimate automatically.'
+          ? 'Medicare requires the missing name before verifying coverage and the deductible. Enter the details as printed on the Medicare card. A card upload is optional. ClinicForce will continue this estimate automatically.'
           : messages[state]}
       </p>
+      {askForName && (
+        <form onSubmit={(event) => void submitNames(event)} className="prebooking-name-form">
+          <div className="staff-two-columns">
+            {requiredNames.map((field) => (
+              <label key={field} className="staff-field">
+                {field === 'given_name' ? 'First name' : 'Surname'}
+                <input
+                  name={field}
+                  value={names[field]}
+                  onChange={(event) =>
+                    setNames((current) => ({ ...current, [field]: event.target.value }))
+                  }
+                  autoComplete="off"
+                  maxLength={100}
+                  required
+                  disabled={submitting}
+                />
+              </label>
+            ))}
+          </div>
+          <button type="submit" className="staff-primary" disabled={submitting || !allNamesEntered}>
+            {submitting ? 'Submitting…' : 'Try again'}
+          </button>
+          {submissionError && (
+            <p role="alert" className="staff-alert staff-error">
+              {submissionError}
+            </p>
+          )}
+        </form>
+      )}
       {failure && (
         <>
           <p role="alert" className="staff-alert">
@@ -139,13 +219,8 @@ export default function PrebookingCardRecovery({
       )}
       {state === 'awaiting_card' && (
         <>
-          <a
-            className={askForName ? 'staff-primary prebooking-name-action' : 'staff-text-button'}
-            href={recovery.url}
-            target="_blank"
-            rel="noreferrer"
-          >
-            {askForName ? `Enter ${nameRequirement}` : 'Open secure patient information'}
+          <a className="staff-text-button" href={recovery.url} target="_blank" rel="noreferrer">
+            {askForName ? 'Open secure patient form instead' : 'Open secure patient information'}
           </a>
           <button
             type="button"
