@@ -322,7 +322,9 @@ async def recent_receipts(details: dict, payer: dict, api_key: str, allowed_npis
                 response = await reader.get(ROOT, params=params)
                 response.raise_for_status()
                 data = response.json()
-                for row in data.get('items') or []:
+                if not isinstance(data.get('items'), list):
+                    return None
+                for row in data['items']:
                     receipt = row.get('id') or ''
                     if (row.get('isTest') or not re.fullmatch(r'ec_[A-Za-z0-9-]{1,80}', receipt)
                             or (row.get('provider') or {}).get('npi') not in allowed_npis):
@@ -373,6 +375,8 @@ async def recent_receipts(details: dict, payer: dict, api_key: str, allowed_npis
                         if route_day_only:
                             if not resolved or any(not prebooking_requirements.route_contains(resolved[1], row.prior['request'].get('payerId')) for row in candidates):
                                 return None
+                            # The route search filters coverage statuses. Financial reuse must reconcile all exact replies.
+                            resolved[0].pop('_prebooking_prior_general_reply', None)
                             resolved[0]['_prebooking_route_recovery_outcome'] = 'exact_date_bound_route'
                         return resolved
                     if allow_pattern:

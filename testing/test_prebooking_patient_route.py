@@ -257,14 +257,15 @@ def test_text_only_insurer_can_choose_unique_date_bound_alternate(monkeypatch, e
         assert not lookup.await_args.kwargs.get('allow_pattern')
 
 
-@pytest.mark.parametrize('defect', [None, 'date', 'dob', 'rendering_npi', 'inactive', 'wrong_request_payer'])
+@pytest.mark.parametrize('defect', [None, 'date', 'dob', 'rendering_npi', 'inactive', 'wrong_request_payer', 'exact_general_conflict', 'malformed_page'])
 def test_dated_route_only_receipt_cannot_supply_unmatched_financial_scope(monkeypatch, defect):
     import httpx
     from app.insurance import prebooking_patient_route as evidence, prebooking
     day, npi = '2026-12-21', '1234567893'
     details = {**DETAILS, 'member_id': '123456789'}
     patient = {**details, 'given_name': 'Jane', 'family_name': 'Example'}
-    original = prebooking.request_body(patient, ALTERNATE, {'npi': npi}, service_type='98', service_date=day)
+    original = prebooking.request_body(patient, ALTERNATE, {'npi': npi},
+        service_type='30' if defect == 'exact_general_conflict' else '98', service_date=day)
     response = {'id': 'ec_safe', 'payerId': '60054', 'provider': {'npi': npi},
         'subscriber': {'memberId': details['member_id'], 'dateOfBirth': details['birth_date'],
                        'name': {'person': {'firstName': 'Jane', 'lastName': 'Example'}}},
@@ -285,16 +286,24 @@ def test_dated_route_only_receipt_cannot_supply_unmatched_financial_scope(monkey
         if request.url.path.endswith('/v4/request'):
             return httpx.Response(200, json={'document': original})
         if request.url.path.endswith('/v4/response'):
+            if 'ec_inactive' in request.url.path:
+                return httpx.Response(200, json={'document': {**response, 'id': 'ec_inactive', 'plans': [
+                    {'benefits': {'statuses': [{'status': 'INACTIVE_COVERAGE', 'service': {'system': 'STC', 'value': '30'},
+                                               'dates': {'service': {'start': day}}}]}}]}})
             return httpx.Response(200, json={'document': response})
-        return httpx.Response(200, json={'items': [{'id': 'ec_safe', 'subscriberMemberId': details['member_id'],
-            'provider': {'npi': original['provider']['npi']}, 'submittedAt': day+'T12:00:00Z'}]})
+        if defect == 'malformed_page' and request.url.params.get('pageToken'):
+            return httpx.Response(200, json={'invalid': []})
+        ids = ['ec_safe', 'ec_inactive'] if defect == 'exact_general_conflict' else ['ec_safe']
+        return httpx.Response(200, json={'items': [{'id': receipt, 'subscriberMemberId': details['member_id'],
+            'provider': {'npi': original['provider']['npi']}, 'submittedAt': day+'T12:00:00Z'} for receipt in ids],
+            **({'nextPageToken': 'next'} if defect == 'malformed_page' else {})})
     init = httpx.AsyncClient
     monkeypatch.setattr(evidence.httpx, 'AsyncClient', lambda **kwargs: init(transport=httpx.MockTransport(handler), **kwargs))
     monkeypatch.setattr(evidence.stedi_payers, 'search_payer', AsyncMock(return_value=ALTERNATE))
     revised = asyncio.run(evidence.recent_receipts(details, SELECTED, 'key', {npi, '1234567890'}, npi=npi, day=day, route_day_only=True))
-    if defect:
+    if defect and defect != 'exact_general_conflict':
         assert revised is None
     else:
         bound, payer = revised
         assert payer == ALTERNATE and bound['_prebooking_route_recovery_outcome'] == 'exact_date_bound_route'
-        assert '_prebooking_prior_general_reply' not in bound  # STC98 is not the STC30 financial request.
+        assert '_prebooking_prior_general_reply' not in bound  # Financial lookup must consider all exact replies.
