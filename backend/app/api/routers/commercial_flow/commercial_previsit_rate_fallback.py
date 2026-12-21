@@ -5,6 +5,28 @@ from app.logs.logger import log_warning
 from .commercial_previsit_rate_reference import _attach_temporary_blue_cross_rates
 
 
+OON_ALLOWANCE_ISSUE = ('Obtain the payer out-of-network allowed amount for each potentially covered selected CPT; '
+                       'clinic contract and cash prices cannot replace it.')
+
+
+def reconcile_oon_allowance_issue(issues: list[str], selected: list[dict], priced: dict,
+                                  benefits: dict, source: dict) -> list[str]:
+    """An allowance is immaterial when every planned line has a verified exclusion."""
+    from app.insurance import network_participation
+
+    lines = priced.get('lines') or []
+    if (OON_ALLOWANCE_ISSUE in issues and source.get('prebooking') is True
+            and network_participation.verified_out_of_network(benefits)
+            and bool(selected) and len(lines) == len(selected)
+            and {line.get('id') for line in lines} == {line.get('id') for line in selected}
+            and all(
+                (line.get('benefits') or {}).get('service_noncovered_public') is True
+                and (line.get('benefits') or {}).get('service_coverage_confirmed') is False
+                for line in lines)):
+        return [issue for issue in issues if issue != OON_ALLOWANCE_ISSUE]
+    return issues
+
+
 def apply_missing_commercial_rates(selected: list[dict], rates: list[dict], rules: dict,
                                    issues: list[str], benefits: dict, source: dict,
                                    inputs: dict, practice_id: str, payer_name: str,

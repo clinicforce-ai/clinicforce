@@ -5,8 +5,7 @@ from app.api.routers.commercial_flow.commercial_previsit_catalog import requirem
 from app.api.routers.commercial_flow.commercial_previsit_rate_reference import _attach_temporary_uhc_rates, _attach_temporary_blue_cross_rates, attach_prudent_buyer_office_reference, attach_blue_cross_reference_if_unpriced, prudent_buyer_office_reference, contract_reference_only, scoped_contract_rates
 from app.api.routers.commercial_flow.commercial_previsit_network_guard import apply_admin_nonparticipation, apply_nmct_cigna_administrator_attestation, apply_nmct_product_attestation, apply_nmct_library_contract, apply_nmct_contract_absence, scoped_admin_nonparticipation, record_confirmed_out_of_network, resolve_unlinked_blue_route, bluecard_pricing_route
 from app.api.routers.commercial_flow.commercial_previsit_service_scope import reviewed_service_types as _reviewed_service_types, office_service_types as _office_service_types
-from app.api.routers.commercial_flow.commercial_previsit_context import ecw_case_data as _ecw_case_data
-from app.api.routers.commercial_flow.commercial_previsit_context import past_visit_with_saved_estimate as _past_visit_with_saved_estimate
+from app.api.routers.commercial_flow.commercial_previsit_context import ecw_case_data as _ecw_case_data, past_visit_with_saved_estimate as _past_visit_with_saved_estimate
 from app.api.routers.commercial_flow.commercial_previsit_context import benefit_context as _benefit_context
 from app.api.routers.commercial_flow.commercial_previsit_tpa import merge_administrator_benefits
 from app.api.routers.commercial_flow.commercial_previsit_umr import _verified_umr_choice_plus
@@ -83,6 +82,7 @@ def _previsit_range(practice_id: str, inputs: dict, source: dict, payer_id: str,
                     codes: list[dict], benefits: dict, *, payload: dict | None = None,
                     review: dict | None = None, payer_route_id: str | None = None,
                     network_evidence: dict | None = None, payer_name: str = '') -> tuple[dict | None, list[str]]:
+    from .commercial_previsit_rate_fallback import OON_ALLOWANCE_ISSUE, reconcile_oon_allowance_issue, apply_missing_commercial_rates, annotate_missing_rate_prompts
     review = review or {}
     if (payload and benefits.get('network_status') == 'out_of_network'
             and any(str(benefits.get(source) or '').startswith('stc30:')
@@ -152,7 +152,7 @@ def _previsit_range(practice_id: str, inputs: dict, source: dict, payer_id: str,
                     patient_binding=rules['patient_binding'], product_binding=rules['product_binding'])
                 rates = _api.payer_allowance.reconcile_quotes(rates, electronic)
         if (not medicare_plan or source.get('prebooking') and not rules['original_medicare']) and len(rates) != len(selected):
-            issues.append('Obtain the payer out-of-network allowed amount for each selected CPT; clinic contract and cash prices cannot replace it.')
+            issues.append(OON_ALLOWANCE_ISSUE)
     elif is_aetna:
         rules['cost_share'] = 'payer_returned'
         aetna_category, rates, aetna_issues = aetna_fees.visit_rates(
@@ -205,11 +205,11 @@ def _previsit_range(practice_id: str, inputs: dict, source: dict, payer_id: str,
         rules['place_of_service'] = inputs.get('place_of_service')
         if not rates:
             issues.append('No telehealth POS 10 or 02 contract rate matched this visit; the clinic office rate is excluded.')
-    from .commercial_previsit_rate_fallback import apply_missing_commercial_rates, annotate_missing_rate_prompts
     issues = apply_missing_commercial_rates(selected, rates, rules, issues, benefits, source, inputs, practice_id, rate_payer_name, medicare_plan)
     rules.update(aetna_payer_verified=str(payer_route_id or payer_id).upper() == 'HPQRS', nmct_visit_copay=_api.network_participation.is_nmct_practice(practice_id))
     rules['prospective_accumulators'] = source.get('prebooking') is True and not rules.get('original_medicare')
     priced = _api.visit_estimate.price_lines(selected, rates, benefits, rules, payload=payload, service_date=inputs.get('service_date', ''), reviews=review.get('lines'), alternatives=alternatives)
+    issues = reconcile_oon_allowance_issue(issues, selected, priced, benefits, source)
     if not source.get('prebooking'):
         annotate_missing_rate_prompts(priced, rate_payer_name, medicare_plan)
     if telehealth_pos_unresolved:
