@@ -1,0 +1,572 @@
+{
+  "catalog_url": "https://www.hioscar.com/forms/2026/tx",
+  "retrieved_on": "2026-12-21",
+  "catalog_sha256": "27b8fcdaadc6549baba214276eda010494b715e750bd36e03349bf64cacb6881",
+  "state": "tx",
+  "year": "2026",
+  "products": {
+    "aiancostshare": {
+      "label": "AIAN Cost Share",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX010005902.pdf"
+      ]
+    },
+    "aiancostshareguidedcare": {
+      "label": "AIAN Cost Share Guided Care",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051000302.pdf"
+      ]
+    },
+    "bronze3000offexchange": {
+      "label": "Bronze 3000 Off Exchange",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX010006100.pdf"
+      ]
+    },
+    "bronze8300hsaoffexchange": {
+      "label": "Bronze 8300 HSA Off Exchange",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX010006200.pdf"
+      ]
+    },
+    "bronzeclassic4700": {
+      "label": "Bronze Classic 4700",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX010002400.pdf",
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX010002401.pdf"
+      ]
+    },
+    "bronzeclassic4700aian300": {
+      "label": "Bronze Classic 4700 AIAN 300",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX010002403.pdf"
+      ]
+    },
+    "bronzeclassicstandard": {
+      "label": "Bronze Classic Standard",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX010005000.pdf",
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX010005001.pdf"
+      ]
+    },
+    "bronzeclassicstandardaian300": {
+      "label": "Bronze Classic Standard AIAN 300",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX010005003.pdf"
+      ]
+    },
+    "bronzeelitepcpsaverplus": {
+      "label": "Bronze Elite + PCP Saver Plus",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX010000500.pdf",
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX010000501.pdf"
+      ]
+    },
+    "bronzeelitepcpsaverplusaian300": {
+      "label": "Bronze Elite + PCP Saver Plus AIAN 300",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX010000503.pdf"
+      ]
+    },
+    "bronzesimplebreatheeasywithenhancedcopdbenefits": {
+      "label": "Bronze Simple Breathe Easy with Enhanced COPD Benefits",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX010006400.pdf",
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX010006401.pdf"
+      ]
+    },
+    "bronzesimplebreatheeasywithenhancedcopdbenefitsaian300": {
+      "label": "Bronze Simple Breathe Easy with Enhanced COPD Benefits AIAN 300",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX010006403.pdf"
+      ]
+    },
+    "bronzesimplechroniccareckm": {
+      "label": "Bronze Simple Chronic Care CKM",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX010005900.pdf",
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX010005901.pdf"
+      ]
+    },
+    "bronzesimplechroniccareckmaian300": {
+      "label": "Bronze Simple Chronic Care CKM AIAN 300",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX010005903.pdf"
+      ]
+    },
+    "bronzesimplediabetes": {
+      "label": "Bronze Simple Diabetes",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX010006800.pdf",
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX010006801.pdf"
+      ]
+    },
+    "bronzesimplediabetesaian300": {
+      "label": "Bronze Simple Diabetes AIAN 300",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX010006803.pdf"
+      ]
+    },
+    "buenasaludplateado3500fueradelmercado": {
+      "label": "Buena Salud Plateado 3500 (fuera del mercado)",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX010006000.pdf"
+      ]
+    },
+    "gold0guidedcareoffexchange": {
+      "label": "Gold 0 Guided Care Off Exchange",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051008400.pdf"
+      ]
+    },
+    "gold2000offexchange": {
+      "label": "Gold 2000 Off Exchange",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX010006600.pdf"
+      ]
+    },
+    "gold3750hsaoffexchange": {
+      "label": "Gold 3750 HSA Off Exchange",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX010006700.pdf"
+      ]
+    },
+    "goldclassic": {
+      "label": "Gold Classic",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX010005500.pdf",
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX010005501.pdf"
+      ]
+    },
+    "goldclassicaian300": {
+      "label": "Gold Classic AIAN 300",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX010005503.pdf"
+      ]
+    },
+    "goldclassicguidedcare": {
+      "label": "Gold Classic Guided Care",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051002400.pdf",
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051002401.pdf"
+      ]
+    },
+    "goldclassicguidedcareaian300": {
+      "label": "Gold Classic Guided Care AIAN 300",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051002403.pdf"
+      ]
+    },
+    "goldclassicstandard": {
+      "label": "Gold Classic Standard",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX010005300.pdf",
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX010005301.pdf"
+      ]
+    },
+    "goldclassicstandardaian300": {
+      "label": "Gold Classic Standard AIAN 300",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX010005303.pdf"
+      ]
+    },
+    "goldclassicstandardguidedcare": {
+      "label": "Gold Classic Standard Guided Care",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051003600.pdf",
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051003601.pdf"
+      ]
+    },
+    "goldclassicstandardguidedcareaian300": {
+      "label": "Gold Classic Standard Guided Care AIAN 300",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051003603.pdf"
+      ]
+    },
+    "goldelite": {
+      "label": "Gold Elite",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX010005600.pdf",
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX010005601.pdf"
+      ]
+    },
+    "goldeliteaian300": {
+      "label": "Gold Elite AIAN 300",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX010005603.pdf"
+      ]
+    },
+    "goldsimplediabetesguidedcare": {
+      "label": "Gold Simple Diabetes Guided Care",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051003900.pdf",
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051003901.pdf"
+      ]
+    },
+    "goldsimplediabetesguidedcareaian300": {
+      "label": "Gold Simple Diabetes Guided Care AIAN 300",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051003903.pdf"
+      ]
+    },
+    "goldsimpleguidedcare": {
+      "label": "Gold Simple Guided Care",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051002500.pdf",
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051002501.pdf"
+      ]
+    },
+    "goldsimpleguidedcareaian300": {
+      "label": "Gold Simple Guided Care AIAN 300",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051002503.pdf"
+      ]
+    },
+    "silver3000guidedcareoffexchange": {
+      "label": "Silver 3000 Guided Care Off Exchange",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051004800.pdf"
+      ]
+    },
+    "silver3000offexchange": {
+      "label": "Silver 3000 Off Exchange",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX010006300.pdf"
+      ]
+    },
+    "silver3750chroniccareckmguidedcareoffexchange": {
+      "label": "Silver 3750 Chronic Care CKM Guided Care Off Exchange",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051009400.pdf"
+      ]
+    },
+    "silver3750chroniccareckmoffexchange": {
+      "label": "Silver 3750 Chronic Care CKM Off Exchange",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX010007300.pdf"
+      ]
+    },
+    "silver6000hsaguidedcareoffexchange": {
+      "label": "Silver 6000 HSA Guided Care Off Exchange",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051010100.pdf"
+      ]
+    },
+    "silver6000hsaoffexchange": {
+      "label": "Silver 6000 HSA Off Exchange",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX010006500.pdf"
+      ]
+    },
+    "silverclassic": {
+      "label": "Silver Classic",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX010000600.pdf",
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX010000601.pdf"
+      ]
+    },
+    "silverclassicaian300": {
+      "label": "Silver Classic AIAN 300",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX010000603.pdf"
+      ]
+    },
+    "silverclassiccsr150": {
+      "label": "Silver Classic CSR 150",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX010000606.pdf"
+      ]
+    },
+    "silverclassiccsr200": {
+      "label": "Silver Classic CSR 200",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX010000605.pdf"
+      ]
+    },
+    "silverclassiccsr250": {
+      "label": "Silver Classic CSR 250",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX010000604.pdf"
+      ]
+    },
+    "silverclassicstandard": {
+      "label": "Silver Classic Standard",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX010005200.pdf",
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX010005201.pdf"
+      ]
+    },
+    "silverclassicstandardaian300": {
+      "label": "Silver Classic Standard AIAN 300",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX010005203.pdf"
+      ]
+    },
+    "silverclassicstandardcsr150": {
+      "label": "Silver Classic Standard CSR 150",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX010005206.pdf"
+      ]
+    },
+    "silverclassicstandardcsr200": {
+      "label": "Silver Classic Standard CSR 200",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX010005205.pdf"
+      ]
+    },
+    "silverclassicstandardcsr250": {
+      "label": "Silver Classic Standard CSR 250",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX010005204.pdf"
+      ]
+    },
+    "silverclassicstandardguidedcare": {
+      "label": "Silver Classic Standard Guided Care",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051003500.pdf",
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051003501.pdf"
+      ]
+    },
+    "silverclassicstandardguidedcareaian300": {
+      "label": "Silver Classic Standard Guided Care AIAN 300",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051003503.pdf"
+      ]
+    },
+    "silverclassicstandardguidedcarecsr150": {
+      "label": "Silver Classic Standard Guided Care CSR 150",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051003506.pdf"
+      ]
+    },
+    "silverclassicstandardguidedcarecsr200": {
+      "label": "Silver Classic Standard Guided Care CSR 200",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051003505.pdf"
+      ]
+    },
+    "silverclassicstandardguidedcarecsr250": {
+      "label": "Silver Classic Standard Guided Care CSR 250",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051003504.pdf"
+      ]
+    },
+    "silversimplebreatheeasywithenhancedcopdbenefitsguidedcare": {
+      "label": "Silver Simple Breathe Easy with Enhanced COPD Benefits Guided Care",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051000300.pdf",
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051000301.pdf"
+      ]
+    },
+    "silversimplebreatheeasywithenhancedcopdbenefitsguidedcareaian300": {
+      "label": "Silver Simple Breathe Easy with Enhanced COPD Benefits Guided Care AIAN 300",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051000303.pdf"
+      ]
+    },
+    "silversimplebreatheeasywithenhancedcopdbenefitsguidedcarecsr150": {
+      "label": "Silver Simple Breathe Easy with Enhanced COPD Benefits Guided Care CSR 150",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051000306.pdf"
+      ]
+    },
+    "silversimplebreatheeasywithenhancedcopdbenefitsguidedcarecsr200": {
+      "label": "Silver Simple Breathe Easy with Enhanced COPD Benefits Guided Care CSR 200",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051000305.pdf"
+      ]
+    },
+    "silversimplebreatheeasywithenhancedcopdbenefitsguidedcarecsr250": {
+      "label": "Silver Simple Breathe Easy with Enhanced COPD Benefits Guided Care CSR 250",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051000304.pdf"
+      ]
+    },
+    "silversimplechroniccareckmguidedcare": {
+      "label": "Silver Simple Chronic Care CKM Guided Care",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051004000.pdf",
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051004001.pdf"
+      ]
+    },
+    "silversimplechroniccareckmguidedcareaian300": {
+      "label": "Silver Simple Chronic Care CKM Guided Care AIAN 300",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051004003.pdf"
+      ]
+    },
+    "silversimplechroniccareckmguidedcarecsr150": {
+      "label": "Silver Simple Chronic Care CKM Guided Care CSR 150",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051004006.pdf"
+      ]
+    },
+    "silversimplechroniccareckmguidedcarecsr200": {
+      "label": "Silver Simple Chronic Care CKM Guided Care CSR 200",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051004005.pdf"
+      ]
+    },
+    "silversimplechroniccareckmguidedcarecsr250": {
+      "label": "Silver Simple Chronic Care CKM Guided Care CSR 250",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051004004.pdf"
+      ]
+    },
+    "silversimplediabetesguidedcare": {
+      "label": "Silver Simple Diabetes Guided Care",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051004100.pdf",
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051004101.pdf"
+      ]
+    },
+    "silversimplediabetesguidedcareaian300": {
+      "label": "Silver Simple Diabetes Guided Care AIAN 300",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051004103.pdf"
+      ]
+    },
+    "silversimplediabetesguidedcarecsr150": {
+      "label": "Silver Simple Diabetes Guided Care CSR 150",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051004106.pdf"
+      ]
+    },
+    "silversimplediabetesguidedcarecsr200": {
+      "label": "Silver Simple Diabetes Guided Care CSR 200",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051004105.pdf"
+      ]
+    },
+    "silversimplediabetesguidedcarecsr250": {
+      "label": "Silver Simple Diabetes Guided Care CSR 250",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051004104.pdf"
+      ]
+    },
+    "silversimpleguidedcare": {
+      "label": "Silver Simple Guided Care",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051001800.pdf",
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051001801.pdf"
+      ]
+    },
+    "silversimpleguidedcareaian300": {
+      "label": "Silver Simple Guided Care AIAN 300",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051001803.pdf"
+      ]
+    },
+    "silversimpleguidedcarecsr150": {
+      "label": "Silver Simple Guided Care CSR 150",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051001806.pdf"
+      ]
+    },
+    "silversimpleguidedcarecsr200": {
+      "label": "Silver Simple Guided Care CSR 200",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051001805.pdf"
+      ]
+    },
+    "silversimpleguidedcarecsr250": {
+      "label": "Silver Simple Guided Care CSR 250",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051001804.pdf"
+      ]
+    },
+    "silversimplepcpsaver": {
+      "label": "Silver Simple PCP Saver",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX010002500.pdf",
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX010002501.pdf"
+      ]
+    },
+    "silversimplepcpsaveraian300": {
+      "label": "Silver Simple PCP Saver AIAN 300",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX010002503.pdf"
+      ]
+    },
+    "silversimplepcpsavercsr150": {
+      "label": "Silver Simple PCP Saver CSR 150",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX010002506.pdf"
+      ]
+    },
+    "silversimplepcpsavercsr200": {
+      "label": "Silver Simple PCP Saver CSR 200",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX010002505.pdf"
+      ]
+    },
+    "silversimplepcpsavercsr250": {
+      "label": "Silver Simple PCP Saver CSR 250",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX010002504.pdf"
+      ]
+    },
+    "silversimplepcpsaverguidedcare": {
+      "label": "Silver Simple PCP Saver Guided Care",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051001900.pdf",
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051001901.pdf"
+      ]
+    },
+    "silversimplepcpsaverguidedcareaian300": {
+      "label": "Silver Simple PCP Saver Guided Care AIAN 300",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051001903.pdf"
+      ]
+    },
+    "silversimplepcpsaverguidedcarecsr150": {
+      "label": "Silver Simple PCP Saver Guided Care CSR 150",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051001906.pdf"
+      ]
+    },
+    "silversimplepcpsaverguidedcarecsr200": {
+      "label": "Silver Simple PCP Saver Guided Care CSR 200",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051001905.pdf"
+      ]
+    },
+    "silversimplepcpsaverguidedcarecsr250": {
+      "label": "Silver Simple PCP Saver Guided Care CSR 250",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051001904.pdf"
+      ]
+    },
+    "silversimplewomenshealthwithmenopausebenefitsguidedcare": {
+      "label": "Silver Simple Women's Health with Menopause Benefits Guided Care",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051002600.pdf",
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051002601.pdf"
+      ]
+    },
+    "silversimplewomenshealthwithmenopausebenefitsguidedcareaian300": {
+      "label": "Silver Simple Women's Health with Menopause Benefits Guided Care AIAN 300",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051002603.pdf"
+      ]
+    },
+    "silversimplewomenshealthwithmenopausebenefitsguidedcarecsr150": {
+      "label": "Silver Simple Women's Health with Menopause Benefits Guided Care CSR 150",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051002606.pdf"
+      ]
+    },
+    "silversimplewomenshealthwithmenopausebenefitsguidedcarecsr200": {
+      "label": "Silver Simple Women's Health with Menopause Benefits Guided Care CSR 200",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051002605.pdf"
+      ]
+    },
+    "silversimplewomenshealthwithmenopausebenefitsguidedcarecsr250": {
+      "label": "Silver Simple Women's Health with Menopause Benefits Guided Care CSR 250",
+      "variant_urls": [
+        "https://d3ul0st9g52g6o.cloudfront.net/2026/TX/sbc/2026_20069TX051002604.pdf"
+      ]
+    }
+  }
+}

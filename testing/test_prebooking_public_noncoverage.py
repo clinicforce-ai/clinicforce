@@ -1,6 +1,8 @@
 """Exact commercial SBC coverage exclusions and preserved member evidence."""
 from copy import deepcopy
 
+import httpx
+
 from app.insurance import (
     commercial, prebooking_document_rules, prebooking_public_plans,
     prebooking_public_programs, prebooking_public_tables, prebooking_published_terms,
@@ -16,6 +18,7 @@ PROVIDER = {"roles": ["Neurology"]}
 def receipt():
     return {
         "payerId": "OSCAR",
+        "planDateInformation": {"planBegin": "2026-01-01", "planEnd": "2026-12-31"},
         "subscriber": {"memberId": "SYNTHETIC",
                        "additionalInformation": {"planNetwork": {"name": "Individual Texas EPO"}}},
         "plans": [{"benefits": {
@@ -209,3 +212,24 @@ def test_catalog_requires_both_member_annual_limit_anchors(monkeypatch):
     doc = document(payload, monkeypatch)
     payload["plans"][0]["benefits"]["outOfPocket"].pop(0)
     assert not prebooking_document_rules.candidates({"doc": doc}, payload, None, DAY, LINES, PROVIDER, "11")
+
+
+def test_retained_complete_catalogue_fallback_supports_product_and_benefit_year(monkeypatch):
+    def forbidden(*args):
+        raise httpx.ConnectError("Official catalogue unavailable")
+    monkeypatch.setattr(prebooking_public_plans, "_download", forbidden)
+    payload = receipt()
+    for label in ("BRONZEELITEPCPSAVERPLUS", "BRONZECLASSIC4700"):
+        for row in payload["plans"][0]["benefits"]["outOfPocket"]:
+            row["planCoverageDescription"] = label
+        doc, = prebooking_public_programs.catalog_documents(payload, PAYER, DAY).values()
+        assert len(doc["variant_urls"]) == 2
+        assert doc["catalog_snapshot"]["retrieved_on"] == "2026-12-21"
+        assert doc["official_catalog"]["product_key"] == label.lower()
+        assert all("/2026/TX/sbc/" in url for url in doc["variant_urls"])
+    for row in payload["plans"][0]["benefits"]["outOfPocket"]:
+        row["planCoverageDescription"] = "BRONZEELITEPCPSAVERPLUS"
+    payload["planDateInformation"] = {"planBegin": "2027-01-01", "planEnd": "2027-12-31"}
+    doc, = prebooking_public_programs.catalog_documents(payload, PAYER, "2027-01-02").values()
+    assert len(doc["variant_urls"]) == 2
+    assert all("/2027/TX/sbc/" in url for url in doc["variant_urls"])

@@ -1,6 +1,8 @@
 """Officially identified public benefit plans and their benefit documents."""
 
+import json
 import re
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from app.insurance import commercial, identity, prebooking_requirements
@@ -77,6 +79,31 @@ def catalog_pdf_url(url: str, scope: dict) -> bool:
             and bool(re.fullmatch(rf"/{year}/{state}/sbc/{year}_\d{{5}}{state}\d{{9}}\.pdf", parsed.path)))
 
 
+def _retained_catalog(scope: dict) -> dict:
+    """Use the verified full public catalogue when its publisher is unreachable."""
+    state, year = scope.get("state", ""), scope.get("year", "")
+    if state not in _STATES.values() or not re.fullmatch(r"20\d{2}", year):
+        return {}
+    path = Path(__file__).with_name(f"oscar_{state}_{year}_sbc_catalog.json")
+    try:
+        snapshot = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+    if (any(snapshot.get(key) != scope.get(key) for key in ("catalog_url", "state", "year"))
+            or not re.fullmatch(r"[0-9a-f]{64}", snapshot.get("catalog_sha256", ""))
+            or not snapshot.get("retrieved_on")):
+        return {}
+    product = (snapshot.get("products") or {}).get(scope["product_key"]) or {}
+    urls = product.get("variant_urls") or []
+    label = product.get("label")
+    if (commercial._key(label) != scope["product_key"] or not 1 <= len(urls) <= 4
+            or len(set(urls)) != len(urls) or any(not catalog_pdf_url(url, scope) for url in urls)):
+        return {}
+    return {"catalog_0": {"url": scope["catalog_url"], "label": label, "official_catalog": scope,
+                          "variant_urls": urls, "catalog_snapshot": {
+                              "retrieved_on": snapshot["retrieved_on"], "sha256": snapshot["catalog_sha256"]}}}
+
+
 def catalog_documents(payload: dict, payer: dict, day: str) -> dict:
     """Discover every exact same-name SBC on the official individual market catalogue."""
     from lxml import html
@@ -86,10 +113,17 @@ def catalog_documents(payload: dict, payer: dict, day: str) -> dict:
     scope = catalog_scope(payload, day)
     if not scope or not prebooking_requirements.same_payer(payload, payer):
         return {}
-    try:
-        page = html.fromstring(_download(scope["catalog_url"], ("hioscar.com",)))
-    except (ValueError, OSError, httpx.HTTPError, html.etree.ParserError):
-        return {}
+    page = None
+    for official_url in (scope["catalog_url"], scope["catalog_url"].replace("www.hioscar.com", "m.hioscar.com")):
+        try:
+            candidate = html.fromstring(_download(official_url, ("hioscar.com",)))
+        except (ValueError, OSError, httpx.HTTPError, html.etree.ParserError):
+            continue
+        if any(catalog_pdf_url(anchor.get("href"), scope) for anchor in candidate.xpath("//a[@href]")):
+            page = candidate
+            break
+    if page is None:
+        return _retained_catalog(scope)
     found = {}
     for heading in page.xpath("//h2|//h3|//h4"):
         name = " ".join(heading.text_content().split())
@@ -167,4 +201,11 @@ def _catalog_binding(document: dict, day: str, payload: dict) -> dict | None:
         if not evidence or len(evidence) != 2:
             return None
         sources.append({"url": variant["url"], "sha256": variant["sha256"], "annual_evidence_ids": evidence})
-    return {"identity_sources": [scope["catalog_url"]], "variant_sources": sources}
+    proof = {"identity_sources": [scope["catalog_url"]], "variant_sources": sources}
+    if document.get("catalog_snapshot"):
+        retained = _retained_catalog(scope).get("catalog_0") or {}
+        if (retained.get("catalog_snapshot") != document["catalog_snapshot"]
+                or set(retained.get("variant_urls") or []) != set(document.get("variant_urls") or [])):
+            return None
+        proof["catalog_snapshot"] = document["catalog_snapshot"]
+    return proof
