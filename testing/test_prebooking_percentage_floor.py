@@ -103,3 +103,24 @@ def test_reference_floor_retains_unknown_workflow_signals_for_collection_gate():
     assert terms['requires_review']
     terms['authorization_signal'] = 'required'
     assert prebooking_percentage_floor.percentage_line_floor(terms, _line(), RULES, 19139) is None
+
+
+@pytest.mark.parametrize('period', [None, '', 'VISIT'])
+def test_verified_zero_copay_is_invariant_to_occurrence_period(period):
+    terms = {**_terms(), 'copay_period': period}
+    proof = prebooking_percentage_floor.percentage_line_floor(terms, _line(amount=10000), RULES, 10000)
+    assert proof and proof['amount_cents'] == 1000
+    assert prebooking_percentage_floor.percentage_line_floor({**terms, 'copay_cents': 100}, _line(amount=10000), RULES, 10000) is None
+
+
+def test_single_scope_percentage_floor_supports_modeled_range_without_household_assumption():
+    from app.insurance import prebooking_scenarios
+    terms = {**_terms(), 'copay_period': None}
+    selected = {**_line(code='99214', amount=10000), 'benefits': terms, 'calculation': None}
+    floor = prebooking_percentage_floor.percentage_line_floor(terms, selected, RULES, 10000)
+    assert floor
+    selected['arrival_percentage_floor'] = floor
+    price = {'mode': 'services', 'lines': [selected], 'complete': False}
+    scenarios = prebooking_scenarios.alternatives(price, RULES)
+    assert len(scenarios) == 1 and scenarios[0]['minimum_cents'] == 1000
+    assert scenarios[0]['maximum_cents'] == 10000 and scenarios[0]['basis'] == 'reference'

@@ -363,3 +363,38 @@ def test_supported_partial_arrival_preserves_secure_payer_answer_scope(monkeypat
         prebooking_runtime.current.reset(token)
     assert result["collection"]["amount_cents"] == 2000
     assert result["_payer_answer_scope"] == {**verification, "paid_cents": 500, "payer_id": payer["stediId"]}
+
+
+@pytest.mark.parametrize('basis,expected', [('clinic_contract', 1500), ('bcbstx_rate_fallback', 0)])
+def test_signed_blue_cross_permits_proven_contracted_share_not_unbound_reference(monkeypatch, basis, expected):
+    service = line(basis=basis)
+    practice = network_participation.NMCT_PRACTICE_ID
+    payer = {'stediId': '84980', 'displayName': 'Blue Cross and Blue Shield of Texas'}
+    monkeypatch.setattr(prebooking_collection, 'configured_policy', lambda *_: ADVANCE_POLICY)
+    monkeypatch.setattr(prebooking_reference_pricing, 'references', lambda *_: ([], False))
+    estimate = {'network_status': 'in_network', 'network_evidence': {'source': 'clinic_library_contract'},
+                'coverage': {'status': 'active_today'}, 'patient_registration': {'source': 'clinic'},
+                'place_of_service': '11', 'financial_gaps': ['deductible'],
+                'collection': {'amount_cents': None, 'reason': 'Deductible rule pending',
+                    '_evidence_advance': {'amount_cents': 1500, 'method': 'percentage_reference_floor'}},
+                '_pricing_scope': {'comparison': {'status': 'matched', 'binding': 'synthetic', 'match_version': 2},
+                    'inputs': {'service_date': '2026-12-19'},
+                    'benefits': {**service['benefits'], 'network_source': 'clinic_library_contract'},
+                    'review': {'payments': {'amount_cents': 500, 'reference': 'ledger'}},
+                    'arrival_scenarios': alternatives(service)}}
+    asyncio.run(prebooking_scenario_decision.review(estimate, practice, payer, [service], {}))
+    result = prebooking_cash.finalize(estimate, practice, payer, '2026-12-19', [service], {})
+    assert result['collection']['amount_cents'] == expected
+    assert result['collection']['estimated_patient_responsibility_cents'] is None
+
+
+def test_family_deductible_dependency_reuses_reported_balance():
+    from app.insurance.prebooking_payer_call import _scoped_financial_questions
+    terms = {"deductible_applicability": "APPLIES",
+             "deductible_balance_scope": "family_rule_unverified",
+             "accumulator_evidence": {"deductible": {"in_network": {"family": {
+                 "annual_cents": 400000, "remaining_cents": 190703, "conflict": False}}}}}
+    [question] = _scoped_financial_questions({"network_status": "in_network", "lines": [{"code": "99213", "benefits": terms}]}, "deductible")
+    assert "$1,907.03 remaining" in question
+    assert "aggregate or embedded" in question
+    assert "if embedded" in question

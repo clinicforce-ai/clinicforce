@@ -609,3 +609,44 @@ def test_provisional_service_scope_still_recovers_independent_medicare_protectio
     assert all("targeted_service_inquiry" not in names and "targeted_category_inquiry" not in names for names in menus)
     lookup.assert_awaited_once()
     speculative.assert_not_awaited()
+
+
+def test_explicit_blanket_family_deductible_applicability_preserves_narrower_waiver():
+    from app.insurance.stedi_benefits.terms import deductible_applicability_signals
+    family = {'code': 'C', 'serviceTypeCodes': ['30'], 'coverageLevel': 'FAMILY',
+              'benefitAmount': '1200', 'timeQualifierCode': '29', 'evidence_path': 'family',
+              'messages': ['DEDUCTIBLE APPLIES TO ALL BENEFITS UNLESS OTHERWISE INDICATED']}
+    coins = {'code': 'A', 'service': {'system': 'CPT', 'value': '99214'}, 'evidence_path': 'coins'}
+    result = deductible_applicability_signals([(1, family), (3, coins)], None, coins, '99214', '98', True)
+    assert result[1] == {True} and not result[2]
+    waived = {**coins, 'messages': ['Deductible does not apply']}
+    result = deductible_applicability_signals([(1, family), (3, waived)], None, waived, '99214', '98', True)
+    assert result[1] == {False} and not result[2]
+
+
+def test_verified_aggregate_deductible_retains_family_annual_and_remaining():
+    payload = payer_response('98')
+    payload['plans'][0]['benefits']['deductible'] = [
+        {'service': {'system': 'STC', 'value': '30'}, 'coverageLevel': 'FAMILY',
+         'network': {'indicator': 'IN_NETWORK'}, 'timePeriod': period, 'amount': amount}
+        for period, amount in [('CALENDAR_YEAR', 4600), ('REMAINING', 1200)]]
+    terms = {'network_status': 'in_network', 'deductible_applies': True, 'review_reasons': []}
+    accumulators.apply(terms, payload, '98', '99214', DAY, {'deductible_family_rule': 'aggregate'})
+    assert terms['deductible_annual_cents'] == 460000
+    assert terms['deductible_remaining_cents'] == 120000
+    assert terms['deductible_balance_scope'] == 'aggregate'
+
+
+def test_normalize_carries_family_blanket_applicability_without_inventing_governing_balance():
+    payload = payer_response('98')
+    payload['plans'][0]['benefits']['deductible'] = [
+        {'service': {'system': 'STC', 'value': '30'}, 'coverageLevel': 'FAMILY',
+         'network': {'indicator': 'IN_NETWORK'}, 'timePeriod': period, 'amount': amount,
+         'messages': ['DEDUCTIBLE APPLIES TO ALL BENEFITS UNLESS OTHERWISE INDICATED']}
+        for period, amount in [('CALENDAR_YEAR', 4600), ('REMAINING', 1200)]]
+    terms = commercial.normalize_stedi_271(payload, '98', True, procedure_code='99214',
+        service_date=DAY, place_of_service='11', office_visit=True)
+    assert terms['deductible_applicability'] == 'APPLIES'
+    assert terms['deductible_applies'] is True
+    assert terms['deductible_remaining_cents'] is None
+    assert terms['family_deductible_remaining_cents'] == 120000

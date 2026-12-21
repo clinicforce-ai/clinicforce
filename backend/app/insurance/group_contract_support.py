@@ -38,8 +38,16 @@ def prebooking_pricing_source(source: dict, evidence: dict) -> dict:
             and evidence.get('document_id') and len(names) == 1
             and insurance_identity.normalized(names[0]) == insurance_identity.normalized(product)
             and insurance_identity.generic_plan_label(product))
+    bluecard_prebooking = (source.get('prebooking') is True and source.get('payer_plan_bound') is True
+                           and evidence.get('decision') == 'in_network_contract_supported'
+                           and evidence.get('document_id') and evidence.get('document_sha256')
+                           and evidence.get('product_network_source') == 'signed_bluecard_agreement'
+                           and evidence.get('bluecard_clause_source') and evidence.get('home_plan_evidence_path')
+                           and evidence.get('verified_card_network') == 'BlueCard PPO'
+                           and len(names) == 1
+                           and insurance_identity.normalized(names[0]) == insurance_identity.normalized(product))
     priced = ({**source, 'plan': matcher, 'payer_plan_names': []}
-              if matcher and (same_network_name or generic_prebooking) else source)
+              if matcher and (same_network_name or generic_prebooking or bluecard_prebooking) else source)
     if source.get('prebooking') is True and evidence.get('decision') == 'in_network_contract_supported':
         return {**priced, '_prebooking_contract_evidence': evidence}
     return priced
@@ -119,7 +127,7 @@ def _bluecard_member(route: dict, local: dict, product: str, source: dict) -> di
 
 def _signed_bluecard_clause(extracted: dict) -> str | None:
     for number, page in enumerate(extracted.get('pages') or [], 1):
-        text = str(page.get('text') or '')
+        text = ' '.join(str(page.get('text') or '').split())
         if re.search(r'\bBlueCard\.\s*Provider acknowledges and agrees\b.{0,500}?'
                      r'\bProvider will provide or arrange for Covered Services\b', text, re.I | re.S):
             return f'Page {number}, BlueCard participation clause'
@@ -299,6 +307,7 @@ def resolve(practice_id: str, payer: dict | None, inputs: dict, source: dict,
             'bluecard_clause_source': relationship.get('bluecard_clause_source'),
             'home_plan': relationship.get('home_plan'),
             'home_plan_evidence_path': relationship.get('home_plan_evidence_path'),
+            'verified_card_network': plan_details.get('verified_card_network') if relationship['source'] == 'signed_bluecard_agreement' else None,
             'billing_npi': billing_npi, 'rendering_npi': rendering_npi, 'tin': tin,
             'tin_source': ('clinic context' if source.get('prebooking') else 'eCW billing provider')
                           if ecw_tin else 'scoped clinic network record',

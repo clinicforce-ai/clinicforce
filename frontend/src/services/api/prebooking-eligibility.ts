@@ -87,6 +87,8 @@ export type PrebookingTerms = {
   copay_family_remaining_cents?: number | null
   separate_copay_limit?: boolean | null
   oop_scope?: 'family' | null
+  oop_balance_scope?: string | null
+  deductible_balance_scope?: string | null
   deductible_applicability: string | null
   deductible_default_source?: string | null
   authorization_signal: string | null
@@ -285,6 +287,8 @@ export type PrebookingEstimate = {
     service_type: string | null
     allowed_cents: number | null
     patient_cents: number | null
+    modeled_patient_min_cents?: number | null
+    modeled_patient_max_cents?: number | null
     rate_source: string | null
     rate_basis?: string | null
     benefits: PrebookingTerms

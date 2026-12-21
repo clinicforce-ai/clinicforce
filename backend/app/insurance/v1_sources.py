@@ -56,6 +56,8 @@ def card_fields(pages: list[tuple[int, str]]) -> tuple[dict, dict]:
         "provider_service_phone": r"(?:provider|physician)\s+(?:services?|relations?|care)|for\s+providers?",
     }
     for page, text in pages:
+        if match := re.search(r"\bMedical\s+Network\s*[:\-]?\s*Blue\s*Card\s+PPO\b", text, re.I):
+            add("medical_network", "BlueCard PPO", page, match[0])
         lines = [" ".join(line.split()) for line in text.splitlines() if line.strip()]
         if re.search(r"\bMEDICARE\s+HEALTH\s+INSURANCE\b", text, re.I):
             from app.insurance.prebooking_requirements import _MBI

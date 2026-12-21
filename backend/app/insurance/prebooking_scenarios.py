@@ -1,7 +1,7 @@
 """Cost-sharing alternatives for a bounded, refundable arrival advance."""
 from __future__ import annotations
 
-from app.insurance import prebooking_invariants, prebooking_percentage_floor, prebooking_verified_answers
+from app.insurance import identity, network_participation, prebooking_invariants, prebooking_percentage_floor, prebooking_verified_answers
 from app.insurance.collection.requirements import _cleared_with_source
 
 _VISIT_PERIODS = {"VISIT", "27", "DAY", "7"}
@@ -78,8 +78,16 @@ def alternatives(price: dict, rules: dict) -> list[dict]:
     individual = [_projection(line, rule) for line, rule in zip(lines, line_rules)]
     if len(lines) == 1:
         proof = individual[0]
-        return [_scenario(lines, proof["minimum_cents"], proof["maximum_cents"], [proof])] if (
-            proof and proof["minimum_cents"] > 0) else []
+        if proof and proof["minimum_cents"] > 0:
+            return [_scenario(lines, proof["minimum_cents"], proof["maximum_cents"], [proof])]
+        # With explicit zero copay, a positive percentage and every possible
+        # OOP ceiling above the selected allowance, the percentage is a
+        # mathematical floor even when the household deductible is unresolved.
+        floor = prebooking_percentage_floor.percentage_reference_floor(price)
+        if floor:
+            return [_scenario(lines, floor["amount_cents"], floor["allowed_cents"],
+                              [{"benefit_evidence_ids": floor["benefit_evidence_ids"]}])]
+        return []
     terms = [line.get("benefits") or {} for line in lines]
     buckets = {(benefit.get("oop_id"), benefit.get("oop_remaining_cents")) for benefit in terms}
     known = {(key, cap) for key, cap in buckets if key and type(cap) is int and cap > 0}
@@ -163,3 +171,28 @@ def collection_amount(scenario: dict, selected: list[dict]) -> dict | None:
             "Apply it to the processed claim and refund any excess. The final patient balance is open.",
             "scenario": {"services": items, "rate_basis": scenario["basis"],
                          "minimum_cents": scenario["minimum_cents"], "maximum_cents": scenario["maximum_cents"]}}
+
+
+def project_conditional_range(estimate: dict) -> None:
+    """Expose a whole selected-service model without turning it into liability."""
+    scope = estimate.get("_pricing_scope") or {}
+    benefits, lines = scope.get("benefits") or {}, estimate.get("lines") or []
+    candidates = scope.get("arrival_scenarios") or []
+    if (estimate.get("patient_min_cents") is not None or (estimate.get("collection") or {}).get("amount_cents") is not None
+            or len(lines) != 1 or len(candidates) != 1
+            or estimate.get("collection_blocker") or estimate.get("network_status") != "in_network"
+            or not identity.patient_benefits_bound(scope.get("comparison") or {})
+            or not network_participation.verified_in_network(benefits) or benefits.get("active") is not True
+            or any(estimate.get(key) for key in ("deposit_protected", "qmb_protected", "cost_share_protected", "original_medicare"))
+            or set(estimate.get("financial_gaps") or []) - {"deductible", "out_of_pocket", "clinic_rate", "calculation_evidence", "cost_sharing"}):
+        return
+    candidate = candidates[0]
+    low, high = candidate.get("minimum_cents"), candidate.get("maximum_cents")
+    allowed = lines[0].get("allowed_cents")
+    if not all(type(value) is int for value in (low, high, allowed)) or not 0 < low <= high <= allowed:
+        return
+    estimate.update(estimate_status="conditional", patient_min_cents=low, patient_max_cents=high,
+                    allowed_total_cents=allowed, plan_total_cents=None)
+    lines[0].update(modeled_patient_min_cents=low, modeled_patient_max_cents=high)
+    if candidate.get("basis") == "reference" and "clinic_rate" not in estimate["financial_gaps"]:
+        estimate["financial_gaps"].append("clinic_rate")

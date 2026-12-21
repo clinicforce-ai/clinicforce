@@ -6,7 +6,7 @@ from decimal import Decimal
 
 from app.insurance.stedi_benefits.selection import office_authorization_ids, select_benefit_rows
 from app.insurance.stedi_benefits.status import resolve_coverage_status, scoped_service_coverage
-from app.insurance.stedi_benefits.terms import applicable_raw_conflict, documented_cost_share_order, select_cost_share_rows, copay_limit_relation, deductible_applicability_signals
+from app.insurance.stedi_benefits.terms import applicable_raw_conflict, documented_cost_share_order, select_cost_share_rows, copay_limit_relation, deductible_applicability_signals, blanket_family_deductible_rows
 from app.insurance.stedi_benefits.family_oop import combined_individual_zero_with_family_cap
 from app.insurance.stedi_benefits.payer_order import other_payer_applies
 from app.insurance.stedi_benefits.uhc_office import zero_additional_diagnostic_limit, zero_additional_office_limit
@@ -279,7 +279,8 @@ def normalize_stedi_271(payload: dict[str, Any], service_type_code: str, provide
                        and any(re.fullmatch(r'COPAY MAX(?:IMUM)?', note.strip(), re.I) for note in notes([row.get('messages'), row.get('additionalInformation')]))]
     family_cap_values = {_stedi_cents(row.get('benefitAmount')) for row in family_cap_rows}
     deductible_signals, deductible_values, conditional_deductible, uncertain_ids = deductible_applicability_signals(
-        wanted, copay, coinsurance, procedure_code, service_type_code, office)
+        wanted + blanket_family_deductible_rows(relevant, payload, accepted_networks),
+        copay, coinsurance, procedure_code, service_type_code, office)
     deductible_applies = next(iter(deductible_values)) if len(deductible_values) == 1 and not conditional_deductible else None
     deductible_conflict = len(deductible_values) > 1
     deductible_applicability = ('UNKNOWN' if deductible_conflict else 'DOES_NOT_APPLY' if deductible_applies is False

@@ -5,13 +5,13 @@ from fastapi.concurrency import run_in_threadpool
 from psycopg import Error as DatabaseError
 
 from app.insurance import identity, network_participation, prebooking_cash, prebooking_collection
-from app.insurance import prebooking_benefit_review, prebooking_evidence, prebooking_knowledge, prebooking_runtime, visit_estimate
+from app.insurance import prebooking_benefit_review, prebooking_evidence, prebooking_invariants, prebooking_knowledge, prebooking_runtime, visit_estimate
 from app.logs.collection_audit import collection_event
 
 _FINANCIAL_GAPS = {"deductible", "out_of_pocket", "cost_sharing", "clinic_rate", "calculation_evidence"}
 
 
-def _permitted_payments(result: dict, practice_id: str, payer: dict, selected: list[dict], payload: dict) -> int | None:
+def _permitted_payments(result: dict, practice_id: str, payer: dict, selected: list[dict], payload: dict, *, exact_contracted_share: bool = False) -> int | None:
     scope = result.get("_pricing_scope") or {}
     benefits, review = scope.get("benefits") or {}, scope.get("review") or {}
     recovery = result.get("_financial_recovery") or {}
@@ -26,7 +26,8 @@ def _permitted_payments(result: dict, practice_id: str, payer: dict, selected: l
             or prebooking_cash.public_program_reported(payload, benefits.get("plan_details") or {})
             or any(payload.get(key) for key in ("_prebooking_card_financial_conflict", "_prebooking_raw_conflicts",
                                                 "_prebooking_additional_financial_conflict"))
-            or prebooking_knowledge.nmct_blue_cross_member_share(payer, practice_id, result.get("network_status"))
+            or (prebooking_knowledge.nmct_blue_cross_member_share(payer, practice_id, result.get("network_status"))
+                and not exact_contracted_share)
             or not prebooking_cash._deposit_permitted(result, practice_id, payer, recovery, selected, payload,
                                                       (scope.get("inputs") or {}).get("service_date"))):
         return None
@@ -88,8 +89,15 @@ def _eligible(result: dict, practice_id: str, payer: dict, selected: list[dict],
     eligible = []
     for candidate in candidates:
         component = _component_projection(result, selected, candidate)
+        # A signed member-share restriction permits a mathematically proven
+        # minimum when every rate is an applicable contracted allowance.
+        # It does not authorize the same amount using a generic fee reference.
+        exact = (candidate["basis"] == "contracted" and bool(candidate.get("rate_bases"))
+                 and set(candidate["rate_bases"]) <= prebooking_invariants._EXACT_RATE_BASES)
         payments = paid if paid is not None else (
-            _permitted_payments(component[0], practice_id, payer, component[1], payload) if component else None)
+            _permitted_payments(component[0], practice_id, payer, component[1], payload,
+                                exact_contracted_share=exact) if component else
+            _permitted_payments(result, practice_id, payer, selected, payload, exact_contracted_share=True) if exact else None)
         if payments is None or candidate["minimum_cents"] <= payments:
             continue
         if candidate["basis"] == "contracted" or prebooking_knowledge.reference_member_estimate_allowed(

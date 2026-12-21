@@ -230,7 +230,7 @@ export default function StaffPrebookingResult({
             <small>
               {patient
                 ? result.estimate_status === 'conditional'
-                  ? 'Modeled share before verified payments. Final liability remains subject to the applicable allowance and terms.'
+                  ? 'Modeled share before verified payments. Final liability depends on the remaining benefit evidence and claim adjudication.'
                   : 'Estimated insured share before verified payments.'
                 : 'Complete member cost sharing is undetermined.'}
             </small>
@@ -255,7 +255,7 @@ export default function StaffPrebookingResult({
         <div>
           <span>Plan type</span>
           <strong>{result.plan_type || 'Not reported by insurer'}</strong>
-          {result.plan_type && <small>Reported for this member’s active medical plan.</small>}
+          {result.plan_type && <small>Verified for this member’s active medical plan.</small>}
         </div>
         <div>
           <span>{result.original_medicare ? 'Coverage route' : 'NMCT network'}</span>
@@ -297,12 +297,13 @@ export default function StaffPrebookingResult({
         </div>
       )}
       {result.payer_call && (
-        <section className="prebooking-review" aria-label="Call the insurance company">
-          <h3>{result.payer_call.name || result.payer} call guide</h3>
+        <section className="prebooking-review" aria-label="Remaining payer evidence">
+          <h3>{result.payer_call.name || result.payer} remaining evidence</h3>
           <p>
             {result.payer_call.phone ? (
               <>
-                Call <a href={`tel:${result.payer_call.phone}`}>{result.payer_call.phone}</a>
+                Provider services{' '}
+                <a href={`tel:${result.payer_call.phone}`}>{result.payer_call.phone}</a>
               </>
             ) : (
               'The payer did not supply a phone number in this check. Use the provider services number on the patient’s insurance card.'
@@ -325,7 +326,7 @@ export default function StaffPrebookingResult({
               </div>
             )}
           <p>
-            <strong>What to say:</strong> “{result.payer_call.script}”
+            <strong>Question for the payer:</strong> “{result.payer_call.script}”
           </p>
           {result.payer_call.question_impacts?.length ? (
             <ol className="prebooking-question-impacts">
@@ -409,7 +410,7 @@ export default function StaffPrebookingResult({
       {result.benefits && (
         <section className="prebooking-benefit-section" aria-labelledby="prebooking-benefit-title">
           <h3 id="prebooking-benefit-title">Payer benefit terms for this visit</h3>
-          <BenefitTerms terms={result.benefits} />
+          <BenefitTerms terms={result.benefits} network={result.network_status} />
         </section>
       )}
       {result.lines.length > 0 && (
@@ -439,7 +440,12 @@ export default function StaffPrebookingResult({
                       ? 'Modeled patient share'
                       : 'Patient share'}
                   </span>
-                  <strong>{money(line.patient_cents)}</strong>
+                  <strong>
+                    {line.modeled_patient_min_cents != null &&
+                    line.modeled_patient_max_cents != null
+                      ? `${money(line.modeled_patient_min_cents)}–${money(line.modeled_patient_max_cents)}`
+                      : money(line.patient_cents)}
+                  </strong>
                 </div>
                 <small className="prebooking-rate-source">
                   {line.rate_source
@@ -455,7 +461,7 @@ export default function StaffPrebookingResult({
                 )}
                 <details className="prebooking-line-benefits">
                   <summary>Service benefits</summary>
-                  <BenefitTerms terms={line.benefits} />
+                  <BenefitTerms terms={line.benefits} network={result.network_status} />
                 </details>
               </article>
             ))}

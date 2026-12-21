@@ -2952,3 +2952,19 @@ def test_original_medicare_resolves_retained_identity_before_fresh_pricing(monke
                     ]
 
     asyncio.run(run())
+
+
+def test_named_bluecard_home_product_uses_exact_local_fee_only_with_bound_card_and_agreement():
+    from app.insurance.group_contract_support import prebooking_pricing_source
+    source = {"prebooking": True, "payer_plan_bound": True, "plan": "Employer Heritage HDHP",
+              "payer_plan_names": ["Employer Heritage HDHP"]}
+    evidence = {"decision": "in_network_contract_supported", "document_id": "signed-document",
+                "document_sha256": "verified-digest", "product": source["plan"],
+                "network_name": "Local PPO Network", "contract_plan_matcher": "Local PPO rate",
+                "product_network_source": "signed_bluecard_agreement", "bluecard_clause_source": "Page 2",
+                "home_plan_evidence_path": "plans[0].relatedEntities[0]", "verified_card_network": "BlueCard PPO"}
+    assert prebooking_pricing_source(source, evidence)["plan"] == "Local PPO rate"
+    for missing in ("verified_card_network", "document_sha256", "bluecard_clause_source", "home_plan_evidence_path"):
+        assert prebooking_pricing_source(source, {**evidence, missing: None})["plan"] == source["plan"]
+    assert prebooking_pricing_source({**source, "payer_plan_bound": False}, evidence)["plan"] == source["plan"]
+    assert prebooking_pricing_source({**source, "payer_plan_names": ["Other plan"]}, evidence)["plan"] == source["plan"]

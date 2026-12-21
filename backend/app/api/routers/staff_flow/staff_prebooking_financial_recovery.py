@@ -66,8 +66,7 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
         current = await price(evidence) or current
     research_topics_attempted = set(saved.get("research_topics_attempted", []))
     accepted_arrival = None
-    requested_evidence = saved.get("requested_financial_evidence")
-    review_round = saved.get("financial_review_round", 0)
+    requested_evidence, review_round = saved.get("requested_financial_evidence"), saved.get("financial_review_round", 0)
     def argument(name, default=None):
         execution = prebooking_runtime.current.get()
         return execution.arguments.get(name, default) if execution else default
@@ -485,7 +484,8 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
         }
     def revision(name: str) -> str:
         if name in {"propose_financial_scenario", "review_financial_evidence"}:
-            return str((review_round, prebooking_scenario_decision.proposals(current)))
+            candidates = prebooking_scenario_decision.proposals(current)
+            return str((sorted(gaps_now()), candidates, 0 if candidates else review_round))
         return prebooking_financial_tools.revision(name, evidence, registered, plan_identity,
             research_topics_attempted, cpt_attempts, category_attempts, details, gaps_now(), documents)
     if not stop():

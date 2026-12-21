@@ -289,6 +289,8 @@ class PrebookingEstimateLine(Model):
     service_type: str | None
     allowed_cents: int | None
     patient_cents: int | None
+    modeled_patient_min_cents: int | None = Field(default=None, ge=0, description="Lower conditional modeled patient share, distinct from complete liability.")
+    modeled_patient_max_cents: int | None = Field(default=None, ge=0, description="Upper conditional modeled patient share, distinct from complete liability.")
     rate_basis: str | None = Field(default=None, description="Fee source classification, including negotiated RDS rates, approved BCBSTX and Medicare benchmarks, and public Transparency in Coverage references. Original submitted charges are independent of this field.")
     rate_source: str | None = Field(description="Matched NMCT contract or dated Medicare fee source for this selected service; available even when patient cost sharing is unknown")
     benefits: PrebookingEstimateTerms

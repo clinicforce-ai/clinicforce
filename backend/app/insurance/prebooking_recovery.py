@@ -46,7 +46,7 @@ async def check(client, details: dict, payer: dict, provider: dict, inquiry_date
                 ids: list[str], category: str = "30", *, retry: bool = False,
                 medicare_surname_only: bool = False,
                 procedure: dict | None = None, pos: str | None = None,
-                after_credential_refresh: bool = False, retained_lookup: bool = True) -> dict:
+                after_credential_refresh: bool = False, retained_lookup: bool = True, retained_reply: dict | None = None) -> dict:
     if prebooking_requirements.missing(details, payer):
         return {"outcome": "preflight_blocked", "message": "This payer requires additional patient or subscriber details."}
     body = prebooking.request_body(details, payer, provider, service_type=category, service_date=inquiry_date)
@@ -63,7 +63,7 @@ async def check(client, details: dict, payer: dict, provider: dict, inquiry_date
         try:
             reply = await prebooking_transactions.recorded("eligibility", body, lambda:
                 prebooking_transaction_lookup.retained_or_submit(client, body, details, payer, inquiry_date,
-                    enabled=retained_lookup, targeted=category != "30" or bool(procedure)),
+                    enabled=retained_lookup, targeted=category != "30" or bool(procedure), preloaded=retained_reply),
                 retry_number=attempt + 2 if after_credential_refresh else attempt,
                 reconcile=lambda reserved_at: prebooking_transaction_lookup.reconcile(client, body, reserved_at=reserved_at,
                     aliases={identifier: identity.normalized(payer["stediId"]) for identifier in prebooking_requirements.route_ids(payer)}))
