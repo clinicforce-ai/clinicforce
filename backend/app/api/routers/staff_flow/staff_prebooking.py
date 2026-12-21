@@ -471,7 +471,7 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
             unresolved_categories.add(category)
             continue
         payload.setdefault("_service_payloads", {})[category] = service_payload
-    payload = await prebooking_plan_identity.corroborate_bluecard_network(staff["practice_id"], details, payer, payload, service_date, ecw_policy, lines, portal=patient_self_service)
+    payload = await prebooking_plan_identity.corroborate_bluecard_network(staff["practice_id"], details, payer, payload, service_date, ecw_policy, lines, portal=patient_self_service, context=context, provider=provider)
     prebooking_progress.publish("calculating_collection")
     estimate, payload, unresolved_categories = await reprice(_estimate_from_payer,
         practice_id=staff["practice_id"], details=details, context=context, payer=payer, provider=provider,

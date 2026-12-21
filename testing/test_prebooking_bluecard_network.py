@@ -34,3 +34,30 @@ def test_current_bound_chart_primary_ocr_can_corroborate_missing_plan_type(monke
     assert result == {'_prebooking_card_bluecard_ppo': 'ecw_card_visible'}
     assert asyncio.run(prebooking_plan_identity.corroborate_bluecard_network('primary', DETAILS, PAYER, {},
                           '2026-12-21', registered, [{'code': '99214'}], portal=True)) == {}
+
+
+def test_card_proof_reused_only_for_exact_recovery_checkpoint(monkeypatch):
+    from app.insurance import prebooking_runtime, prebooking_evidence
+    monkeypatch.setattr(prebooking_plan_identity.commercial, 'plan_details', lambda _: {'verification_payer': HOME})
+    monkeypatch.setattr(prebooking, 'plan_type', lambda _: None)
+    monkeypatch.setattr(prebooking, 'matches_identity', lambda *_: True)
+    monkeypatch.setattr(prebooking, 'evaluate', lambda *_: {'status': 'active_today'})
+    monkeypatch.setattr(ecw_backend, 'insurance_cards', AsyncMock(return_value=[]))
+    monkeypatch.setattr(prebooking_ecw, '_linked_patient', lambda *_: None)
+    provider, context, payload, day = {'npi': '123'}, {'place_of_service': '11'}, {'id': 'ec_example'}, '2026-12-21'
+    service_lines = [{'code': '99214'}]
+    registered = {'service_date': day, 'member_id': DETAILS['member_id'], 'source': {'_patient_id': 'chart'}}
+    binding = prebooking_evidence.checkpoint_binding('primary', DETAILS, context, PAYER, provider, day, service_lines, payload)
+    checkpoint = {**binding, 'evidence': {**payload, '_prebooking_card_bluecard_ppo': 'ecw_card_visible'}}
+    token = prebooking_runtime.current.set(prebooking_runtime.Execution({}, job_id='example', checkpoint=checkpoint))
+    try:
+        reused = asyncio.run(prebooking_plan_identity.corroborate_bluecard_network('primary', DETAILS, PAYER, payload,
+            day, registered, service_lines, portal=False, context=context, provider=provider))
+        assert reused['_prebooking_card_bluecard_ppo'] == 'ecw_card_visible'
+        ecw_backend.insurance_cards.assert_not_awaited()
+        changed = asyncio.run(prebooking_plan_identity.corroborate_bluecard_network('primary', DETAILS, PAYER, payload,
+            day, registered, [{'code': '99213'}], portal=False, context=context, provider=provider))
+        assert '_prebooking_card_bluecard_ppo' not in changed
+        ecw_backend.insurance_cards.assert_awaited_once()
+    finally:
+        prebooking_runtime.current.reset(token)

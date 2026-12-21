@@ -149,7 +149,11 @@ export function BenefitTerms({
     individual?.annual_cents == null &&
     individual?.remaining_cents == null
   const familySelected = terms.deductible_balance_scope === 'aggregate'
-  const familyOop = terms.accumulator_evidence?.oop?.[network]?.family
+  const oop = terms.accumulator_evidence?.oop?.[network]
+  const familyOop = oop?.family
+  const individualOop = oop?.individual
+  const unresolvedOop = terms.oop_balance_scope === 'family_rule_unverified'
+  const reportedIndividualOop = unresolvedOop && individualOop && !individualOop.conflict
   const showFamilyOop =
     terms.oop_scope !== 'family' &&
     familyOop &&
@@ -218,17 +222,30 @@ export function BenefitTerms({
         <dt>
           {terms.oop_scope === 'family'
             ? 'Annual family out-of-pocket max'
-            : 'Annual out-of-pocket max'}
+            : reportedIndividualOop
+              ? 'Individual annual out-of-pocket max'
+              : 'Annual out-of-pocket max'}
         </dt>
-        <dd>{benefitMoney(terms.oop_annual_cents)}</dd>
+        <dd>
+          {benefitMoney(
+            terms.oop_annual_cents ?? (reportedIndividualOop ? individualOop.annual_cents : null),
+          )}
+        </dd>
       </div>
       <div>
         <dt>
           {terms.oop_scope === 'family'
             ? 'Family out-of-pocket remaining'
-            : 'Out-of-pocket remaining'}
+            : reportedIndividualOop
+              ? 'Individual out-of-pocket remaining'
+              : 'Out-of-pocket remaining'}
         </dt>
-        <dd>{benefitMoney(terms.oop_remaining_cents)}</dd>
+        <dd>
+          {benefitMoney(
+            terms.oop_remaining_cents ??
+              (reportedIndividualOop ? individualOop.remaining_cents : null),
+          )}
+        </dd>
       </div>
       {showFamilyOop && (
         <>

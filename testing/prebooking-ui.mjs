@@ -120,9 +120,10 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
     assert.equal(inquiry.network_context_id, multipleContexts ? null : 'context-1')
     const isEmg = inquiry.reason.includes('EMG')
     const officeCode = inquiry.visit_type === 'established' ? '99213' : newOfficeCode
-    assert.equal(inquiry.selected_services.some((service) => service.code === officeCode && service.units === 1), !isEmg)
+    const defaultOffice = !inquiry.reason.trim()
+    assert.equal(inquiry.selected_services.some((service) => service.code === officeCode && service.units === 1), !isEmg && !defaultOffice)
     const ncsCode = inquiry.selected_services.find((service) => /^959(0[7-9]|1[0-3])$/.test(service.code))?.code
-    assert.equal(inquiry.selected_services.length, isEmg ? 2 : 1)
+    assert.equal(inquiry.selected_services.length, defaultOffice ? 0 : isEmg ? 2 : 1)
     if (isEmg) {
       assert.ok(ncsCode)
       assert.equal(inquiry.selected_services.find((service) => service.code === '95886')?.units, 1)
@@ -498,16 +499,11 @@ try {
   await page.getByLabel('Member ID').fill('SYNTHETIC-MEMBER-ONLY')
   const beforeInsurer = checks
   await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
-  await page.getByLabel('What service is planned?').waitFor()
-  assert.equal(checks, beforeInsurer)
-  await page.getByLabel('Insurance company').fill('Example')
-  await page.getByRole('option', { name: 'Example Health (EXAMPLE)' }).click()
-  await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
-  assert.equal(checks, beforeInsurer)
-  await page.getByLabel('What service is planned?').fill('office consultation')
-  await page.getByRole('button', { name: 'Use answer and recheck' }).click()
   await page.getByText('Example Health ·', { exact: false }).waitFor()
   assert.equal(checks, beforeInsurer + 1)
+  await page.getByLabel('Insurance company').fill('Example')
+  await page.getByRole('option', { name: 'Example Health (EXAMPLE)' }).click()
+  await page.getByLabel('Reason for visit').fill('office consultation')
   await page.getByLabel('Member ID').fill('SYNTHETIC-REFERENCE-DEPOSIT')
   await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
   await page.getByText('Refundable clinic deposit', { exact: true }).waitFor()

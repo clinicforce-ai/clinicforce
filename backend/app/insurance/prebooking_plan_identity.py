@@ -398,12 +398,13 @@ def _bluecard_network_on_bound_page(text: str, details: dict, payer: dict, home:
 
 
 async def corroborate_bluecard_network(practice_id: str, details: dict, payer: dict, payload: dict,
-                                        day: str, registered: dict | None, lines: list[dict], *, portal: bool) -> dict:
+                                        day: str, registered: dict | None, lines: list[dict], *, portal: bool,
+                                        context: dict | None = None, provider: dict | None = None) -> dict:
     """Resolve a missing BlueCard product type from a verified current card, after active eligibility."""
     import asyncio
     from app.api.routers.commercial_flow import commercial_previsit_card_hints
     from app.insurance.ecw.ecw_card_packets import inspect_card_in_worker
-    from app.insurance import ecw_backend, prebooking, prebooking_requirements, prebooking_runtime, v1_sources
+    from app.insurance import ecw_backend, prebooking, prebooking_evidence, prebooking_requirements, prebooking_runtime, v1_sources
     from app.logs.collection_audit import collection_event
     from psycopg import Error as DatabaseError
 
@@ -414,6 +415,16 @@ async def corroborate_bluecard_network(practice_id: str, details: dict, payer: d
             or not prebooking.matches_identity(payload, details)
             or prebooking.evaluate(payload, details, day)["status"] != "active_today"):
         return payload
+
+    execution = prebooking_runtime.current.get()
+    saved = execution.checkpoint if execution and execution.job_id else {}
+    prior = (saved.get("evidence") or {}).get("_prebooking_card_bluecard_ppo")
+    if provider and context and prior in {"ecw_card_visible", "uploaded_card"}:
+        binding = prebooking_evidence.checkpoint_binding(practice_id, details, context, payer, provider, day, lines, payload)
+        if all(saved.get(key) == value for key, value in binding.items()):
+            collection_event("prebooking_card_network", stage="financial_evidence", source=prior,
+                             outcome="bluecard_ppo_checkpoint_reused")
+            return {**payload, "_prebooking_card_bluecard_ppo": prior}
 
     def inspect(contents):
         return any(_bluecard_network_on_bound_page(text, details, payer, home)
