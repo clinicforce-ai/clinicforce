@@ -129,11 +129,15 @@ def chart_candidates(practices: list[str], member_id: str, birth_date: str, limi
 
 def historical_birth_responses(practices: list[str], dob: str) -> list[dict]:
     """Locate dated, practice-owned raw evidence for a reverse Medicare MBI lookup."""
-    births = [_case_pair(*paths)[1] for paths in _CASE_PAIRS]
-    predicate = " OR ".join(f"{birth} IN (%s, %s)" for birth in births)
+    queries = [f"""SELECT practice_id, id FROM insurance_cases WHERE practice_id = ANY(%s)
+                 AND expires_at IS NULL AND {_RAW_CASE} AND {birth} IN (%s, %s)"""
+               for _, birth in (_case_pair(*paths) for paths in _CASE_PAIRS)]
     with patient_store._connection() as db:
         db.execute("SET LOCAL statement_timeout = '2500ms'")
-        return db.execute(f"""SELECT practice_id, id,
+        # As in the member lookup, separate indexed expressions avoid scanning
+        # and decoding every large saved workflow before projecting the matches.
+        return db.execute(f"""WITH matches AS ({" UNION ".join(queries)} LIMIT %s)
+            SELECT matches.practice_id, matches.id,
             workflow_json::jsonb->>'previsit_raw_object_key' AS object_key,
             workflow_json::jsonb->>'previsit_raw_sha256' AS digest,
             workflow_json::jsonb #>> '{{previsit_context,inputs,coverage,member_id}}' AS original_member,
@@ -144,10 +148,9 @@ def historical_birth_responses(practices: list[str], dob: str) -> list[dict]:
             COALESCE(workflow_json::jsonb #>> '{{previsit_context,result,enrollment,provider_npi}}',
                      workflow_json::jsonb #>> '{{previsit_context,inputs,rendering_provider,npi}}',
                      workflow_json::jsonb #>> '{{previsit_context,source,rendering_provider,npi}}') AS original_provider
-            FROM insurance_cases WHERE practice_id = ANY(%s) AND expires_at IS NULL AND {_RAW_CASE}
-                AND workflow_json::jsonb #>> '{{previsit,request_state}}' = 'complete'
-                AND ({predicate}) LIMIT %s""",
-            (practices, *((dob, dob.replace("-", "")) * len(births)), MAX_CANDIDATES + 1)).fetchall()
+            FROM matches JOIN insurance_cases USING (practice_id, id)
+            WHERE workflow_json::jsonb #>> '{{previsit,request_state}}' = 'complete'""",
+            (*((practices, dob, dob.replace("-", "")) * len(queries)), MAX_CANDIDATES + 1)).fetchall()
 
 
 def intake_candidates(practices: list[str], member: str, dob: str) -> list[dict]:

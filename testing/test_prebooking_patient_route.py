@@ -411,3 +411,37 @@ def test_clinic_identity_recovers_embedded_mbi_in_checksum_verified_saved_271(mo
                          ('original_first', 'Different')):
         monkeypatch.setattr(store, 'historical_birth_responses', lambda *_: [{**row, field: value}])
         assert prebooking_medicare_alias.retained_matches(['clinic'], details) == []
+
+
+def test_reverse_mbi_search_checks_missing_metadata_birth_dates_before_requesting_patient_names(monkeypatch):
+    import httpx
+    from app.insurance import prebooking_patient_route as evidence
+
+    mbi, npi = '1AA2DD3CC45', '1234567893'
+    details = {**DETAILS, 'member_id': mbi}
+    cms = {'stediId': 'JDNSN', 'primaryPayerId': 'CMS', 'transactionSupport': {'eligibilityCheck': 'ENROLLMENT_REQUIRED'}}
+    ids = [f'ec_{i:02d}' for i in range(41)]
+    request_reads, response_reads = [], []
+    def handle(req):
+        assert req.method == 'GET'
+        if req.url.path.endswith('/v4/request'):
+            receipt = req.url.path.split('/')[-3]
+            request_reads.append(receipt)
+            return httpx.Response(200, json={'document': {'payerId': 'AETNA', 'provider': {'npi': npi}, 'subscriber': {
+                'memberId': receipt, 'dateOfBirth': details['birth_date'] if receipt == ids[-1] else '1980-01-02',
+                'name': {'person': {'firstName': 'Jane', 'lastName': 'Example'}}}}})
+        if req.url.path.endswith('/v4/response'):
+            receipt = req.url.path.split('/')[-3]
+            response_reads.append(receipt)
+            assert receipt == ids[-1]
+            return httpx.Response(200, json={'document': {'id': receipt, 'payerId': 'AETNA', 'provider': {'npi': npi},
+                'subscriber': {'memberId': receipt, 'dateOfBirth': details['birth_date'],
+                    'name': {'person': {'firstName': 'Jane', 'lastName': 'Example'}}, 'additionalInformation': {'mbi': mbi}}}})
+        return httpx.Response(200, json={'items': [{'id': rid, 'subscriberMemberId': rid,
+                                                    'provider': {'npi': npi}} for rid in ids]})
+    init = httpx.AsyncClient
+    monkeypatch.setattr(evidence.httpx, 'AsyncClient', lambda **kwargs: init(transport=httpx.MockTransport(handle), **kwargs))
+    monkeypatch.setattr(evidence.stedi_payers, 'search_payer', AsyncMock(return_value=cms))
+    resolved, route = asyncio.run(evidence.recent_receipts(details, cms, 'key', {npi}))
+    assert route == cms and resolved['given_name'] == 'Jane' and resolved['member_id'] == mbi
+    assert sorted(request_reads) == sorted(ids) and response_reads == [ids[-1]]

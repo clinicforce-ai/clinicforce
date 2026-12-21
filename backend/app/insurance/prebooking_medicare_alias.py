@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 from app.insurance import commercial, identity, prebooking, prebooking_271, prebooking_requirements, stedi_payers
 
 
@@ -119,22 +121,28 @@ async def manager_matches(reader, rows: list[dict], details: dict, api_key: str,
     from app.insurance.prebooking_transaction_lookup import ROOT
     from app.logs.collection_audit import collection_event
 
-    if len(rows) > 40:
-        collection_event("prebooking_recovery_attempt", stage="identity", source="medicare_alias_manager", outcome="limited")
+    rows = list({row["id"]: row for row in rows}.values())
+    if len(rows) > 160:
+        collection_event("prebooking_recovery_attempt", stage="identity", source="medicare_alias_manager",
+                         outcome="limited", count=len(rows))
         return None
-    matches = []
-    for row in rows:
+
+    async def read(row):
         receipt = row["id"]
         response = await reader.get(f"{ROOT}/{receipt}/v4/request")
         response.raise_for_status()
         original = response.json()["document"]
         if (original.get("provider") or {}).get("npi") not in allowed_npis:
-            continue
+            return None
         member = (original.get("subscriber") or {}).get("memberId")
         if row.get("subscriberMemberId") and identity.normalized(member) != identity.normalized(row["subscriberMemberId"]):
-            continue
-        if found := await manager_candidate(reader, receipt, original, details, api_key):
-            matches.append(found)
+            return None
+        return await manager_candidate(reader, receipt, original, details, api_key)
+
+    matches = []
+    for offset in range(0, len(rows), 6):
+        results = await asyncio.gather(*(read(row) for row in rows[offset:offset + 6]))
+        matches.extend(found for found in results if found)
     collection_event("prebooking_recovery_attempt", stage="identity", source="medicare_alias_manager",
                      outcome="matched" if matches else "missing", count=len(matches))
     return matches

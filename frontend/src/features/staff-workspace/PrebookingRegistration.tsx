@@ -90,7 +90,7 @@ export default function PrebookingRegistration({
         {ecwStatus === 'unavailable' && (
           <p className="staff-small staff-muted">
             {identityAwaitingInquiry(result)
-              ? 'No matching NMCT eCW card is available. The secure patient information link below accepts details without a card.'
+              ? 'No matching NMCT eCW card is available. The secure patient information link accepts details without a card.'
               : 'No matching NMCT eCW card is available. Staff can request a card from the caller below.'}
           </p>
         )}
