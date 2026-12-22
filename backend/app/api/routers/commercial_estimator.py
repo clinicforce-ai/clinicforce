@@ -151,7 +151,6 @@ from app.api.routers.commercial_flow.commercial_previsit_status import (
     _enrollment_failure,
     _insurance_diagnosis,
     _previsit_result,
-    _recovery_event,
 )
 
 
@@ -176,6 +175,7 @@ from app.api.routers.commercial_flow.commercial_recovery_search import (
 
 
 from app.api.routers.commercial_flow.commercial_recovery_flow import (
+    _recovery_event,
     _original_medical_policy_established,
     _run_coverage_recovery,
     _reconcile_saved_discovery,

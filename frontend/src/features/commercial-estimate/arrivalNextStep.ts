@@ -133,9 +133,11 @@ export function nextStep(model: CommercialEstimateModel, result: PrevisitEstimat
     return { title: 'Collect $0 at check-in', hint: guidance.reason }
   if (
     guidance &&
-    ['bcbstx_specialist_tier_floor', 'bcbstx_office_alternative_advance'].includes(
-      guidance.collection_rule?.mode || '',
-    ) &&
+    [
+      'bcbstx_specialist_tier_floor',
+      'bcbstx_office_alternative_advance',
+      'aetna_hsa_office_advance',
+    ].includes(guidance.collection_rule?.mode || '') &&
     model.supportedAmount &&
     guidance.amount_cents != null &&
     result.encounter_summary?.collect_today_cents === guidance.amount_cents

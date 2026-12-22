@@ -206,6 +206,7 @@ export type CollectionGuidance = {
     source?: 'public_cms_q4_houston' | 'clinic_approved_medicare'
   }>
   source?: string
+  office_alternative_coinsurance_percent?: string
   range_min_cents?: number | null
   range_max_cents?: number | null
   status: string

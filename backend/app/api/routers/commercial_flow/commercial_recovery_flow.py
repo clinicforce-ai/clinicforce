@@ -377,6 +377,23 @@ async def _start_previsit_recovery(case: dict, session: dict, provider: dict, ba
         case = await _api.run_in_threadpool(_api._save, case, session, 'stedi-discovery-reconciling')
         background_tasks.add_task(_api._reconcile_saved_discovery, case, session)
         return _api._previsit_result(case, session['practice_id'])
+    # An explicit new visit check can resume a previously unsubmitted MBI
+    # lookup after enrollment changes. Polling saved results never resubmits.
+    context = case['previsit_context']
+    if (background_tasks is not None and recovery.get('request_state') == 'complete'
+            and recovery.get('outcome') == 'no_match' and recovery.get('exhausted') is True
+            and recovery.get('steps', {}).get('mbi') == 'enrollment_unavailable'
+            and not recovery.get('mbi_request_object_key')
+            and recovery.get('raw_object_key')
+            and recovery.get('identity_binding') == _api._recovery_binding(context['inputs'], context['source'])
+            and context['source'].get('_request_ip_chain')
+            and _api.stedi_discovery.mbi_request_body(context['inputs'], context['source'], provider)):
+        recovery['steps'].pop('mbi')
+        recovery.update(request_state='pending', stage='mbi_enrollment_retry', exhausted=False,
+                        started_at=_api._now())
+        case = await _api.run_in_threadpool(_api._save, case, session, 'mbi-enrollment-retry-pending')
+        background_tasks.add_task(_api._run_coverage_recovery, case, session, provider)
+        return _api._previsit_result(case, session['practice_id'])
     if background_tasks is not None:
         saved = await saved_cigna_followup(_api, case, provider)
         if saved:
@@ -438,3 +455,9 @@ async def _start_previsit_recovery(case: dict, session: dict, provider: dict, ba
         case = await _api.run_in_threadpool(_api._save, case, session, 'stedi-discovery-pending')
         background_tasks.add_task(_api._run_coverage_recovery, case, session, provider)
     return _api._previsit_result(case, session['practice_id'])
+
+
+def _recovery_event(case: dict, session: dict, stage: str, outcome: str, *, reason: str | None = None, count: int | None = None, http_status: int | None = None) -> None:
+    _api.collection_event('coverage_recovery', practice_id=session['practice_id'], intake_id=(session.get('intake') or {}).get('id'),
+        case_id=case['id'], stage=stage,
+        outcome=outcome, reason_code=reason, count=count, http_status=http_status)

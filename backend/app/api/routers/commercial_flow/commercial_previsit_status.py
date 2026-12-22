@@ -450,6 +450,10 @@ def _previsit_result(case: dict, practice_id: str | None = None) -> dict:
     _api.cpt_rules.mark_saved_dbs_issue(result, case['previsit_context'].get('inputs') or {})
     from app.insurance import medicare_biopsy_reference
     result['medicare_biopsy_reference'] = medicare_biopsy_reference.quote(result)
+    from app.insurance.collection import medicare_identity_hold
+    if medicare_identity_hold.applies(result):
+        result['coverage_status'] = 'REVIEW_REQUIRED'
+        result['recovery'].update(coverage_status='REVIEW_REQUIRED', message=medicare_identity_hold.MESSAGE)
     insurance_guidance = _api.collection_guidance.build(result, case.get('visit_review'))
     result['insurance_diagnosis'] = _api._insurance_diagnosis(case, result, insurance_guidance)
     pricing_unavailable = (result.get('payment_mode') != 'cash' and insurance_guidance.get('amount_cents') is None
@@ -494,7 +498,3 @@ def _previsit_result(case: dict, practice_id: str | None = None) -> dict:
     result['evidence_resolution'] = evidence_resolution.build(result, source)
     payer_call_resolution.attach(result, practice_id)
     return result
-def _recovery_event(case: dict, session: dict, stage: str, outcome: str, *, reason: str | None = None, count: int | None = None, http_status: int | None = None) -> None:
-    _api.collection_event('coverage_recovery', practice_id=session['practice_id'], intake_id=(session.get('intake') or {}).get('id'),
-        case_id=case['id'], stage=stage,
-        outcome=outcome, reason_code=reason, count=count, http_status=http_status)

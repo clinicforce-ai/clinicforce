@@ -74,6 +74,53 @@ export default function CommercialCostTables({
   const visibleRows = displayedRows
     .filter((row) => cash || row.label !== 'Cash alternative')
     .map((row) => {
+      const guidance = result.collection_guidance
+      const hsaOffice =
+        !model.previousEstimate &&
+        guidance?.office_alternative_coinsurance_percent != null &&
+        guidance.range_min_cents != null &&
+        guidance.range_max_cents != null &&
+        (guidance.basis === 'aetna_hsa_office_advance' ||
+          guidance.collection_rule?.reference ===
+            'Aetna HSA earlier-date office coinsurance deferral')
+      if (hsaOffice) {
+        const range = `${money(guidance.range_min_cents!)} – ${money(guidance.range_max_cents!)}`
+        if (row.label === 'Copay')
+          return {
+            ...row,
+            value: money(0),
+            detail: 'Payer-reported in-network family specialist office benefit.',
+          }
+        if (row.label === 'Coinsurance')
+          return {
+            ...row,
+            value: `${guidance.office_alternative_coinsurance_percent}% · ${range}`,
+            detail:
+              'Applied to each proposed clinic E/M fee after the met family deductible, capped by the family out-of-pocket remainder.',
+          }
+        if (row.label === 'Estimated patient share' || row.label === 'Conditional patient share')
+          return {
+            ...row,
+            label: 'Estimated patient share across proposed CPTs',
+            value: range,
+            detail:
+              'The final billed CPT and claim determine the balance. The lowest proposed share is the refundable advance after visit-date eligibility.',
+          }
+        if (row.label === 'Individual out-of-pocket maximum')
+          return {
+            ...row,
+            value: 'Family-tier balance applies',
+            detail:
+              'Payer reported zero annual and remaining individual placeholders; the positive family medical limit determines the estimate.',
+          }
+        if (row.label === 'Office visit options · choose one')
+          return {
+            ...row,
+            label: 'Proposed office E/M alternatives',
+            detail:
+              'One office visit is estimated. The final billed level follows the service performed.',
+          }
+      }
       const assumed =
         result.collection_guidance?.basis === 'aetna_clinic_assumed_televisit'
           ? result.collection_guidance
