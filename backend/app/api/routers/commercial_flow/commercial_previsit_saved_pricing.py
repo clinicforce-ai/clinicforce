@@ -11,6 +11,7 @@ from app.api.routers.commercial_flow.commercial_previsit_benefits import refresh
 from app.insurance import aetna_fees, blue_cross_proxy, bluecard_mri_planning, choice_plus_emg_proxy, cigna_clinic_quote, group_contract_support, identity as insurance_identity, payer_fees, published_plan_benefits, uhc_dsnp_office_proxy
 from app.insurance.identity import patient_plan_applies
 from app.insurance.stedi_benefits.normalize import ambiguous_combined_zero_oop
+from app.insurance.stedi_benefits.uhc_office import saved_ma_specialist_needs_reprice
 from app.api.routers.commercial_flow.commercial_previsit_medicare import refresh_saved_original_medicare, restore_saved_humana_hmo_product, restore_saved_part_a_office_coverage
 
 
@@ -444,7 +445,8 @@ def refresh_saved_network_pricing(result: dict, case: dict, practice_id: str,
     legacy_mri_scope = any(line.get('code') == '72195'
         and (line.get('benefits') or {}).get('resolved_service_type') != '62'
         for line in (result.get('price_range') or {}).get('lines') or [])
-    if network_changed or identity_refreshed or saved_fep_standard_office_needs_reprice(result) or is_schedule_payer or rate_needs_refresh or legacy_mri_scope:
+    legacy_ma_specialist = saved_ma_specialist_needs_reprice(result, (case.get('previsit_context') or {}).get('source') or {})
+    if network_changed or identity_refreshed or saved_fep_standard_office_needs_reprice(result) or is_schedule_payer or rate_needs_refresh or legacy_mri_scope or legacy_ma_specialist:
         payer_id = str((case.get('previsit_context') or {}).get('payer_id') or '')
         route = group_contract_support.eligibility_route(result, payer_id, route_payer)
         _reprice_saved_new_network(result, case, practice_id, route or route_payer)

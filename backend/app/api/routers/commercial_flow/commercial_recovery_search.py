@@ -117,18 +117,23 @@ async def _recover_previsit(case: dict, session: dict, provider: dict) -> None:
         recovery['exhausted'] = recovery.get('request_state') == 'complete'
         case.update(await _api.run_in_threadpool(_api._save, case, session, 'card-alternative-finished'))
         return
-    # Resuming a saved discovery polls/consumes that transaction first. Opening
-    # a completed legacy result never starts these new paid recovery stages.
-    if not recovery.get('raw_object_key'):
-        await _api._recover_saved_policy(case, session, provider)
+    if recovery.get('stage') == 'mbi_enrollment_retry':
+        # The completed, patient-bound discovery is already retained. Only
+        # retry the MBI enrollment check; no new discovery is needed.
+        recovery.update(request_state='complete', stage='candidate_match_review')
+    else:
+        # Resuming a saved discovery polls/consumes that transaction first. Opening
+        # a completed legacy result never starts these new paid recovery stages.
+        if not recovery.get('raw_object_key'):
+            await _api._recover_saved_policy(case, session, provider)
+            if not _api._recovery_stopped(case):
+                await _api._recover_card(case, session, provider)
+            if not _api._recovery_stopped(case):
+                await _api._recover_known_payer(case, session, provider)
         if not _api._recovery_stopped(case):
-            await _api._recover_card(case, session, provider)
-        if not _api._recovery_stopped(case):
-            await _api._recover_known_payer(case, session, provider)
-    if not _api._recovery_stopped(case):
-        recovery = case['previsit_discovery']
-        recovery.update(request_state='pending', outcome=None, stage='discovery')
-        await _api._recover_discovery(case, session, provider)
+            recovery = case['previsit_discovery']
+            recovery.update(request_state='pending', outcome=None, stage='discovery')
+            await _api._recover_discovery(case, session, provider)
     if not _api._recovery_stopped(case):
         await _api._recover_mbi(case, session, provider)
     recovery = case['previsit_discovery']

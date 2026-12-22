@@ -293,3 +293,23 @@ def test_another_person_in_saved_evidence_is_never_used(recovery, monkeypatch):
     asyncio.run(api._recover_previsit(case, session, provider))
     assert client.post.await_count == 1 and client.post.call_args.args[0] == discovery.URL
     assert not case['previsit_discovery'].get('verified_coverage')
+
+
+def test_explicit_visit_check_resumes_only_unsubmitted_mbi_after_enrollment(recovery, monkeypatch):
+    medicare(recovery)
+    case, session, provider, item, client, _, _ = recovery
+    monkeypatch.setattr(api.stedi_payers, 'eligibility_enrollment',
+                        AsyncMock(return_value={'status': 'MISSING', 'reason_code': 'enrollment_missing'}))
+    asyncio.run(api._recover_previsit(case, session, provider))
+    assert client.post.await_count == 1
+    assert case['previsit_discovery']['steps']['mbi'] == 'enrollment_unavailable'
+
+    monkeypatch.setattr(api.stedi_payers, 'eligibility_enrollment',
+                        AsyncMock(return_value={'status': 'LIVE', 'reason_code': 'enrollment_live'}))
+    client.post.return_value = httpx.Response(200, json=item)
+    tasks = api.BackgroundTasks()
+    asyncio.run(api._start_previsit_recovery(case, session, provider, tasks))
+    asyncio.run(tasks())
+    assert client.post.await_count == 2
+    assert client.post.call_args.args[0] == discovery.MBI_URL
+    assert case['previsit_discovery']['steps']['mbi'] == 'recovered'

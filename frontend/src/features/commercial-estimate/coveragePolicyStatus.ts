@@ -62,6 +62,12 @@ export function coveragePolicyStatus({
     result.benefits?.active !== true
   )
     return 'eCW Aetna policy active · visit benefits unconfirmed'
+  if (
+    !tooEarly &&
+    result?.collection_guidance?.collection_rule?.reference ===
+      'Booked Original Medicare identifier recovery hold'
+  )
+    return 'eCW Medicare Part B on file · member identifier rejected'
   const benefits = result?.benefits
   const policyStatus = tooEarly
     ? 'Check closer to visit'

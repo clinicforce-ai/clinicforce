@@ -5,7 +5,7 @@ from datetime import date, datetime
 from zoneinfo import ZoneInfo
 import re
 
-from app.insurance.collection import multiple_policy_copay, stedi_office_copay
+from app.insurance.collection import medicare_identity_hold, multiple_policy_copay, stedi_office_copay
 from app.insurance.collection.requirements import requirement_blocker
 from app.insurance.network_participation import verified_in_network
 from app.insurance import aetna_fees, cpt_rules
@@ -27,6 +27,9 @@ def _booked_card_hold(result: dict, guidance: dict) -> bool:
 
 def apply(result: dict, guidance: dict, review: dict | None = None) -> dict:
     guidance = stedi_office_copay.apply(result, guidance, review)
+    guidance = medicare_identity_hold.apply(result, guidance)
+    if (guidance.get('collection_rule') or {}).get('reference') == medicare_identity_hold.REFERENCE:
+        return guidance
     if _booked_card_hold(result, guidance):
         card = result['card_check']
         pending = ('the visit benefits needed for collection are incomplete'

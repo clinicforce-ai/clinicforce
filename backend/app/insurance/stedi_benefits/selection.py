@@ -13,6 +13,7 @@ from app.insurance.cpt_rules import EMG_ADD_ONS, NCS_CODES, STANDALONE_EMG_CODES
 from app.insurance.provider_specialty import office_role
 from app.insurance.stedi_payers import original_medicare_271
 from app.insurance.stedi_benefits.diagnosis import applicability
+from app.insurance.stedi_benefits.uhc_office import ma_specialist_office_priority
 
 
 _WALMART_PREMIER = 'WALMART NATIONAL OFFERINGS PREMIER PPO PLAN FAMILY'
@@ -143,6 +144,10 @@ def select_benefit_rows(payload: dict[str, Any], service_type_code: str,
                     and any(re.fullmatch(r'provider role other', note.strip(), re.I)
                             for note in _benefit_notes([row.get('messages'), row.get('additionalInformation')]))
                     for row in entries)):
+        priorities = ['BY', *[stc for stc in priorities if stc != 'BY']]
+    if (office and place_of_service == '11' and provider_network_verified
+            and office_role(provider_specialties or []) == 'specialist'
+            and ma_specialist_office_priority(payload, entries)):
         priorities = ['BY', *[stc for stc in priorities if stc != 'BY']]
     if office and place_of_service == '11':
         # STC 98 is broad: a specialist telemedicine or ABA copay is not the
