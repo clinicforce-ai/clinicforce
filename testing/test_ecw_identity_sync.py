@@ -11,7 +11,7 @@ from psycopg.conninfo import make_conninfo
 
 from app.api.services import ecw_identity_sync
 from app.core import ecw_identity_index, patient_store
-from app.insurance import ecw_backend, prebooking_ecw, prebooking_ecw_index, prebooking_identity, prebooking_identity_recovery
+from app.insurance import ecw_backend, prebooking_ecw_index, prebooking_identity, prebooking_identity_recovery
 
 
 @pytest.fixture
@@ -40,7 +40,8 @@ def test_encounter_sync_resolves_unregistered_chart_and_replaces_policy(monkeypa
     payer = {"stediId": "JDNSN", "displayName": "Medicare"}
     member = "FIXTURE123"
     rows = [{"resourceType": "Coverage", "id": "policy", "status": "active", "subscriberId": member,
-             "beneficiary": {"reference": f"Patient/{chart}"}}]
+             "beneficiary": {"reference": f"Patient/{chart}"}, "subscriber": {"reference": f"Patient/{chart}"},
+             "relationship": {"coding": [{"code": "self"}]}, "payor": [{"display": "Medicare"}]}]
     monkeypatch.setenv("COMMERCIAL_EVIDENCE_HMAC_KEY", secret)
     monkeypatch.setattr(ecw_backend, "configured", lambda: True)
     monkeypatch.setattr(ecw_backend, "settings", lambda: ("client", "https://fixture.example"))
@@ -51,9 +52,6 @@ def test_encounter_sync_resolves_unregistered_chart_and_replaces_policy(monkeypa
     monkeypatch.setattr(ecw_backend, "_read", AsyncMock(return_value=patient))
     search = AsyncMock(side_effect=lambda *a: rows)
     monkeypatch.setattr(ecw_backend, "_search", search)
-    monkeypatch.setattr(prebooking_ecw, "_coverage_record", AsyncMock(side_effect=lambda *a: {
-        "member_id": a[5]["subscriberId"], "given_name": "Pat", "family_name": "Fixture",
-        "relationship": "self", "source": {"_patient_id": chart, "coverage_id": "policy"}}))
     monkeypatch.setattr(prebooking_identity, "resolve", AsyncMock(return_value=prebooking_identity.Resolution("missing")))
 
     async def run():
