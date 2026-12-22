@@ -110,7 +110,8 @@ def _nmct_fixed_office_copay(result: dict, benefits: dict, price: dict,
     note = str(row.get('payer_note') or '')
     return (row.get('amount_cents') == copay
             and (row.get('service_type_code') == '98' or exact_variable
-                 or result.get('prebooking') is True and row.get('service_type_code') in {'BY', 'BQ'}
+                 or result.get('prebooking') is True and result.get('place_of_service') == '11'
+                 and row.get('service_type_code') in {'BY', 'BQ'}
                  and bool(re.search(r'\boffice\b.*\b(?:specialist|primary care|pcp)\b', note, re.I)))
             and row.get('network') in {'IN_NETWORK', 'Y'}
             and row.get('time_period') in {'', 'VISIT', '27', 'DAY', '7', 'SERVICE', 'PROCEDURE'}

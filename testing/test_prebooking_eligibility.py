@@ -415,7 +415,12 @@ def test_prebooking_exact_office_copay_is_independent_of_unrelated_reference_and
     with patch.object(staff_prebooking.commercial_store, "list_connections", return_value=[]):
         result = staff_prebooking._prospective_collection(network_participation.NMCT_PRACTICE_ID,
             "KMQTZ", case["benefits"], comparison, case["price_range"], selected, None, False,
-            payer_name="UnitedHealthcare", billing_protection=billing_protection)
+            payer_name="UnitedHealthcare", billing_protection=billing_protection, place_of_service="11")
+        if service_type in {"BY", "BQ"} and expected:
+            remote = staff_prebooking._prospective_collection(network_participation.NMCT_PRACTICE_ID,
+                "KMQTZ", case["benefits"], comparison, case["price_range"], selected, None, False,
+                payer_name="UnitedHealthcare", billing_protection=billing_protection, place_of_service="10")
+            assert remote["amount_cents"] is None
     assert result["amount_cents"] == expected
     if expected:
         assert result["basis"] == "office_copay"

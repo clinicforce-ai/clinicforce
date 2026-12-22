@@ -194,7 +194,7 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
     collection = _prospective_collection(practice_id, payer["stediId"], benefits, comparison,
                                          price, lines, result.get("network_evidence"), ready, payer_name=payer["displayName"],
                                          billing_protection=clearance or protection,
-                                         medicare_assignment=assigned, review=review)
+                                         medicare_assignment=assigned, review=review, place_of_service=(context or {}).get("place_of_service"))
     from app.insurance import prebooking_aetna_snapshot
     snapshot_advance = (prebooking_aetna_snapshot.advance(practice_id, payer, payload, benefits, comparison,
         price, lines, context, details, review, service_date) if collection.get("amount_cents") is None else None)
