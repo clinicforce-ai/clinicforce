@@ -103,8 +103,12 @@ export default function PrebookingMedicareCoverage({
           </h2>
           {advantage.plan_name && <p>{advantage.plan_name}</p>}
           <p>
-            This patient has a private Medicare plan, not Traditional Medicare. Verify NMCT network
-            participation before scheduling.
+            This patient has a private Medicare Advantage plan.{' '}
+            {advantage.network_status === 'in_network' && verified
+              ? 'ClinicForce verified NMCT network participation for this plan and visit.'
+              : verified
+                ? 'Insurance confirmation is recorded for this visit.'
+                : 'Verify NMCT network participation before scheduling.'}
           </p>
         </div>
       )}

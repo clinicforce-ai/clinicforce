@@ -25,10 +25,10 @@ class PrebookingMedicareSecondary(Model):
 
 
 class PrebookingMedicareScheduling(Model):
-    status: Literal["do_not_schedule", "verification_required", "verified"]
+    status: Literal["do_not_schedule", "verification_required", "verified"] = Field(description="Verified means current evidence establishes the private policy and applicable provider network, or staff confirmation is recorded where evidence is incomplete. Service prerequisites remain independent.")
     medicare_advantage: PrebookingMedicareAdvantage | None = None
     medicare_secondary: PrebookingMedicareSecondary | None = None
-    confirmation_token: UUID | None = Field(default=None, description="Owner-scoped, expiring completed estimate receipt. A hard stop never has a confirmation receipt.")
+    confirmation_token: UUID | None = Field(default=None, description="Owner-scoped, expiring completed estimate receipt. A hard stop and automatically verified insurance never have a confirmation receipt.")
 
 
 class PrebookingInsuranceConfirmation(Model):

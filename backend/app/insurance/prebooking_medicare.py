@@ -6,7 +6,7 @@ import re
 import httpx
 
 from app.insurance import (commercial, identity, insurance_product, prebooking, prebooking_ecw, prebooking_hets,
-                           prebooking_recovery, prebooking_requirements, prebooking_runtime, stedi_payers)
+                           prebooking_recovery, prebooking_requirements, prebooking_runtime, stedi_payers, network_participation)
 from app.insurance.stedi_benefits.payer_order import reported_medicare_part_b_secondary
 
 _POLICY_FIELDS = ("member_id", "given_name", "family_name", "relationship", "subscriber_given_name",
@@ -225,6 +225,23 @@ def apply_scheduling(result: dict) -> dict:
         (result.get("coverage") or {}).get("status"),
         conflict=(result.get("network_evidence") or {}).get("decision") == "conflicting_network_evidence")
     if scheduling:
+        # Insurance confirmation is independent of service readiness and claim pricing.
+        scope = result.get("_pricing_scope") or {}
+        source, benefits = scope.get("source") or {}, scope.get("benefits") or {}
+        ma = scheduling.get("medicare_advantage") or {}
+        if (ma.get("can_confirm") and ma.get("network_status") == "in_network"
+                and not scheduling.get("medicare_secondary") and not evidence.get("hets_msp")
+                and (evidence.get("medicare_advantage") or {}).get("bill_option") not in {"A", "1"}
+                and identity.patient_benefits_bound(scope.get("comparison") or {})
+                and source.get("payer_plan_bound") and (source.get("rendering_provider") or {}).get("npi")
+                and source.get("location_id") and benefits.get("active") is True
+                and benefits.get("service_date_matches") is not False
+                and network_participation.verified_in_network(benefits)
+                and not any(benefits.get(key) for key in ("has_secondary", "reported_secondary_payer", "resolved_secondary",
+                         "medicare_part_b_secondary", "source_errors", "coverage_dates_invalid",
+                         "coverage_status_conflict", "historical_only"))
+                and "secondary_coverage" not in (result.get("financial_gaps") or [])):
+            scheduling["status"] = "verified"
         result["medicare_scheduling"] = scheduling
     return evidence
 
