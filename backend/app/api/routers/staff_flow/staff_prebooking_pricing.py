@@ -340,7 +340,8 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
             blockers.append("ClinicForce's selected service amounts did not add up to the visit total, so no patient share was shown.")
         elif price.get("complete") is not True:
             blockers.append("ClinicForce did not complete the selected service price calculation, so no patient share was shown.")
-    issues = list(dict.fromkeys([*blockers, *result["issues"], *(price.get("service_issues") or []),
+    issues = list(dict.fromkeys([*blockers, *prebooking_benefit_review.prospective_pricing_issues(
+        result["issues"], payload, payer, benefits, comparison), *(price.get("service_issues") or []),
         *(reason for row in priced_lines for reason in row["issues"])]))
     if collection["amount_cents"] is None and not issues:
         collection["reason"] += " " + collection_gap

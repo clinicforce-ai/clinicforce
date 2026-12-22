@@ -24,6 +24,17 @@ def display_line_issues(row: dict, collection: dict) -> list[str]:
             for issue in row.get("issues") or []]
 
 
+def prospective_pricing_issues(issues: list[str], payload: dict, payer: dict, benefits: dict, comparison: dict) -> list[str]:
+    """A verified prospective payer route does not depend on an eCW appointment mapping."""
+    from app.insurance.prebooking_requirements import same_payer
+
+    if (benefits.get("active") is True and benefits.get("service_date_matches") is not False
+            and identity.patient_benefits_bound(comparison) and same_payer(payload, payer)
+            and (network_participation.verified_in_network(benefits) or network_participation.verified_out_of_network(benefits))):
+        return [issue for issue in issues if issue !=
+                "This practice has no approved Stedi payer mapping for this appointment's eCW coverage."]
+    return issues
+
 def remaining_price_gap(benefits: dict, collection: dict, rows: dict) -> str:
     from app.insurance.prebooking_evidence import ESTIMATION_REFERENCE_BASES
 

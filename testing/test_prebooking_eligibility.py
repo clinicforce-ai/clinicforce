@@ -439,6 +439,22 @@ def test_prebooking_exact_office_copay_is_independent_of_unrelated_reference_and
         assert finalized["payer_call"] is None and finalized["next_steps"] == []
 
 
+@pytest.mark.parametrize("active,matched,route,expected", [
+    (True, True, "87726", False), (False, True, "87726", True),
+    (True, False, "87726", True), (True, True, "EXAMPLE", True),
+])
+def test_prospective_verified_payer_route_removes_unrelated_ecw_mapping_issue(active, matched, route, expected):
+    from app.insurance.prebooking_benefit_review import prospective_pricing_issues
+    issue = "This practice has no approved Stedi payer mapping for this appointment's eCW coverage."
+    benefits = {"active": active, "service_date_matches": True, "network_status": "in_network",
+                "network_source": "clinic_library_contract"}
+    comparison = {"status": "matched" if matched else "review", "binding": "synthetic", "match_version": 2}
+    remaining = prospective_pricing_issues([issue, "Contracted allowance is missing"], {"payerId": route},
+        {"stediId": "KMQTZ", "primaryPayerId": "87726"}, benefits, comparison)
+    assert (issue in remaining) is expected
+    assert "Contracted allowance is missing" in remaining
+
+
 def test_raw_office_271_copay_reaches_arrival_collection_without_a_clinic_rate():
     from testing.synthetic_policy import COPAY_POLICY
 
