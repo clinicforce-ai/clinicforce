@@ -432,6 +432,27 @@ def test_medicare_protection_recovers_documented_legacy_mbi_sources(source, expe
     assert prebooking_secondary.medicare_member_identifier(primary, PERSON) == expected
 
 
+@pytest.mark.parametrize("variant,expected", [("raw_only", "1EG4TE5MK72"), ("conflicting", None),
+                                               ("different_raw_provider", None), ("related_entity", None),
+                                               ("wrong_dob", None)])
+def test_qmb_recovery_reads_verified_raw_medicare_identifier(variant, expected):
+    primary = payer_response("30")
+    primary["plans"][0]["name"] = "Example Medicare Advantage PPO"
+    mbi = "1EG4TE5MK72"
+    provider = "1234567890" if variant == "different_raw_provider" else NPI
+    dob = "19800102" if variant == "wrong_dob" else PERSON["birth_date"].replace("-", "")
+    reference = f"REF*F6*{mbi}~"
+    if variant == "related_entity":
+        reference = f"LS*2120~NM1*PR*2*RELATED*****PI*OTHER~{reference}LE*2120~"
+    if variant == "conflicting":
+        primary["subscriber"]["additionalInformation"] = {"mbi": "2EG4TE5MK72"}
+    primary["x12"] = (f"ST*271*0001~HL*1**20*1~NM1*PR*2*EXAMPLE*****PI*{primary['payerId']}~"
+                     f"HL*2*1*21*1~NM1*1P*2*EXAMPLE CLINIC*****XX*{provider}~"
+                     f"HL*3*2*22*0~NM1*IL*1*EXAMPLE*PAT****MI*{PERSON['member_id']}~DMG*D8*{dob}~"
+                     f"{reference}SE*10*0001~")
+    assert prebooking_secondary.medicare_member_identifier(primary, PERSON) == expected
+
+
 def test_hets_clearance_contains_verification_timestamp(monkeypatch):
     from datetime import datetime
     from app.insurance import prebooking_secondary, prebooking_recovery, prebooking_271, stedi_payers, stedi

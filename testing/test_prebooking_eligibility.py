@@ -741,7 +741,7 @@ def test_prebooking_passes_verified_rendering_specialty_to_office_benefits():
     assert seen["roles"] == provider["roles"]
 
 
-@pytest.mark.parametrize("clearance_source", ["staff", "dated_hets"])
+@pytest.mark.parametrize("clearance_source", ["staff", "dated_hets", "raw_mbi", "chart_hets", "state"])
 def test_humana_specialist_office_prebooking_collects_sourced_99204_copay(clearance_source):
     from app.api.routers import commercial_estimator
 
@@ -802,10 +802,18 @@ def test_humana_specialist_office_prebooking_collects_sourced_99204_copay(cleara
         details["billing_protection"] = {"status": "not_qmb", "reference": "synthetic-payer-ref",
                                          "notes": "Synthetic payer confirms member is not QMB"}
     else:
-        from app.insurance import prebooking_recovery, prebooking_secondary, prebooking_transaction_lookup
+        from app.insurance import (prebooking_protection_identity, prebooking_protection_recovery,
+                                   prebooking_recovery, prebooking_transaction_lookup)
 
         mbi = "1EG4TE5MK72"
-        payload["subscriber"]["additionalInformation"] = {"mbi": mbi}
+        if clearance_source == "dated_hets":
+            payload["subscriber"]["additionalInformation"] = {"mbi": mbi}
+        if clearance_source == "raw_mbi":
+            payload["provider"] = {"npi": PROVIDER["npi"]}
+            payload["x12"] = ("ST*271*0001~HL*1**20*1~NM1*PR*2*HUMANA*****PI*UYORK~"
+                              f"HL*2*1*21*1~NM1*1P*2*EXAMPLE CLINIC*****XX*{PROVIDER['npi']}~"
+                              f"HL*3*2*22*0~NM1*IL*1*EXAMPLE*PAT****MI*{details['member_id']}~DMG*D8*19800101~"
+                              f"REF*F6*{mbi}~EB*1**30*MA~SE*11*0001~")
         hets = response()
         hets.update(payerId="CMS", payer={"identification": "CMS"}, provider={"npi": PROVIDER["npi"]})
         hets["subscriber"]["memberId"] = mbi
@@ -815,12 +823,33 @@ def test_humana_specialist_office_prebooking_collects_sourced_99204_copay(cleara
                        f"HL*3*2*22*0~NM1*IL*1*EXAMPLE*PAT****MI*{mbi}~DMG*D8*19800101~"
                        "EB*1**30*MB~SE*10*0001~")
         route = {"stediId": "CMS", "primaryPayerId": "CMS", "displayName": "Medicare"}
+        registered = {}
+        if clearance_source in {"chart_hets", "state"}:
+            policy = {**details, "relationship": "self", "subscriber_given_name": details["given_name"],
+                      "subscriber_family_name": details["family_name"], "subscriber_birth_date": details["birth_date"],
+                      "source": {"_patient_id": "synthetic-chart"}}
+            registered = {**policy, "service_date": "2026-12-04", "insurer_text": "Humana",
+                          "other_policies": [{**policy, "insurer_text": "Medicare", "member_id": mbi}]}
+        if clearance_source == "state":
+            pcn = "123456789"
+            registered["other_policies"] = [{**registered["other_policies"][0], "insurer_text": "Texas Medicaid - Acute", "member_id": pcn}]
+            payload["subscriber"]["address"] = {"state": "TX"}
+            route = {**prebooking_protection_identity.STATE_PAYER, "transactionSupport": {"eligibilityCheck": "SUPPORTED"}}
+            hets["payerId"] = route["stediId"]
+            hets["payer"] = {"identification": "86916"}
+            hets["subscriber"]["memberId"] = pcn
+            hets["x12"] = ("ST*271*0001~HL*1**20*1~NM1*PR*2*TEXAS MEDICAID*****PI*86916~"
+                           f"HL*2*1*21*1~NM1*1P*2*EXAMPLE CLINIC*****XX*{PROVIDER['npi']}~"
+                           f"HL*3*2*22*0~NM1*IL*1*EXAMPLE*PAT****MI*{pcn}~DMG*D8*19800101~"
+                           "EB*1*IND*30*MC*QMB STATUS: NO~DTP*356*D8*20260101~DTP*357*D8*20261231~SE*12*0001~")
         with patch.object(stedi_payers, "search_payer", AsyncMock(return_value=route)), \
              patch.object(prebooking_transaction_lookup, "retained_exact", AsyncMock(return_value=[hets])), \
+             patch.object(prebooking_protection_identity, "retained_identifiers", return_value=(set(), set())), \
+             patch.object(prebooking_protection_identity, "manager_mbis", AsyncMock(return_value=set())), \
              patch.object(prebooking_recovery, "general_check", AsyncMock()) as submit:
-            proof = asyncio.run(prebooking_secondary.verify_medicare_protection(
-                stedi.Client(stedi.Settings("production", "example")), payload, details, context,
-                "2026-12-04", "2026-12-04", []))
+            proof, _ = asyncio.run(prebooking_protection_recovery.verify(
+                stedi.Client(stedi.Settings("production", "example")), "synthetic", {"stediId": "UYORK", "displayName": "Humana"},
+                payload, details, registered, context, "2026-12-04", "2026-12-04", [], {}, portal=False))
         submit.assert_not_awaited()
         assert proof["status"] == "not_qmb"
         payload["_prebooking_medicare_protection"] = proof

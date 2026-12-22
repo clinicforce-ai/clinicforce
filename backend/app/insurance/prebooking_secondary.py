@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from datetime import datetime, timezone
 
-from app.insurance import (commercial, prebooking, prebooking_ecw, prebooking_recovery,
+from app.insurance import (commercial, identity, prebooking, prebooking_ecw, prebooking_recovery,
                            prebooking_knowledge, prebooking_requirements, stedi_payers)
 from app.insurance.stedi_benefits.fields import _dates_apply, _procedure, _stedi_entries, coverage_kind
 from app.insurance.stedi_benefits.payer_order import reported_secondary_payer
@@ -137,11 +137,33 @@ async def verify(client, payer: dict, primary: dict, details: dict, provider: di
     if (route.get("transactionSupport") or {}).get("eligibilityCheck") == "NOT_SUPPORTED":
         return {"payer": route, "ordered": _order(payer, route, registered, candidate, order, primary, day),
                 "payer_payload": {}, "status": "secondary_eligibility_unconfirmed"}
-    secondary_provider, reply = await prebooking_recovery.general_check(client, scope, route,
-        context.get("rendering_npi"), context.get("billing_npi"), api_key, inquiry_date, ids)
-    evidence = prebooking_recovery.payload_of(reply)
+    from app.insurance import prebooking_state_protection
+    from app.insurance.prebooking_cash import public_program_reported
+    public_primary = public_program_reported(primary, commercial.plan_details(primary))
+    from app.insurance.prebooking_protection_identity import state_payer, state_pcn
+    state_route = state_payer(route)
+    if state_route and (not state_pcn(scope.get("member_id")) or any(
+            identity.normalized(scope.get(key)) != identity.normalized(details.get(key)) for key in ("given_name", "family_name"))):
+        return {"payer": route, "ordered": False, "payer_payload": {}, "status": "secondary_member_unconfirmed"}
     result = {"payer": route, "ordered": _order(payer, route, registered, candidate, order, primary, day),
               "status": "secondary_eligibility_unconfirmed", "payer_payload": {}}
+    if state_route:
+        address = prebooking.patient_address(primary, details) or {}
+        receipts = []
+        proof = await prebooking_state_protection.verify(client, scope, context, day, inquiry_date, ids, scope["member_id"],
+            texas_residence=str(address.get("state") or "").upper() == "TX", receipts=receipts)
+        if public_primary and proof and proof["status"] == "qmb":
+            result.update(mode="verified_qmb_protection", status="secondary_qmb_verified", evidence_ids=proof["evidence_ids"], protection=proof)
+            return result
+        if public_primary and proof and proof["status"] == "not_qmb":
+            result["protection"] = proof
+        if len(receipts) != 1:
+            return result
+        secondary_provider, reply = {"npi": context.get("billing_npi")}, {"outcome": "complete", "payload": receipts[0]}
+    else:
+        secondary_provider, reply = await prebooking_recovery.general_check(client, scope, route,
+            context.get("rendering_npi"), context.get("billing_npi"), api_key, inquiry_date, ids)
+    evidence = prebooking_recovery.payload_of(reply)
     if (reply.get("outcome") != "complete" or not prebooking_requirements.same_payer(evidence, route)
             or (evidence.get("provider") or {}).get("npi") != secondary_provider.get("npi")
             or not prebooking.matches_identity(evidence, scope) or commercial.eligibility_errors(evidence)):
@@ -160,9 +182,8 @@ async def verify(client, payer: dict, primary: dict, details: dict, provider: di
             evidence, "30", day, lines, secondary_provider, context, explicit_date=True):
         return result
     result["status"] = "secondary_verified" if result["ordered"] else "payer_order_unconfirmed"
-    from app.insurance.prebooking_cash import public_program_reported
     secondary_terms = commercial.normalize_stedi_271(evidence, "30", False, service_date=day)
-    if (public_program_reported(primary, commercial.plan_details(primary))
+    if (not state_route and public_primary
             and secondary_terms.get("qmb_status") == "protected" and secondary_terms.get("qmb_evidence_ids")):
         result.update(mode="verified_qmb_protection", status="secondary_qmb_verified",
                       evidence_ids=secondary_terms["qmb_evidence_ids"])
@@ -223,9 +244,16 @@ def medicare_member_identifier(payload: dict, details: dict) -> str | None:
     return next(iter(identifiers)) if len(identifiers) == 1 else None
 
 
+def protection_relevant(payload: dict) -> bool:
+    from app.insurance.prebooking_cash import public_program_reported
+
+    return public_program_reported(payload, commercial.plan_details(payload))
+
+
 def medicare_member_identifiers(payload: dict, details: dict, *, require_public_program: bool = True,
                                include_related_sources: bool = True) -> set[str]:
     """Read all distinct, documented Medicare identifiers for a bound person."""
+    from app.insurance import prebooking_271
     from app.insurance.prebooking_requirements import _MBI
     from app.insurance.prebooking_cash import public_program_reported
 
@@ -238,8 +266,19 @@ def medicare_member_identifiers(payload: dict, details: dict, *, require_public_
     identifiers = set()
     for source in sources:
         if (not prebooking.matches_identity(source, details) or commercial.eligibility_errors(source)
+                or prebooking_271.rejection_rows(source)
                 or require_public_program and not public_program_reported(source, commercial.plan_details(source))):
             continue
+        raw_subscriber = prebooking_271._raw_self_subscriber(source)
+        if raw_subscriber and not prebooking_271.medicare_subscriber_identity(source, details):
+            continue  # A contradictory raw identity invalidates structured identifiers too.
+        # The raw subscriber's REF*F6 is an independent documented MBI source.
+        # Reconcile it with every structured candidate; conflicting identifiers
+        # cannot authorize a new HETS inquiry.
+        if npi := (source.get("provider") or {}).get("npi"):
+            identifiers.update(prebooking_271.raw_medicare_aliases(source, details, npi))
+        if stedi_payers.original_medicare_271(source) and prebooking_requirements.mbi_format(details.get("member_id")):
+            identifiers.add(identity.normalized(details["member_id"]).upper())
         person = source.get("dependent") or source.get("subscriber") or {}
         evidence = [person.get("additionalInformation") or {}]
         rows = _stedi_entries(source)
@@ -263,14 +302,20 @@ def medicare_member_identifiers(payload: dict, details: dict, *, require_public_
 
 
 async def verify_medicare_protection(client, payload: dict, details: dict, context: dict,
-                                     day: str, inquiry_date: str | None, ids: list[str]) -> dict | None:
+                                     day: str, inquiry_date: str | None, ids: list[str],
+                                     *, verified_member: str | None = None) -> dict | None:
     """Use HETS entitlement and dated QMB enrollment as a protection check.
 
     A Medicare Advantage payer's member-bound MBI can establish the beneficiary
     for this inquiry. The response is never used as the MA plan's allowance or
     cost sharing, and a failed/incomplete HETS check cannot clear protection.
     """
-    member = medicare_member_identifier(payload, details)
+    identifiers = medicare_member_identifiers(payload, details)
+    if verified_member:
+        identifiers.add(verified_member)
+    if len(identifiers) > 1:
+        return {"status": "unconfirmed", "reason": "medicare_identifier_conflict"}
+    member = next(iter(identifiers), None)
     settings = getattr(client, "settings", None)
     if not member or not settings or not settings.api_key or not context.get("billing_npi"):
         return None
@@ -288,6 +333,8 @@ async def verify_medicare_protection(client, payload: dict, details: dict, conte
         return None
 
     def assess(source):
+        if not (source.get("provider") or {}).get("npi") and prebooking_271.raw_provider_npis(source) == {npi}:
+            source = {**source, "provider": {**(source.get("provider") or {}), "npi": npi}}
         source = prebooking_271.recover_self_subscriber(source, scope, npi)
         if (not prebooking_requirements.same_payer(source, route)
                 or (source.get("provider") or {}).get("npi") != npi
@@ -297,6 +344,11 @@ async def verify_medicare_protection(client, payload: dict, details: dict, conte
         # Both the exact retained lookup and the completed general check are
         # correlated to the original request for this member, provider and date.
         return scoped_hets_protection(source, scope, npi, day, inquiry_date, request_date_verified=True)
+
+    if stedi_payers.original_medicare_271(payload):
+        # The active primary HETS reply already covers this exact inquiry. A
+        # QMB history gap requires independent evidence rather than repetition.
+        return assess(payload)
 
     # Multiple exact retained HETS receipts can differ in unrelated financial
     # details. Reconcile their protection assertions independently, without
@@ -311,6 +363,8 @@ async def verify_medicare_protection(client, payload: dict, details: dict, conte
             client, body, day=day, aliases=aliases), 12)
     except asyncio.TimeoutError:
         retained = None
+    if retained is None:
+        return {"status": "unconfirmed", "reason": "retained_hets_history_unavailable"}
     if retained:
         proofs = [assess(source) for source in retained]
         for source in retained:

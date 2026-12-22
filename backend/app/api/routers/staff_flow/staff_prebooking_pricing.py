@@ -186,7 +186,7 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
             and identity.patient_benefits_bound(comparison)
             and benefits.get("qmb_status") != "protected"):
         clearance = {"status": "not_qmb", "reference": hets_protection["reference"], "identity_binding": comparison["binding"],
-                     "service_date": service_date, "source": "CMS HETS", "verified_at": hets_protection["verified_at"]}
+                     "service_date": service_date, "source": hets_protection.get("source") or "CMS HETS", "verified_at": hets_protection["verified_at"]}
     assignment_evidence = str((context or {}).get("evidence_reference") or "")
     assigned = (medicare_ready and (context or {}).get("place_of_service") == "11"
                 and assignment_evidence.upper().startswith("CMS-460:")

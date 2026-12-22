@@ -113,7 +113,7 @@ class Recovery:
             try:
                 with execution.tool_exchange(step_ref, chosen) if execution else nullcontext():
                     if execution and self.stage == "financial_evidence":
-                        result = await asyncio.wait_for(available[chosen](), timeout=min(75 if chosen == "discover_plan_identity" else 50 if chosen == "research_plan_documents" else 25, execution.seconds_left()))
+                        result = await asyncio.wait_for(available[chosen](), timeout=min(75 if chosen == "discover_plan_identity" else 65 if chosen == "check_medicare_protection" else 50 if chosen == "research_plan_documents" else 25, execution.seconds_left()))
                     else:
                         result = await available[chosen]()
             except asyncio.TimeoutError:

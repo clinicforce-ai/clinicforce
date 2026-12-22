@@ -1,5 +1,5 @@
 """Versioned payer and gateway guidance shipped with the runtime."""
-VERSION = "2026-12-19.2"
+VERSION = "2026-12-22.1"
 
 # Every linked financial or operational claim has a narrow production rule.
 # These source URLs do not authorize patient disclosure to a public endpoint.
@@ -11,6 +11,11 @@ SOURCES = {
     "stedi_aaa": "https://www.stedi.com/docs/healthcare/eligibility-troubleshooting",
     "stedi_discovery": "https://www.stedi.com/docs/healthcare/insurance-discovery",
     "cms_hets": "https://www.cms.gov/files/document/hets2026-4-hets-270-271-companion-guide-v16-0.pdf",
+    "tmhp_acute": "https://www.tmhp.com/sites/default/files/file-library/edi/acute-care-companion-guides/media/D00016_270_271_Acute_Care_Companion_Guide.pdf",
+    "tmhp_tiers": "https://www.tmhp.com/sites/default/files/file-library/edi/D00026_270_271_Medicaid_CHIP_Eligibility_Companion_Guide.pdf",
+    "tmhp_provider": "https://www.tmhp.com/contact",
+    "cms_ma_qmb": "https://www.cms.gov/files/document/qmbbillingprohibitionremindermemo.pdf",
+    "cms_qmb_era": "https://www.cms.gov/medicare-medicaid-coordination/medicare-and-medicaid-coordination/medicare-medicaid-coordination-office/downloads/qmbraandeobmemo04032018.pdf",
     "cms_qmb": "https://www.cms.gov/medicare/medicaid-coordination/about/qualified-medicare-beneficiary-program",
     "novitas_provider": "https://www.novitas-solutions.com/SupportFiles/webFiles/NovExternal/forms/GI-Request-Part-B.html",
     "bcbstx_provider": "https://www.bcbstx.com/provider/claims/claims-eligibility/ivr",
@@ -28,7 +33,7 @@ _RULES = {
     "dependent_identity": ("stedi_aaa", "stedi_discovery"),
     "payer_route": ("stedi_aaa", "stedi_discovery"),
     "provider_access": ("stedi_aaa",),
-    "billing_protection": ("cms_qmb",),
+    "billing_protection": ("cms_qmb", "cms_hets", "cms_ma_qmb", "cms_qmb_era", "tmhp_acute", "tmhp_tiers", "tmhp_provider"),
 }
 
 
@@ -114,8 +119,13 @@ def for_scope(payer: dict, payload: dict, gaps: set[str], *, practice_id: str = 
     if "billing_protection" in gaps or "payer_allowance" in gaps:
         rules.extend((("cms_balances", "Evaluate whether the facility, service and visit are protected before considering any amount over an out-of-network allowance."),
                       ("texas_balances", "Check Texas protection, plan jurisdiction and any valid, visit-specific exception. A quoted allowance alone does not permit balance billing.")))
-        if stedi_payers.original_medicare_route(payer):
-            rules.append(("cms_qmb", "Current QMB prevents collection of Medicare deductibles, copays and coinsurance. Historical QMB requires dated clearance."))
+        from app.insurance.prebooking_cash import public_program_reported
+        if stedi_payers.original_medicare_route(payer) or public_program_reported(payload, product):
+            rules.append(("cms_qmb", "Current QMB prevents collection of Medicare deductibles, copays and coinsurance. Use applicable HETS enrollment dates and the original 270 scope; complete active Part B evidence with no QMB periods can clear protection. Historical QMB requires dated clearance."))
+            rules.extend([("tmhp_acute", "Investigate the supported Texas Acute eligibility route only with a verified state PCN. Explicit dated QMB/MQMB is protective; generic QM or no response is insufficient."),
+                          ("tmhp_tiers", "Texas TP24 indicates QMB, TP23 SLMB, TP25 QDWI and TP26 QI. A comprehensive TIERS route is not currently established in Stedi."),
+                          ("cms_ma_qmb", "For unresolved Medicare Advantage protection ask the plan for the member's current Medicaid/QMB status code and dates."),
+                          ("cms_qmb_era", "An exact service-date QMB RARC is protection evidence; prior claims or missing RARCs cannot establish current non-QMB status.")])
     if route == "84980" and "service_coverage" in gaps:
         rules.append(("bcbstx_provider", "A covered office specialist visit does not establish MRI benefits. Request the diagnostic service category and exact CPT/POS. Keep any BlueCard reference fee designated as an estimate."))
     if route == "60054" and ("payer_requirements" in gaps or "provider_network" in gaps):

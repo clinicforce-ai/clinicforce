@@ -40,7 +40,6 @@ def candidate(payload: dict, details: dict) -> dict | None:
     # omitted a Medicare plan label. They cannot establish current entitlement.
     aliases = prebooking_secondary.medicare_member_identifiers(payload, bound, require_public_program=False,
                                                                include_related_sources=False)
-    aliases |= prebooking_271.raw_medicare_aliases(payload, bound, provider)
     normalized = {identity.normalized(value) for value in aliases}
     expected = identity.normalized(details["member_id"])
     if expected in normalized and len(normalized) != 1:
