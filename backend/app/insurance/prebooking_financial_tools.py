@@ -106,7 +106,7 @@ def available_inquiries(gaps, context, protected, evidence, payer, details, regi
         names.append('verify_secondary_benefits')
     if has_raw and 'inspect_raw_271' not in attempts:
         return names
-    if 'billing_protection' in gaps and prebooking_secondary.medicare_member_identifier(evidence, details):
+    if 'billing_protection' in gaps and prebooking_secondary.protection_relevant(evidence):
         names.append('check_medicare_protection')
     if gaps & {'cost_sharing', 'deductible', 'out_of_pocket', 'service_coverage', 'payer_requirements',
                'payer_allowance', 'calculation_evidence'} and not stedi_payers.original_medicare_route(payer):
@@ -125,7 +125,7 @@ def provisional_menu(gaps, context, current, evidence, payer, details, portal, c
     protected = current and (current.get("qmb_protected") or current.get("cost_share_protected"))
     if protected:
         return tools
-    if context and "billing_protection" in gaps and prebooking_secondary.medicare_member_identifier(evidence, details):
+    if context and "billing_protection" in gaps and prebooking_secondary.protection_relevant(evidence):
         tools["check_medicare_protection"] = verify_medicare
     if not portal and gaps & {"billing_protection", "secondary_coverage"}:
         tools["read_financial_policy"] = read_policy
@@ -152,7 +152,10 @@ def revision(name, evidence, registered, plan_identity, research_topics_attempte
     if name == "read_clinical_library":
         return json.dumps([commercial.plan_details(evidence).get("names"), sorted(services), sorted(procedures)])
     if name == "check_medicare_protection":
-        return str(bool(prebooking_secondary.medicare_member_identifier(evidence, details)))
+        from app.insurance.prebooking_protection_identity import chart_identifiers
+        chart_mbis, chart_pcns = chart_identifiers(registered, details, registered.get("service_date"))
+        members = prebooking_secondary.medicare_member_identifiers(evidence, details)
+        return hashlib.sha256(json.dumps([sorted(members or chart_mbis), sorted(chart_pcns)]).encode()).hexdigest()
     if name in {"read_payer_knowledge", "retry_financial_calculation", "verify_secondary_benefits"}:
         return json.dumps([sorted(gaps), sorted(services), sorted(procedures), documents.rate_status], sort_keys=True)
     return documents.revision(name)

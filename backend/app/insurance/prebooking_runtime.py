@@ -40,7 +40,7 @@ TOOLS = {
     "demographic_eligibility": "After two conflicting member-bound replies, use the uniquely verified chart name and date of birth in one payer demographic inquiry; require the exact current chart member in the result.",
     "medicare_surname_inquiry": "Use the documented HETS surname, member ID and DOB search after a correctable subscriber name rejection.",
     "verify_secondary_benefits": "Verify the second policy and its applicable benefits from the same chart and Stedi. Check payer order and protected member liability.",
-    "check_medicare_protection": "Check current CMS HETS QMB enrollment using a Medicare identifier explicitly returned for this exact insured patient and the enrolled billing provider. This does not replace Medicare Advantage benefits.",
+    "check_medicare_protection": "Research current QMB protection using exact returned raw or structured Medicare identifiers, verified chart and retained policy evidence, and current HETS. If unresolved, check the supported Texas Medicaid Acute route only with a separately verified state member identifier and read bound remittance protection evidence. Continue pricing when the verified protection and independent financial gates permit. Never infer clearance from missing or rejected eligibility.",
     "check_payer_coordination": "Read Stedi coordination of benefits for a bound policy whenever the gateway supports this payer and date.",
     "insurance_discovery": "Locate a unique replacement policy or dependent relationship using validated demographics.",
     "inspect_raw_271": "Check attached raw X12 for omitted financial rows. Prefer this before more payer traffic.",

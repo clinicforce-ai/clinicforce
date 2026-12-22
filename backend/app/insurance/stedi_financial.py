@@ -90,7 +90,10 @@ def patient_lines(payload: dict, identity: dict, transaction_id: str, received_a
                         'allowed_cents': _amount((line.get('serviceSupplementalAmounts') or {}).get('allowedActual')),
                         'insurer_paid_cents': _amount(service.get('lineItemProviderPaymentAmount')),
                         'patient_responsibility_cents': sum(responsibility) if responsibility and all(v is not None for v in responsibility) else None,
-                        'source': 'Stedi 835 remittance', 'received_at': received_at})
+                        'source': 'Stedi 835 remittance', 'received_at': received_at,
+                        'qmb_remark_codes': sorted({remark['remarkCode'] for remark in line.get('healthCareCheckRemarkCodes') or []
+                            if isinstance(remark, dict) and remark.get('codeListQualifierCode') == 'HE'
+                            and remark.get('remarkCode') in {'N781', 'N782', 'N783'}})})
     return rows
 
 

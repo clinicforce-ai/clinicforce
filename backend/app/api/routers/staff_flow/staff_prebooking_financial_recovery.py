@@ -9,6 +9,7 @@ from app.api.routers.staff_flow import prebooking_progress, prebooking_scenario_
 from app.insurance import (commercial, prebooking, prebooking_271, prebooking_agent, prebooking_benefit_review, prebooking_coordination, prebooking_diagnostics, prebooking_ecw, prebooking_knowledge, prebooking_library, prebooking_secondary,
                            prebooking_recovery, prebooking_runtime, stedi_payers, visit_estimate)
 from app.insurance import prebooking_clinical_evidence, prebooking_evidence, prebooking_financial_tools, prebooking_trace, prebooking_plan_identity, prebooking_public_plans
+from app.insurance import prebooking_protection_recovery
 from app.insurance.prebooking_document_recovery import DocumentRecovery
 from app.logs.collection_audit import collection_event
 from app.insurance.stedi_benefits.fields import _procedure, _stedi_entries
@@ -237,23 +238,22 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
         diagnostics["secondary_status"] = found["status"]
         if found.get("payer"):
             secondary_contact = {"payer": found["payer"], "payload": found["payer_payload"]}
-        if not found.get("mode"):
+        if not (found.get("mode") or found.get("protection")):
             return None
-        candidate = {**evidence, "_verified_coordination": {key: value for key, value in found.items()
-                    if key not in {"payer", "payer_payload"}}}
+        candidate = {**evidence, **({"_prebooking_medicare_protection": found["protection"]} if found.get("protection") else {}),
+                    **({"_verified_coordination": {key: value for key, value in found.items() if key not in {"payer", "payer_payload", "protection"}}} if found.get("mode") else {})}
         result = await price(candidate)
         if result is not None:
             current, evidence = result, candidate
             return complete()
         return None
     async def verify_medicare_protection():
-        nonlocal evidence, current
-        found = await prebooking_secondary.verify_medicare_protection(client, evidence, details, context or {}, service_date, inquiry_date, check_ids)
-        if found:
-            diagnostics["medicare_protection"] = found["status"]
-            if found["status"] in {"qmb", "not_qmb"}:
-                evidence = {**evidence, "_prebooking_medicare_protection": found}
-                current = await price(evidence) or current
+        nonlocal evidence, current, registered
+        found, registered = await prebooking_protection_recovery.verify(client, practice_id, payer, evidence, details,
+            registered, context or {}, service_date, inquiry_date, check_ids, diagnostics, portal=portal)
+        if found and found["status"] in {"qmb", "not_qmb"}:
+            evidence = {**evidence, "_prebooking_medicare_protection": found}
+            current = await price(evidence) or current
         return complete()
     async def inspect_diagnostics():
         prebooking_progress.publish("checking_transaction_status")

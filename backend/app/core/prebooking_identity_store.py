@@ -140,6 +140,7 @@ def historical_birth_responses(practices: list[str], dob: str) -> list[dict]:
             SELECT matches.practice_id, matches.id,
             workflow_json::jsonb->>'previsit_raw_object_key' AS object_key,
             workflow_json::jsonb->>'previsit_raw_sha256' AS digest,
+            workflow_json::jsonb #>> '{{previsit_context,source,_patient_id}}' AS chart,
             workflow_json::jsonb #>> '{{previsit_context,inputs,coverage,member_id}}' AS original_member,
             workflow_json::jsonb #>> '{{previsit_context,inputs,coverage,patient_birth_date}}' AS original_dob,
             workflow_json::jsonb #>> '{{previsit_context,inputs,coverage,patient_first}}' AS original_first,

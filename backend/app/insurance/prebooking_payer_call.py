@@ -174,7 +174,7 @@ _QUESTIONS = {
     "medicare_advantage_eligibility": ("Which active Medicare Advantage product, member ID, effective dates and provider network apply to this visit?",
                                       "What cost sharing or remaining deductible and out-of-pocket balance applies, and is a referral or authorization required?"),
     "secondary_coverage": ("Which policy pays first? What responsibility may remain after the secondary policy, and are there billing protections?",),
-    "billing_protection": ("Does QMB, Medicaid or another billing protection apply to this member and these covered services?",),
+    "billing_protection": ("Is the member enrolled in QMB or MQMB on the exact service date? What are the effective and termination dates and the current Medicaid/QMB status code? Does QMB cost-sharing protection apply to these Medicare-covered services?",),
     "diagnosis_applicability": ("Which diagnosis qualifies the quoted copay, deductible, coinsurance and authorization terms for the planned procedure? What terms apply to the actual diagnosis?",),
     "payer_requirements": ("Is there a referral or authorization requirement, and is an active approval on file for these services and units?",),
     "payer_cost_estimator": ("Can you provide a visit-specific Explanation of Estimate for this member, rendering provider and service setting?",),
@@ -349,6 +349,9 @@ def guidance(result: dict, payer: dict, selected: list[dict], service_date: str,
                 name = f"{name} member services"
                 source = next((item["url"] for item in research.get("sources", [])
                                if item.get("url", "").startswith("https://www.cms.gov/")), None)
+    if (missing == ["billing_protection"] and str((result.get("patient_address") or {}).get("state") or "").upper() == "TX"):
+        name, phone, source = "Texas Medicaid Provider Services (TMHP)", "800-925-9126", "https://www.tmhp.com/contact"
+        add_question("What is the member’s Texas Medicaid PCN, and was QMB or MQMB effective for this service date? Please provide the enrollment start and end dates.", "billing_protection")
     if (set(missing) & {"clinic_rate", "deductible", "out_of_pocket", "cost_sharing"} and payload and not entity
             and prebooking_knowledge.nmct_blue_cross_member_share(payer, practice_id, result.get("network_status"))
             and _bluecard_verifier(payload)):

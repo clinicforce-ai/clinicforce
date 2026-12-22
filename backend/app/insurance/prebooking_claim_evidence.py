@@ -5,7 +5,7 @@ import hashlib
 from fastapi.concurrency import run_in_threadpool
 
 from app.core import staff_store, object_store
-from app.insurance import ecw_backend, era835, prebooking_ecw, stedi_financial
+from app.insurance import ecw_backend, era835, identity, prebooking_ecw, stedi_financial
 
 
 def _library_lines(practice: str, claim_ids: list[str], codes: set[str]) -> list[dict]:
@@ -48,3 +48,23 @@ async def read(practice: str, details: dict, registered: dict, payer: dict, cont
     return {"status": "historical_allowance_evidence" if files or remittances else result.get("status"),
             "library_allowances": files, "stedi_allowances": remittances, "matched_references": references,
             "transactions_checked": result.get("transactions_checked"), "current_allowance_verified": False}
+
+
+async def qmb_history(practice: str, details: dict, registered: dict, context: dict, day: str, *, transport=None) -> dict:
+    """Only a same-service-date QMB remittance assertion is a current protection proof."""
+    source = registered.get("source") or {}
+    claim_ids = await ecw_backend.fetch_claim_identifiers(source) if source.get("_patient_id") else []
+    if not claim_ids:
+        return {"status": "claim_identifiers_unavailable"}
+    scope = {"billing_npi": context.get("billing_npi"), "tin": context.get("tin"),
+             "member_id": details.get("member_id"), "patient_first": details.get("given_name"),
+             "patient_last": details.get("family_name"), "claim_identifiers": claim_ids}
+    result = await stedi_financial.fetch_patient_financials(practice, scope, transport=transport)
+    dated = [row for row in result.get("lines") or [] if row.get("qmb_remark_codes")]
+    for row in dated:
+        if (identity.birth_date(row.get("service_date")) == day and row.get("transaction_id")
+                and row.get("claim_status") in {"1", "2", "3", "19", "20", "21"}):
+            return {"status": "qmb", "source": "Stedi 835 remittance", "service_date": day,
+                    "reference": row["transaction_id"], "evidence_ids": row["qmb_remark_codes"]}
+    return {"status": "historical_qmb_reported" if dated else result.get("status"),
+            "current_protection_verified": False}
