@@ -7,6 +7,7 @@ from app.insurance.network_participation import participation_conflict, verified
 from app.insurance.identity import patient_benefits_bound
 from app.insurance.benefit_review import selected_service_blocker
 from app.insurance.collection.requirements import requirement_blocker
+from app.insurance.collection import visit_copay
 from app.insurance.collection.stedi_office_copay import eligible as stedi_office_copay_eligible
 from app.insurance.collection.secondary_order import original_medicare_office_share
 from app.insurance.collection.multiple_policy_copay import quote as multiple_policy_copay_quote
@@ -123,6 +124,11 @@ def build(result: dict, review: dict | None = None) -> dict:
     collect = guidance.get('amount_cents')
     if type(collect) is not int or collect < 0:
         collect = None
+    if guidance.get('basis') == visit_copay.BASIS:
+        decision = visit_copay.quote(result, review)
+        if integrity_error or not decision or decision != guidance.get('visit_copay_evidence') or collect != decision['amount_cents']:
+            collect = None
+            integrity_error = 'collection_amount_mismatch'
     selected_copay = (multiple_policy_copay_quote(result, review)
                       if (guidance.get('collection_rule') or {}).get('mode') == 'multiple_policy_payer_copay' else None)
     multiple_policy_copay = bool(selected_copay and collect == selected_copay['amount_cents']

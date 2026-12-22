@@ -52,3 +52,28 @@ for (const expected of ['CPT 95908', 'CPT 95886', '$105.11', '$89.18', '$194.29'
 assert.match(html, /Amount to collect at visit|Planned amount to collect at visit/)
 assert.doesNotMatch(html, /Review selected CPT, benefits and clinic rate before collecting/)
 console.log('Choice Plus EMG table rendered the two CPTs, requirements, and $194.29 planning amount')
+
+const booked = structuredClone(result)
+delete booked.fee_proxy_estimate
+delete booked.temporary_rate_reference
+booked.price_range = { mode: 'services', complete: true, patient_min_cents: 0, patient_max_cents: 0,
+  lines: codes.map(([id, code, cents]) => ({ id, code, units: 1, modifiers: [],
+    allowed_cents: cents, unit_allowed_cents: cents, allowed_basis: 'bcbstx_rate_fallback',
+    benefits: { active: true, network_status: 'in_network', copay_cents: 0,
+      deductible_applies: false, coinsurance_percent: '0', oop_remaining_cents: 10000 } })) }
+booked.collection_guidance = { amount_cents: 3500, basis: 'visit_copay_advance', status: 'estimated',
+  collection_rule: { mode: 'visit_copay_advance' }, reason: 'One refundable visit copay.',
+  visit_copay_evidence: { amount_cents: 3500, copay_cents: 3500, evidence_ids: ['synthetic'],
+    payments_cents: 0, scope: 'office_encounter' } }
+booked.encounter_summary = { collect_today_cents: 3500, complete: true,
+  estimated_total_patient_min_cents: 0, estimated_total_patient_max_cents: 0,
+  components: { copay_cents: 0, deductible_cents: 0, coinsurance_cents: 0 } }
+const bookedHtml = renderToStaticMarkup(React.createElement(CommercialCostBreakdown, {
+  result: booked, model: { ...model, supportedAmount: true, amountText: '$35.00',
+    patientPrice: '$0.00', provisionalAmount: null },
+}))
+for (const expected of ['$35.00 once for the visit', 'Estimated selected CPT patient share',
+  'Amount to collect at visit', 'One refundable visit copay.']) {
+  assert.ok(bookedHtml.includes(expected), `Missing ${expected}`)
+}
+console.log('Booked EMG renders the positive visit copay separately from zero diagnostic cost sharing')

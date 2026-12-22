@@ -1,3 +1,4 @@
+import { applyVisitCopayRows } from './visitCopayRows'
 import type { PrevisitEstimate } from '../../services/api/commercial-estimator'
 import type { CostBreakdownRow } from '../insurance-estimate/CostBreakdownTable'
 import type { CommercialEstimateModel } from './useCommercialEstimateModel'
@@ -188,6 +189,7 @@ export function applyCostRowCopy(
     if (coinsuranceRow) coinsuranceRow.value = '0% specialist office coinsurance'
   }
   applyBluePpoFamilyQuote(rows, result)
+  applyVisitCopayRows(rows, result, model.supportedAmount)
 }
 
 export function applyBluePpoFamilyQuote(rows: CostBreakdownRow[], result: PrevisitEstimate) {

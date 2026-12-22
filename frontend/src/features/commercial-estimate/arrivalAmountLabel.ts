@@ -47,9 +47,11 @@ export function arrivalAmountLabel({
                     ? 'Amount to collect at visit'
                     : !amount && !cash
                       ? 'Collection decision needed'
-                      : ['bcbstx_refundable_advance', 'cigna_refundable_office_copay'].includes(
-                            guidance?.basis || '',
-                          )
+                      : [
+                            'bcbstx_refundable_advance',
+                            'cigna_refundable_office_copay',
+                            'visit_copay_advance',
+                          ].includes(guidance?.basis || '')
                         ? 'Refundable advance to collect now'
                         : 'Amount to collect now'
 }

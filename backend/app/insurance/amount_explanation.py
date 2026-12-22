@@ -219,6 +219,7 @@ def build(result: dict, guidance: dict, review: dict | None = None) -> dict:
     elif amount is not None:
         if basis == 'medicare_primary_coinsurance_advance': code, sentence = medicare_primary_sentence(amount, lines[0] if len(lines) == 1 else {}, guidance)
         elif basis in {'medicare_dbs_refundable_advance', 'medicare_verified_office_advance'}: code, sentence = medicare_dbs_sentence(amount, guidance) if basis == 'medicare_dbs_refundable_advance' else (basis, guidance['reason'])
+        elif basis == 'visit_copay_advance': sentence, code = guidance['reason'], basis
         elif basis == 'aetna_clinic_assumed_televisit': code, sentence = aetna_assumed_sentence(amount)
         elif basis == 'claim_after_service':
             cause, code = _cash_cause(result, failure, recovery, card, network, benefits, unpriced, missing, guidance.get('source_errors'))
