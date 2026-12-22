@@ -535,6 +535,42 @@ def test_ecw_coverage_class_preserves_public_plan_identifier(monkeypatch):
     assert prebooking_plan_identity.from_coverage(recovered)["cms_plan_id"] == "H9999-001"
 
 
+def test_directory_alias_preserves_reconciled_chart_policy_in_financial_research(monkeypatch):
+    patient = {"id": "bound-chart", "resourceType": "Patient", "birthDate": "1980-01-01",
+               "name": [{"given": ["Pat"], "family": "Example"}]}
+    coverage = {"beneficiary": {"reference": "Patient/bound-chart"}, "status": "active",
+                "subscriber": {"reference": "Patient/bound-chart"}, "subscriberId": "SYNTHETIC",
+                "relationship": {"coding": [{"code": "self"}]},
+                "payor": [{"display": "Humana Health Plan"}],
+                "class": [{"type": {"coding": [{"code": "plan"}]}, "value": "PPO"}]}
+    rows = [{**coverage, "id": "first", "order": 1}, {**coverage, "id": "duplicate", "order": 2}]
+    details = {"given_name": "Pat", "family_name": "Example", "birth_date": patient["birthDate"],
+               "member_id": "SYNTHETIC"}
+    payer = {"stediId": "UYORK", "primaryPayerId": "61101", "displayName": "Humana",
+             "coverageTypes": ["medical"], "transactionSupport": {"eligibilityCheck": "SUPPORTED"}}
+    monkeypatch.setattr(prebooking_ecw.ecw_backend, "_search", AsyncMock(return_value=rows))
+    initial = asyncio.run(prebooking_ecw._coverage(None, "", "", patient, details, "2026-12-21"))
+    assert initial.get("active_count") == 1 and initial.get("multiple") is False
+    refreshed = asyncio.run(prebooking_ecw._coverage(None, "", "", patient, details, "2026-12-21", payer))
+    assert refreshed.get("active_count") == 1 and refreshed.get("multiple") is False
+    assert refreshed["source"] == initial["source"]
+    details["ecw_multiple_policies"] = details["deposit_protected"] = True
+    assert prebooking_ecw.update_policy_multiplicity(details, refreshed)
+    assert details["ecw_multiple_policies"] is details["deposit_protected"] is False
+    assert not prebooking_ecw.matches_payer("Humana Health Plan", {**payer, "primaryPayerId": "61103"})
+    assert not prebooking_ecw.matches_payer("Humana Healthy Horizons", payer)
+    wrong_route = {**payer, "displayName": "Another Medical Payer", "primaryPayerId": "12345"}
+    assert asyncio.run(prebooking_ecw._coverage(None, "", "", patient, details, "2026-12-21", wrong_route)) is None
+    rows.append({**coverage, "id": "other", "order": 3, "subscriberId": "OTHER-MEMBER",
+                 "payor": [{"display": "Another Medical Payer"}]})
+    refreshed = asyncio.run(prebooking_ecw._coverage(None, "", "", patient, details, "2026-12-21", payer))
+    assert refreshed["multiple"] is True and refreshed["active_count"] == 2
+    assert [policy["member_id"] for policy in refreshed["other_policies"]] == ["OTHER-MEMBER"]
+    rows[2] = {**coverage, "id": "different-product", "order": 3,
+               "class": [{"type": {"coding": [{"code": "plan"}]}, "value": "OTHER-PRODUCT"}]}
+    assert asyncio.run(prebooking_ecw._coverage(None, "", "", patient, details, "2026-12-21", payer)) == {"multiple": True}
+
+
 def test_uncertain_submission_is_not_retried_even_with_retryable_http_status():
     # A transport failure may expose 503 from a proxy after the transaction was submitted.
     reply = {"outcome": "unavailable", "http_status": 503, "submission_state": "uncertain", "payload": {}}

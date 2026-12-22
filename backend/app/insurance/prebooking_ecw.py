@@ -146,10 +146,10 @@ def update_policy_multiplicity(details: dict, policy: dict) -> bool:
         else:
             details.pop("_prebooking_ecw_policy", None)
     if policy.get("multiple") or policy.get("other_policies"):
-        details["ecw_multiple_policies"] = True
+        details["ecw_multiple_policies"] = details["deposit_protected"] = True
     elif (policy.get("source") and policy.get("multiple") is False and policy.get("member_id")
           and identity.normalized(policy["member_id"]) == identity.normalized(details.get("member_id"))):
-        details["ecw_multiple_policies"] = False
+        details["ecw_multiple_policies"] = details["deposit_protected"] = False
     return (previous != bool(details.get("ecw_multiple_policies"))
             or previous_policy != details.get("_prebooking_ecw_policy"))
 
@@ -171,9 +171,10 @@ async def _demographic_policy(details: dict, payer: dict, service_date: str) -> 
 
 
 def matches_payer(name: str, payer: dict) -> bool:
-    if any(stedi_payers._same_name(name, candidate, payer.get("operatingStates") or [])
-           for candidate in [payer.get("displayName") or "", *(payer.get("names") or [])]
-           if isinstance(candidate, str)):
+    if (stedi_payers.generic_ecw_name_matches(name, payer)
+            or any(stedi_payers._same_name(name, candidate, payer.get("operatingStates") or [])
+                   for candidate in [payer.get("displayName") or "", *(payer.get("names") or [])]
+                   if isinstance(candidate, str))):
         return True
     return stedi_payers.original_medicare_route(payer) and identity.normalized(name) in {
         "cms", "medicare", "medicarepartb", "originalmedicare", "medicareoftexas", "medicareoftexaspartb",
@@ -191,26 +192,28 @@ async def _coverage(client, issuer, token, patient, details, service_date, payer
     matches = [row for row in active if not member or identity.normalized(coverage_member_id(row)) == member]
     exact = []
     for row in matches:
-        answer = await _coverage_record(client, issuer, token, patient, details, row, payer)
+        answer = await _coverage_record(client, issuer, token, patient, details, row)
         if answer:
             exact.append((row, answer))
     if len(exact) > 1:
         # eCW may list the same self-subscriber policy twice with different
         # registration order or references. Coalesce only fully agreeing
-        # policy fields and a uniquely identified primary chart record.
+        # policy fields and a uniquely identified primary chart record. Do this
+        # before route filtering so an unmatched insurer cannot create a second policy.
         primary = [item for item in exact if item[0].get("order") == 1]
-        if len(primary) == 1 and all(_duplicate_coverage(primary[0], item, patient) for item in exact):
-            duplicates = [row for row, _ in exact if row is not primary[0][0]]
+        duplicates = [item[0] for item in exact if len(primary) == 1 and item is not primary[0]
+                      and _duplicate_coverage(primary[0], item, patient)]
+        if duplicates:
             active = [row for row in active if row not in duplicates]
-            exact = primary
+            exact = [item for item in exact if item[0] not in duplicates]
             collection_event("prebooking_recovery_attempt", stage="identity", source="ecw_policy",
                              outcome="duplicate_registration_reconciled", count=len(duplicates))
+    if payer:
+        exact = [item for item in exact if matches_payer(item[1].get("insurer_text") or "", payer)]
     if len(exact) != 1:
         return {"multiple": True} if len(active) > 1 else None
     coverage, answer = exact[0]
-    answer.update(active_count=len(active), service_date=service_date)
-    if payer or len(active) > 1:
-        answer["multiple"] = len(active) > 1
+    answer.update(active_count=len(active), service_date=service_date, multiple=len(active) > 1)
     # Retain exact candidates only from the same verified chart and visit date.
     if len(active) > 1:
         others = []

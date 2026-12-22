@@ -136,6 +136,15 @@ def _same_name(observed: str, candidate: str, operating_states: list[str]) -> bo
             and left[-1].upper() == state and state in operating_states)
 
 
+def generic_ecw_name_matches(name: str, payer: dict) -> bool:
+    """Apply the same verified generic chart alias during route and policy matching."""
+    return (_words(name) == ['humana', 'health', 'plan']
+            and _words(payer.get('displayName') or '') == ['humana']
+            and str(payer.get('primaryPayerId') or '') == '61101'
+            and (not payer.get('coverageTypes') or 'medical' in payer['coverageTypes'])
+            and (payer.get('transactionSupport') or {}).get('eligibilityCheck') in {'SUPPORTED', 'ENROLLMENT_REQUIRED'})
+
+
 def matching_payers(items: list[dict[str, Any]], name: str, identifiers: list[str]) -> list[dict]:
     """Retain exact supported matches, including genuine routing ambiguity."""
     eligible = [row.get("payer", {}) for row in items if isinstance(row, dict)]
@@ -148,9 +157,8 @@ def matching_payers(items: list[dict[str, Any]], name: str, identifiers: list[st
     # eCW uses this generic Humana label without a payer ID. The directory's
     # primary medical Humana route is unambiguous even when its search also
     # suggests state Medicaid and other Humana subsidiaries.
-    if not by_id and not by_name and _words(name) == ['humana', 'health', 'plan']:
-        by_name = [payer for payer in eligible if _words(payer.get('displayName', '')) == ['humana']
-                   and str(payer.get('primaryPayerId') or '') == '61101']
+    if not by_id and not by_name:
+        by_name = [payer for payer in eligible if generic_ecw_name_matches(name, payer)]
     matches = by_id or by_name or [payer for payer in eligible if any(_same_name(name, candidate, payer.get("operatingStates") or [])
         for candidate in [payer.get("displayName", ""), *payer.get("names", [])] if isinstance(candidate, str))]
     unique = {payer.get("stediId"): payer for payer in matches if isinstance(payer.get("stediId"), str)}
