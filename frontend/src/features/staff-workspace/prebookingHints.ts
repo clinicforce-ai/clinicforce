@@ -76,14 +76,23 @@ export function remainingEstimateFacts(result: PrebookingEstimate) {
   ]
   const services = codes.length ? `CPT ${codes.join(', ')}` : 'the selected services'
   const rateScopeIssues = [
-    ...new Set(missingRates.map((line) => line.rate_scope_issue).filter(Boolean)),
-  ].join(' ')
+    ...new Set(
+      missingRates
+        .map((line) => line.rate_scope_issue)
+        .filter((issue): issue is string => Boolean(issue)),
+    ),
+  ]
+    .map((issue) => `${issue.replace(/\.?$/, '')}.`)
+    .join(' ')
+  const feeMatchDetail = rateScopeIssues
+    ? `The ${result.payer} fee for ${services} remains unmatched. ${rateScopeIssues}`
+    : `ClinicForce could not match an applicable fee for ${services} to ${result.payer}${result.plan_name ? ` (${result.plan_name})` : ''} for this visit.`
   const confirmedOfficeCopay =
     result.collection.basis === 'office_copay' && (result.collection.amount_cents ?? 0) > 0
   const facts: Record<string, { label: string; detail: string }> = {
     clinic_rate: {
       label: 'Plan fee unmatched',
-      detail: `ClinicForce could not match an applicable fee for ${services} to ${result.payer}${result.plan_name ? ` (${result.plan_name})` : ''} for this visit.${rateScopeIssues ? ` ${rateScopeIssues}` : ''}${confirmedOfficeCopay ? ' No clinician input is needed for the confirmed office copay.' : ''}`,
+      detail: `${feeMatchDetail}${confirmedOfficeCopay ? ' No clinician input is needed for the confirmed office copay.' : ''}`,
     },
     payer_allowance: {
       label: 'Payer allowance missing',

@@ -620,7 +620,7 @@ try {
   await page.getByText('Partial collection', { exact: true }).waitFor()
   assert.match(await page.getByText('Amount to collect at the visit').locator('..').innerText(), /\$15\.00/)
   assert.match(await page.getByText('Estimated patient responsibility', { exact: true }).locator('..').innerText(), /Plan fee unmatched/)
-  assert.match(await page.locator('.prebooking-unavailable').innerText(), /applicable fee for CPT 99\d{3} to Example Health/)
+  assert.match(await page.locator('.prebooking-unavailable').innerText(), /Example Health fee for CPT 99\d{3} remains unmatched/)
   assert.match(await page.locator('.prebooking-unavailable').innerText(), /available schedule covers a different plan product/)
   assert.match(await page.locator('.prebooking-unavailable').innerText(), /No clinician input is needed/)
   assert.equal(await page.getByText('The insurer did not return enough applicable benefit terms to calculate the patient share.').count(), 0)

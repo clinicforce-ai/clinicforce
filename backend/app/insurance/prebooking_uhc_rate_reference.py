@@ -60,8 +60,8 @@ def _exclusion(pages: dict[int, str], label: str) -> str:
         for marker, name in ((r'\blppo\b', 'Local PPO'), (r'\brppo\b', 'Regional PPO')):
             if (re.search(marker, label, re.I) and not re.search(r'\bgroup\b', label, re.I)
                     and re.search(r'\b' + name + r' Medicare Advantage Benefit Plans\b', section[1], re.I)):
-                return f'{name} is excluded by the stored participation appendix; separate agreement or rate unverified'
-    return 'Current product-specific contracted allowance is unverified'
+                return f'{name} is excluded by the stored participation appendix. A separate agreement or rate remains unverified.'
+    return 'Current product-specific contracted allowance is unverified.'
 
 
 def _sample_rows(extracted: dict, day: date, schedule: str, codes: set[str]) -> dict[str, tuple[int, int]]:
