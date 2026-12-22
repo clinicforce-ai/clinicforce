@@ -741,7 +741,8 @@ def test_prebooking_passes_verified_rendering_specialty_to_office_benefits():
     assert seen["roles"] == provider["roles"]
 
 
-def test_humana_specialist_office_prebooking_collects_sourced_99204_copay():
+@pytest.mark.parametrize("clearance_source", ["staff", "dated_hets"])
+def test_humana_specialist_office_prebooking_collects_sourced_99204_copay(clearance_source):
     from app.api.routers import commercial_estimator
 
     def row(service, **values):
@@ -797,8 +798,32 @@ def test_humana_specialist_office_prebooking_collects_sourced_99204_copay():
     assert result["collection"]["amount_cents"] is None
     assert result["deposit_protected"] is True
     assert result["benefits"]["oop_remaining_cents"] is not None
-    details["billing_protection"] = {"status": "not_qmb", "reference": "synthetic-payer-ref",
-                                     "notes": "Synthetic payer confirms member is not QMB"}
+    if clearance_source == "staff":
+        details["billing_protection"] = {"status": "not_qmb", "reference": "synthetic-payer-ref",
+                                         "notes": "Synthetic payer confirms member is not QMB"}
+    else:
+        from app.insurance import prebooking_recovery, prebooking_secondary, prebooking_transaction_lookup
+
+        mbi = "1EG4TE5MK72"
+        payload["subscriber"]["additionalInformation"] = {"mbi": mbi}
+        hets = response()
+        hets.update(payerId="CMS", payer={"identification": "CMS"}, provider={"npi": PROVIDER["npi"]})
+        hets["subscriber"]["memberId"] = mbi
+        hets["plans"][0]["benefits"]["statuses"][0]["insuranceTypeCode"] = "MB"
+        hets["x12"] = ("ST*271*0001~HL*1**20*1~NM1*PR*2*CMS*****PI*CMS~"
+                       f"HL*2*1*21*1~NM1*1P*2*EXAMPLE CLINIC*****XX*{PROVIDER['npi']}~"
+                       f"HL*3*2*22*0~NM1*IL*1*EXAMPLE*PAT****MI*{mbi}~DMG*D8*19800101~"
+                       "EB*1**30*MB~SE*10*0001~")
+        route = {"stediId": "CMS", "primaryPayerId": "CMS", "displayName": "Medicare"}
+        with patch.object(stedi_payers, "search_payer", AsyncMock(return_value=route)), \
+             patch.object(prebooking_transaction_lookup, "retained_exact", AsyncMock(return_value=[hets])), \
+             patch.object(prebooking_recovery, "general_check", AsyncMock()) as submit:
+            proof = asyncio.run(prebooking_secondary.verify_medicare_protection(
+                stedi.Client(stedi.Settings("production", "example")), payload, details, context,
+                "2026-12-04", "2026-12-04", []))
+        submit.assert_not_awaited()
+        assert proof["status"] == "not_qmb"
+        payload["_prebooking_medicare_protection"] = proof
     with patch.object(commercial_estimator, "_attach_previsit_pricing", side_effect=price), \
          patch.object(staff_prebooking.commercial_store, "list_connections", return_value=[]):
         verified = staff_prebooking._estimate_from_payer(network_participation.NMCT_PRACTICE_ID,

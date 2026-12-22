@@ -149,7 +149,8 @@ async def research(client, details: dict, payer: dict, provider: dict, response:
                                                 allow_discovery=allow_discovery, practice_id=practice_id)
             if route:
                 from app.insurance.prebooking_secondary import medicare_member_identifier, scoped_hets_protection
-                protection = scoped_hets_protection(payload, details, provider["npi"], service_date, inquiry_date)
+                protection = scoped_hets_protection(payload, details, provider["npi"], service_date, inquiry_date,
+                                                    request_date_verified=True)
                 mbi = details.get("member_id")
                 details, payer, provider, response, ecw_policy = route
                 if (protection["status"] == "qmb" or protection["status"] == "not_qmb"

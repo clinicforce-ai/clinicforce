@@ -461,7 +461,14 @@ def test_hets_clearance_contains_verification_timestamp(monkeypatch):
 
 
 @pytest.mark.parametrize("variant,expected", [("agreement", "not_qmb"), ("qmb_conflict", "unconfirmed"),
-                                                ("unbound", "unconfirmed"), ("protected", "qmb")])
+                                                ("unbound", "unconfirmed"), ("protected", "qmb"),
+                                                ("exact_date_no_echo", "not_qmb"),
+                                                ("conflicting_date_echo", "unconfirmed"),
+                                                ("conflicting_raw_date", "unconfirmed"),
+                                                ("historical_qmb_no_echo", "unconfirmed"),
+                                                ("truncated_raw_no_echo", "unconfirmed"),
+                                                ("no_raw_part_b", "unconfirmed"),
+                                                ("protected_no_echo", "qmb")])
 def test_hets_protection_reconciles_exact_retained_receipts_without_repeating_inquiry(monkeypatch, variant, expected):
     from app.insurance import prebooking_recovery, prebooking_transaction_lookup, stedi, stedi_payers
 
@@ -482,15 +489,30 @@ def test_hets_protection_reconciles_exact_retained_receipts_without_repeating_in
             "ST*271*0001~HL*1**20*1~NM1*PR*2*CMS*****PI*CMS~"
             f"HL*2*1*21*1~NM1*1P*2*EXAMPLE CLINIC*****XX*{NPI}~"
             f"HL*3*2*22*0~NM1*IL*1*EXAMPLE*PAT****MI*{mbi}~DMG*D8*19800101~"
-            "EB*1**30*MB~SE*9*0001~")
+            "EB*1**30*MB~SE*10*0001~")
         if qmb:
             payload["plans"][0]["benefits"]["otherOrAdditionalPayer"] = [{"insuranceTypeCode": "QM",
                 "dates": {"coordinationOfBenefits": {"start": "2026-01-01", "end": DAY}}}]
         return payload
 
-    replies = [retained(1, variant == "protected"), retained(2, variant in {"qmb_conflict", "protected"})]
+    replies = [retained(1, variant in {"protected", "protected_no_echo"}),
+               retained(2, variant in {"qmb_conflict", "protected", "protected_no_echo"})]
     if variant == "unbound":
         replies[1]["subscriber"]["dateOfBirth"] = "1980-02-02"
+    if variant in {"exact_date_no_echo", "conflicting_raw_date", "historical_qmb_no_echo", "truncated_raw_no_echo",
+                   "no_raw_part_b", "protected_no_echo"}:
+        for reply in replies:
+            reply["subscriber"].pop("dates")
+    if variant == "conflicting_date_echo":
+        replies[1]["subscriber"]["dates"] = {"service": {"start": "2026-01-01"}}
+    if variant == "conflicting_raw_date":
+        replies[1]["x12"] = replies[1]["x12"].replace("SE*10*0001~", "DTP*472*D8*20260101~SE*11*0001~")
+    if variant == "historical_qmb_no_echo":
+        replies[1]["x12"] = replies[1]["x12"].replace("SE*10*0001~", "EB*R***QM~DTP*290*RD8*20260101-20260131~SE*12*0001~")
+    if variant == "truncated_raw_no_echo":
+        replies[1]["x12"] = replies[1]["x12"].replace("SE*10*0001~", "")
+    if variant == "no_raw_part_b":
+        replies[1]["x12"] = replies[1]["x12"].replace("EB*1**30*MB~", "EB*1**30*MA~")
     lookup = AsyncMock(return_value=replies)
     monkeypatch.setattr(prebooking_transaction_lookup, "retained_exact", lookup)
     inquiry = AsyncMock(return_value=({"npi": NPI}, {"outcome": "unavailable"}))
@@ -501,6 +523,10 @@ def test_hets_protection_reconciles_exact_retained_receipts_without_repeating_in
     assert lookup.await_args.kwargs["day"] == DAY
     assert lookup.await_args.args[1]["provider"]["npi"] == OFFICE["billing_npi"]
     inquiry.assert_not_awaited()
+    if variant == "exact_date_no_echo":
+        assert "HETS:verified_original_request_date" in proof["evidence_ids"]
+        assert prebooking_secondary.scoped_hets_protection(replies[0], {**PERSON, "member_id": mbi},
+                                                          NPI, DAY, DAY)["status"] == "unconfirmed"
 
 
 def test_independent_billing_review_reassesses_evidence_before_new_inquiry(monkeypatch):

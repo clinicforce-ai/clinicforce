@@ -294,7 +294,9 @@ async def verify_medicare_protection(client, payload: dict, details: dict, conte
                 or not prebooking.matches_identity(source, scope) or commercial.eligibility_errors(source)
                 or prebooking_recovery.warning_actions(source)):
             return {"status": "unconfirmed"}
-        return scoped_hets_protection(source, scope, npi, day, inquiry_date)
+        # Both the exact retained lookup and the completed general check are
+        # correlated to the original request for this member, provider and date.
+        return scoped_hets_protection(source, scope, npi, day, inquiry_date, request_date_verified=True)
 
     # Multiple exact retained HETS receipts can differ in unrelated financial
     # details. Reconcile their protection assertions independently, without
@@ -329,7 +331,34 @@ async def verify_medicare_protection(client, payload: dict, details: dict, conte
     return assess(prebooking_recovery.payload_of(reply))
 
 
-def scoped_hets_protection(source: dict, scope: dict, npi: str, day: str, inquiry_date: str | None) -> dict:
+def _complete_hets_for_request_date(raw: list[list[str]], repeat: str, day: str) -> bool:
+    """An absent service echo is usable only in a complete, uncontradicted 271."""
+    from app.insurance.prebooking_hets import _period_applies
+
+    starts = [index for index, row in enumerate(raw) if row[0] == "ST"]
+    ends = [index for index, row in enumerate(raw) if row[0] == "SE"]
+    if len(starts) != 1 or len(ends) != 1:
+        return False
+    opening, closing = raw[starts[0]], raw[ends[0]]
+    if (opening[:2] != ["ST", "271"] or len(opening) < 3 or len(closing) < 3
+            or opening[2] != closing[2] or closing[1] != str(ends[0] - starts[0] + 1)):
+        return False
+    medical = False
+    for row in raw[starts[0]:ends[0] + 1]:
+        if row[:2] == ["EB", "1"] and len(row) > 4 and row[4] == "MB" and "30" in row[3].split(repeat):
+            medical = True
+        if row[:2] == ["DTP", "472"]:
+            if len(row) < 4 or row[2] not in {"D8", "RD8"}:
+                return False
+            form = r"\d{8}" if row[2] == "D8" else r"\d{8}-\d{8}"
+            window = {"start": row[3], "end": row[3]} if row[2] == "D8" else row[3]
+            if not re.fullmatch(form, row[3]) or not _period_applies(window, day):
+                return False
+    return medical
+
+
+def scoped_hets_protection(source: dict, scope: dict, npi: str, day: str, inquiry_date: str | None,
+                           *, request_date_verified: bool = False) -> dict:
     """Assess QMB on an already bound HETS response without another payer check."""
     from app.insurance import identity, prebooking_271
     from app.insurance.stedi_benefits.qmb import current_ids, reported
@@ -349,19 +378,27 @@ def scoped_hets_protection(source: dict, scope: dict, npi: str, day: str, inquir
     # patient/provider-bound general medical response with active Part B and
     # no reported QMB history, absence is an authoritative current indication.
     # Historical or malformed QMB rows require further verification.
-    raw, _, _ = prebooking_271._segments(source.get("x12"))
+    raw, _, repeat = prebooking_271._segments(source.get("x12"))
     has_qmb_raw = any(row[:1] == ["EB"] and len(row) > 4 and row[4] == "QM" for row in raw)
     raw_identity = prebooking_271.medicare_subscriber_identity(source, scope)
     terms = commercial.normalize_stedi_271(source, "30", False, service_date=day)
+    # HETS returns the enrollment periods intersecting the requested year/date.
+    # A complete, exact request-bound 271 can therefore establish absence of
+    # QMB even when it omits a redundant service-date echo. Do not use this
+    # proof for pricing or to override a contradictory response date.
+    request_date_clearance = bool(inquiry_date == day and request_date_verified
+        and terms.get("service_date_matches") is None and _complete_hets_for_request_date(raw, repeat, day))
     if (not raw_identity or prebooking_271.raw_provider_npis(source) != {npi}
             or any(identity.normalized(raw_identity.get(key)) != identity.normalized(scope.get(key))
                    for key in ("given_name", "family_name"))
             or has_qmb_raw or any(reported(row) for row in _stedi_entries(source))
             or not stedi_payers.active_part_b_271(source, day)
             or terms.get("service_date_matches") is False or terms.get("coverage_dates_invalid")
-            or inquiry_date and terms.get("service_date_matches") is not True):
+            or inquiry_date and (inquiry_date != day or terms.get("service_date_matches") is not True
+                                 and not request_date_clearance)):
         return {"status": "unconfirmed"}
     collection_event("prebooking_medicare_protection", stage="financial_evidence", source="CMS HETS", outcome="not_qmb", count=1)
     return {"status": "not_qmb", "service_date": day, "reference": check_id,
-            "evidence_ids": ["HETS:active_part_b:no_qmb_period"],
+            "evidence_ids": ["HETS:active_part_b:no_qmb_period"] +
+                (["HETS:verified_original_request_date"] if request_date_clearance else []),
             "verified_at": datetime.now(timezone.utc).isoformat()}
