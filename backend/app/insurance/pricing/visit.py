@@ -263,6 +263,7 @@ def price_lines(codes: list[dict], rates: list[dict], benefits: dict, rules: dic
                 'rate_source': rate.get('source_reference') or ('Payer out-of-network allowance needed' if out_of_network else
                     'Aetna fee schedule unavailable' if rules.get('aetna_schedule') else 'Payer fee schedule unavailable' if rules.get('payer_schedule') else 'Clinic contract'), 'rate_version': rate.get('version_id'),
                 'rate_source_sha256': rate.get('source_sha256'),
+                'rate_scope_issue': rate.get('scope_issue'),
                 'rate_row_number': rate.get('row_number'),
                 'rate_effective_from': rate.get('effective_from'),
                 'rate_resolution': {'status': rate_status,

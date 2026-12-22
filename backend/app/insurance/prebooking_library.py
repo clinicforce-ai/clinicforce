@@ -5,7 +5,7 @@ import hashlib
 from pathlib import Path
 
 from app.core import library_files, library_parsing, object_store, staff_store
-from app.insurance import commercial, library_fee_evidence, library_pricing, network_participation
+from app.insurance import commercial, library_fee_evidence, library_pricing, network_participation, payer_fees
 
 
 def cash_document(practice_id: str, day: str, *, reference: bool = False) -> dict | None:
@@ -112,6 +112,13 @@ def document_catalog(practice_id: str, payer: dict, payload: dict) -> dict:
                 documents.append({**handle, "fee_workbook_payers": payer_names})
                 continue
         if commercial._key(row.get("payer")) in (names | aliases) - {""}:
+            documents.append(handle)
+            continue
+        if (row.get("kind") == "contract" and payer_fees.payer_key(str(payer.get("displayName") or "")) == "uhc"
+                and network_participation.nmct_library_contract([row], payer["displayName"],
+                    row.get("effective_from") or row.get("effective_to") or "1970-01-01")):
+            # The existing exact untagged United Healthcare contract label is a
+            # payer association for discovery only. Reading verifies original bytes.
             documents.append(handle)
     return {f"doc_{index}": row for index, row in enumerate(documents[:20])}
 

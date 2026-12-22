@@ -11,6 +11,7 @@ from typing import Awaitable, Callable
 
 from fastapi.concurrency import run_in_threadpool
 import httpx
+from botocore.exceptions import BotoCoreError, ClientError
 from psycopg import Error as DatabaseError
 
 from app.insurance import prebooking_runtime
@@ -129,13 +130,16 @@ class Recovery:
                         self.stop_reason = "request_deadline"
                         break
                 continue
-            except (httpx.HTTPError, DatabaseError, RuntimeError, ValueError, TypeError, KeyError, ImportError) as exc:
-                status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
-                if chosen in _RETRYABLE_READS and (isinstance(exc, httpx.RequestError) or
+            except (httpx.HTTPError, DatabaseError, RuntimeError, ValueError, TypeError, KeyError, ImportError,
+                    BotoCoreError, ClientError, OSError) as exc:
+                status = (exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else
+                          exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode") if isinstance(exc, ClientError) else None)
+                if chosen in _RETRYABLE_READS and (isinstance(exc, (httpx.RequestError, BotoCoreError, OSError)) or
                         status in {408, 429} or status is not None and status >= 500):
                     self.allow_retry(keys[chosen])
                 reason = ("database_unavailable" if isinstance(exc, DatabaseError) else
                           "source_http_error" if isinstance(exc, httpx.HTTPError) else
+                          "source_unavailable" if isinstance(exc, (BotoCoreError, ClientError, OSError)) else
                           "integration_error" if isinstance(exc, (RuntimeError, ImportError)) else "invalid_evidence")
                 self.note(chosen, "source_error", start)
                 collection_event("prebooking_evidence_rejected", stage=self.stage, source=chosen, reason_code=reason,

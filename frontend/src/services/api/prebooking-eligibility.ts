@@ -303,6 +303,7 @@ export type PrebookingEstimate = {
     modeled_patient_max_cents?: number | null
     rate_source: string | null
     rate_basis?: string | null
+    rate_scope_issue?: string | null
     benefits: PrebookingTerms
     issues: string[]
     conditions: string[]

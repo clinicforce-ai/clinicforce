@@ -296,6 +296,7 @@ class PrebookingEstimateLine(Model):
     modeled_patient_max_cents: int | None = Field(default=None, ge=0, description="Upper conditional modeled patient share, distinct from complete liability.")
     rate_basis: str | None = Field(default=None, description="Fee source classification, including negotiated RDS rates, approved BCBSTX and Medicare benchmarks, and public Transparency in Coverage references. Original submitted charges are independent of this field.")
     rate_source: str | None = Field(description="Matched NMCT contract or dated Medicare fee source for this selected service; available even when patient cost sharing is unknown")
+    rate_scope_issue: str | None = Field(default=None, description="Verified document restriction on using the displayed rate reference as a current product-specific contracted allowance.")
     benefits: PrebookingEstimateTerms
     issues: list[str]
     conditions: list[str]
@@ -460,7 +461,7 @@ class PrebookingEstimateResponse(Model):
     plan_type: Literal["PPO", "HMO", "EPO", "POS"] | None = Field(description="Plan type reported on the active general-medical payer status; null if absent or conflicting, and never evidence of this provider's network participation")
     benefits: PrebookingEstimateTerms | None
     lines: list[PrebookingEstimateLine]
-    allowed_total_cents: int | None = Field(description="Total matched allowed charges or explicitly labeled approved estimation references for selected services; see each line rate_basis.")
+    allowed_total_cents: int | None = Field(description="Total matched allowed charges or complete approved estimation references for selected services, independently of unresolved liability; see each line rate_basis and rate_scope_issue.")
     plan_total_cents: int | None = Field(description="Estimated insurer share of the allowed total; null unless the complete visit is priced")
     patient_min_cents: int | None = Field(description="Estimated insured liability, including an explicitly labeled approved reference estimate when applicable; distinct from the upfront collection policy.")
     patient_max_cents: int | None

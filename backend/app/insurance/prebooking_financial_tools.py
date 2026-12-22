@@ -9,6 +9,19 @@ PAID_TOOLS = {'targeted_service_inquiry', 'targeted_category_inquiry', 'verify_s
               'check_payer_coordination', 'check_medicare_protection'}
 
 
+def rate_research_menu(tools, gaps, recovery, revision, accept_arrival, requested_evidence):
+    rate_gaps = {'clinic_rate', 'payer_allowance'}
+    if not gaps & rate_gaps:
+        return {}
+    if requested_evidence in tools and (requested_evidence, revision(requested_evidence)) not in recovery.scopes:
+        return {}
+    rate_sources = {'read_clinical_library', 'find_library_documents', 'search_library_document',
+                    'read_historical_claim_evidence', 'research_public_rates', 'retry_financial_calculation'}
+    pending = {name: action for name, action in tools.items() if name in rate_sources
+               and (name, revision(name)) not in recovery.scopes}
+    return pending or ({'accept_supported_arrival': accept_arrival} if gaps <= rate_gaps else {})
+
+
 def _reported_product_conflict(primary, additional) -> bool:
     """Two explicit incompatible policy identifiers defeat a no-values deposit."""
     from app.insurance import identity

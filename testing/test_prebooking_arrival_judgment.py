@@ -71,32 +71,66 @@ def test_diagnostic_copay_does_not_override_protection_or_unsupported_scope(monk
     assert answer['amount_cents'] is None
 
 
-def test_bedrock_can_accept_independent_arrival_copay_without_resolving_final_deductible(monkeypatch):
+@pytest.mark.parametrize('gap,rate_found,source_error', [('deductible', False, False), ('clinic_rate', False, False),
+    ('clinic_rate', True, False), ('clinic_rate', False, True)])
+def test_bedrock_can_accept_independent_arrival_copay_without_resolving_final_deductible(monkeypatch, gap, rate_found, source_error):
     """The retained BCBS specialist case has a $60 permitted fixed advance."""
     import asyncio
     from unittest.mock import AsyncMock
     from app.api.routers.staff_flow import staff_prebooking_financial_recovery as recovery
-    from app.insurance import prebooking_runtime
+    from app.insurance import prebooking_runtime, prebooking_library, prebooking_claim_evidence
 
     # Deidentified projection of the reconciled current case, including its
     # material-to-liability deductible question and nonbinding OOP amounts.
     result = {'network_status': 'in_network', 'collection': {'amount_cents': 6000, 'basis': 'office_copay'},
-              'financial_gaps': ['deductible'], 'patient_min_cents': None, 'patient_max_cents': None,
+              'financial_gaps': [gap], 'patient_min_cents': None, 'patient_max_cents': None,
               '_pricing_scope': {'comparison': {'status': 'matched', 'binding': 'synthetic', 'match_version': 2},
                   'benefits': {'active': True, 'network_status': 'in_network', 'network_source':'clinic_library_contract'}},
               'lines': [{'code': '99213', 'role': 'visit', 'units': 1,
                   'benefits': {'copay_cents': 6000, 'coinsurance_percent': '0', 'oop_remaining_cents': 365000}}]}
     calls = []
+    attempted = []
+    historical = AsyncMock(return_value={'status': 'historical_claim_identifiers_unavailable'})
+    def inspect(*_):
+        attempted.append('read_clinical_library')
+        if rate_found:
+            result.update(financial_gaps=[], patient_min_cents=3000, patient_max_cents=3000)
+            result['collection']['amount_cents'] = 3000
+        return {'applicable_rates': int(rate_found)}
+    def catalog(*_):
+        attempted.append('find_library_documents')
+        return {'doc_0': {'id': 'synthetic-fee', 'kind': 'fee_schedule'}}
+    def search(*args, **kwargs):
+        attempted.append('search_library_document')
+        if source_error:
+            from botocore.exceptions import ClientError
+            raise ClientError({'Error': {'Code': 'ServiceUnavailable'},
+                               'ResponseMetadata': {'HTTPStatusCode': 503}}, 'GetObject')
+        return {'status': 'read', 'searched_scopes': [(args[2], args[3]), *kwargs['additional_scopes']]}
+    monkeypatch.setattr(prebooking_library, 'inspect', inspect)
+    monkeypatch.setattr(prebooking_library, 'document_catalog', catalog)
+    monkeypatch.setattr(prebooking_library, 'search_document', search)
+    monkeypatch.setattr(prebooking_claim_evidence, 'read', historical)
+    def price(*_):
+        return result
     async def select(self, names, facts):
         calls.append(names)
-        if len(calls)>1:
+        if len(calls)>1 and gap == 'deductible':
             assert 'accept_supported_arrival' in names
         if 'accept_supported_arrival' in names:
             assert facts['arrival_decision']['amount_cents'] == 6000
-            assert 'read_clinical_library' in names or 'targeted_service_inquiry' in names
+            if gap == 'clinic_rate':
+                assert names == ['accept_supported_arrival']
+                assert 'read_clinical_library' in attempted and 'find_library_documents' in attempted
+                assert 'search_library_document' in attempted
+                historical.assert_awaited_once()
+            else:
+                assert 'read_clinical_library' in names or 'targeted_service_inquiry' in names
             self.arguments = {'rule': 'rule_1'}
             return 'accept_supported_arrival', 'accepted-ref'
-        return 'inspect_raw_271', None
+        chosen = next(name for name in ('inspect_raw_271', 'read_clinical_library', 'find_library_documents',
+                                        'search_library_document', 'read_historical_claim_evidence') if name in names)
+        return chosen, 'research-ref'
 
     monkeypatch.setattr(prebooking_runtime.Execution,'select',select)
     monkeypatch.setattr(recovery.prebooking_271,'recover',lambda payload,*_: {**payload, 'raw_reviewed':True})
@@ -106,7 +140,7 @@ def test_bedrock_can_accept_independent_arrival_copay_without_resolving_final_de
     async def run():
         token=prebooking_runtime.current.set(prebooking_runtime.Execution({}))
         try:
-            return await recovery.reprice(lambda *_: result, practice_id='primary', details={},
+            return await recovery.reprice(price, practice_id='primary', details={},
                 context={'place_of_service':'11'}, payer={'stediId':'EXAMPLE','displayName':'Example Medical'},
                 provider={'npi':'1234567893'}, payload={'x12':'synthetic'}, service_date='2026-12-18',
                 lines=[{'id':'99213:0','code':'99213','units':1}], client=object(), check_ids=[],
@@ -114,11 +148,13 @@ def test_bedrock_can_accept_independent_arrival_copay_without_resolving_final_de
         finally:
             prebooking_runtime.current.reset(token)
     estimate, _, _ = asyncio.run(run())
-    assert estimate['benefit_review']['stop_reason'] == 'arrival_amount_supported'
-    assert estimate['financial_gaps'] == ['deductible']
-    assert estimate['collection']['amount_cents'] == 6000
-    assert estimate['patient_min_cents'] is None
-    assert any('accept_supported_arrival' in menu for menu in calls)
+    assert estimate['benefit_review']['stop_reason'] == ('benefits_reconciled' if rate_found else 'arrival_amount_supported')
+    assert estimate['financial_gaps'] == ([] if rate_found else [gap])
+    assert estimate['collection']['amount_cents'] == (3000 if rate_found else 6000)
+    assert estimate['patient_min_cents'] == (3000 if rate_found else None)
+    assert any('accept_supported_arrival' in menu for menu in calls) is not rate_found
+    if source_error:
+        assert attempted.count('search_library_document') == 2
     paid.assert_not_awaited()
 
 

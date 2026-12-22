@@ -2675,6 +2675,23 @@ def test_prospective_amount_requires_member_binding_and_verified_network(_connec
         assert unresolved["lines"][0]["patient_cents"] is None
 
 
+    def unmatched_liability_reference(result, practice_id, inputs, source, payer_id, benefits, **kwargs):
+        priced(result, practice_id, inputs, source, payer_id, benefits, **kwargs)
+        result["price_range"]["complete"] = False
+        row = result["price_range"]["lines"][0]
+        row.update(calculation=None, allowed_basis="medicare_fee_benchmark", rate_source="Dated approved reference",
+                   allowed_cents=9633, unit_allowed_cents=9633)
+
+    with patch.object(commercial_estimator, "_attach_previsit_pricing", side_effect=unmatched_liability_reference):
+        partial = staff_prebooking._estimate_from_payer(network_participation.NMCT_PRACTICE_ID,
+            details, context, PAYER, PROVIDER, payload, "2026-10-27", lines)
+        assert partial["allowed_total_cents"] == 9633
+        assert partial["patient_min_cents"] is None and partial["patient_max_cents"] is None
+        assert partial["plan_total_cents"] is None
+        assert partial["estimate_status"] == "needs_review"
+        assert partial["lines"][0]["rate_basis"] == "medicare_fee_benchmark"
+
+
 def test_original_medicare_part_b_prebooking_uses_verified_fee_and_blocks_secondary():
     from app.api.routers import commercial_estimator
 

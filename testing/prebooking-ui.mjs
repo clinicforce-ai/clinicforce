@@ -163,7 +163,7 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
       benefits: { copay_cents: 1500, coinsurance_percent: '0', deductible_annual_cents: null, deductible_remaining_cents: null,
         oop_annual_cents: null, oop_remaining_cents: 100000 },
       lines: [{ code: officeCode, units: 1, role: 'visit', service_type: '98', allowed_cents: null, patient_cents: null,
-        rate_source: null, benefits: { copay_cents: 1500 }, issues: [], conditions: [] }],
+        rate_source: null, rate_scope_issue: 'The available schedule covers a different plan product.', benefits: { copay_cents: 1500 }, issues: [], conditions: [] }],
       allowed_total_cents: null, plan_total_cents: null, patient_min_cents: null, patient_max_cents: null,
       collection: { amount_cents: 1500, decision: 'partial', basis: 'office_copay', reason: 'The insurer reports a $15 office visit copay under the approved clinic policy.', components: null },
       estimate_status: 'needs_review', financial_gaps: ['clinic_rate'], issues: ['The insurer did not return enough applicable benefit terms to calculate the patient share.', 'The payer reported annual individual out-of-pocket limits (in-network $1,800.00, combined in- and out-of-network $0.00 and $3,000.00). The combined in- and out-of-network figures disagree. The confirmed in-network remaining balance of $1,000.00 supports the office copay.'] }
@@ -619,8 +619,9 @@ try {
   await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
   await page.getByText('Partial collection', { exact: true }).waitFor()
   assert.match(await page.getByText('Amount to collect at the visit').locator('..').innerText(), /\$15\.00/)
-  assert.match(await page.getByText('Estimated patient responsibility', { exact: true }).locator('..').innerText(), /Contracted fee missing/)
-  assert.match(await page.locator('.prebooking-unavailable').innerText(), /Example Health contracted fee for CPT 99\d{3}/)
+  assert.match(await page.getByText('Estimated patient responsibility', { exact: true }).locator('..').innerText(), /Plan fee unmatched/)
+  assert.match(await page.locator('.prebooking-unavailable').innerText(), /Example Health fee for CPT 99\d{3} remains unmatched/)
+  assert.match(await page.locator('.prebooking-unavailable').innerText(), /available schedule covers a different plan product/)
   assert.match(await page.locator('.prebooking-unavailable').innerText(), /No clinician input is needed/)
   assert.equal(await page.getByText('The insurer did not return enough applicable benefit terms to calculate the patient share.').count(), 0)
   assert.match(await page.getByRole('region', { name: 'Other limits of this estimate' }).innerText(), /combined in- and out-of-network \$0\.00 and \$3,000\.00/)
