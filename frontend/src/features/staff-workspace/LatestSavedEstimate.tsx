@@ -16,6 +16,7 @@ import {
   blockedMedicareCheckCanResume,
   legacyMatchedBenefitsCanResume,
   priorDateBenefitsRecheckAvailable,
+  savedEmgPlanCanResume,
 } from './savedVisitRecheck'
 
 type FeaturedEstimate = {
@@ -56,7 +57,11 @@ export default function LatestSavedEstimate({
     setChecking(true)
     setCheckError('')
     try {
-      let checked = await commercialPrevisit(appointmentId, true, intakeId)
+      let checked = await commercialPrevisit(
+        appointmentId,
+        !savedEmgPlanCanResume(featured.snapshot.result),
+        intakeId,
+      )
       if (checked.payment_mode === 'cash') {
         checked = await commercialVisitReview(checked, { payment_mode: 'insurance' }, intakeId)
       }
@@ -77,7 +82,11 @@ export default function LatestSavedEstimate({
     if (
       !featured ||
       !result ||
-      !(blockedMedicareCheckCanResume(result) || legacyMatchedBenefitsCanResume(result))
+      !(
+        blockedMedicareCheckCanResume(result) ||
+        legacyMatchedBenefitsCanResume(result) ||
+        savedEmgPlanCanResume(result)
+      )
     )
       return
     const key = `${featured.intakeId}:${result.check_id}`

@@ -1,7 +1,7 @@
 """Finalize collection guidance after payer and policy decisions."""
 
 from app.insurance import encounter_summary
-from app.insurance.collection import office_only, medicare_dbs_advance, bcbstx_specialist_floor, visit_copay
+from app.insurance.collection import office_only, medicare_dbs_advance, bcbstx_specialist_floor, bluecard_family_deposit, visit_copay
 from app.insurance.collection.contract_advance import note_bcbstx_fallback
 
 
@@ -53,6 +53,10 @@ def finalize(result: dict, guidance: dict, review: dict | None, lines: list[dict
     if (type(guidance.get('amount_cents')) is int and guidance['amount_cents'] > 0
             and any((line.get('benefits') or {}).get(key) == 'family_fallback'
                     for line in lines for key in ('deductible_balance_scope', 'oop_balance_scope'))):
+        if (guidance.get('collection_rule') or {}).get('mode') == 'bluecard_family_office_refundable_deposit':
+            decision = bluecard_family_deposit.quote_scoped_fee(result, review)
+            if decision and guidance.get('bluecard_family_deposit') == decision and guidance['amount_cents'] == decision['amount_cents']:
+                return guidance
         reconciled_family_limit = all(
             (terms := line.get('benefits') or {}).get('deductible_balance_scope') != 'family_fallback'
             and (terms.get('oop_balance_scope') != 'family_fallback' or

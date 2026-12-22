@@ -191,6 +191,14 @@ export type CollectionGuidance = {
     }>
   }
   reference_total_cents?: number
+  bluecard_family_deposit?: {
+    amount_cents: number
+    reference_total_cents: number
+    clinic_fee_reference_cents: number
+    deductible_cents: number
+    coinsurance_cents: number
+    coinsurance_percent: string
+  }
   assumed_coinsurance_percent?: string
   assumed_gross_coinsurance_cents?: number
   assumed_copay_cents?: number

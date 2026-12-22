@@ -475,7 +475,7 @@ def _previsit_result(case: dict, practice_id: str | None = None) -> dict:
     finalize_cash_fallback(result, case.get('visit_review'), coverage_conflict)
     result['collection_guidance'] = _api.collection_guidance.build(result, case.get('visit_review'))
     guard_telehealth_guidance(result, unresolved_telehealth)
-    result['collection_guidance'] = _api.arrival_zero_default.apply(result, result['collection_guidance'], case.get('visit_review'))
+    result['collection_guidance'] = _api.arrival_zero_default.apply_booked(result, result['collection_guidance'], case.get('visit_review'))
     medicare_assumed_office.apply(result, result['collection_guidance'], case.get('visit_review'))
     medicare_verified_office.apply(result, result['collection_guidance'], case.get('visit_review'))
     result['established_for_planning'] = _api.cpt_suggester.established_visit_for_planning(

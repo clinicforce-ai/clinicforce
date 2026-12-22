@@ -7,7 +7,7 @@ from app.insurance.network_participation import participation_conflict, verified
 from app.insurance.identity import patient_benefits_bound
 from app.insurance.benefit_review import selected_service_blocker
 from app.insurance.collection.requirements import requirement_blocker
-from app.insurance.collection import aetna_hsa_office, visit_copay
+from app.insurance.collection import aetna_hsa_office, bluecard_family_deposit, visit_copay
 from app.insurance.collection.stedi_office_copay import eligible as stedi_office_copay_eligible
 from app.insurance.collection.secondary_order import original_medicare_office_share
 from app.insurance.collection.multiple_policy_copay import quote as multiple_policy_copay_quote
@@ -188,6 +188,11 @@ def build(result: dict, review: dict | None = None) -> dict:
             and (type(guidance.get('reference_total_cents')) is not int
                  or collect != max(0, guidance['reference_total_cents'] - (paid or 0)))):
         integrity_error = 'collection_amount_mismatch'
+    if (guidance.get('collection_rule') or {}).get('mode') == 'bluecard_family_office_refundable_deposit' and any(
+            line.get('allowed_basis') == 'bcbstx_rate_fallback' for line in lines):
+        decision = bluecard_family_deposit.quote_scoped_fee(result, review)
+        if not decision or guidance.get('bluecard_family_deposit') != decision or collect != decision['amount_cents']:
+            integrity_error = 'collection_amount_mismatch'
     if (guidance.get('basis') == 'cigna_refundable_office_copay' and collect is not None
             and (type(guidance.get('payer_reported_office_copay_cents')) is not int
                  or collect != max(0, guidance['payer_reported_office_copay_cents'] - (paid or 0)))):

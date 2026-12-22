@@ -189,7 +189,8 @@ def _finish_previsit(result: dict, case: dict, inputs: dict, source: dict, paylo
             or botox_review.is_botox_visit(inputs) and prior_plan.get('plan', {}).get('kind') != 'botox'
             or botox_review.is_botox_visit(inputs) and prior_plan.get('plan', {}).get('method') == 'clinician'
             or not prior_plan.get('plan', {}).get('recommended_ids') and _api.cpt_suggester.uncoded_followup_for_planning(planning_inputs, source)
-            or prior_plan.get('plan', {}).get('method') == 'unavailable'):
+            or prior_plan.get('plan', {}).get('method') == 'unavailable'
+            or prior_plan.get('plan', {}).get('llm_replan_required') is True):
         prior_plan = {'key': plan_key, 'plan': _api.cpt_suggester.recommend_visit_plan(
             planning_inputs, source, available, cpt_policy_config)}
         case['previsit_plan'] = prior_plan
@@ -283,7 +284,7 @@ def _finish_previsit(result: dict, case: dict, inputs: dict, source: dict, paylo
     result['cpt_authorization'] = {key: cpt_check[key] for key in
         ('state', 'service_date', 'pos', 'network', 'patient_binding', 'decisions', 'financial_terms', 'check_id', 'check_ids')
         if key in cpt_check}
-    if 'selected_ids' in review:
+    if 'selected_ids' in review or selected_ids:
         result.pop('provisional_scenario', None)
     if 'selected_ids' not in review and not selected_ids and codes and all(row.get('source') in {
             'conditional office E/M alternative', 'conditional NCS alternative'} for row in codes):
@@ -371,7 +372,7 @@ def _finish_previsit(result: dict, case: dict, inputs: dict, source: dict, paylo
         apply_nmct_aetna_office_attestation(result, result['benefits'], session['practice_id'],
             inputs, pricing_source or source, (result.get('plan_details') or {}).get('stedi') or {})
     aetna_office_planning.attach(result, inputs)
-    result['collection_guidance'] = _api.arrival_zero_default.apply(
+    result['collection_guidance'] = _api.arrival_zero_default.apply_booked(
         result, _api.collection_guidance.build(result, review), review)
     result.pop('botox_preview', None)
     if botox_review.is_botox_visit(inputs) and payload:

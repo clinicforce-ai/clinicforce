@@ -246,3 +246,33 @@ def apply(result: dict, guidance: dict, review: dict | None = None) -> dict:
     if potential:
         pending['potential_office_collection'] = potential
     return pending
+
+
+def apply_booked(result: dict, guidance: dict, review: dict | None = None) -> dict:
+    """Make the terminal insured check-in decision numeric without inventing liability."""
+    guidance = apply(result, guidance, review)
+    if (result.get('payment_mode') != 'insurance' or not result.get('appointment_id')
+            or result.get('nmct_fixed_office_copay_advance_enabled') is not True
+            or result.get('eligibility_request_state') == 'pending'
+            or (result.get('recovery') or {}).get('state') == 'pending'):
+        return guidance
+    from app.insurance import encounter_summary
+    amount = guidance.get('amount_cents')
+    if type(amount) is int and amount >= 0:
+        summary = encounter_summary.build({**result, 'collection_guidance': guidance}, review)
+        if summary.get('collect_today_cents') == amount:
+            return guidance
+    # A missing or unsafe advance is a decision to charge nothing upfront.
+    # Keep payer and pricing evidence in the full estimate for claim recovery.
+    deferred = {**guidance, 'amount_cents': 0, 'status': 'zero_advance',
+                'basis': 'claim_after_service',
+                'collection_rule': {'mode': 'clinic_zero_arrival_default',
+                                    'reference': 'NMCT booked visit claim-first default'},
+                'reason': 'Collect $0 at check-in. The available visit evidence does not establish a supported advance; the final balance follows the processed claim.',
+                'patient_message': 'No payment is requested at check-in. Any final balance follows the claim.',
+                'unresolved_collection_reason': guidance.get('reason')}
+    for key in ('policy_setup_required', 'positive_advance_policy_missing',
+                'published_copay_policy_missing', 'potential_office_collection',
+                'family_balance_confirmation_required'):
+        deferred.pop(key, None)
+    return deferred

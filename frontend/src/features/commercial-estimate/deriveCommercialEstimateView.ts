@@ -238,6 +238,11 @@ export function deriveCommercialEstimateView({
     result?.encounter_summary?.collect_today_cents === 0
   const clinicInstructionAmount =
     healthselectZeroArrival ||
+    (guidance?.bluecard_family_deposit != null &&
+      guidance.collection_rule?.mode === 'bluecard_family_office_refundable_deposit' &&
+      result?.encounter_summary?.collect_today_cents ===
+        guidance.bluecard_family_deposit.amount_cents &&
+      !result?.encounter_summary?.integrity_error) ||
     ['aetna_clinic_assumed_televisit', 'aetna_hsa_office_advance'].includes(
       guidance?.basis || '',
     ) ||

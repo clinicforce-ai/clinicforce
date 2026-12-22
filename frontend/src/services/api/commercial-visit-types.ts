@@ -405,3 +405,23 @@ export type StediPlanDetails = {
   verification_payer?: { name: string; payer_id: string; evidence_path: string } | null
   source?: string
 }
+
+export type VisitServicePlan = {
+  kind: string
+  groups: Array<{
+    id: string
+    label: string
+    description: string
+    selection_mode: string
+    role: string
+    ids: string[]
+  }>
+  recommended_ids: string[]
+  recommendation_basis: string
+  history_count: number
+  selection_source?: string
+  method?: string
+  assumptions?: string[]
+  recommended_units?: Record<string, number>
+  llm_replan_required?: boolean
+}
