@@ -1,7 +1,12 @@
 import type { PrebookingEstimate, PrebookingPlan } from '../../services/api/prebooking-eligibility'
 import type { ReactNode } from 'react'
 import PrebookingAmount, { BenefitTerms } from './PrebookingAmount'
-import { prebookingCoverageLabel, isPrebookingRateReference, issueText } from './prebookingHints'
+import {
+  prebookingCoverageLabel,
+  isPrebookingRateReference,
+  issueText,
+  estimateDisplay,
+} from './prebookingHints'
 import PrebookingPayerAnswers from './PrebookingPayerAnswers'
 
 const money = (cents: number | null | undefined) =>
@@ -99,6 +104,7 @@ export default function StaffPrebookingResult({
     result.estimate_status !== 'needs_review' &&
     result.allowed_total_cents != null &&
     patient != null
+  const { estimateFacts, otherIssues } = estimateDisplay(result)
   const allowedCostAvailable = result.allowed_total_cents != null
   const patientPercent =
     priced && result.allowed_total_cents! > 0
@@ -235,20 +241,19 @@ export default function StaffPrebookingResult({
                   ? result.estimate_status === 'conditional'
                     ? 'Modeled share before verified payments. Final liability depends on the remaining benefit evidence and claim adjudication.'
                     : 'Estimated insured share before verified payments.'
-                  : 'Complete member cost sharing is undetermined.'}
+                  : estimateFacts.map((fact) => fact.label).join(' · ')}
             </small>
           </div>
         </div>
       )}
-      {!unresolvedEligibility &&
-        !priced &&
-        result.issues[0] &&
-        result.issues[0] !== result.coverage.message && (
-          <div className="prebooking-unavailable" role="note">
-            <strong>Remaining estimate limitation</strong>
-            <span>{issueText(result.issues[0])}</span>
-          </div>
-        )}
+      {!unresolvedEligibility && !priced && !serviceExcluded && (
+        <div className="prebooking-unavailable" role="note">
+          <strong>Remaining estimate limitation</strong>
+          {estimateFacts.map((fact) => (
+            <span key={fact.label}>{fact.detail}</span>
+          ))}
+        </div>
+      )}
       <div className="prebooking-status-row">
         <div>
           <span>Coverage</span>
@@ -471,11 +476,11 @@ export default function StaffPrebookingResult({
           </div>
         </section>
       )}
-      {result.coverage.status === 'active_today' && result.issues.length > 1 && (
+      {result.coverage.status === 'active_today' && otherIssues.length > 0 && (
         <section className="prebooking-review" aria-labelledby="prebooking-review-title">
           <h3 id="prebooking-review-title">Other limits of this estimate</h3>
           <ul>
-            {result.issues.slice(1, 4).map((issue, index) => (
+            {otherIssues.map((issue, index) => (
               <li key={index}>{issueText(issue)}</li>
             ))}
           </ul>
@@ -490,11 +495,6 @@ export default function StaffPrebookingResult({
             : 'Benefit or approval conditions may change the final amount.'}
         </p>
       )}
-      <p className="staff-small staff-muted prebooking-result-footnote">
-        Estimate for selected services and checked date. Final responsibility depends on services
-        performed and payer adjudication. Recheck after booking.
-        {result.check_ids.length ? ` Stedi check: ${result.check_ids.join(', ')}.` : ''}
-      </p>
     </section>
   )
 }

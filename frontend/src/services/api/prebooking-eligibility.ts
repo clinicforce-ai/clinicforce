@@ -230,6 +230,7 @@ export type PrebookingVisitClassification = {
   requested: PrebookingEstimateDetails['visit_type']
   effective: PrebookingEstimateDetails['visit_type']
   correction?: 'verified_ecw_prior_office_visit' | null
+  history_status?: 'unavailable' | null
   selected_services: Array<{ code: string; units: number; modifiers?: string[] }>
 }
 
@@ -380,6 +381,7 @@ export type PrebookingEstimate = {
   stedi_eligibility_support?: 'NOT_SUPPORTED' | null
   estimate_status: 'priced' | 'conditional' | 'needs_review'
   planning_provisional?: boolean
+  financial_gaps?: string[]
   issues: string[]
   next_steps?: Array<{ why: string; action: string; value_to_check: string }>
 }

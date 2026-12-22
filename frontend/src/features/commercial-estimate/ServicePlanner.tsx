@@ -3,7 +3,7 @@ import { BotoxClinicalReview } from './BotoxClinicalReview'
 import { requirementForLine } from './requirementForLine'
 import { scenarioRequirementStatus } from './plannerRequirementTag'
 import { useEffect, useRef, useState } from 'react'
-import { ArrowRight, Check, Minus, Plus } from 'lucide-react'
+import { ArrowRight, Check } from 'lucide-react'
 import type {
   PrevisitEstimate,
   VisitCode,
@@ -19,6 +19,7 @@ import {
 } from './service-code'
 import { NerveStudyRuler } from './NerveStudyRuler'
 import { SelectedServiceChips } from './SelectedServiceChips'
+import { ServiceQuantityStepper } from './ServiceQuantityStepper'
 
 type Save = (review: VisitReview) => Promise<boolean>
 const groupOf = (row: VisitCode) => row.service_group || groupFor(row.code)
@@ -380,54 +381,20 @@ export function ServicePlanner({
                       </div>
                     )}
                   {included && !single && (
-                    <div className="procedure-quantity">
-                      <span>
-                        {groupOf(row) === 'muscle'
+                    <ServiceQuantityStepper
+                      code={row.code}
+                      units={quantities[row.id!]}
+                      label={
+                        groupOf(row) === 'muscle'
                           ? 'Limbs'
                           : row.code.startsWith('J')
                             ? 'Medication units'
-                            : 'Quantity'}
-                      </span>
-                      <div className="quantity-stepper">
-                        {row.code.startsWith('J') && (
-                          <button
-                            aria-label={`Decrease ${row.code} by 10 units`}
-                            disabled={busy || quantities[row.id!] <= 1}
-                            onClick={() => quantity(row, -10)}
-                          >
-                            −10
-                          </button>
-                        )}
-                        <button
-                          aria-label={`Decrease ${row.code} quantity`}
-                          disabled={busy || quantities[row.id!] <= 1}
-                          onClick={() => quantity(row, -1)}
-                        >
-                          <Minus size={16} />
-                        </button>
-                        <output aria-label={`${row.code} quantity`} aria-live="polite">
-                          {quantities[row.id!] || '—'}
-                        </output>
-                        <button
-                          aria-label={`Increase ${row.code} quantity`}
-                          disabled={
-                            busy || quantities[row.id!] >= (groupOf(row) === 'muscle' ? 4 : 10000)
-                          }
-                          onClick={() => quantity(row, 1)}
-                        >
-                          <Plus size={16} />
-                        </button>
-                        {row.code.startsWith('J') && (
-                          <button
-                            aria-label={`Increase ${row.code} by 10 units`}
-                            disabled={busy || quantities[row.id!] >= 10000}
-                            onClick={() => quantity(row, 10)}
-                          >
-                            +10
-                          </button>
-                        )}
-                      </div>
-                    </div>
+                            : 'Quantity'
+                      }
+                      maximum={groupOf(row) === 'muscle' ? 4 : 10000}
+                      busy={busy}
+                      onDelta={(delta) => quantity(row, delta)}
+                    />
                   )}
                 </article>
               )

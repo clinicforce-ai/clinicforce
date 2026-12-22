@@ -14,8 +14,31 @@ export function defaultSelection(plan: PrebookingPlan): Record<string, number> {
   )
 }
 
+export function toggledSelection(
+  selected: Record<string, number>,
+  code: string,
+  group?: PrebookingPlan['groups'][number],
+): Record<string, number> {
+  const next = { ...selected }
+  if (code in next) delete next[code]
+  else {
+    if (group?.selection_mode === 'single') {
+      group.codes.forEach((candidate) => delete next[candidate.code])
+    }
+    next[code] = group?.codes.find((candidate) => candidate.code === code)?.default_units || 1
+  }
+  return next
+}
+
+export function isProvisionalPlan(plan: PrebookingPlan): boolean {
+  return ['clinic_scenario', 'bedrock_provisional', 'question'].includes(plan.planning.source)
+}
+
 export function correctedPlan(plan: PrebookingPlan): PrebookingPlan {
-  return { ...plan, planning: { ...plan.planning, source: 'front_desk_correction' } }
+  return {
+    ...plan,
+    planning: { ...plan.planning, source: 'front_desk_correction', question: '', assumptions: [] },
+  }
 }
 
 export function withStudyCount(

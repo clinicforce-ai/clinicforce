@@ -1,3 +1,4 @@
+import { ApiError } from '../../services/api/client'
 import {
   checkPrebookingEstimate,
   type PrebookingEstimateIdentity,
@@ -40,4 +41,11 @@ export function checkEstimate(
     },
     onProgress,
   )
+}
+
+export function prebookingErrorMessage(cause: unknown): string {
+  if (cause instanceof ApiError && [0, 408].includes(cause.status)) {
+    return 'The request may have reached Stedi. Check Stedi activity before sending another inquiry.'
+  }
+  return cause instanceof Error ? cause.message : 'The insurer check could not be completed.'
 }

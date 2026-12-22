@@ -58,16 +58,34 @@ def separate_office_requested(reason: str) -> bool:
     return bool(re.search(r"\b(?:separate|also|plus)\b.{0,35}\b(?:consult\w*|evaluat\w*|office visit)\b",
                           reason, re.I))
 
+_COUNT_WORDS = dict(zip(
+    "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty".split(),
+    range(1, 21)))
+
+
+def documented_ncs_choices(reason: str) -> set[str]:
+    """Recognize exact current study counts and explicitly planned nerve codes."""
+    result = planned_cpt_codes(reason) & NCS_CODES
+    pattern = r"\b(\d{1,2}|" + "|".join(_COUNT_WORDS) + r")\s+(?:nerve[ -]?conduction|ncs)\s+stud(?:y|ies)\b"
+    for clause in re.split(r"[.;\n]", reason):
+        for match in re.finditer(pattern, clause, re.I):
+            before = clause[:match.start()]
+            if re.search(r"\b(?:possible|consider|history|prior|previous|up to|at least|about|approximately|between)\b", before, re.I):
+                continue
+            if re.search(r"\b(?:to|or)\s*$|[-–]\s*$", before, re.I):
+                continue
+            value = match[1].lower()
+            count = int(value) if value.isdigit() else _COUNT_WORDS[value]
+            if count > 0:
+                result.add(str(95907 + min((count - 1) // 2, 6)))
+    return result
+
+
 def documented_ncs_code(reason: str) -> str | None:
-    """Use a stated study count or one explicit planned CPT, never an anatomical guess."""
-    match = re.search(r'\b(\d{1,2})\s+(?:nerve[ -]?conduction|ncs)\s+stud(?:y|ies)\b', reason, re.I)
-    if match and not re.search(r'\b(?:possible|consider|history|prior|previous)\b', reason[:match.start()].split(';')[-1], re.I):
-        count = int(match[1])
-        return str(95907 + min((count - 1) // 2, 6)) if count > 0 else None
-    codes = planned_cpt_codes(reason) & NCS_CODES
-    if len(codes) == 1:
-        return next(iter(codes))
-    return None
+    """Use one stated study-count level or explicit planned CPT."""
+    codes = documented_ncs_choices(reason)
+    return next(iter(codes)) if len(codes) == 1 else None
+
 
 # Versioned clinical planning metadata. This classifies services; it never
 # supplies a payer benefit, covered status, allowance, or billable quantity.

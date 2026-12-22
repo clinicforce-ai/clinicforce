@@ -434,6 +434,7 @@ def suggest_preliminary_cpt_codes(context: str, prior_completed_appointments: An
     """Return unpriced candidates only when eCW context supports clinician review."""
     prior = _prior_appointments(prior_completed_appointments)
     guidance = tic_web_evidence.fetch_tic_guidance() if re.search(r'\btics?\b', context, re.I) else []
+    policy_context = cpt_policy.prompt_context(policy, include_history=prospective)
     try:
         client = boto3.client("bedrock-runtime")
         for attempt in range(3):
@@ -447,7 +448,7 @@ def suggest_preliminary_cpt_codes(context: str, prior_completed_appointments: An
                               if policy is not None else '')}],
                     messages=[{"role": "user", "content": [{"text": json.dumps({"clinical_context": context,
                         "prior_completed_appointments": prior, "public_guidance": guidance,
-                        **cpt_policy.prompt_context(policy)})}]}],
+                        **policy_context})}]}],
                     toolConfig={"tools": [{"toolSpec": {"name": _PRELIMINARY_TOOL_NAME,
                         "description": "Submit preliminary coding candidates for clinician review.",
                         "inputSchema": {"json": _TOOL_SCHEMA}}}], "toolChoice": {"tool": {"name": _PRELIMINARY_TOOL_NAME}}},
@@ -474,7 +475,7 @@ def suggest_preliminary_cpt_codes(context: str, prior_completed_appointments: An
                              '\nReturn codes only from allowed_automatic_codes. Do not repeat rejected codes.'}],
                     messages=[{'role': 'user', 'content': [{'text': json.dumps({
                         'clinical_context': context, 'prior_completed_appointments': prior,
-                        'public_guidance': guidance, **cpt_policy.prompt_context(policy),
+                        'public_guidance': guidance, **policy_context,
                         'previous_policy_issue': 'The prior proposal included codes outside the active clinic policy. Replan from the allowed list.',
                     })}]}],
                     toolConfig={"tools": [{"toolSpec": {"name": _PRELIMINARY_TOOL_NAME,

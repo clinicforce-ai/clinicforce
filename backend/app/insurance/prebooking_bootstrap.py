@@ -11,7 +11,7 @@ from fastapi import HTTPException
 from fastapi.concurrency import run_in_threadpool
 
 from app.core import clinic_store
-from app.insurance import commercial_store, cpt_policy, cpt_suggester, network_participation, prebooking, prebooking_agent, prebooking_ecw, prebooking_emg_plan, prebooking_runtime, visit_estimate
+from app.insurance import commercial_store, cpt_policy, cpt_rules, cpt_suggester, network_participation, prebooking, prebooking_agent, prebooking_clinical_plan, prebooking_ecw, prebooking_emg_plan, prebooking_runtime, visit_estimate
 
 
 def today() -> str:
@@ -46,6 +46,10 @@ def plan(reason: str, visit_type: str, practice_id: str) -> dict:
                 'policy_version': policy.get('version') if policy else None}
     if scenario['kind'] in {'unknown', 'emg_ncs'}:
         return prebooking.plan(reason, visit_type, {"groups": [], "notes": []}, policy, scenario=scenario)
+    clinical = prebooking_clinical_plan.propose(reason, policy)
+    if clinical:
+        scenario, suggestions = clinical
+        return prebooking.plan(reason, visit_type, suggestions, policy, scenario=scenario)
     try:
         suggestions = cpt_suggester.suggest_preliminary_cpt_codes(
             reason + f"\nPatient visit status: {visit_type}.", prospective=True, policy=policy)
@@ -106,11 +110,18 @@ def selected_context(contexts: list[dict], context_id: str | None, service_date:
 
 
 async def _initial_visit(details: dict, practice_id: str, planning_source: str | None, planner, clinic_today):
-    planning_provisional = prebooking.provisional_scope(details['reason'], planning_source)
+    planning_provisional = prebooking.provisional_scope(details['reason'], planning_source, details.get('selected_services'))
     try:
         if not details["selected_services"]:
             raise prebooking.ServicePlanNeedsRebuild("What type of visit or test is planned?")
         lines = prebooking.validate_services(details["selected_services"], details["visit_type"], details["reason"])
+        stated_ncs = cpt_rules.documented_ncs_code(details["reason"])
+        if (stated_ncs and planning_source != "front_desk_correction" and not details.get("planning_resume_job_id")
+                and any(line["code"] in cpt_rules.NCS_CODES and line["code"] != stated_ncs for line in lines)):
+            raise prebooking.ServicePlanNeedsRebuild("The automatic nerve level must match the stated study count.")
+        if (prebooking_clinical_plan.intent(details["reason"])
+                and all(visit_estimate.clinical_group(line["code"]) == "visit" for line in lines)):
+            raise prebooking.ServicePlanNeedsRebuild("Which planned procedure is being estimated?")
     except prebooking.ServicePlanNeedsRebuild as exc:
         planned = await run_in_threadpool(planner, details["reason"], details["visit_type"], practice_id)
         proposed = [{"code": row["code"], "units": row["default_units"]}
@@ -121,7 +132,10 @@ async def _initial_visit(details: dict, practice_id: str, planning_source: str |
         else:
             try:
                 lines = prebooking.validate_services(proposed, details["visit_type"], details["reason"])
-                planning_provisional = prebooking.provisional_scope(details["reason"], planned["planning"]["source"])
+                details["planning_source"] = planned["planning"]["source"]
+                planning_provisional = prebooking.provisional_scope(details["reason"], planned["planning"]["source"], proposed)
+                if planning_provisional and planned["planning"].get("question"):
+                    details["_planning_question"] = planned["planning"]["question"]
             except ValueError as invalid:
                 details["planning_question"] = str(invalid)
                 lines, planning_provisional = [], True
@@ -130,6 +144,10 @@ async def _initial_visit(details: dict, practice_id: str, planning_source: str |
         lines, planning_provisional = [], True
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
+    if planning_provisional and lines and not details.get("_planning_question"):
+        clinical = prebooking_clinical_plan.intent(details["reason"])
+        if clinical == "botulinum_toxin":
+            details["_planning_question"] = "Confirm the planned injection procedure, medication, units and supply source."
     today = clinic_today()
     service_date = details.get("service_date") or today
     if not date.fromisoformat(today) <= date.fromisoformat(service_date) <= date.fromisoformat(today) + timedelta(days=365):
@@ -162,7 +180,31 @@ async def prepare_request(details, staff, planning_source, configure, planner, c
 
 async def recover_order_scope(practice_id, details, service_date, lines, planning_provisional, ecw_policy, patient_self_service):
     """Use a dated, patient-bound order to resolve a provisional testing scope."""
-    if planning_provisional and not details.get("planning_question") and details["given_name"] and details["family_name"] and (not patient_self_service or ecw_policy):
+    source = (ecw_policy or {}).get("source") or {}
+    reason = details["reason"]
+    if (planning_provisional and not details.get("planning_resume_job_id") and source.get("_patient_id")
+            and prebooking_clinical_plan.intent(reason) == "botulinum_toxin"
+            and re.search(r"\b(?:repeat|next|another|repeated)\b", reason, re.I)
+            and not any(visit_estimate.clinical_group(row["code"]) != "visit" for row in lines)):
+        try:
+            history = await prebooking_runtime.required("read_ecw_history", lambda:
+                prebooking_ecw.completed_procedure_history(source, service_date))
+            policy = await run_in_threadpool(cpt_policy.load, practice_id)
+        except (cpt_policy.PolicyUnavailable, RuntimeError):
+            history, policy = [], None
+        if history and (clinical := prebooking_clinical_plan.propose(reason, policy, history)):
+            scenario, suggestions = clinical
+            planned = prebooking.plan(reason, details["visit_type"], suggestions, policy, scenario=scenario)
+            selected = [{"code": row["code"], "units": row["default_units"]} for group in planned["groups"]
+                        for row in group["codes"] if row["selected_by_default"]]
+            if selected:
+                try:
+                    lines = prebooking.validate_services(selected, details["visit_type"], reason)
+                    details.pop("planning_question", None)
+                    details["_planning_question"] = scenario["question"] or "Confirm the repeated injection scope before collection."
+                except ValueError:
+                    pass
+    if planning_provisional and not details.get("planning_question") and not details.get("planning_resume_job_id") and details["given_name"] and details["family_name"] and (not patient_self_service or ecw_policy):
         ordered = await prebooking_runtime.required("read_ecw_orders", lambda:
             prebooking_ecw.planned_study(practice_id, details, service_date,
                 ecw_patient_id=((ecw_policy or {}).get("source") or {}).get("_patient_id"),

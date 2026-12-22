@@ -405,10 +405,14 @@ def test_prebooking_exact_office_copay_is_independent_of_unrelated_reference_and
                 rate_resolution={"status": "RESOLVED"}, issues=[annual])
     line["benefits"].update(copay_cents=5500, coinsurance_percent="0", deductible_applies=False,
         network_status="in_network", oop_remaining_cents=remaining, copay_period="VISIT", copay_id="synthetic-office-copay",
-        oop_annual_conflict_ids=["annual-one", "annual-two"], review_reasons=[annual],
+        oop_annual_conflict_ids=["annual-one", "annual-two", "annual-three"], review_reasons=[annual],
         reported_options=[{"id": "synthetic-office-copay", "kind": "copay", "service_type_code": service_type,
             "amount_cents": 5500, "network": "IN_NETWORK", "time_period": "VISIT", "coverage_level": "INDIVIDUAL",
-            "payer_note": "PHYSICIAN OFFICE VISIT SPECIALIST"}])
+            "payer_note": "PHYSICIAN OFFICE VISIT SPECIALIST"},
+            *[{"id": key, "kind": "out_of_pocket", "service_type_code": "30", "coverage_level": "INDIVIDUAL",
+               "network": network, "time_period": "CALENDAR_YEAR", "amount_cents": amount}
+              for key, network, amount in [("annual-one", "IN_NETWORK", 850000),
+                   ("annual-two", "IN_AND_OUT_OF_NETWORK", 0), ("annual-three", "IN_AND_OUT_OF_NETWORK", 1390000)]]])
     selected = [{"id": "office", "code": "99213", "units": 1}]
     billing_protection = {"status": protection, "reference": "synthetic-hets", "verified_at": "2026-12-22T12:00:00Z",
                           "identity_binding": comparison["binding"]}
@@ -429,8 +433,10 @@ def test_prebooking_exact_office_copay_is_independent_of_unrelated_reference_and
     assert line["allowed_cents"] == allowed
     if expected:
         from app.insurance import prebooking_benefit_review, prebooking_cash
-        assert prebooking_benefit_review.display_line_issues(line, result) == [
-            "Annual out-of-pocket figures differ; the confirmed remaining balance supports the office copay."]
+        disclosure, = prebooking_benefit_review.display_line_issues(line, result)
+        assert "in-network $8,500.00" in disclosure
+        assert "combined in/out-of-network $0.00 vs $13,900.00" in disclosure
+        assert "remaining $7,328.10 supports the office copay" in disclosure
         finalized = prebooking_cash.finalize({"coverage": {"status": "active_today"}, "collection": result,
             "network_status": "in_network", "financial_gaps": ["clinic_rate"]},
             network_participation.NMCT_PRACTICE_ID, {"stediId": "KMQTZ", "displayName": "UnitedHealthcare"},
@@ -1985,8 +1991,9 @@ def test_prospective_plan_selects_only_office_baseline_and_never_prices_ai_ideas
         "codes": [{"code": "95909", "reason": "Nerve studies may be considered."},
                   {"code": "invalid", "reason": "Bad code"}]}], "notes": []}
     plan = prebooking.plan("Hand numbness; testing may be considered", "established", suggestions)
-    assert plan["groups"][0]["codes"][0]["code"] == "99213"
-    assert plan["groups"][0]["codes"][0]["selected_by_default"] is True
+    office = plan["groups"][0]["codes"]
+    assert {row["code"] for row in office} == {"99212", "99213", "99214", "99215"}
+    assert [row["code"] for row in office if row["selected_by_default"]] == ["99213"]
     assert plan["groups"][1]["codes"] == []
     assert "Confirm the exact planned service" in plan["groups"][1]["description"]
     assert prebooking.validate_services([{"code": "95909", "units": 1}], "established", "Hand numbness")[0]["confirmed"]
@@ -3103,3 +3110,27 @@ def test_named_bluecard_home_product_uses_exact_local_fee_only_with_bound_card_a
         assert prebooking_pricing_source(source, {**evidence, missing: None})["plan"] == source["plan"]
     assert prebooking_pricing_source({**source, "payer_plan_bound": False}, evidence)["plan"] == source["plan"]
     assert prebooking_pricing_source({**source, "payer_plan_names": ["Other plan"]}, evidence)["plan"] == source["plan"]
+
+
+def test_annual_limit_disclosure_names_actual_conflicting_scope_and_confirmed_balance():
+    from app.insurance import prebooking_benefit_review
+
+    def option(identifier, tier, amount, level="INDIVIDUAL"):
+        return {"id": identifier, "kind": "out_of_pocket", "service_type_code": "30",
+                "coverage_level": level, "network": tier, "time_period": "CALENDAR_YEAR", "amount_cents": amount}
+
+    terms = {"oop_annual_conflict_ids": ["combined", "network", "primary:zero"],
+             "oop_remaining_cents": 732810, "network_status": "in_network",
+             "reported_options": [option("combined", "IN_AND_OUT_OF_NETWORK", 1390000),
+                                  option("network", "IN_NETWORK", 850000),
+                                  option("primary:zero", "IN_AND_OUT_OF_NETWORK", 0),
+                                  option("family", "IN_AND_OUT_OF_NETWORK", 12345, "FAMILY")]}
+    issue = "The payer returned a conflicting annual individual out-of-pocket maximum across benefit network tiers, effective periods. Match the applicable dates with the payer."
+    explanation = prebooking_benefit_review.annual_limit_disclosure(issue, terms)
+    assert "combined in/out-of-network $0.00 (general check) vs $13,900.00 (service check)" in explanation
+    assert "in-network $8,500.00" in explanation
+    assert "$7,328.10 supports the office copay" in explanation
+    assert "$123.45" not in explanation
+    generic = "The insurer did not return enough applicable benefit terms to calculate the patient share."
+    assert prebooking_benefit_review.display_estimate_issues([generic, explanation], ["clinic_rate"]) == [explanation]
+    assert prebooking_benefit_review.display_estimate_issues([generic, explanation], ["deductible"]) == [generic, explanation]

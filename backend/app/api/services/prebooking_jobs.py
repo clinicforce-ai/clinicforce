@@ -94,7 +94,10 @@ async def _execute(job: dict, *, reclaimed: bool = False) -> JSONResponse:
     finally:
         request_id.reset(trace)
     answer_scope = body.pop("_payer_answer_scope", None)
-    if body.get("planning_question") and (scope := store.planning_scope(job["inputs"], body)):
+    scope = store.planning_scope(job["inputs"], body)
+    verified_visit = (body.get("eligibility_verification") == "verified_active"
+                      and body.get("check_ids") and scope and scope.get("verified_member"))
+    if scope and (body.get("planning_question") or verified_visit):
         body["planning_resume_job_id"] = job["id"]
         job = {**job, "planning_scope": scope}
     if retry_context := body.pop("_card_link_retry_context", None):

@@ -391,9 +391,22 @@ def test_planning_answer_reuses_only_exact_receipts_owner_and_date_bound(isolate
     asyncio.run(inquiry(second, "30"))
     asyncio.run(inquiry(second, "98"))
     assert calls == ["paid", "paid"]
-    store.finish(second, {"collection": {"decision": "insured"}})
+    complete = {"collection": {"decision": "insured"}, "planning_resume_job_id": second["id"],
+                "patient_birth_date": inputs["birth_date"], "checked_on": inputs["service_date"],
+                "eligibility_verification": "verified_active", "patient_registration": {"member_id": "SYNTHETIC-1"},
+                "check_ids": ["ec_fixture"]}
+    store.finish({**second, "planning_scope": store.planning_scope(answer, complete)}, complete)
     repeated, created = store.reserve(answer, actor, "answer")
     assert repeated["id"] == second["id"] and not created
+    third, created = store.reserve({**answer, "planning_resume_job_id": second["id"], "reason": "Updated clinician scope"}, actor, "third")
+    assert created
+    asyncio.run(inquiry(third, "30"))
+    asyncio.run(inquiry(third, "98"))
+    assert calls == ["paid", "paid"]
+    store.finish(third, {"collection": {"decision": "insured"}})
+    with patient_store._connection() as db:
+        assert db.execute("SELECT count(*) AS n FROM prebooking_recovery_transactions WHERE job_id=%s",
+                          (third["id"],)).fetchone()["n"] == 0
 
 
 def test_planning_missing_member_requires_verified_exact_patient_names():
@@ -440,3 +453,16 @@ def test_nonempty_provisional_partial_result_resumes_exact_inquiries(monkeypatch
         "reason": "Confirmed testing scope"}), actor)).body)
     assert second["collection"]["decision"] == "insured"
     assert calls == ["30", "98", "73"]
+
+
+def test_verified_route_and_provider_context_continuation():
+    inputs = {"member_id": "ORIGINAL", "payer_id": "old", "insurer_text": "Original plan",
+              "network_context_id": "office-A", "relationship": "self"}
+    result = {"eligibility_verification": "verified_active", "patient_registration": {"member_id": "CORRECTED"},
+              "payer_route_id": "new", "payer": "Corrected plan"}
+    scope = store.planning_scope(inputs, result)
+    changed = {**inputs, "payer_id": "new", "insurer_text": "Corrected plan", "member_id": "CORRECTED"}
+    assert store._same_planning_identity(scope, changed)
+    for invalid in ({"payer_id": "other"}, {"insurer_text": "Other"}, {"member_id": "Other"},
+                    {"network_context_id": "office-B"}):
+        assert not store._same_planning_identity(scope, {**changed, **invalid})

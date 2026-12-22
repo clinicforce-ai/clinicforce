@@ -457,7 +457,7 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
             "collection": collection,
             "collection_blocker": operational_blocker,
             "estimate_status": "conditional" if snapshot_accepted or reference_ready or ready and (contract_gap == "clinic_rate" or price.get("conditional") or collection.get("basis") == "refundable_reference_advance" or "diagnosis_applicability" in gaps or original_medicare and not assigned) else "priced" if ready else "needs_review",
-            "issues": issues[:20]}
+            "issues": prebooking_benefit_review.display_estimate_issues(issues, gaps)[:20]}
     prebooking_scenarios.project_conditional_range(estimate)
     if collection.get("amount_cents") is None:
         apply_independent_office_component(estimate, practice_id, details, context, payer, provider,
