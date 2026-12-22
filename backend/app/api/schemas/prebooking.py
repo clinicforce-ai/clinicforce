@@ -449,7 +449,7 @@ class PrebookingEstimateResponse(Model):
     patient_registration: PrebookingPatientRegistration | None = Field(default=None,
         description="Matched payer member ID, gender, relationship and optional patient email; null when the payer identity is unverified. Email may be absent from 271 responses.")
     network_status: Literal["in_network", "out_of_network", "unknown"]
-    medicare_scheduling: PrebookingMedicareScheduling | None = Field(default=None, description="Evidence-based Medicare Advantage and secondary-payer checks for staff insurance confirmation, independent of collection.")
+    medicare_scheduling: PrebookingMedicareScheduling | None = Field(default=None, description="Evidence-based Medicare Advantage and secondary-payer checks. ClinicForce automatically confirms a bound active in-network private plan when payer order is resolved; staff confirmation remains available for unresolved evidence, independent of collection.")
     booking_readiness: PrebookingBookingReadiness | None = Field(default=None, description="Coverage and service prerequisites for scheduling. A ready status expresses evidence for the selected services and still requires any separate Medicare insurance confirmation.")
     original_medicare: bool = Field(default=False, description="The payer response identifies a CMS Original Medicare route; a separately verified current Part B status is required for office pricing, and commercial network participation does not apply")
     qmb_protected: bool = Field(default=False, description="Payer evidence identified QMB billing protection; the arrival collection policy is $0")

@@ -283,3 +283,57 @@ def test_active_hets_research_checks_independent_chart_after_patient_binding(mon
         corroborate.assert_not_awaited()
     assert result[-1] == (existing or chart)
     assert bool(details.get('ecw_multiple_policies')) == bool(chart and chart.get('multiple'))
+
+
+@pytest.mark.parametrize("condition,expected", [
+    ("verified", "verified"), ("unknown_network", "verification_required"),
+    ("nonparticipating", "do_not_schedule"), ("unbound_identity", "verification_required"),
+    ("unbound_product", "verification_required"), ("missing_provider", "verification_required"),
+    ("wrong_date", "verification_required"), ("network_conflict", "verification_required"),
+    ("inactive", "verification_required"), ("msp", "verification_required"),
+    ("secondary_gap", "verification_required"), ("unverified_reply", "verification_required"),
+    ("resolved_secondary", "verification_required"), ("part_b_secondary", "verification_required"),
+])
+def test_verified_private_medical_coverage_needs_no_manual_scheduling_attestation(condition, expected):
+    from app.insurance import prebooking_medicare
+
+    comparison = {"status": "matched", "binding": "synthetic", "match_version": 2}
+    benefits = {"active": True, "service_date_matches": True, "network_status": "in_network",
+                "network_source": "clinic_library_contract"}
+    source = {"payer_plan_bound": True, "rendering_provider": {"npi": RENDERING_NPI}, "location_id": "office"}
+    ma = {"insurer": "Example Medicare Plans", "plan_type": "PPO", "private_coverage_checked": True}
+    evidence = {"medicare_advantage": ma}
+    result = {"network_status": "in_network", "coverage": {"status": "active_today"},
+              "_medicare_scheduling_evidence": evidence,
+              "_pricing_scope": {"comparison": comparison, "benefits": benefits, "source": source},
+              "financial_gaps": ["clinic_rate"]}
+    if condition in {"unknown_network", "nonparticipating"}:
+        result["network_status"] = benefits["network_status"] = (
+            "unknown" if condition == "unknown_network" else "out_of_network")
+    elif condition == "unbound_identity":
+        comparison["status"] = "review"
+    elif condition == "unbound_product":
+        source["payer_plan_bound"] = False
+    elif condition == "missing_provider":
+        source["rendering_provider"] = {}
+    elif condition == "wrong_date":
+        benefits["service_date_matches"] = False
+    elif condition == "network_conflict":
+        result["network_evidence"] = {"decision": "conflicting_network_evidence"}
+    elif condition == "inactive":
+        result["coverage"]["status"] = "inactive_today"
+    elif condition == "msp":
+        evidence["medicare_secondary"] = {"reason": "working_aged"}
+    elif condition == "secondary_gap":
+        result["financial_gaps"].append("secondary_coverage")
+    elif condition == "unverified_reply":
+        ma["private_coverage_checked"] = False
+    elif condition == "resolved_secondary":
+        benefits["resolved_secondary"] = "standard_medigap"
+    elif condition == "part_b_secondary":
+        benefits["medicare_part_b_secondary"] = True
+    prebooking_medicare.apply_scheduling(result)
+    scheduling = result["medicare_scheduling"]
+    assert scheduling["status"] == expected
+    assert scheduling["confirmation_token"] is None
+    assert "clinic_rate" in result["financial_gaps"]
