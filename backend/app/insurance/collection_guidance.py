@@ -429,9 +429,8 @@ def build(result: dict, review: dict | None = None) -> dict:
                 'The selected services do not form a complete billable plan. A collection amount cannot be calculated for this selection.')
         elif any((line.get('benefits') or {}).get(key) == 'family_fallback'
                  for line in lines for key in ('deductible_balance_scope', 'oop_balance_scope')):
-            guidance['reason'] = ('The payer-reported family remaining balances were used as labeled planning inputs, '
-                                  'but the selected service still has unresolved benefit or authorization conditions. '
-                                  'Confirm those conditions before collecting.')
+            guidance['reason'] = ('The family deductible and out-of-pocket balances are planning inputs; '
+                                  'the member-specific visit share follows the processed claim.')
         elif (benefits.get('original_medicare') is True
                 and (result.get('appointment_context') or {}).get('place_of_service') in {None, ''}
                 and any(line.get('allowed_cents') is None for line in lines)):

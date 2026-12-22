@@ -21,7 +21,7 @@ from app.insurance.cpt_prompt_contract import (
     _PREBOOKING_SYSTEM,
 )
 from app.insurance import cpt_tic_policy, tic_web_evidence
-from app.insurance import cpt_policy
+from app.insurance import cpt_policy, cpt_emg_preview
 from app.insurance.cpt_history import prior_appointments as _prior_appointments, established_visit_for_planning, uncoded_followup_for_planning
 
 def _matching_candidate_rates(context: str, rate_lines: list[dict[str, Any]]) -> list[dict[str, str]]:
@@ -37,7 +37,6 @@ def _matching_candidate_rates(context: str, rate_lines: list[dict[str, Any]]) ->
     ranked.sort(key=lambda item: (item[0], item[1]))
     return [item[2] for item in ranked[:_MAX_MODEL_CANDIDATES]]
 
-
 class _InvalidVisitPlan(ValueError):
     pass
 
@@ -47,13 +46,15 @@ def _valid_visit_plan(proposal: dict, by_code: dict, inputs: dict,
     from app.insurance import cpt_rules, visit_estimate
     candidate = proposal.get('services')
     if not isinstance(candidate, list) or not candidate or len(candidate) > 12:
-        raise _InvalidVisitPlan('No supported plan')
+        raise _InvalidVisitPlan('For a booked EMG/NCS visit, choose one provisional nerve-study level and an applicable needle EMG add-on from the supplied allowed codes.' if visit_estimate.is_emg_visit(inputs) else 'No supported plan')
     candidate = [item for item in candidate if not isinstance(item, dict) or item.get('code') != '95900']
     codes = [item.get('code') for item in candidate if isinstance(item, dict)]
     if (not candidate or len(codes) != len(candidate)
             or any(not isinstance(code, str) or code not in by_code or code.startswith('J') for code in codes)
             or len(set(codes)) != len(codes)):
         raise _InvalidVisitPlan('Unsupported plan code')
+    if visit_estimate.is_emg_visit(inputs) and not any(code in cpt_rules.NCS_CODES | cpt_rules.EMG_CODES for code in codes):
+        raise _InvalidVisitPlan('A booked EMG/NCS appointment requires a diagnostic testing proposal.')
     if issues := cpt_rules.service_selection_issues(codes):
         raise _InvalidVisitPlan(issues[0])
     if policy is not None and any(not cpt_policy.allowed(policy, code) for code in codes):
@@ -183,7 +184,7 @@ Use the current appointment reason, explicit patient status and comparable eCW c
 Choose only supplied codes. Return at most one CPT from 95907–95913 for the total nerve-study
 count; those seven codes are alternatives, never separate lines in one visit. If the count is
 unknown, choose one explicitly provisional range for the cost scenario and state its assumed
-study count. For same-day needle EMG with NCS use 95885–95887, never standalone 95860–95870.
+study count. A generic booked EMG Visit is sufficient intent to propose testing. When there is no documented anatomy, study count or comparable history, use 95908 × 1 and 95885 × 1 as a provisional limited one-extremity cost scenario if allowed; choose an appropriate available alternative if either is unavailable. Do not return an empty services list for this booking. For same-day needle EMG with NCS use 95885–95887, never standalone 95860–95870.
 For a booked bilateral hand EMG/NCS visit with no documented count or muscle details, use a
 focused provisional scenario of 3–4 nerve studies (95908 × 1) and complete needle EMG of both
 upper extremities (95886 × 2); state both assumed extents. This is a clinic cost-planning
@@ -281,8 +282,7 @@ DBS follow-up alone supports no device code. Suggest 95970 only for documented a
         baseline.setdefault('assumptions', []).append(
             'Suggested testing scope is for the editable previsit estimate; actual billing follows documented studies and muscles.')
     if emg and not choices:
-        basis, method = ('The CPT suggestion model could not complete; retry the suggestion.' if model_failed
-                         else 'The documented EMG visit did not support a CPT proposal.'), ('unavailable' if model_failed else 'appointment')
+        choices, basis, method, baseline['assumptions'] = cpt_emg_preview.unselected(inputs, by_code, model_failed)
     if not visit_estimate.is_emg_visit(inputs):
         # A diagnosis alone is not an EMG order. Staff can explicitly add it.
         had_unordered_emg = any(row['code'] in cpt_rules.NCS_CODES | cpt_rules.EMG_CODES for row in choices)

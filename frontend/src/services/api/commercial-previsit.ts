@@ -17,6 +17,7 @@ import type {
   AetnaDiagnosticReference,
   AetnaOfficePlanning,
   VisitCode,
+  VisitServicePlan,
   VisitPricedLine,
   UhcBiopsyCollectionTarget,
   FeeProxyBasis,
@@ -290,24 +291,7 @@ export type PrevisitEstimate = {
     min_cents?: number
     max_cents?: number
   }
-  service_plan?: {
-    kind: string
-    groups: Array<{
-      id: string
-      label: string
-      description: string
-      selection_mode: string
-      role: string
-      ids: string[]
-    }>
-    recommended_ids: string[]
-    recommendation_basis: string
-    history_count: number
-    selection_source?: string
-    method?: string
-    assumptions?: string[]
-    recommended_units?: Record<string, number>
-  }
+  service_plan?: VisitServicePlan
   ecw_saved_eligibility?: {
     status: string
     reason_code?: string

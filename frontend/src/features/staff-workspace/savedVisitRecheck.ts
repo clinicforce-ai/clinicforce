@@ -57,3 +57,14 @@ export function legacyMatchedBenefitsCanResume(result: PrevisitEstimate): boolea
     !!result.check_id
   )
 }
+
+export function savedEmgPlanCanResume(result: PrevisitEstimate): boolean {
+  return (
+    result.service_plan?.llm_replan_required === true &&
+    result.payment_mode === 'insurance' &&
+    result.eligibility_request_state === 'complete' &&
+    !['pending', 'indeterminate'].includes(result.recovery?.state || '') &&
+    !!result.appointment_id &&
+    !!result.check_id
+  )
+}

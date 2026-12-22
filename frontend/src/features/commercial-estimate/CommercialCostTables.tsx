@@ -2,6 +2,7 @@ import type { PrevisitEstimate } from '../../services/api/commercial-previsit'
 import CostBreakdownTable, { type CostBreakdownRow } from '../insurance-estimate/CostBreakdownTable'
 import { feeProxyFormula } from './coinsuranceFormula'
 import { money } from './format'
+import { bluecardFamilyDepositRow } from './bluecardFamilyDepositRows'
 import { uhcLppoOfficeScenario } from './uhcLppoOfficeScenario'
 import { uhcNmOfficeReference } from './uhcNmOfficeReference'
 import type { CommercialEstimateModel } from './useCommercialEstimateModel'
@@ -74,6 +75,8 @@ export default function CommercialCostTables({
   const visibleRows = displayedRows
     .filter((row) => cash || row.label !== 'Cash alternative')
     .map((row) => {
+      const depositRow = bluecardFamilyDepositRow(result, model, row)
+      if (depositRow) return depositRow
       const guidance = result.collection_guidance
       const hsaOffice =
         !model.previousEstimate &&

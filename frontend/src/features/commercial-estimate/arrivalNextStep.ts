@@ -7,6 +7,11 @@ export function nextStep(model: CommercialEstimateModel, result: PrevisitEstimat
   const lines = result.price_range?.mode === 'services' ? result.price_range.lines || [] : []
   const guidance = result.collection_guidance
   if (
+    guidance?.collection_rule?.reference === 'NMCT booked visit claim-first default' &&
+    guidance.amount_cents === 0
+  )
+    return { title: 'Collect $0 at check-in', hint: guidance.reason }
+  if (
     guidance?.collection_rule?.mode === 'aetna_common_office_copay_advance' &&
     model.supportedAmount &&
     result.encounter_summary?.collect_today_cents === guidance.amount_cents
@@ -19,7 +24,11 @@ export function nextStep(model: CommercialEstimateModel, result: PrevisitEstimat
       hint: guidance.reason,
     }
   if (
-    guidance?.collection_rule?.mode === 'bluecard_individual_office_refundable_deposit' &&
+    [
+      'bluecard_individual_office_refundable_deposit',
+      'bluecard_family_office_refundable_deposit',
+    ].includes(guidance?.collection_rule?.mode || '') &&
+    guidance &&
     guidance.amount_cents != null &&
     result.encounter_summary?.collect_today_cents === guidance.amount_cents
   )
@@ -146,6 +155,14 @@ export function nextStep(model: CommercialEstimateModel, result: PrevisitEstimat
       title: `Collect ${money(guidance.amount_cents)} refundable office advance`,
       hint: guidance.reason,
     }
+  if (
+    model.supportedAmount &&
+    guidance &&
+    ['patient_obligations', 'anticipated_services'].includes(guidance.basis) &&
+    guidance.amount_cents != null &&
+    result.encounter_summary?.collect_today_cents === guidance.amount_cents
+  )
+    return { title: `Collect ${money(guidance.amount_cents)} at check-in`, hint: guidance.reason }
   if (!lines.length && result.service_plan?.method === 'unavailable')
     return {
       title: 'CPT suggestion unavailable',

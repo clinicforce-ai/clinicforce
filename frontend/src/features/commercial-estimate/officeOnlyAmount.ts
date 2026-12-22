@@ -43,6 +43,16 @@ export function officeOnlyCollectionRow(
   const visit = visitCopayRow(result, supported)
   if (visit) return visit
   const guidance = result.collection_guidance
+  if (
+    guidance?.collection_rule?.reference === 'NMCT booked visit claim-first default' &&
+    guidance.amount_cents === 0
+  )
+    return {
+      label: 'Amount to collect at visit',
+      value: money(0),
+      detail: guidance.reason,
+      emphasis: true,
+    }
   if (supported && guidance?.basis === 'aetna_hsa_office_advance' && guidance.amount_cents != null)
     return {
       label: 'Amount to collect at visit',

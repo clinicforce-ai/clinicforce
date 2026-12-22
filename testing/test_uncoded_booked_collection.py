@@ -83,3 +83,29 @@ def test_uncoded_visit_policy_is_described_in_both_openapi_operations():
     prefix = '/api/doctor/insurance/commercial'
     for path, method in [('/appointments/previsit', 'post'), ('/cases/{case_id}/previsit', 'get')]:
         assert 'no selected or priced CPT' in paths[prefix + path][method]['description']
+
+
+def test_terminal_booked_estimate_always_has_a_nonnegative_arrival_decision():
+    result = booked_visit()
+    result.update(codes=[{'id': 'office', 'code': '99213', 'units': 1}],
+                  selected_ids=['office'], service_plan={'recommended_ids': ['office']})
+    result['price_range']['lines'] = [{'id': 'office', 'code': '99213', 'units': 1,
+        'allowed_cents': None, 'benefits': {'active': True}}]
+    result['benefits'].update(family_oop_zero_applies=False, family_oop_remaining_cents=40000,
+                              network_status='unknown')
+    guidance = arrival_zero_default.apply_booked(result, collection_guidance.build(result))
+    assert guidance['amount_cents'] == 0
+    assert guidance['basis'] == 'claim_after_service'
+    assert guidance['collection_rule']['reference'] == 'NMCT booked visit claim-first default'
+    assert encounter_summary.build({**result, 'collection_guidance': guidance})['collect_today_cents'] == 0
+    assert amount_explanation.build(result, guidance)['reason_code'] == 'collection_deferred'
+
+    result['eligibility_request_state'] = 'pending'
+    pending = arrival_zero_default.apply_booked(result, collection_guidance.build(result))
+    assert pending['amount_cents'] is None
+
+
+def test_booked_fallback_does_not_override_supported_amount():
+    result = booked_visit()
+    guidance = arrival_zero_default.apply_booked(result, collection_guidance.build(result))
+    assert guidance['collection_rule']['reference'] == 'NMCT booked visit provisional CPT no-advance rule'
