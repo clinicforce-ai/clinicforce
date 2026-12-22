@@ -138,6 +138,8 @@ async def verify(client, payer: dict, primary: dict, details: dict, provider: di
         return {"payer": route, "ordered": _order(payer, route, registered, candidate, order, primary, day),
                 "payer_payload": {}, "status": "secondary_eligibility_unconfirmed"}
     from app.insurance import prebooking_state_protection
+    from app.insurance.prebooking_cash import public_program_reported
+    public_primary = public_program_reported(primary, commercial.plan_details(primary))
     from app.insurance.prebooking_protection_identity import state_payer, state_pcn
     state_route = state_payer(route)
     if state_route and (not state_pcn(scope.get("member_id")) or any(
@@ -150,10 +152,10 @@ async def verify(client, payer: dict, primary: dict, details: dict, provider: di
         receipts = []
         proof = await prebooking_state_protection.verify(client, scope, context, day, inquiry_date, ids, scope["member_id"],
             texas_residence=str(address.get("state") or "").upper() == "TX", receipts=receipts)
-        if proof and proof["status"] == "qmb":
+        if public_primary and proof and proof["status"] == "qmb":
             result.update(mode="verified_qmb_protection", status="secondary_qmb_verified", evidence_ids=proof["evidence_ids"], protection=proof)
             return result
-        if proof and proof["status"] == "not_qmb":
+        if public_primary and proof and proof["status"] == "not_qmb":
             result["protection"] = proof
         if len(receipts) != 1:
             return result
@@ -180,9 +182,8 @@ async def verify(client, payer: dict, primary: dict, details: dict, provider: di
             evidence, "30", day, lines, secondary_provider, context, explicit_date=True):
         return result
     result["status"] = "secondary_verified" if result["ordered"] else "payer_order_unconfirmed"
-    from app.insurance.prebooking_cash import public_program_reported
     secondary_terms = commercial.normalize_stedi_271(evidence, "30", False, service_date=day)
-    if (not state_route and public_program_reported(primary, commercial.plan_details(primary))
+    if (not state_route and public_primary
             and secondary_terms.get("qmb_status") == "protected" and secondary_terms.get("qmb_evidence_ids")):
         result.update(mode="verified_qmb_protection", status="secondary_qmb_verified",
                       evidence_ids=secondary_terms["qmb_evidence_ids"])
