@@ -489,7 +489,9 @@ def test_hets_clearance_contains_verification_timestamp(monkeypatch):
                                                 ("historical_qmb_no_echo", "unconfirmed"),
                                                 ("truncated_raw_no_echo", "unconfirmed"),
                                                 ("no_raw_part_b", "unconfirmed"),
-                                                ("protected_no_echo", "qmb")])
+                                                ("protected_no_echo", "qmb"), ("surname_suffix", "not_qmb"),
+                                                ("unrelated_surname", "unconfirmed"),
+                                                ("conflicting_suffix", "unconfirmed"), ("raw_suffix_conflict", "unconfirmed")])
 def test_hets_protection_reconciles_exact_retained_receipts_without_repeating_inquiry(monkeypatch, variant, expected):
     from app.insurance import prebooking_recovery, prebooking_transaction_lookup, stedi, stedi_payers
 
@@ -520,6 +522,14 @@ def test_hets_protection_reconciles_exact_retained_receipts_without_repeating_in
                retained(2, variant in {"qmb_conflict", "protected", "protected_no_echo"})]
     if variant == "unbound":
         replies[1]["subscriber"]["dateOfBirth"] = "1980-02-02"
+    if variant in {"surname_suffix", "unrelated_surname", "conflicting_suffix", "raw_suffix_conflict"}:
+        last = {"surname_suffix": "EXAMPLE JR", "unrelated_surname": "EXAMPLE XX",
+                "conflicting_suffix": "EXAMPLE JR", "raw_suffix_conflict": "EXAMPLE SR"}[variant]
+        for reply in replies:
+            reply["subscriber"]["name"]["person"]["lastName"] = last
+            reply["x12"] = reply["x12"].replace("EXAMPLE*PAT****MI", f"{last if variant != 'raw_suffix_conflict' else 'EXAMPLE JR'}*PAT****MI")
+        if variant == "conflicting_suffix":
+            primary["subscriber"]["name"]["person"]["suffix"] = "SR"
     if variant in {"exact_date_no_echo", "conflicting_raw_date", "historical_qmb_no_echo", "truncated_raw_no_echo",
                    "no_raw_part_b", "protected_no_echo"}:
         for reply in replies:

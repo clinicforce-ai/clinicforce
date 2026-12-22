@@ -375,7 +375,84 @@ def test_prebooking_uses_verified_office_copay_when_rate_is_missing():
         unresolved = staff_prebooking._estimate_from_payer(network_participation.NMCT_PRACTICE_ID,
             details, context, PAYER, PROVIDER, payload, "2026-10-27", selected)
     assert unresolved["patient_max_cents"] is None
-    assert "calculation_evidence" in unresolved["financial_gaps"]
+    assert unresolved["collection"]["amount_cents"] == 1500
+    assert "clinic_rate" in unresolved["financial_gaps"]
+
+
+@pytest.mark.parametrize("service_type", ["98", "BY", "BQ"])
+@pytest.mark.parametrize("basis,allowed,protection,remaining,expected", [
+    ("bcbstx_rate_fallback", 7615, "not_qmb", 732810, 5500),
+    ("bcbstx_rate_fallback", 4000, "not_qmb", 732810, 5500),
+    ("clinic_contract", 4000, "not_qmb", 732810, 4000),
+    ("clinic_contract", 7615, "not_qmb", 732810, 5500),
+    ("bcbstx_rate_fallback", 7615, "unknown", 732810, None),
+    ("bcbstx_rate_fallback", 7615, "qmb", 732810, None),
+    ("bcbstx_rate_fallback", 7615, "not_qmb", None, None),
+])
+def test_prebooking_exact_office_copay_is_independent_of_unrelated_reference_and_annual_disclosure(
+        service_type, basis, allowed, protection, remaining, expected):
+    from test_collection_guidance import scenario
+
+    case = scenario(5500)
+    comparison = {"status": "matched", "binding": "synthetic-binding", "match_version": 2}
+    case["benefits"].update(identity=comparison, service_date_matches=True, oop_remaining_cents=remaining,
+        coinsurance_percent="0", plan_details={"names": ["Example Medicare Advantage PPO"]})
+    case["price_range"].update(complete=False, patient_min_cents=None, patient_max_cents=None)
+    line = case["price_range"]["lines"][0]
+    annual = "The payer returned a conflicting annual individual out-of-pocket maximum across benefit network tiers, effective periods. Match the applicable plan and effective dates with the payer."
+    case["benefits"].update(oop_remaining_cents=None, oop_annual_conflict_ids=["annual-one", "annual-two"], review_reasons=[annual])
+    line.update(code="99213", allowed_cents=allowed, allowed_basis=basis, calculation=None,
+                rate_resolution={"status": "RESOLVED"}, issues=[annual])
+    line["benefits"].update(copay_cents=5500, coinsurance_percent="0", deductible_applies=False,
+        network_status="in_network", oop_remaining_cents=remaining, copay_period="VISIT", copay_id="synthetic-office-copay",
+        oop_annual_conflict_ids=["annual-one", "annual-two"], review_reasons=[annual],
+        reported_options=[{"id": "synthetic-office-copay", "kind": "copay", "service_type_code": service_type,
+            "amount_cents": 5500, "network": "IN_NETWORK", "time_period": "VISIT", "coverage_level": "INDIVIDUAL",
+            "payer_note": "PHYSICIAN OFFICE VISIT SPECIALIST"}])
+    selected = [{"id": "office", "code": "99213", "units": 1}]
+    billing_protection = {"status": protection, "reference": "synthetic-hets", "verified_at": "2026-12-22T12:00:00Z",
+                          "identity_binding": comparison["binding"]}
+    with patch.object(staff_prebooking.commercial_store, "list_connections", return_value=[]):
+        result = staff_prebooking._prospective_collection(network_participation.NMCT_PRACTICE_ID,
+            "KMQTZ", case["benefits"], comparison, case["price_range"], selected, None, False,
+            payer_name="UnitedHealthcare", billing_protection=billing_protection, place_of_service="11")
+        if service_type in {"BY", "BQ"} and expected:
+            remote = staff_prebooking._prospective_collection(network_participation.NMCT_PRACTICE_ID,
+                "KMQTZ", case["benefits"], comparison, case["price_range"], selected, None, False,
+                payer_name="UnitedHealthcare", billing_protection=billing_protection, place_of_service="10")
+            assert remote["amount_cents"] is None
+    assert result["amount_cents"] == expected
+    if expected:
+        assert result["basis"] == "office_copay"
+        assert result["components"] is None
+    assert line["issues"] == [annual]
+    assert line["allowed_cents"] == allowed
+    if expected:
+        from app.insurance import prebooking_benefit_review, prebooking_cash
+        assert prebooking_benefit_review.display_line_issues(line, result) == [
+            "Annual out-of-pocket figures differ; the confirmed remaining balance supports the office copay."]
+        finalized = prebooking_cash.finalize({"coverage": {"status": "active_today"}, "collection": result,
+            "network_status": "in_network", "financial_gaps": ["clinic_rate"]},
+            network_participation.NMCT_PRACTICE_ID, {"stediId": "KMQTZ", "displayName": "UnitedHealthcare"},
+            "2026-12-22", selected)
+        assert finalized["collection"]["amount_cents"] == expected
+        assert finalized["payer_call"] is None and finalized["next_steps"] == []
+
+
+@pytest.mark.parametrize("active,matched,route,expected", [
+    (True, True, "87726", False), (False, True, "87726", True),
+    (True, False, "87726", True), (True, True, "EXAMPLE", True),
+])
+def test_prospective_verified_payer_route_removes_unrelated_ecw_mapping_issue(active, matched, route, expected):
+    from app.insurance.prebooking_benefit_review import prospective_pricing_issues
+    issue = "This practice has no approved Stedi payer mapping for this appointment's eCW coverage."
+    benefits = {"active": active, "service_date_matches": True, "network_status": "in_network",
+                "network_source": "clinic_library_contract"}
+    comparison = {"status": "matched" if matched else "review", "binding": "synthetic", "match_version": 2}
+    remaining = prospective_pricing_issues([issue, "Contracted allowance is missing"], {"payerId": route},
+        {"stediId": "KMQTZ", "primaryPayerId": "87726"}, benefits, comparison)
+    assert (issue in remaining) is expected
+    assert "Contracted allowance is missing" in remaining
 
 
 def test_raw_office_271_copay_reaches_arrival_collection_without_a_clinic_rate():

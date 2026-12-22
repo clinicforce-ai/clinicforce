@@ -8,6 +8,7 @@ from app.insurance.cpt_rules import EMG_ADD_ONS, NCS_CODES
 from app.insurance.library_network_exclusions import product_kind
 from app.insurance.network_participation import verified_in_network
 from app.insurance.provider_specialty import office_role
+from app.insurance.prebooking_evidence import ESTIMATION_REFERENCE_BASES
 
 
 def _prebooking_location_copay(result: dict, terms: dict, names: list[str], source: dict) -> bool:
@@ -81,12 +82,15 @@ def _nmct_fixed_office_copay(result: dict, benefits: dict, price: dict,
     }
     if exact_location or exact_variable:
         permitted_issues.add('Payer did not confirm whether the office-visit copay is subject to the remaining deductible.')
+    # A reference schedule is planning evidence, not an applicable contracted allowance.
+    reference_only = (result.get('prebooking') is True and line.get('allowed_basis') in ESTIMATION_REFERENCE_BASES
+                      and (line.get('rate_resolution') or {}).get('status') in {'RESOLVED', 'RATE_UNAVAILABLE'})
     if (line.get('code') not in {str(n) for n in (*range(99202, 99206), *range(99212, 99216))}
             or line.get('units') != 1 or line.get('modifiers') or line.get('conditions')
-            or not (line.get('allowed_cents') is None
+            or not (reference_only or line.get('allowed_cents') is None
                     and (line.get('rate_resolution') or {}).get('status') == 'RATE_UNAVAILABLE'
                     or type(line.get('allowed_cents')) is int
-                    and line['allowed_cents'] >= copay
+                    and line['allowed_cents'] >= amount
                     and line.get('allowed_basis') in {'payer_fee_schedule', 'clinic_contract'}
                     and (line.get('rate_resolution') or {}).get('status') == 'RESOLVED')
             or terms.get('active') is not True
@@ -99,11 +103,16 @@ def _nmct_fixed_office_copay(result: dict, benefits: dict, price: dict,
                 and not (exact_variable and terms.get('coinsurance_percent') is None)
             or type(terms.get('oop_remaining_cents')) is not int
             or terms['oop_remaining_cents'] < copay or terms.get('source_errors')
-            or any(issue not in permitted_issues for issue in line.get('issues') or [])):
+            or terms.get('oop_remaining_conflict_ids') or terms.get('unresolved_limit_ids') or terms.get('diagnosis_unverified_ids')
+            or any(issue not in permitted_issues and not (result.get('prebooking') is True
+                       and annual_oop_conflict_with_known_remaining(issue, terms)) for issue in line.get('issues') or [])):
         return False
     note = str(row.get('payer_note') or '')
     return (row.get('amount_cents') == copay
-            and (row.get('service_type_code') == '98' or exact_variable)
+            and (row.get('service_type_code') == '98' or exact_variable
+                 or result.get('prebooking') is True and result.get('place_of_service') == '11'
+                 and row.get('service_type_code') in {'BY', 'BQ'}
+                 and bool(re.search(r'\boffice\b.*\b(?:specialist|primary care|pcp)\b', note, re.I)))
             and row.get('network') in {'IN_NETWORK', 'Y'}
             and row.get('time_period') in {'', 'VISIT', '27', 'DAY', '7', 'SERVICE', 'PROCEDURE'}
             and (row.get('coverage_level') in {'INDIVIDUAL', 'IND'}
@@ -268,9 +277,12 @@ def office_copay_amount(result: dict, benefits: dict, price: dict, lines: list[d
         for line, terms_for_line in zip(office, terms):
             cap = (terms_for_line.get('copay_remaining_cents') if terms_for_line.get('separate_copay_limit')
                    else terms_for_line.get('oop_remaining_cents'))
+            allowed = line.get('allowed_cents')
+            if result.get('prebooking') is True and line.get('allowed_basis') in ESTIMATION_REFERENCE_BASES:
+                allowed = None
             payable.add(min(terms_for_line['copay_cents'],
                             cap if cap is not None else terms_for_line['copay_cents'],
-                            line['allowed_cents'] if line.get('allowed_cents') is not None else terms_for_line['copay_cents']))
+                            allowed if allowed is not None else terms_for_line['copay_cents']))
         if len(payable) != 1:
             return None
         amount = payable.pop()

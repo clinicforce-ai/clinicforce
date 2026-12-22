@@ -6,7 +6,7 @@ from app.insurance import (commercial, cpt_rules, identity, network_participatio
                            visit_estimate)
 from app.insurance.prebooking_collection import _terms, _unresolved_collection, _prospective_collection
 from app.insurance.prebooking_reason import append_estimate_issues
-from app.insurance import prebooking_saved_financials, prebooking_secondary, prebooking_scenarios
+from app.insurance import prebooking_saved_financials, prebooking_secondary, prebooking_scenarios, prebooking_benefit_review
 from psycopg import Error as DatabaseError
 from app.insurance.stedi_benefits.payer_order import (reported_medicare_part_b_secondary,
                                                      reported_secondary_payer)
@@ -194,7 +194,7 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
     collection = _prospective_collection(practice_id, payer["stediId"], benefits, comparison,
                                          price, lines, result.get("network_evidence"), ready, payer_name=payer["displayName"],
                                          billing_protection=clearance or protection,
-                                         medicare_assignment=assigned, review=review)
+                                         medicare_assignment=assigned, review=review, place_of_service=(context or {}).get("place_of_service"))
     from app.insurance import prebooking_aetna_snapshot
     snapshot_advance = (prebooking_aetna_snapshot.advance(practice_id, payer, payload, benefits, comparison,
         price, lines, context, details, review, service_date) if collection.get("amount_cents") is None else None)
@@ -308,7 +308,7 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
                              "rate_source": row.get("rate_source") if price_ready or sourced or medicare_advance else None,
                              "rate_basis": row.get("allowed_basis") if price_ready or sourced or medicare_advance else None,
                              "benefits": _terms(row.get("benefits") or {} if verified or original_medicare else {"accumulator_evidence": (row.get("benefits") or {}).get("accumulator_evidence")}),
-                             "issues": row.get("issues") or [], "conditions": row.get("conditions") or []})
+                             "issues": prebooking_benefit_review.display_line_issues(row, collection), "conditions": row.get("conditions") or []})
     blockers = []
     if not identity.patient_benefits_bound(comparison):
         blockers.append("Benefits did not match the entered member and patient. Check the card details and dependent selection before estimating collection.")
@@ -340,7 +340,8 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
             blockers.append("ClinicForce's selected service amounts did not add up to the visit total, so no patient share was shown.")
         elif price.get("complete") is not True:
             blockers.append("ClinicForce did not complete the selected service price calculation, so no patient share was shown.")
-    issues = list(dict.fromkeys([*blockers, *result["issues"], *(price.get("service_issues") or []),
+    issues = list(dict.fromkeys([*blockers, *prebooking_benefit_review.prospective_pricing_issues(
+        result["issues"], payload, payer, benefits, comparison), *(price.get("service_issues") or []),
         *(reason for row in priced_lines for reason in row["issues"])]))
     if collection["amount_cents"] is None and not issues:
         collection["reason"] += " " + collection_gap
@@ -407,7 +408,7 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
             gaps.append("provider_network")
         for row in priced_rows.values():
             terms = row.get("benefits") or {}
-            reasons = " ".join(row.get("issues") or []).casefold()
+            reasons = " ".join(prebooking_benefit_review.material_line_issues(row, collection)).casefold()
             if "copay" in reasons or "coinsurance" in reasons:
                 gaps.append("cost_sharing")
             if "deductible" in reasons:
@@ -424,8 +425,7 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
     if snapshot_accepted:
         gaps = [gap for gap in gaps if gap not in {"out_of_pocket", "clinic_rate", "service_coverage"}]
     if not (ready or reference_ready or direct_zero or snapshot_accepted) and not gaps:
-        gaps.append("service_coverage" if benefits.get("active") is not True
-                    or benefits.get("service_date_matches") is False else "calculation_evidence")
+        gaps.append(prebooking_benefit_review.remaining_price_gap(benefits, collection, priced_rows))
     network_evidence = result.get("network_evidence") or {}
     if verified:
         confirmed_source = benefits.get("network_source")

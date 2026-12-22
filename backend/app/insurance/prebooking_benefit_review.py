@@ -5,6 +5,48 @@ from app.insurance import identity, network_participation
 from app.logs.collection_audit import collection_event
 
 
+def material_line_issues(row: dict, collection: dict) -> list[str]:
+    """Annual-limit disclosure cannot change an independently supported fixed copay."""
+    from app.insurance.benefit_review import annual_oop_conflict_with_known_remaining
+    terms = row.get("benefits") or {}
+    issues = row.get("issues") or []
+    if (collection.get("basis") == "office_copay" and type(collection.get("amount_cents")) is int
+            and collection["amount_cents"] > 0 and row.get("units") == 1):
+        return [issue for issue in issues if not annual_oop_conflict_with_known_remaining(issue, terms)]
+    return issues
+
+
+def display_line_issues(row: dict, collection: dict) -> list[str]:
+    """Preserve uncertainty about the annual limit without a redundant verification request."""
+    material = material_line_issues(row, collection)
+    return [issue if issue in material else
+            "Annual out-of-pocket figures differ; the confirmed remaining balance supports the office copay."
+            for issue in row.get("issues") or []]
+
+
+def prospective_pricing_issues(issues: list[str], payload: dict, payer: dict, benefits: dict, comparison: dict) -> list[str]:
+    """A verified prospective payer route does not depend on an eCW appointment mapping."""
+    from app.insurance.prebooking_requirements import same_payer
+
+    if (benefits.get("active") is True and benefits.get("service_date_matches") is not False
+            and identity.patient_benefits_bound(comparison) and same_payer(payload, payer)
+            and (network_participation.verified_in_network(benefits) or network_participation.verified_out_of_network(benefits))):
+        return [issue for issue in issues if issue !=
+                "This practice has no approved Stedi payer mapping for this appointment's eCW coverage."]
+    return issues
+
+def remaining_price_gap(benefits: dict, collection: dict, rows: dict) -> str:
+    from app.insurance.prebooking_evidence import ESTIMATION_REFERENCE_BASES
+
+    if benefits.get("active") is not True or benefits.get("service_date_matches") is False:
+        return "service_coverage"
+    if (collection.get("basis") == "office_copay" and type(collection.get("amount_cents")) is int
+            and collection["amount_cents"] > 0 and any(row.get("allowed_basis") in ESTIMATION_REFERENCE_BASES
+            or row.get("allowed_cents") is None for row in rows.values())):
+        return "clinic_rate"
+    return "calculation_evidence"
+
+
 def arrival_candidate(estimate: dict | None, gaps: set[str]) -> dict | None:
     """Expose only validated, independently collectible fixed advances.
 
