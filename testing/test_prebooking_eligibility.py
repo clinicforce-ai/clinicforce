@@ -2983,6 +2983,9 @@ def test_original_medicare_resolves_retained_identity_before_fresh_pricing(monke
     monkeypatch.setattr(ecw.ecw_backend, "_access_token", AsyncMock(return_value="token"))
 
     async def ecw_search(client, issuer, token, resource, params, **options):
+        if resource == "Encounter":
+            assert ("patient", "synthetic-chart") in params and ("date", f"lt{day}") in params
+            return []  # verified chart has no prior completed office encounter in scope
         if resource == "Patient" and options.get("max_rows"):
             assert params["birthdate"] == dob
             return []
@@ -3068,7 +3071,7 @@ def test_original_medicare_resolves_retained_identity_before_fresh_pricing(monke
             assert calls and all(body["subscriber"].get("name") for body in calls)
             assert result.patient_registration.member_id == mbi
             assert result.eligibility_verification == "verified_active"
-            assert ecw.ecw_backend._search.await_count == 2
+            assert [call.args[3] for call in ecw.ecw_backend._search.await_args_list if call.args[3] != "Encounter"] == ["Patient", "Coverage"]
             if case == "qmb":
                 assert result.collection.amount_cents == 0 and result.collection.decision == "protected"
             elif case in {"secondary", "unassigned"}:
