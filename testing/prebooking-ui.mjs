@@ -145,7 +145,7 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
     if (isEmg) {
       assert.ok(ncsCode)
       assert.equal(inquiry.selected_services.find((service) => service.code === '95886')?.units, 1)
-      assert.equal(inquiry.planning_source, inquiry.reason.includes('Front desk confirmed') ? 'front_desk_correction' : 'bedrock_provisional')
+      assert.equal(inquiry.planning_source, 'bedrock_provisional', 'a study count alone does not confirm every assumed EMG detail')
     }
     body = inquiry.payer_eligibility_support === 'NOT_SUPPORTED' ? {
       coverage: { status: 'needs_review', message: 'Stedi has no eligibility route.', coverage_start: null, coverage_end: null },
@@ -166,7 +166,7 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
         rate_source: null, benefits: { copay_cents: 1500 }, issues: [], conditions: [] }],
       allowed_total_cents: null, plan_total_cents: null, patient_min_cents: null, patient_max_cents: null,
       collection: { amount_cents: 1500, decision: 'partial', basis: 'office_copay', reason: 'The insurer reports a $15 office visit copay under the approved clinic policy.', components: null },
-      estimate_status: 'needs_review', issues: ['ClinicForce has no exact NMCT contract rate for this office visit on the selected plan, provider, office and date.'] }
+      estimate_status: 'needs_review', financial_gaps: ['clinic_rate'], issues: ['The insurer did not return enough applicable benefit terms to calculate the patient share.', 'The payer reported annual individual out-of-pocket limits (in-network $1,800.00, combined in- and out-of-network $0.00 and $3,000.00). The combined in- and out-of-network figures disagree. The confirmed in-network remaining balance of $1,000.00 supports the office copay.'] }
       : priced ? { coverage: { status: 'active_today', message: 'Synthetic coverage response.', coverage_start: null, coverage_end: null },
       payer: 'Example Health', checked_at: '2026-10-29T12:00:00Z', checked_on: '2026-10-29', check_ids: ['ec_synthetic'],
       patient_given_name: 'Pat', patient_family_name: 'Example', patient_birth_date: '1980-01-01',
@@ -185,7 +185,7 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
       collection: { amount_cents: isEmg || partial ? 0 : 2500, decision: isEmg || partial ? 'deferred' : 'insured', basis: isEmg ? 'provisional_service_plan' : partial ? 'needs_review' : 'anticipated_services', reason: isEmg ? 'Do not collect from a provisional scope.' : partial ? 'The amount to collect has not been calculated.' : 'Synthetic approved advance.', components: null },
       planning_provisional: isEmg,
       booking_readiness: partial ? { status: 'ready', reasons: ['Coverage and service requirements are satisfied.'] } : { status: 'verification_required', reasons: ['Verify the planned service requirements.'] },
-      estimate_status: partial ? 'needs_review' : 'priced', issues: partial ? ['The insurer did not return enough applicable benefit terms to calculate the patient share.', 'Confirm the remaining individual deductible that applies to this visit.'] : [],
+      estimate_status: partial ? 'needs_review' : 'priced', financial_gaps: partial ? ['deductible'] : [], issues: partial ? ['The insurer did not return enough applicable benefit terms to calculate the patient share.', 'Confirm the remaining individual deductible that applies to this visit.'] : [],
       payer_call: partial ? {
         name: 'Example Health', phone: '800-555-0130', script: 'Can you confirm the remaining deductible for the planned visit?',
         provider_portal: {
@@ -531,7 +531,7 @@ try {
   cardStatusError = null
   await page.getByRole('button', { name: 'Retry patient information status' }).click()
   await page.waitForFunction(() => !document.body.innerText.includes('Retry patient information status'))
-  assert.equal(await page.getByRole('link', { name: 'Open secure patient card upload' }).getAttribute('href'), '/1234567893/synthetic-secure-link')
+  assert.equal(await page.getByRole('link', { name: 'Open secure patient information' }).getAttribute('href'), '/1234567893/synthetic-secure-link')
   assert.ok(cardStatusPolls >= 6)
   assert.equal(checks, 1)
   assert.equal(await page.getByRole('link', { name: '800-555-0130' }).getAttribute('href'), 'tel:800-555-0130')
@@ -619,7 +619,13 @@ try {
   await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
   await page.getByText('Partial collection', { exact: true }).waitFor()
   assert.match(await page.getByText('Amount to collect at the visit').locator('..').innerText(), /\$15\.00/)
-  assert.match(await page.locator('.prebooking-unavailable').innerText(), /no exact NMCT contract rate/)
+  assert.match(await page.getByText('Estimated patient responsibility', { exact: true }).locator('..').innerText(), /Contracted fee missing/)
+  assert.match(await page.locator('.prebooking-unavailable').innerText(), /Example Health contracted fee for CPT 99\d{3}/)
+  assert.match(await page.locator('.prebooking-unavailable').innerText(), /No clinician input is needed/)
+  assert.equal(await page.getByText('The insurer did not return enough applicable benefit terms to calculate the patient share.').count(), 0)
+  assert.match(await page.getByRole('region', { name: 'Other limits of this estimate' }).innerText(), /combined in- and out-of-network \$0\.00 and \$3,000\.00/)
+  assert.equal(await page.locator('.prebooking-result-footnote').count(), 0)
+  assert.equal(await page.getByText(/Stedi check: ec_synthetic/).count(), 0)
   assert.equal(await page.locator('.prebooking-share').count(), 0)
   copayOnly = false
   await page.getByLabel('Patient visit type').selectOption('established')
@@ -632,10 +638,10 @@ try {
   assert.match(await page.getByText('Amount to collect at the visit').locator('..').innerText(), /\$0\.00/)
   assert.match(await page.locator('.nerve-study-ruler').innerText(), /95907/)
   await page.getByLabel('Number of nerve conduction studies').fill('5')
-  await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
   await page.getByText('Synthetic EMG rate').waitFor()
   assert.equal(checks, 8)
-  assert.equal(plans, 3)
+  assert.equal(plans, 2, 'clinician correction should preserve the plan instead of rebuilding it')
+  assert.equal(await page.getByLabel('Number of nerve conduction studies').inputValue(), '5')
   assert.match(await page.locator('.nerve-study-ruler').innerText(), /95909/)
   assert.match(await page.locator('.prebooking-cost-grid').innerText(), /\$300\.00/)
   assert.match(await page.locator('.prebooking-cost-grid').innerText(), /\$75\.00/)

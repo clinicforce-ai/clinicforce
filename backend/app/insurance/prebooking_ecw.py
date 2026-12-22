@@ -324,7 +324,7 @@ async def planned_study(practice_id: str, details: dict, service_date: str, *,
     return [{"code": code, "units": 1} for code in sorted(candidates)]
 
 
-async def established_office(evidence: dict, provider_npi: str, service_date: str) -> bool:
+async def established_office(evidence: dict, provider_npi: str, service_date: str) -> bool | None:
     """Find a completed office E/M with the exact rendering provider within three years."""
     from datetime import date
     import re
@@ -334,7 +334,7 @@ async def established_office(evidence: dict, provider_npi: str, service_date: st
 
     chart = evidence.get("_patient_id")
     if not chart or not provider_npi or not ecw_backend.configured():
-        return False
+        return None
     day = date.fromisoformat(service_date)
     try:
         try:
@@ -348,7 +348,7 @@ async def established_office(evidence: dict, provider_npi: str, service_date: st
                 [("patient", chart), ("date", f"ge{earliest.isoformat()}"), ("date", f"lt{service_date}")],
                 timeout_seconds=3)
             if timed_out:
-                return False
+                return None
             practitioners = set()
             for visit in rows[:20]:
                 if (_reference(visit.get("subject")) != f"Patient/{chart}"
@@ -370,5 +370,37 @@ async def established_office(evidence: dict, provider_npi: str, service_date: st
                         and ref == f"Practitioner/{practitioner.get('id')}" and _npi(practitioner) == provider_npi):
                     return True
     except (asyncio.TimeoutError, httpx.HTTPError, ecw_backend.EcwBackendError, ValueError, TypeError):
-        return False
+        return None
     return False
+
+
+async def completed_procedure_history(evidence: dict, service_date: str) -> list[dict]:
+    """Read only completed, patient-bound encounter codes for a repeat clinical procedure."""
+    from datetime import date, timedelta
+    from app.insurance.ecw.ecw_appointment_fields import _history_summary
+
+    chart = evidence.get("_patient_id")
+    if not chart or not ecw_backend.configured():
+        return []
+    earliest = (date.fromisoformat(service_date) - timedelta(days=365)).isoformat()
+    try:
+        client_id, issuer = ecw_backend.settings()
+        async with httpx.AsyncClient(timeout=4, follow_redirects=False) as client:
+            token = await asyncio.wait_for(ecw_backend._access_token(client, client_id, issuer, ecw_backend.SCOPES), 4)
+            visits, timed_out = await ecw_backend._bounded_search(client, issuer, token, "Encounter",
+                [("patient", chart), ("date", f"ge{earliest}"), ("date", f"lt{service_date}")], timeout_seconds=4)
+            if timed_out:
+                return []
+            procedures, timed_out = await ecw_backend._bounded_search(client, issuer, token, "Procedure",
+                [("patient", chart), ("date", f"ge{earliest}"), ("date", f"lt{service_date}")], timeout_seconds=4)
+            if timed_out:
+                procedures = []
+        bound = [row for row in procedures if row.get("status") == "completed"
+                 and _reference(row.get("subject")) == f"Patient/{chart}"]
+        history = [_history_summary(visit, bound, []) for visit in visits[:20]
+                   if _reference(visit.get("subject")) == f"Patient/{chart}"
+                   and visit.get("status") in {"finished", "completed"}]
+        return sorted((row for row in history if earliest <= str(row.get("date") or "") < service_date
+                       and row.get("coded_services")), key=lambda row: row["date"], reverse=True)[:10]
+    except (asyncio.TimeoutError, httpx.HTTPError, ecw_backend.EcwBackendError, ValueError, TypeError):
+        return []

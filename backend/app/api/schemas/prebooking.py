@@ -136,7 +136,7 @@ class PrebookingPlanRequest(Model):
 
 class PrebookingSelectedService(Model):
     code: str = Field(pattern=r"^(?:[0-9]{5}|[A-Z][0-9]{4}|[0-9]{4}[A-Z])$")
-    units: int = Field(ge=1, le=4, strict=True)
+    units: int = Field(ge=1, le=10000, strict=True)
     modifiers: list[str] = Field(default_factory=list, max_length=4,
         description="Validated billing modifiers for exact fee matching.")
 
@@ -161,7 +161,7 @@ class PrebookingEstimateRequest(PrebookingEligibility, PrebookingPlanRequest):
     family_name: str = Field(default="", max_length=100, description="Optional legacy input. ClinicForce recovers names in the interactive flow using member and birth-date evidence.")
     member_id: str = Field(default="", max_length=80, description="Optional for name-and-birth-date discovery; needed for a member-bound insured estimate unless the payer returns it")
     selected_services: list[PrebookingRequestedService] = Field(default_factory=list, max_length=8, description="Optional requested services. Ambiguous or unsupported scope requires confirmation while independent eligibility proceeds.")
-    planning_resume_job_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", description="Owner-bound previous planning result; exact inquiry receipts are reused when answering a visit question.")
+    planning_resume_job_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", description="Owner-bound previous clinical planning result; exact inquiry receipts are reused for iterative changes on the same patient, date and provider context.")
     planning_source: Literal['explicit_reason', 'bedrock_provisional', 'clinic_scenario', 'front_desk_correction', 'office_baseline', 'reason'] | None = Field(
         default=None, description='Source of the selected service scenario; provisional assumptions never authorize collection')
     payer_eligibility_support: Literal["NOT_SUPPORTED"] | None = Field(default=None, description="Stedi directory option marker; the server verifies an unsupported route before skipping a 270")
@@ -217,7 +217,7 @@ class PrebookingPlanCandidate(Model):
     role: str
     service_type: str | None
     selected_by_default: bool = Field(default=False, description="Planning baseline included automatically; optional ideas remain unselected")
-    default_units: int = Field(default=1, ge=1, le=4)
+    default_units: int = Field(default=1, ge=1, le=10000)
 
 
 class PrebookingPlanGroup(Model):
@@ -418,6 +418,7 @@ class PrebookingVisitClassification(Model):
     requested: Literal["new", "established", "unknown"]
     effective: Literal["new", "established", "unknown"]
     correction: Literal["verified_ecw_prior_office_visit"] | None = Field(default=None, description="A completed prior office visit with the same rendering clinician established a returning-patient automatic baseline.")
+    history_status: Literal["unavailable"] | None = Field(default=None, description="The linked patient history could not be verified; the requested office baseline remains provisional.")
     selected_services: list[PrebookingSelectedService] = Field(description="Exact service scope used for eligibility and pricing, including any validated automatic correction.")
 
 

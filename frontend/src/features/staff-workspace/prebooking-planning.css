@@ -1,0 +1,19 @@
+.prebooking-extra-units .procedure-quantity,
+.prebooking-extra-units .quantity-stepper {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.prebooking-extra-units .quantity-stepper button {
+  min-width: 44px;
+  min-height: 38px;
+  border: 1px solid var(--staff-line);
+  border-radius: 6px;
+  background: white;
+}
+.prebooking-extra-units .quantity-stepper output {
+  min-width: 28px;
+  text-align: center;
+  font-weight: 600;
+}

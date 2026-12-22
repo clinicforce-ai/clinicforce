@@ -34,6 +34,10 @@ def planning_scope(inputs: dict, result: dict) -> dict | None:
                           for field in ("given_name", "family_name"))
         if scope["member_id"] or exact_names:
             scope["verified_member"] = _planning_identity({"member_id": verified})["member_id"]
+            if result.get("payer_route_id") and result.get("payer"):
+                scope["verified_payer_id"] = identity.normalized(result["payer_route_id"])
+                scope["verified_insurer_text"] = identity.normalized(result["payer"])
+    scope["network_context_id"] = inputs.get("network_context_id") or ""
     return scope if scope["member_id"] or scope.get("verified_member") else None
 
 
@@ -42,8 +46,13 @@ def _same_planning_identity(scope: dict, inputs: dict) -> bool:
         return False
     current = _planning_identity(inputs)
     allowed_members = {scope.get("member_id"), scope.get("verified_member")} - {None}
-    return (current.pop("member_id") in allowed_members and
-            all(value == scope.get(key) for key, value in current.items()))
+    pairs = {(scope.get("payer_id"), scope.get("insurer_text"))}
+    if scope.get("verified_member") and scope.get("verified_payer_id") and scope.get("verified_insurer_text"):
+        pairs.add((scope["verified_payer_id"], scope["verified_insurer_text"]))
+    payer_pair = (current.pop("payer_id"), current.pop("insurer_text"))
+    return (current.pop("member_id") in allowed_members and payer_pair in pairs
+            and (inputs.get("network_context_id") or "") == scope.get("network_context_id", "")
+            and all(value == scope.get(key) for key, value in current.items()))
 
 
 def initialize(db) -> None:
@@ -107,7 +116,7 @@ def reserve(inputs: dict, actor: dict, fingerprint: str) -> tuple[dict, bool]:
                 id=%s AND practice_id=%s AND owner_id=%s AND portal=%s AND state='complete' AND expires_at>now()""",
                 (prior_id, *owner[:3])).fetchone()
             result = (prior or {}).get("result") or {}
-            if (not result.get("planning_question") or result.get("planning_resume_job_id") != prior_id
+            if (result.get("planning_resume_job_id") != prior_id
                     or result.get("patient_birth_date") != inputs.get("birth_date")
                     or result.get("checked_on") != inputs.get("service_date")
                     or not _same_planning_identity(((prior or {}).get("checkpoint") or {}).get("planning_scope") or {}, inputs)):

@@ -292,12 +292,6 @@
   padding-left: 20px;
 }
 
-.prebooking-result-footnote {
-  border-top: 1px solid var(--staff-line);
-  padding-top: 17px;
-  margin-top: 24px;
-}
-
 @media (max-width: 600px) {
   .prebooking-result-header,
   .prebooking-share-labels {

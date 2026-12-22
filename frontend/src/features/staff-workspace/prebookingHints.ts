@@ -57,3 +57,137 @@ export function prebookingCoverageLabel(result: PrebookingEstimate) {
   if (identityAwaitingInquiry(result)) return 'Eligibility not yet requested · Identity needed'
   return 'Insurer gave no coverage answer'
 }
+
+const calculationOnlyIssues = new Set([
+  'The insurer did not return enough applicable benefit terms to calculate the patient share.',
+  'ClinicForce did not complete the selected service price calculation, so no patient share was shown.',
+])
+
+export function specificEstimateIssues(result: PrebookingEstimate) {
+  return result.issues.filter((issue) => !calculationOnlyIssues.has(issue))
+}
+
+export function remainingEstimateFacts(result: PrebookingEstimate) {
+  const missingRates = result.lines.filter(
+    (line) => line.allowed_cents == null || isPrebookingRateReference(line.rate_basis),
+  )
+  const codes = [
+    ...new Set((missingRates.length ? missingRates : result.lines).map((line) => line.code)),
+  ]
+  const services = codes.length ? `CPT ${codes.join(', ')}` : 'the selected services'
+  const confirmedOfficeCopay =
+    result.collection.basis === 'office_copay' && (result.collection.amount_cents ?? 0) > 0
+  const facts: Record<string, { label: string; detail: string }> = {
+    clinic_rate: {
+      label: 'Contracted fee missing',
+      detail: `The clinic's ${result.payer} contracted fee for ${services} is missing from the matched rate schedules.${confirmedOfficeCopay ? ' No clinician input is needed for the confirmed office copay.' : ''}`,
+    },
+    payer_allowance: {
+      label: 'Payer allowance missing',
+      detail: `The member-specific payer allowance for ${services} has not been established.`,
+    },
+    cost_sharing: {
+      label: 'Cost-sharing terms unresolved',
+      detail:
+        'The applicable copay, coinsurance or order of cost sharing for the selected service remains unresolved.',
+    },
+    deductible: {
+      label: 'Deductible terms unresolved',
+      detail:
+        'The applicable remaining deductible or whether it applies to the selected service is missing.',
+    },
+    out_of_pocket: {
+      label: 'Remaining limit unresolved',
+      detail:
+        'The applicable individual or family remaining out-of-pocket balance is missing or conflicting.',
+    },
+    billing_protection: {
+      label: 'Billing protection unresolved',
+      detail: 'Applicable Medicare or Medicaid cost-sharing protection has not been established.',
+    },
+    secondary_coverage: {
+      label: 'Payer coordination unresolved',
+      detail:
+        'The applicable secondary coverage or its share of the patient balance is unresolved.',
+    },
+    diagnosis_applicability: {
+      label: 'Diagnosis-specific coverage unresolved',
+      detail:
+        'The selected service requires a verified diagnosis to determine which benefit applies.',
+    },
+    service_coverage: {
+      label: 'Service coverage unresolved',
+      detail:
+        'Coverage or an applicable benefit limit for the selected service remains unresolved.',
+    },
+    payer_requirements: {
+      label: 'Service requirements unresolved',
+      detail: 'The applicable referral or authorization requirement has not been established.',
+    },
+    provider_network: {
+      label: 'Provider participation unresolved',
+      detail: 'Participation for the member’s exact plan, provider and office remains unresolved.',
+    },
+    network_tier: {
+      label: 'Network tier unresolved',
+      detail: 'The applicable network benefit tier for the selected provider is unresolved.',
+    },
+    plan_product: {
+      label: 'Insurance product unresolved',
+      detail: 'The member’s exact medical insurance product has not been established.',
+    },
+    clinic_collection_policy: {
+      label: 'Collection policy missing',
+      detail: 'An applicable clinic collection policy has not been established for this estimate.',
+    },
+    payer_cost_estimator: {
+      label: 'Member cost estimate missing',
+      detail: 'The payer’s member-specific service cost estimate is unavailable.',
+    },
+    calculation_evidence: {
+      label: 'Calculation evidence incomplete',
+      detail: 'The service amounts could not be reconciled into a complete estimate.',
+    },
+    service_noncovered: {
+      label: 'Selected service not covered',
+      detail: 'The plan excludes coverage for the selected service in this setting.',
+    },
+  }
+  const gaps = [...new Set(result.financial_gaps ?? [])]
+  const specific = specificEstimateIssues(result).filter(
+    (issue) => issue !== result.coverage.message,
+  )
+  if (gaps.length) {
+    return gaps.map((gap) => {
+      const fact = facts[gap] ?? {
+        label: gap.replaceAll('_', ' '),
+        detail: 'The applicable evidence remains unresolved.',
+      }
+      const step = result.next_steps?.find((item) => item.why === gap)
+      return {
+        ...fact,
+        detail: gap === 'clinic_rate' ? fact.detail : step?.value_to_check || fact.detail,
+      }
+    })
+  }
+  const evidence = specific[0]
+  if (evidence?.toLowerCase().includes('deductible')) {
+    return [{ label: 'Deductible terms unresolved', detail: issueText(evidence) }]
+  }
+  return [
+    {
+      label: 'Calculation evidence incomplete',
+      detail: evidence ? issueText(evidence) : facts.calculation_evidence.detail,
+    },
+  ]
+}
+
+export function estimateDisplay(result: PrebookingEstimate) {
+  const estimateFacts = remainingEstimateFacts(result)
+  const otherIssues = specificEstimateIssues(result).filter(
+    (issue) =>
+      issue !== result.coverage.message &&
+      !estimateFacts.some((fact) => fact.detail === issueText(issue)),
+  )
+  return { estimateFacts, otherIssues }
+}

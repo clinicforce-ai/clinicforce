@@ -1,25 +1,33 @@
 import type { PrebookingPlan } from '../../services/api/prebooking-eligibility'
 import { NerveStudyRuler } from '../commercial-estimate/NerveStudyRuler'
+import { ServiceQuantityStepper } from '../commercial-estimate/ServiceQuantityStepper'
+import { clinicalName, nerveCodeForStudyCount } from '../commercial-estimate/service-code'
 import { useState } from 'react'
+import './prebooking-planning.css'
+import { isProvisionalPlan } from './prebookingSelection'
 
 type Props = {
   plan: PrebookingPlan
   selected: Record<string, number>
   busy: boolean
+  studyCountOverride: number | null
   onToggle: (code: string, group?: PrebookingPlan['groups'][number]) => void
   onUnits: (code: string, units: number) => void
   onStudyCount: (count: number) => void
   onAnswer: (answer: string) => void
+  onConfirm: () => void
 }
 
 export default function StaffPrebookingPlan({
   plan,
   selected,
   busy,
+  studyCountOverride,
   onToggle,
   onUnits,
   onStudyCount,
   onAnswer,
+  onConfirm,
 }: Props) {
   const [answer, setAnswer] = useState('')
   const officeGroup = plan.groups.find((group) =>
@@ -29,7 +37,11 @@ export default function StaffPrebookingPlan({
   const nerveCode = plan.groups
     .flatMap((group) => group.codes)
     .find((candidate) => /^959(0[7-9]|1[0-3])$/.test(candidate.code) && candidate.code in selected)
-  const studyCount = nerveCode ? Math.min(13, (Number(nerveCode.code) - 95907) * 2 + 1) : 0
+  const studyCount = nerveCode
+    ? studyCountOverride !== null && nerveCodeForStudyCount(studyCountOverride) === nerveCode.code
+      ? studyCountOverride
+      : Math.min(13, (Number(nerveCode.code) - 95907) * 2 + 1)
+    : 0
   const extras = plan.groups
     .filter((group) => group !== officeGroup)
     .filter((group) => group.codes.length || group.description)
@@ -90,7 +102,7 @@ export default function StaffPrebookingPlan({
       )}
       {extras.length > 0 && (
         <div className="prebooking-extras">
-          <h3>Possible additions from the visit reason</h3>
+          <h3>Planned and optional procedures</h3>
           <p className="staff-small staff-muted">
             Include only services the clinic expects to provide.
           </p>
@@ -107,7 +119,7 @@ export default function StaffPrebookingPlan({
                     studyCount={studyCount}
                     busy={busy}
                     onCountChange={onStudyCount}
-                    helpText="Adjust the count if known, then select Update estimate to check Stedi again. The left end removes nerve testing."
+                    helpText="Adjust the count if known. The estimate updates automatically. Change the visit reason if nerve testing is no longer planned."
                   />
                 )}
               {group.codes
@@ -126,28 +138,50 @@ export default function StaffPrebookingPlan({
                         onChange={() => onToggle(candidate.code, group)}
                       />
                       <span>
-                        <strong>{candidate.label || 'Possible service'}</strong> · CPT{' '}
-                        {candidate.code} · {candidate.reason}
+                        <strong>
+                          {/^9588[5-7]$/.test(candidate.code)
+                            ? clinicalName({ code: candidate.code, source: 'pre-booking plan' })
+                            : candidate.label || 'Possible service'}
+                        </strong>{' '}
+                        · CPT {candidate.code} · {candidate.reason}
                       </span>
                     </label>
                     {candidate.code in selected && (
-                      <label className="prebooking-extra-units">
-                        Units
-                        <input
-                          type="number"
-                          min="1"
-                          max="4"
-                          value={selected[candidate.code]}
-                          disabled={busy}
-                          onChange={(event) => onUnits(candidate.code, Number(event.target.value))}
+                      <div className="prebooking-extra-units">
+                        <ServiceQuantityStepper
+                          code={candidate.code}
+                          units={selected[candidate.code]}
+                          busy={busy}
+                          maximum={candidate.code.startsWith('J') ? 10000 : 4}
+                          label={
+                            /^9588[5-7]$/.test(candidate.code)
+                              ? 'Limbs'
+                              : candidate.code.startsWith('J')
+                                ? 'Medication units'
+                                : 'Quantity'
+                          }
+                          onDelta={(delta) =>
+                            onUnits(
+                              candidate.code,
+                              Math.min(
+                                candidate.code.startsWith('J') ? 10000 : 4,
+                                Math.max(1, selected[candidate.code] + delta),
+                              ),
+                            )
+                          }
                         />
-                      </label>
+                      </div>
                     )}
                   </div>
                 ))}
             </div>
           ))}
         </div>
+      )}
+      {isProvisionalPlan(plan) && Object.keys(selected).length > 0 && (
+        <button type="button" disabled={busy} onClick={onConfirm}>
+          Confirm selected procedures and quantities
+        </button>
       )}
     </section>
   )

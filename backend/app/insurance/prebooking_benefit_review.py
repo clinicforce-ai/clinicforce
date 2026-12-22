@@ -16,11 +16,57 @@ def material_line_issues(row: dict, collection: dict) -> list[str]:
     return issues
 
 
+def _money(cents: int) -> str:
+    dollars, pennies = divmod(cents, 100)
+    return f"${dollars:,}.{pennies:02d}"
+
+
+def annual_limit_disclosure(issue: str, terms: dict) -> str:
+    """Describe the actual disputed annual rows and independently confirmed balance."""
+    ids = set(terms.get("oop_annual_conflict_ids") or [])
+    rows = [row for row in terms.get("reported_options") or []
+            if row.get("id") in ids and row.get("kind") == "out_of_pocket"
+            and row.get("coverage_level") in {"IND", "INDIVIDUAL"}
+            and row.get("time_period") in {"23", "CALENDAR_YEAR", "22", "SERVICE_YEAR"}
+            and type(row.get("amount_cents")) is int and row["amount_cents"] >= 0]
+    tiers = {"IN_NETWORK": "in-network", "Y": "in-network", "YES": "in-network",
+             "OUT_OF_NETWORK": "out-of-network", "N": "out-of-network", "NO": "out-of-network",
+             "IN_AND_OUT_OF_NETWORK": "combined in/out-of-network", "W": "combined in/out-of-network"}
+    if len({row["amount_cents"] for row in rows}) > 1:
+        service_varies = len({(row.get("service_type_code"), row.get("procedure_code")) for row in rows}) > 1
+        periods_vary = len({row.get("time_period") for row in rows}) > 1
+        plans_vary = len({(row.get("plan_index"), row.get("plan_name")) for row in rows}) > 1
+        choices: dict[str, dict[int, set[str]]] = {}
+        for row in rows:
+            label = tiers.get(row.get("network"), "unspecified network")
+            if service_varies:
+                code, stc = row.get("procedure_code"), row.get("service_type_code")
+                label += f" CPT {code}" if code else {"30": " general medical", "98": " office visit", "BY": " professional visit"}.get(stc, f" service category {stc}")
+            if periods_vary:
+                label += " benefit year" if row.get("time_period") in {"22", "SERVICE_YEAR"} else " calendar year"
+            if plans_vary:
+                label += f" ({row.get('plan_name') or 'different reported plan'})"
+            inquiry = "general check" if str(row['id']).startswith("primary:") else "service check"
+            choices.setdefault(label, {}).setdefault(row["amount_cents"], set()).add(inquiry)
+        descriptions = []
+        for label, amounts in choices.items():
+            different_sources = len({tuple(sorted(sources)) for sources in amounts.values()}) > 1
+            values = [f"{_money(amount)} ({'/'.join(sorted(sources))})" if different_sources else _money(amount)
+                      for amount, sources in sorted(amounts.items())]
+            descriptions.append(f"{label} {' vs '.join(values)}" if len(values) > 1 else f"{label} {values[0]}")
+        explanation = f"Payer-reported annual individual out-of-pocket limits ({', '.join(descriptions)})."
+    else:
+        # Older projections may lack the original matching rows. Preserve the
+        # known axes of conflict rather than inventing amounts.
+        explanation = issue.split(". ", 1)[0].rstrip(".") + "."
+    tier = tiers.get(str(terms.get("network_status") or "").upper(), "applicable")
+    return f"{explanation} Confirmed {tier} remaining {_money(terms['oop_remaining_cents'])} supports the office copay."
+
+
 def display_line_issues(row: dict, collection: dict) -> list[str]:
-    """Preserve uncertainty about the annual limit without a redundant verification request."""
+    """Preserve the specific annual-limit evidence without a redundant verification request."""
     material = material_line_issues(row, collection)
-    return [issue if issue in material else
-            "Annual out-of-pocket figures differ; the confirmed remaining balance supports the office copay."
+    return [issue if issue in material else annual_limit_disclosure(issue, row.get("benefits") or {})
             for issue in row.get("issues") or []]
 
 
@@ -33,6 +79,16 @@ def prospective_pricing_issues(issues: list[str], payload: dict, payer: dict, be
             and (network_participation.verified_in_network(benefits) or network_participation.verified_out_of_network(benefits))):
         return [issue for issue in issues if issue !=
                 "This practice has no approved Stedi payer mapping for this appointment's eCW coverage."]
+    return issues
+
+
+def display_estimate_issues(issues: list[str], gaps: list[str]) -> list[str]:
+    """A missing clinic allowance is not an insufficient payer-benefits finding."""
+    if set(gaps) == {"clinic_rate"}:
+        return [issue for issue in issues if issue not in {
+            "The insurer did not return enough applicable benefit terms to calculate the patient share.",
+            "ClinicForce did not complete the selected service price calculation, so no patient share was shown.",
+        }]
     return issues
 
 def remaining_price_gap(benefits: dict, collection: dict, rows: dict) -> str:

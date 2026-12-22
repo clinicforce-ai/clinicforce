@@ -5,18 +5,21 @@ import StaffPrebookingPlan from './StaffPrebookingPlan'
 import {
   correctedPlan,
   defaultSelection,
+  isProvisionalPlan,
   reconciledPlan,
+  toggledSelection,
   withStudyCount,
 } from './prebookingSelection'
 import { visitTypeHint } from './prebookingHints'
-import { answeredReason } from './prebookingReason'
+import { answeredReason, correctedStudyReason } from './prebookingReason'
 import PrebookingIssueReport from './PrebookingIssueReport'
 import PrebookingPatientFields from './PrebookingPatientFields'
 import PrebookingInsurerField from './PrebookingInsurerField'
 import PrebookingOutcome from './PrebookingOutcome'
-import { checkEstimate } from './prebookingCheck'
+import { checkEstimate, prebookingErrorMessage } from './prebookingCheck'
 import { usePrebookingEcwLookup } from './usePrebookingEcwLookup'
 import { usePrebookingRecovery } from './usePrebookingRecovery'
+import { usePrebookingPlanRecheck } from './usePrebookingPlanRecheck'
 import PrebookingRecoveryStatus from './PrebookingRecoveryStatus'
 import type { StaffIntake } from '../../services/api/staff-contracts'
 import {
@@ -59,7 +62,7 @@ export default function StaffPrebookingScreen({
   const [serviceDate, setServiceDate] = useState('')
   const [visitType, setVisitType] = useState<VisitType>('new')
   const [autoCorrectionFrom, setAutoCorrectionFrom] = useState<VisitType | null>(null)
-  const [officeEdited, setOfficeEdited] = useState(false)
+  const [selectionEdited, setSelectionEdited] = useState(false)
   const [plan, setPlan] = useState<PrebookingPlan | null>(null)
   const [selected, setSelected] = useState<Record<string, number>>({})
   const [studyCorrection, setStudyCorrection] = useState<number | null>(null)
@@ -71,7 +74,9 @@ export default function StaffPrebookingScreen({
   const onCardReceived = useCallback(() => setCardRefresh((value) => value + 1), [])
   const today = new Date().toLocaleDateString('en-CA')
   usePrebookingEcwLookup(result?.recovery_pending ? null : result, setEcwIntake, setEcwStatus)
+  const recheck = usePrebookingPlanRecheck(() => void check())
   function clearResult() {
+    recheck.cancel()
     setCardSession((value) => value + 1)
     setResult(null)
     setEcwIntake(null)
@@ -181,7 +186,7 @@ export default function StaffPrebookingScreen({
       setAutoCorrectionFrom(null)
       setPlan(null)
       setSelected({})
-      setOfficeEdited(false)
+      setSelectionEdited(false)
     }
     clearResult()
     setError('')
@@ -191,24 +196,14 @@ export default function StaffPrebookingScreen({
     setPlan(null)
     setSelected({})
     setStudyCorrection(null)
-    setOfficeEdited(false)
+    setSelectionEdited(false)
     clearResult()
   }
   function toggle(code: string, group?: PrebookingPlan['groups'][number]) {
-    if (/^992(?:0[2-5]|1[2-5])$/.test(code)) setOfficeEdited(true)
-    setSelected((current) => {
-      const next = { ...current }
-      if (code in next) delete next[code]
-      else {
-        if (group?.selection_mode === 'single')
-          group.codes.forEach((item) => {
-            delete next[item.code]
-          })
-        next[code] = 1
-      }
-      return next
-    })
+    setSelectionEdited(true)
+    setSelected((current) => toggledSelection(current, code, group))
     clearResult()
+    recheck.schedule()
   }
   async function check(
     event?: FormEvent<HTMLFormElement>,
@@ -224,16 +219,12 @@ export default function StaffPrebookingScreen({
       setError("Enter the patient's birth date.")
       return
     }
-    const answered = answeredReason(reason, answer, plan)
-    const nextReason =
-      studyCorrection === null
-        ? answered
-        : `${answered}\nFront desk confirmed ${studyCorrection} NCS studies are planned.`
+    const nextReason = correctedStudyReason(answeredReason(reason, answer, plan), studyCorrection)
     if (nextReason.length > 800) {
       setError('Shorten the visit description before adding this answer.')
       return
     }
-    const useExistingPlan = Boolean(plan && !answer && studyCorrection === null)
+    const useExistingPlan = Boolean(plan && !answer)
     checkRunning.current = true
     setPhase('searching_records')
     setBusy(useExistingPlan ? 'checking' : 'planning')
@@ -243,8 +234,10 @@ export default function StaffPrebookingScreen({
       const planned = useExistingPlan ? plan! : await planPrebookingServices(nextReason, visitType)
       if (!useExistingPlan) {
         setReason(nextReason)
-        setPlan(studyCorrection === null ? planned : correctedPlan(planned))
-        setStudyCorrection(null)
+        setPlan(planned)
+        setSelectionEdited(false)
+      } else if (studyCorrection !== null) {
+        setReason(nextReason)
       }
       const included = useExistingPlan ? selected : defaultSelection(planned)
       if (!useExistingPlan) setSelected(included)
@@ -265,7 +258,7 @@ export default function StaffPrebookingScreen({
           planningResumeJobId: planningContinuation.current?.id,
           selected: included,
           planningSource:
-            studyCorrection !== null || (officeEdited && useExistingPlan)
+            selectionEdited && useExistingPlan && !isProvisionalPlan(planned)
               ? 'front_desk_correction'
               : planned.planning.source,
         },
@@ -274,13 +267,7 @@ export default function StaffPrebookingScreen({
       showResult(estimate)
     } catch (caught) {
       if (caught instanceof ApiError && caught.status === 409) planningContinuation.current = null
-      setError(
-        caught instanceof ApiError && [0, 408].includes(caught.status)
-          ? 'The request may have reached Stedi. Check Stedi activity before sending another inquiry.'
-          : caught instanceof Error
-            ? caught.message
-            : 'The insurer check could not be completed.',
-      )
+      setError(prebookingErrorMessage(caught))
     } finally {
       checkRunning.current = false
       setBusy(null)
@@ -352,9 +339,11 @@ export default function StaffPrebookingScreen({
               <option value="established">Returning to NMCT</option>
             </select>
             <small>
-              {autoCorrectionFrom
-                ? 'Changed to Returning to NMCT because eCW shows a prior completed office visit with this clinician within three years.'
-                : visitTypeHint(visitType)}
+              {result?.visit_classification?.history_status === 'unavailable'
+                ? 'Clinic visit history unavailable. The selected visit type was retained.'
+                : autoCorrectionFrom
+                  ? 'Changed to Returning to NMCT because eCW shows a prior completed office visit with this clinician within three years.'
+                  : visitTypeHint(visitType)}
             </small>
           </label>
         </div>
@@ -384,7 +373,7 @@ export default function StaffPrebookingScreen({
                 setAutoCorrectionFrom(null)
                 setPlan(null)
                 setSelected({})
-                setOfficeEdited(false)
+                setSelectionEdited(false)
               }
               clearResult()
             }}
@@ -403,19 +392,30 @@ export default function StaffPrebookingScreen({
             onToggle={toggle}
             onUnits={(code, units) => {
               setSelected({ ...selected, [code]: units })
+              setSelectionEdited(true)
               clearResult()
+              recheck.schedule()
             }}
+            studyCountOverride={studyCorrection}
             onStudyCount={(count) => {
               try {
                 setSelected(withStudyCount(selected, count, plan))
                 setStudyCorrection(count)
+                setSelectionEdited(true)
                 clearResult()
                 setError('')
+                recheck.schedule()
               } catch (cause) {
                 setError(
                   cause instanceof Error ? cause.message : 'Could not select the study count.',
                 )
               }
+            }}
+            onConfirm={() => {
+              setPlan(correctedPlan(plan))
+              setSelectionEdited(true)
+              clearResult()
+              recheck.schedule()
             }}
             onAnswer={(answer) => void check(undefined, answer)}
           />
@@ -430,15 +430,17 @@ export default function StaffPrebookingScreen({
               ? 'Checking with insurer…'
               : recoveryPending
                 ? 'Estimate in progress…'
-                : result?.recovery_reason === 'birth_date_mismatch'
-                  ? 'Confirm date of birth below'
-                  : result
-                    ? 'Update estimate'
-                    : 'Check insurance and estimate visit'}
+                : recheck.scheduled
+                  ? 'Updating estimate…'
+                  : result?.recovery_reason === 'birth_date_mismatch'
+                    ? 'Confirm date of birth below'
+                    : result
+                      ? 'Update estimate'
+                      : 'Check insurance and estimate visit'}
         </button>
         <p className="staff-small staff-muted">
-          ClinicForce proposes services from the reason. Answer or adjust a known study count, then
-          update to recheck Stedi. No patient or appointment is saved.
+          ClinicForce proposes services from the reason. Service and quantity edits automatically
+          update the estimate. No patient or appointment is saved.
         </p>
       </form>
       {busy && (

@@ -103,10 +103,13 @@ def filter_groups(suggestions: dict, policy: dict | None) -> dict:
     return {**suggestions, 'groups': groups, 'notes': notes}
 
 
-def prompt_context(policy: dict | None) -> dict:
+def prompt_context(policy: dict | None, *, include_history: bool = False) -> dict:
     if policy is None:
         return {}
     return {'clinic_policy_version': policy['version'],
             'allowed_automatic_codes': sorted(code for code in inventory(policy) if allowed(policy, code)),
             'requires_additional_evidence': sorted(policy.get('additional_evidence_required', ())),
-            'manual_review_only': sorted(policy.get('manual_review_only', ()))}
+            'manual_review_only': sorted(policy.get('manual_review_only', ())),
+            **({'clinic_historical_frequency': policy.get('historical_frequency'),
+                'clinic_service_families': policy.get('families'), 'clinic_history_source': policy.get('source')}
+               if include_history else {})}
