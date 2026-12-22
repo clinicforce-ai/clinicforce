@@ -51,6 +51,7 @@ export function arrivalAmountLabel({
                             'bcbstx_refundable_advance',
                             'cigna_refundable_office_copay',
                             'visit_copay_advance',
+                            'aetna_hsa_office_advance',
                           ].includes(guidance?.basis || '')
                         ? 'Refundable advance to collect now'
                         : 'Amount to collect now'

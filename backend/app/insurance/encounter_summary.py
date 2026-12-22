@@ -7,7 +7,7 @@ from app.insurance.network_participation import participation_conflict, verified
 from app.insurance.identity import patient_benefits_bound
 from app.insurance.benefit_review import selected_service_blocker
 from app.insurance.collection.requirements import requirement_blocker
-from app.insurance.collection import visit_copay
+from app.insurance.collection import aetna_hsa_office, visit_copay
 from app.insurance.collection.stedi_office_copay import eligible as stedi_office_copay_eligible
 from app.insurance.collection.secondary_order import original_medicare_office_share
 from app.insurance.collection.multiple_policy_copay import quote as multiple_policy_copay_quote
@@ -203,6 +203,13 @@ def build(result: dict, review: dict | None = None) -> dict:
         and patient_benefits_bound(identity) and benefits.get('active') is True
         and not benefits.get('has_secondary') and not benefits.get('source_errors')
         and not participation_conflict(benefits))
+    hsa_quote = aetna_hsa_office.quote(result, review) if guidance.get('basis') == aetna_hsa_office.BASIS else None
+    hsa_advance = bool(hsa_quote and hsa_quote['current'] and not integrity_error
+        and collect == hsa_quote['amount_cents'] and guidance.get('reference_total_cents') == hsa_quote['reference_total_cents']
+        and (guidance.get('collection_rule') or {}).get('mode') == aetna_hsa_office.BASIS)
+    if guidance.get('basis') == aetna_hsa_office.BASIS and not hsa_advance:
+        collect = None
+        integrity_error = 'collection_amount_mismatch'
     stedi_office_copay = (guidance.get('collection_rule') or {}).get('mode') == 'nmct_stedi_provisional_office_copay'
     stedi_office_decision = stedi_office_copay_eligible(result, review) if stedi_office_copay else None
     stedi_office_copay = bool(stedi_office_decision
@@ -227,7 +234,7 @@ def build(result: dict, review: dict | None = None) -> dict:
         and not benefits.get('source_errors') and not (office_line.get('benefits') or {}).get('source_errors')
         and selected_service_blocker(benefits.get('network_status') or 'unknown', identity, [office_line]) is None
         and not participation_conflict(benefits))
-    if (unsupported_insurance or requirement_blocker(result) is not None) and collect is not None and not clinic_zero_instruction and not office_only_collection and not stedi_office_copay and not multiple_policy_copay and not medicare_advance and not dbs_advance and not assumed_advance and not verified_office_advance and not aetna_assumed_advance:
+    if (unsupported_insurance or requirement_blocker(result) is not None) and collect is not None and not clinic_zero_instruction and not office_only_collection and not stedi_office_copay and not multiple_policy_copay and not medicare_advance and not dbs_advance and not assumed_advance and not verified_office_advance and not aetna_assumed_advance and not hsa_advance:
         collect = None
     office = [line for line in lines if str(line.get('code') or '').isdigit() and
               (99202 <= int(line['code']) <= 99205 or 99212 <= int(line['code']) <= 99215)]

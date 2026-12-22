@@ -455,3 +455,9 @@ async def _start_previsit_recovery(case: dict, session: dict, provider: dict, ba
         case = await _api.run_in_threadpool(_api._save, case, session, 'stedi-discovery-pending')
         background_tasks.add_task(_api._run_coverage_recovery, case, session, provider)
     return _api._previsit_result(case, session['practice_id'])
+
+
+def _recovery_event(case: dict, session: dict, stage: str, outcome: str, *, reason: str | None = None, count: int | None = None, http_status: int | None = None) -> None:
+    _api.collection_event('coverage_recovery', practice_id=session['practice_id'], intake_id=(session.get('intake') or {}).get('id'),
+        case_id=case['id'], stage=stage,
+        outcome=outcome, reason_code=reason, count=count, http_status=http_status)

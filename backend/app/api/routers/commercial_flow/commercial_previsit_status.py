@@ -498,7 +498,3 @@ def _previsit_result(case: dict, practice_id: str | None = None) -> dict:
     result['evidence_resolution'] = evidence_resolution.build(result, source)
     payer_call_resolution.attach(result, practice_id)
     return result
-def _recovery_event(case: dict, session: dict, stage: str, outcome: str, *, reason: str | None = None, count: int | None = None, http_status: int | None = None) -> None:
-    _api.collection_event('coverage_recovery', practice_id=session['practice_id'], intake_id=(session.get('intake') or {}).get('id'),
-        case_id=case['id'], stage=stage,
-        outcome=outcome, reason_code=reason, count=count, http_status=http_status)

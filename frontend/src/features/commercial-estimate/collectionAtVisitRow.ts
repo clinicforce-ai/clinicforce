@@ -461,7 +461,7 @@ export function collectionAtVisitRow(
   }
   if (
     model.supportedAmount &&
-    result.collection_guidance?.basis === 'aetna_clinic_assumed_televisit'
+    ['aetna_clinic_assumed_televisit', 'aetna_hsa_office_advance'].includes(result.collection_guidance?.basis || '') && result.collection_guidance
   ) {
     row.label = 'Amount to collect at visit'
     row.detail = result.collection_guidance.reason
