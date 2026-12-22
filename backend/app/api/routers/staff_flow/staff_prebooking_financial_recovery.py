@@ -375,8 +375,6 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
         available_sources = [name for name in available() if (name, revision(name)) not in recovery.scopes]
         requested_evidence = await prebooking_scenario_decision.request_additional_evidence(
             current, selected, available_sources, gaps_now(), recovery.attempts.copy())
-    async def historical_claims():
-        return await documents.historical_claims_and_reprice(details, retry_calculation)
     def available():
         gaps = gaps_now()
         tools = {}
@@ -403,7 +401,7 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
             documents.payload = evidence
             documents.set_topics(gaps, lines, provider, (context or {}).get("place_of_service"))
             documents.configure_rates(gaps, context or {}, lines, details, registered, client, (current or {}).get("network_status"))
-            tools.update(documents.actions(historical_claims=historical_claims))
+            tools.update(documents.actions(historical_claims=lambda: documents.historical_claims_and_reprice(details, retry_calculation)))
             if documents.validated_rules(evidence, (evidence.get("_prebooking_plan_research") or {}).get("plan_id") or plan_identity.get("cms_plan_id"), lines, provider,
                                         (context or {}).get("place_of_service"), (current or {}).get("network_status")):
                 tools["apply_document_rule"] = apply_document_rule
@@ -425,6 +423,8 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
         if "calculation_evidence" in gaps or "clinic_rate" in gaps and documents.rate_status == "complete":
             tools["retry_financial_calculation"] = retry_calculation
         if arrival_decision() and (not has_raw or "inspect_raw_271" in recovery.attempts):
+            if pending_rates := prebooking_financial_tools.untried_rate_sources(tools, gaps, recovery, revision):
+                return pending_rates
             tools["accept_supported_arrival"] = accept_supported_arrival
         if requested_evidence in tools and (requested_evidence, revision(requested_evidence)) not in recovery.scopes:
             check = tools[requested_evidence]

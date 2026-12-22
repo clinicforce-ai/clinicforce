@@ -42,7 +42,8 @@ def apply_missing_commercial_rates(selected: list[dict], rates: list[dict], rule
         from app.insurance.prebooking_reference_pricing import append_estimation_references
         append_estimation_references(selected, rates, practice_id, inputs.get("service_date", ""),
             inputs.get("place_of_service"), source=source, inputs=inputs,
-            product=source.get("_prebooking_rate_product") or benefits.get("plan_details") or {}, scoped_only=True)
+            product=source.get("_prebooking_rate_product") or benefits.get("plan_details") or {}, scoped_only=True,
+            payer_name=payer_name)
     missing = [line for line in selected if not any(
         rate.get('code') == line.get('code')
         and (rate.get('modifier') or '') == ','.join(line.get('modifiers') or [])

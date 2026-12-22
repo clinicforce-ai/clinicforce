@@ -3,7 +3,7 @@ from app.api.routers.staff_flow.staff_prebooking_protection import bound_protect
 from app.api.routers.commercial_flow.commercial_previsit_medicare import apply_part_b_met_deductible
 from app.insurance import (commercial, cpt_rules, identity, network_participation, payer_allowance, payer_fees,
                            prebooking, prebooking_cash, prebooking_collection, prebooking_reason, stedi_payers,
-                           visit_estimate)
+                           visit_estimate, prebooking_uhc_rate_reference)
 from app.insurance.prebooking_collection import _terms, _unresolved_collection, _prospective_collection
 from app.insurance.prebooking_reason import append_estimate_issues
 from app.insurance import prebooking_saved_financials, prebooking_secondary, prebooking_scenarios, prebooking_benefit_review
@@ -73,8 +73,7 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
     source = {"prebooking": True, "_prebooking_rate_product": details.get("_prebooking_rate_product"), "_prebooking_historical_rate_references": details.get("_prebooking_historical_rate_references"),
               "billing_provider": {"npi": (context or {}).get("billing_npi"),
                                    "tin": (context or {}).get("tin")},
-              "rendering_provider": {"npi": (context or {}).get("rendering_npi"),
-                                     "roles": provider.get("roles") or []},
+              "rendering_provider": prebooking_uhc_rate_reference.rendering_provider(context or {}, provider),
               "location_id": (context or {}).get("location_id"),
               "plan": plan, "payer_plan_names": names,
               "payer_plan_bound": bool(plan and identity.patient_benefits_bound(comparison)), "payer_medical_scope_bound": network_participation.payer_wide_scope_bound(payload, payer, context, benefits, comparison, service_date),
@@ -307,6 +306,7 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
                              "patient_cents": patient_amount if (ready or reconciled_line) and not medicare_advance else None,
                              "rate_source": row.get("rate_source") if price_ready or sourced or medicare_advance else None,
                              "rate_basis": row.get("allowed_basis") if price_ready or sourced or medicare_advance else None,
+                             "rate_scope_issue": row.get("rate_scope_issue") if sourced else None,
                              "benefits": _terms(row.get("benefits") or {} if verified or original_medicare else {"accumulator_evidence": (row.get("benefits") or {}).get("accumulator_evidence")}),
                              "issues": prebooking_benefit_review.display_line_issues(row, collection), "conditions": row.get("conditions") or []})
     blockers = []

@@ -403,7 +403,7 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
         and prebooking_variable_copay.needs_proof(payload) and not payload.get("_prebooking_variable_practitioner_copay"))
     specialty = await provider_specialty.lookup(provider["npi"], include_name=True) if practitioner_recovery else await provider_specialty.lookup(provider["npi"])
     if specialty.get("npi") == provider["npi"]:
-        provider["roles"] = specialty.get("roles") or []
+        provider.update(roles=specialty.get("roles") or [], specialty_evidence=provider_specialty.tariff_evidence(specialty))
         if practitioner_recovery and specialty.get("person_name"):
             provider.update(person_name=specialty["person_name"], prebooking_pos="11")
     categories = list(dict.fromkeys(visit_estimate.service_type(row["code"], {}) for row in lines))

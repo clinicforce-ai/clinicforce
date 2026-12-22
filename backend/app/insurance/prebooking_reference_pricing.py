@@ -263,29 +263,34 @@ def cigna_no_value_deposit(result: dict, practice_id: str, payer: dict, day: str
 
 def append_estimation_references(selected: list[dict], rates: list[dict], practice_id: str,
                                  day: str, pos: str | None, *, source: dict | None = None, inputs: dict | None = None,
-                                 product: dict | None = None, scoped_only: bool = False) -> None:
+                                 product: dict | None = None, scoped_only: bool = False, payer_name: str = "") -> None:
     """Fill otherwise unpriced lines with approved, explicitly conditional references."""
     if not network_participation.is_nmct_practice(practice_id):
         return
     from app.insurance import prebooking_public_rates
     public = prebooking_public_rates.cached_rates(inputs["payer_id"], product or {}, source or {}, inputs) if inputs and source and inputs.get("payer_id") else {}
-    for line in selected:
-        if any(rate.get("code") == line["code"]
+    from app.insurance import prebooking_uhc_rate_reference
+    missing = [line for line in selected if not any(rate.get("code") == line["code"]
                and (rate.get("modifier") or "") == ",".join(line.get("modifiers") or [])
-               and (not rate.get("line_id") or rate["line_id"] == line["id"]) for rate in rates):
-            continue
+               and (not rate.get("line_id") or rate["line_id"] == line["id"]) for rate in rates)]
+    appendix = (_read_reference("uhc_ma_appendix", prebooking_uhc_rate_reference.references, practice_id, payer_name,
+        day, pos, source or {}, inputs or {}, product or {}, missing) or {}) if scoped_only and missing else {}
+    for line in missing:
         published = public.get(line["code"]) if not line.get("modifiers") else None
         historical = historical_reference(line, source or {}, product or {})
-        if scoped_only and not (published or historical):
+        appendix_fee = appendix.get(line["code"]) if not line.get("modifiers") else None
+        if scoped_only and not (published or historical or appendix_fee):
             continue
         fee = _read_reference("medicare_benchmark", medicare_fees.benchmark,
-                              line["code"], line.get("modifiers") or [], day, pos) if not (published or historical) else None
+                              line["code"], line.get("modifiers") or [], day, pos) if not (published or historical or appendix_fee) else None
         if published:
             amount, basis = published["cents"], "tic_published_reference"
             evidence = published["sources"][0] if published["sources"] else {}
             reference_source = f"Public Transparency in Coverage file {evidence.get('url', '')} ({evidence.get('retrieved', '')})"
         elif historical:
             amount, basis, reference_source = historical["unit_allowed_cents"], "historical_adjudicated_reference", historical["source"]
+        elif appendix_fee:
+            amount, basis, reference_source = appendix_fee["allowed_cents"], "medicare_fee_benchmark", appendix_fee["source_reference"]
         elif fee:
             amount, basis, reference_source = fee["allowed_cents"], "medicare_fee_benchmark", fee["source_reference"]
         else:
@@ -300,7 +305,9 @@ def append_estimation_references(selected: list[dict], rates: list[dict], practi
         if type(amount) is int and amount > 0:
             rates.append({"id": f"{basis}:{line['id']}", "line_id": line["id"], "code": line["code"],
                           "units": line["units"], "modifier": ",".join(line.get("modifiers") or []),
-                          "allowed_cents": amount, "basis": basis, "source_reference": reference_source})
+                          "allowed_cents": amount, "basis": basis, "source_reference": reference_source,
+                          **({"source_sha256": appendix_fee["source_sha256"], "scope_issue": appendix_fee["scope_issue"]}
+                             if appendix_fee and not (published or historical) else {})})
 
 
 def historical_reference(line: dict, source: dict, product: dict) -> dict | None:

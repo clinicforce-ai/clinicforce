@@ -55,3 +55,8 @@ async def lookup(npi: str, *, include_name: bool = False) -> dict:
         return {key: value for key, value in evidence.items() if key != 'person_name' or include_name}
     except (httpx.HTTPError, asyncio.TimeoutError, ValueError, TypeError, AttributeError, KeyError):
         return {}
+
+
+def tariff_evidence(specialty: dict) -> dict:
+    """Carry only the public, matched provider taxonomy into pricing evidence."""
+    return {key: specialty.get(key) for key in ("npi", "taxonomy_code", "roles", "source", "checked_at")}
