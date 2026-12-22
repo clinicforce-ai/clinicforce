@@ -12,7 +12,7 @@ from typing import Awaitable, Callable
 
 import boto3
 from botocore.config import Config
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, ParamValidationError
 from fastapi.concurrency import run_in_threadpool
 
 from app.ingestion.bedrock_extractor import BEDROCK_MODEL_ID
@@ -217,13 +217,13 @@ class Execution:
         self.arguments = {}
         self.unavailable = False
         self.attempts += 1
-        message = {"role": "user", "content": [{"text": json.dumps({**self.context, **facts,
-            **({"delegated_from": self.delegated_from} if self.delegated_from else {}),
-            "specialist_role": self.role}, sort_keys=True)}]}
         start = monotonic()
         audit_outcome = "invalid_tool_selection"
         reason = "missing_tool_use"
         try:
+            message = {"role": "user", "content": [{"text": json.dumps({**self.context, **facts,
+                **({"delegated_from": self.delegated_from} if self.delegated_from else {}),
+                "specialist_role": self.role}, sort_keys=True, allow_nan=False)}]}
             messages = [*self.history, message]
             if len(messages) > 1 and messages[-2]["role"] == "user":
                 messages[-2:] = [{"role": "user", "content": [*messages[-2]["content"], *message["content"]]}]
@@ -268,6 +268,12 @@ class Execution:
         except (asyncio.TimeoutError, TimeoutError):
             self.unavailable = True
             reason = "model_deadline"
+        except ParamValidationError:
+            self.unavailable = True
+            reason = "model_request_invalid"
+        except (TypeError, ValueError):
+            self.unavailable = True
+            reason = "model_evidence_serialization_error"
         except ClientError as exc:
             self.unavailable = True
             reason = {"ValidationException": "model_request_invalid", "ThrottlingException": "model_throttled",
@@ -317,9 +323,17 @@ class Execution:
             if self.role == "insurance_researcher" and outcome in {
                     "matched", "evidence_updated", "evidence_reconciled", "evidence_reviewed"}:
                 self.financial_research_selected = True
-            content = [{"toolResult": {"toolUseId": ref,
-                "content": [{"json": {"outcome": outcome, **(evidence or {}),
-                    **({"delegated_investigations": self.completed_delegations} if self.completed_delegations else {})}}]}}]
+            result = {"outcome": outcome, **(evidence or {}),
+                **({"delegated_investigations": self.completed_delegations} if self.completed_delegations else {})}
+            try:
+                # Converse toolResult.json requires JSON-native values. Python
+                # tuple scopes are valid JSON arrays only after normalization.
+                document = json.loads(json.dumps(result, allow_nan=False))
+            except (TypeError, ValueError):
+                collection_event("prebooking_evidence_rejected", stage="prebooking", source="bedrock",
+                                 reason_code="model_evidence_serialization_error")
+                document = {"outcome": outcome, "evidence_status": "serialization_unavailable"}
+            content = [{"toolResult": {"toolUseId": ref, "content": [{"json": document}]}}]
             content.extend({"toolResult": {"toolUseId": deferred,
                 "content": [{"json": {"outcome": "deferred_pending_reassessment",
                                       "reason": "Inspect the executed tool result before selecting another action."}}]}}
