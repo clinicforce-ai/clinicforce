@@ -83,3 +83,27 @@ def test_rejects_ambiguous_or_unmatched_scope(case, change):
     if change == 'changed_checksum': doc['extraction']['sha256'] = 'wrong'
     assert not lookup(case, day='2027-01-01' if change == 'future_year' else '2026-04-15' if change == 'before_effective' else '2026-12-22',
                       pos='22' if change == 'facility' else '11', payer='Cigna' if change == 'other_payer' else 'UnitedHealthcare')
+
+
+def test_independent_reference_total_does_not_require_cost_share():
+    selected = [{'id': 'office', 'code': '99213', 'units': 1},
+                {'id': 'procedure', 'code': '95886', 'units': 2, 'modifiers': ['59']}]
+    rows = {'office': {**selected[0], 'allowed_basis': 'medicare_fee_benchmark',
+                       'rate_source': 'Dated office benchmark', 'unit_allowed_cents': 9633, 'allowed_cents': 9633,
+                       'rate_resolution': {'status': 'RESOLVED'}},
+            'procedure': {**selected[1], 'allowed_basis': 'clinic_contract',
+                          'rate_source': 'Scoped procedure tariff', 'unit_allowed_cents': 5200, 'allowed_cents': 10400,
+                          'rate_resolution': {'status': 'RESOLVED'}}}
+    benefits = {'active': True, 'service_date_matches': True}
+    total = prebooking_reference_pricing.total_for_verified_coverage
+    assert total(selected, rows, benefits, True) == 20033
+    assert total(selected, rows, benefits, False) is None
+    assert total(selected, rows, {**benefits, 'coverage_dates_invalid': True}, True) is None
+    assert total(selected, rows, {**benefits, 'active': False}, True) is None
+    assert total(selected, rows, {**benefits, 'service_date_matches': False}, True) is None
+    assert total(selected, {'office': rows['office']}, benefits, True) is None
+    for change in ({'id': 'different'}, {'code': '99214'}, {'units': 3}, {'modifiers': []},
+                   {'allowed_basis': 'unapproved'}, {'rate_source': None}, {'rate_resolution': {'status': 'RATE_CONFLICT'}},
+                   {'allowed_cents': 10401}, {'unit_allowed_cents': None},
+                   {'benefits': {'service_noncovered_public': True}}, {'benefits': {'service_coverage_confirmed': False}}):
+        assert total(selected, {**rows, 'procedure': {**rows['procedure'], **change}}, benefits, True) is None

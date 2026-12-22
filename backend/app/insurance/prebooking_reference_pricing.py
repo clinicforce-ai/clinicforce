@@ -43,6 +43,34 @@ def _read_reference(source, lookup, *args, **kwargs):
         return None
 
 
+def total_for_verified_coverage(selected: list[dict], priced_rows: dict, benefits: dict, verified: bool) -> int | None:
+    """Sum complete approved fee references independently of patient cost sharing."""
+    from app.insurance.prebooking_evidence import ESTIMATION_REFERENCE_BASES
+
+    if (not verified or benefits.get("active") is not True or benefits.get("service_date_matches") is False
+            or any(benefits.get(key) for key in ("source_errors", "coverage_status_conflict", "coverage_dates_invalid", "historical_only"))
+            or not selected or len(selected) != len(priced_rows)
+            or {line["id"] for line in selected} != set(priced_rows)
+            or not any(row.get("allowed_basis") in ESTIMATION_REFERENCE_BASES for row in priced_rows.values())):
+        return None
+    total = 0
+    for line in selected:
+        row = priced_rows[line["id"]]
+        amount, unit, units = row.get("allowed_cents"), row.get("unit_allowed_cents"), line.get("units")
+        terms = row.get("benefits") or {}
+        if (terms.get("service_noncovered_public") is True or terms.get("service_coverage_confirmed") is False
+                or row.get("id") != line["id"] or row.get("code") != line.get("code")
+                or type(units) is not int or units <= 0 or type(row.get("units")) is not int or row["units"] != units
+                or (row.get("modifiers") or []) != (line.get("modifiers") or [])
+                or row.get("allowed_basis") not in _APPROVED_LINE_BASES
+                or (row.get("rate_resolution") or {}).get("status") != "RESOLVED"
+                or not isinstance(row.get("rate_source"), str) or not row["rate_source"].strip()
+                or type(amount) is not int or type(unit) is not int or unit < 0 or amount != unit * units):
+            return None
+        total += amount
+    return total
+
+
 def references(result: dict, practice_id: str, day: str, selected: list[dict]) -> tuple[list[dict], bool]:
     """Resolve comparable fees without repurposing them as a payer allowance."""
     scoped = result.get("_pricing_scope") or {}

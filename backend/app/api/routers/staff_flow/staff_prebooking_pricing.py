@@ -3,7 +3,7 @@ from app.api.routers.staff_flow.staff_prebooking_protection import bound_protect
 from app.api.routers.commercial_flow.commercial_previsit_medicare import apply_part_b_met_deductible
 from app.insurance import (commercial, cpt_rules, identity, network_participation, payer_allowance, payer_fees,
                            prebooking, prebooking_cash, prebooking_collection, prebooking_reason, stedi_payers,
-                           visit_estimate, prebooking_uhc_rate_reference)
+                           visit_estimate, prebooking_uhc_rate_reference, prebooking_reference_pricing)
 from app.insurance.prebooking_collection import _terms, _unresolved_collection, _prospective_collection
 from app.insurance.prebooking_reason import append_estimate_issues
 from app.insurance import prebooking_saved_financials, prebooking_secondary, prebooking_scenarios, prebooking_benefit_review
@@ -177,7 +177,7 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
                        and all(row.get("allowed_basis") in reference_bases | {"clinic_contract", "payer_fee_schedule",
                            "aetna_fee_schedule", "bcbstx_rate_fallback", "prior_contract_reference", "payer_out_of_network"}
                                for row in priced_rows.values()) and reconciled and price.get("complete") is True)
-    allowed_total = sum(row["allowed_cents"] for row in priced_rows.values()) if price_ready or reference_ready else None
+    allowed_total = sum(row["allowed_cents"] for row in priced_rows.values()) if price_ready or reference_ready else prebooking_reference_pricing.total_for_verified_coverage(lines, priced_rows, benefits, verified and bool(plan) and network_participation.is_nmct_practice(practice_id))
     protection = review.get("billing_protection") or bound_protection(details, names, comparison, benefits)
     clearance = prebooking_collection.qmb_clearance(payload, benefits, comparison, service_date)
     if (not clearance and hets_protection.get("status") == "not_qmb" and hets_protection.get("service_date") == service_date

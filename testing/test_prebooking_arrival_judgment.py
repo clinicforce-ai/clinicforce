@@ -120,6 +120,7 @@ def test_bedrock_can_accept_independent_arrival_copay_without_resolving_final_de
         if 'accept_supported_arrival' in names:
             assert facts['arrival_decision']['amount_cents'] == 6000
             if gap == 'clinic_rate':
+                assert names == ['accept_supported_arrival']
                 assert 'read_clinical_library' in attempted and 'find_library_documents' in attempted
                 assert 'search_library_document' in attempted
                 historical.assert_awaited_once()

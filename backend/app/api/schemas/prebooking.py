@@ -461,7 +461,7 @@ class PrebookingEstimateResponse(Model):
     plan_type: Literal["PPO", "HMO", "EPO", "POS"] | None = Field(description="Plan type reported on the active general-medical payer status; null if absent or conflicting, and never evidence of this provider's network participation")
     benefits: PrebookingEstimateTerms | None
     lines: list[PrebookingEstimateLine]
-    allowed_total_cents: int | None = Field(description="Total matched allowed charges or explicitly labeled approved estimation references for selected services; see each line rate_basis.")
+    allowed_total_cents: int | None = Field(description="Total matched allowed charges or complete approved estimation references for selected services, independently of unresolved liability; see each line rate_basis and rate_scope_issue.")
     plan_total_cents: int | None = Field(description="Estimated insurer share of the allowed total; null unless the complete visit is priced")
     patient_min_cents: int | None = Field(description="Estimated insured liability, including an explicitly labeled approved reference estimate when applicable; distinct from the upfront collection policy.")
     patient_max_cents: int | None

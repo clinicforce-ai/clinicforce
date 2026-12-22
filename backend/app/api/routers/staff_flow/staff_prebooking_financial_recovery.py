@@ -423,7 +423,7 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
         if "calculation_evidence" in gaps or "clinic_rate" in gaps and documents.rate_status == "complete":
             tools["retry_financial_calculation"] = retry_calculation
         if arrival_decision() and (not has_raw or "inspect_raw_271" in recovery.attempts):
-            if pending_rates := prebooking_financial_tools.untried_rate_sources(tools, gaps, recovery, revision):
+            if pending_rates := prebooking_financial_tools.rate_research_menu(tools, gaps, recovery, revision, accept_supported_arrival, requested_evidence):
                 return pending_rates
             tools["accept_supported_arrival"] = accept_supported_arrival
         if requested_evidence in tools and (requested_evidence, revision(requested_evidence)) not in recovery.scopes:

@@ -220,10 +220,10 @@ export default function StaffPrebookingResult({
                 ? 'The plan excludes routine care at this provider.'
                 : !allowedCostAvailable
                   ? 'Applicable allowed cost could not be calculated.'
-                  : result.network_status === 'out_of_network'
-                    ? 'Payer allowance for selected services'
-                    : result.lines.some((line) => isPrebookingRateReference(line.rate_basis))
-                      ? 'Estimated cost includes approved fee references'
+                  : result.lines.some((line) => isPrebookingRateReference(line.rate_basis))
+                    ? 'Estimated cost includes approved fee references'
+                    : result.network_status === 'out_of_network'
+                      ? 'Payer allowance for selected services'
                       : 'Allowed cost for selected services'}
             </small>
           </div>
