@@ -156,6 +156,13 @@ export type CollectionGuidance = {
   unresolved_service_issues?: string[]
   office_visit_copay_advance?: { amount_cents: number; source: 'selected_office_benefit' } | null
   payer_reported_office_copay_cents?: number
+  visit_copay_evidence?: {
+    amount_cents: number
+    copay_cents: number
+    evidence_ids: string[]
+    payments_cents: number
+    scope: 'selected_service' | 'office_encounter'
+  }
   payer_response_date?: string
   potential_office_collection?: {
     amount_cents: number

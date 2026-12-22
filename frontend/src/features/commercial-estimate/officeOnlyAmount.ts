@@ -1,3 +1,4 @@
+import { visitCopayRow } from './visitCopayRows'
 import type { PrevisitEstimate } from '../../services/api/commercial-estimator'
 import type { CostBreakdownRow } from '../insurance-estimate/CostBreakdownTable'
 import { money } from './format'
@@ -39,6 +40,8 @@ export function officeOnlyCollectionRow(
   result: PrevisitEstimate,
   supported: boolean,
 ): CostBreakdownRow | null {
+  const visit = visitCopayRow(result, supported)
+  if (visit) return visit
   const guidance = result.collection_guidance
   if (
     supported &&

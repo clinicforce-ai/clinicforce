@@ -69,6 +69,7 @@ def test_choice_plus_emg_ignores_only_expired_coordination(
         price, _ = api._previsit_range('synthetic-clinic', inputs, source, '87726', CODES, terms,
                                        payload=raw, payer_name='UnitedHealthcare')
     result = {'payer': 'UnitedHealthcare', 'service_date': DAY, 'payment_mode': 'insurance',
+              'appointment_id': 'synthetic-booking',
               'checked_at': '2026-12-17T15:00:00Z', 'eligibility_request_state': 'complete',
               'appointment_context': {'place_of_service': '11'}, 'nmct_fixed_office_copay_advance_enabled': True,
               'codes': CODES, 'selected_ids': ['ncs', 'emg'], 'service_selection_status': 'selected',
