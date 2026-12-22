@@ -114,6 +114,71 @@ def test_transient_model_failure_does_not_skip_later_independent_choices(monkeyp
     assert attempts == ["search_clinic_identity", "verify_payer_route"]
 
 
+def test_native_document_evidence_serializes_through_bedrock_document_validator(monkeypatch):
+    import boto3
+
+    execution = prebooking_runtime.Execution({})
+    client = boto3.client("bedrock-runtime", region_name="us-east-1", aws_access_key_id="test",
+                          aws_secret_access_key="test")
+    operation = client.meta.service_model.operation_model("Converse")
+    serialized = []
+
+    def converse(messages, names):
+        client._serializer.serialize_to_request({"modelId": "synthetic-model", "messages": messages}, operation)
+        serialized.append(messages)
+        calls = [{"toolUse": {"toolUseId": f"call-{len(serialized)}-{index}", "name": name, "input": {}}}
+                 for index, name in enumerate(names)]
+        return {"stopReason": "tool_use", "output": {"message": {"content": calls}}}
+
+    monkeypatch.setattr(prebooking_runtime, "_converse", converse)
+
+    async def run():
+        name, ref = await execution.select(["search_library_document", "read_historical_claim_evidence"], {})
+        assert name == "search_library_document"
+        execution.record(ref, "evidence_updated", {"document_evidence": {"doc_0": {
+            "searched_scopes": [("pricing", "general"), ("pricing", "specialist")]}}})
+        assert await execution.select(["read_historical_claim_evidence"], {}) == (
+            "read_historical_claim_evidence", "call-2-0")
+
+    asyncio.run(run())
+    tool_results = [block["toolResult"] for block in serialized[1][-1]["content"] if "toolResult" in block]
+    assert [item["toolUseId"] for item in tool_results] == ["call-1-0", "call-1-1"]
+    assert tool_results[0]["content"][0]["json"]["document_evidence"]["doc_0"]["searched_scopes"] == [
+        ["pricing", "general"], ["pricing", "specialist"]]
+    assert tool_results[1]["content"][0]["json"]["outcome"] == "deferred_pending_reassessment"
+
+
+def test_unserializable_tool_evidence_keeps_native_exchange_and_reports_error(monkeypatch):
+    from botocore.exceptions import ParamValidationError
+
+    execution = prebooking_runtime.Execution({})
+    events = []
+    attempts = []
+
+    def converse(messages, names):
+        attempts.append(messages)
+        if len(attempts) == 2:
+            raise ParamValidationError(report="synthetic invalid request")
+        return {"stopReason": "tool_use", "output": {"message": {"content": [
+            {"toolUse": {"toolUseId": f"call-{len(attempts)}", "name": names[0], "input": {}}}]}}}
+
+    monkeypatch.setattr(prebooking_runtime, "_converse", converse)
+    monkeypatch.setattr(prebooking_runtime, "collection_event", lambda event, **data: events.append((event, data)))
+
+    async def run():
+        _, ref = await execution.select(["read_clinical_library"], {})
+        execution.record(ref, "evidence_updated", {"unsupported": object()})
+        assert await execution.select(["search_library_document"], {}) == (None, None)
+        assert await execution.select(["read_historical_claim_evidence"], {}) == (
+            "read_historical_claim_evidence", "call-3")
+
+    asyncio.run(run())
+    result = attempts[1][-1]["content"][0]["toolResult"]["content"][0]["json"]
+    assert result == {"outcome": "evidence_updated", "evidence_status": "serialization_unavailable"}
+    assert any(data.get("reason_code") == "model_request_invalid" for _, data in events)
+    assert any(data.get("reason_code") == "model_evidence_serialization_error" for _, data in events)
+
+
 def test_research_specialist_reviews_calculation_after_unsuccessful_source(monkeypatch):
     from app.api.routers.staff_flow import prebooking_scenario_decision as decision
     from unittest.mock import AsyncMock
