@@ -381,3 +381,25 @@ def test_retained_order_does_not_discard_secondary_or_invent_chart_fields(proble
         assert result["source"]["_patient_id"] == result["other_policies"][0]["source"]["_patient_id"]
         assert result["other_policies"][0]["order"] == 2
         assert "subscriber_given_name" not in result["other_policies"][0]
+
+
+@pytest.mark.parametrize("group,code,expected", [("12345", "99213", "Not required"),
+                                                ("90713", "99213", "Verification required"),
+                                                ("12345", "99214", "Verification required"),
+                                                ("", "99213", "Verification required")])
+def test_prospective_uhc_ppo_standard_office_requirements_are_bound_to_current_direct_group(monkeypatch, group, code, expected):
+    from app.insurance.requirements import uhc_texas, public_source_lookup
+
+    page = ("Medicare Advantage prior authorization requirements Effective December 1, 2026 Plans included "
+            "Delegated plans Texas HealthTexas 90713 WellMed 90029 Procedures and services 99214")
+    monkeypatch.setattr(public_source_lookup, "_read", lambda *_: (page, "synthetic-hash"))
+    result = {"stedi_payer": {"id": "KMQTZ"}, "codes": [{"code": code}],
+              "identity": {"status": "matched", "binding": "synthetic-binding", "match_version": 2}}
+    benefits = {"active": True, "network_status": "in_network", "service_date_matches": None}
+    context = {"service_date": "2026-12-22", "group_number": group, "pos": "11",
+               "rendering_npi": "1234567893", "plans": ["LPPO-Example Medicare Advantage PPO"]}
+    requirements = {kind: {"status": "Verification required", "reason": "No exact payer requirement", "sources": []}
+                    for kind in ("authorization", "referral")}
+    uhc_texas.prospective_ppo_office(result, benefits, context, requirements)
+    assert requirements["authorization"]["status"] == expected
+    assert requirements["referral"]["status"] == expected

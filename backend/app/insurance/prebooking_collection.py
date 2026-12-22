@@ -11,7 +11,8 @@ from app.core import staff_store
 from app.insurance import (collection_guidance, commercial_store, contract_requirements, encounter_summary,
                            identity, network_participation, prebooking_knowledge, visit_estimate)
 from app.insurance.collection.requirements import _cleared_with_source
-from app.insurance.prebooking_evidence import ESTIMATION_REFERENCE_BASES
+from app.insurance.prebooking_evidence import (ESTIMATION_REFERENCE_BASES, nonbinding_family_bound,
+                                               nonbinding_oop_conflict, office_collection_benefits)
 from app.insurance.stedi_benefits.fields import _stedi_entries, _dates_apply, _procedure
 from app.insurance.stedi_benefits.status import dated_rows
 
@@ -93,13 +94,12 @@ def _prospective_collection(practice_id: str, payer_id: str, benefits: dict, com
     if not ready and not office_copay_candidate and not diagnostic_copay_candidate and not invariant and not percentage_floor:
         return missing
     if office_copay_candidate:
-        from app.insurance.prebooking_evidence import nonbinding_family_bound, nonbinding_oop_conflict
         row = price["lines"][0]
         terms = row.get("benefits") or {}
+        benefits = office_collection_benefits(benefits, terms)
         copay = terms.get("copay_cents")
         if type(copay) is int and copay > 0 and (bound := nonbinding_family_bound(terms, "oop", copay)) is not None:
-            # Either actual household cap permits this fixed copay. Use the
-            # proven bound only in the collection projection.
+            # Either household cap permits the copay; use the bound only in this projection.
             row = {**row, "benefits": {**terms, "oop_remaining_cents": bound},
                    "issues": [issue for issue in row.get("issues") or [] if issue not in {
                        "Confirm whether the family or individual out of pocket controls this service.",
@@ -168,9 +168,7 @@ def _prospective_collection(practice_id: str, payer_id: str, benefits: dict, com
     independent_copay = guidance.get("basis") == "office_copay" and office_copay_candidate
     independent_diagnostic = guidance.get("basis") == "diagnostic_day_copay" and diagnostic_copay_candidate
     if invariant and (summary.get("collect_today_cents") is None or guidance.get("basis") == "claim_after_service"):
-        # The proof establishes the same total under every supported interpretation.
-        # Project only that total into the existing policy and summary pipeline;
-        # preserve the original incomplete price and leave components unspecified.
+        # Project the invariant total while preserving the incomplete price and unspecified components.
         share = invariant["amount_cents"]
         row = price["lines"][0]
         projected_price = {**price, "complete": True, "patient_min_cents": share, "patient_max_cents": share,
@@ -261,7 +259,6 @@ def _prospective_collection(practice_id: str, payer_id: str, benefits: dict, com
         reason = "Collect the calculated share as a refundable advance. An approved fee reference was used. Reconcile the advance after claim processing."
     return {"amount_cents": amount, "basis": basis, "reason": reason,
             "components": components if complete_components else None}
-
 
 def operational_blocker(benefits: dict, price: dict, collection: dict | None = None) -> str | None:
     if benefits.get("has_secondary") or benefits.get("reported_secondary_payer"):
@@ -374,6 +371,9 @@ def contract_blocker(result: dict, benefits: dict, comparison: dict, practice_id
             context, [document] if document else [], include_procedures=False)
     except (ValueError, TypeError, KeyError, RuntimeError, DatabaseError):
         return None
+    from app.insurance.requirements.uhc_texas import prospective_ppo_office
+    if network_participation.is_nmct_practice(practice_id):
+        prospective_ppo_office({**result, "identity": comparison}, benefits, context, requirements)
     result["requirement_evidence"] = requirements
     authorization, referral = requirements["authorization"], requirements["referral"]
     if authorization["status"] == "Required" and authorization.get("approval_status") != "Verified":
@@ -381,7 +381,6 @@ def contract_blocker(result: dict, benefits: dict, comparison: dict, practice_id
     if referral["status"] == "Required" and referral.get("referral_obtained") != "YES":
         return "The applicable clinic or payer rule requires a referral for this planned service."
     return None
-
 
 def _covered_office_zero(payload: dict, selected: dict, terms: dict, day: str, pos: str) -> bool:
     """Use the payer's active office-service scope with a proven medical cap."""

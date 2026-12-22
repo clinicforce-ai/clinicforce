@@ -133,8 +133,11 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
             result["financial_gaps"] = [result["recovery_reason"]]
         if result.get("benefit_review") is not None:
             result["benefit_review"] = {**result["benefit_review"], **prebooking_benefit_review.completeness(result)}
+        # The verified office copay remains collectible without the full claim allowance.
+        reference_only_gap = (basis == "office_copay" and collection["amount_cents"] > 0
+                              and remaining_gaps == {"clinic_rate"} and not result.get("collection_blocker"))
         needs_reconciliation = collection["decision"] in {"deferred", "deposit"} or (
-            collection["decision"] == "partial" and bool(result.get("financial_gaps")))
+            collection["decision"] == "partial" and bool(remaining_gaps) and not reference_only_gap)
         result["payer_call"] = (prebooking_payer_call.guidance(result, payer, selected, service_date, payload,
             practice_id=practice_id, secondary=secondary, pos=pos, medicare=medicare_evidence)
             if needs_reconciliation else None)

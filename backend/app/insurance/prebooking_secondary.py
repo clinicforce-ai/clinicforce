@@ -301,6 +301,33 @@ def medicare_member_identifiers(payload: dict, details: dict, *, require_public_
     return identifiers
 
 
+def _hets_suffix_scope(source: dict, scope: dict, primary: dict, npi: str, day: str) -> dict | None:
+    """Recognize one documented generational suffix in an exact CMS request/response pair."""
+    from app.insurance import prebooking_271
+
+    returned = prebooking_271.medicare_subscriber_identity(source, scope)
+    if (not returned or prebooking_271.raw_provider_npis(source) != {npi}
+            or identity.normalized(returned.get("given_name")) != identity.normalized(scope.get("given_name"))):
+        return None
+    pattern = r"(.+?)[\s,]+(JR|SR|II|III|IV|V|VI)\.?"
+    def surname(value):
+        text = str(value or "").strip()
+        match = re.fullmatch(pattern, text, re.I)
+        return (identity.normalized(match[1]), match[2].upper()) if match else (identity.normalized(text), "")
+    requested_name, requested_suffix = surname(scope.get("family_name"))
+    returned_name, returned_suffix = surname(returned.get("family_name"))
+    if not requested_name or requested_name != returned_name or requested_suffix == returned_suffix:
+        return None
+    if requested_suffix and returned_suffix:
+        return None
+    raw, _, repeat = prebooking_271._segments(source.get("x12"))
+    explicit_values = [scope.get("subscriber_name_suffix"), *((((item.get("subscriber") or {}).get("name") or {}).get("person") or {}).get("suffix")
+                        for item in (primary, source)), *(row[7] for row in raw if row[:3] == ["NM1", "IL", "1"] and len(row) > 7)]
+    if {identity.normalized(value).upper() for value in explicit_values if value} - {requested_suffix or returned_suffix}:
+        return None
+    return returned if _complete_hets_for_request_date(raw, repeat, day) else None
+
+
 async def verify_medicare_protection(client, payload: dict, details: dict, context: dict,
                                      day: str, inquiry_date: str | None, ids: list[str],
                                      *, verified_member: str | None = None) -> dict | None:
@@ -335,15 +362,24 @@ async def verify_medicare_protection(client, payload: dict, details: dict, conte
     def assess(source):
         if not (source.get("provider") or {}).get("npi") and prebooking_271.raw_provider_npis(source) == {npi}:
             source = {**source, "provider": {**(source.get("provider") or {}), "npi": npi}}
+        scoped = scope
         source = prebooking_271.recover_self_subscriber(source, scope, npi)
+        suffix_reconciled = False
+        if (not prebooking.matches_identity(source, scope) and prebooking_requirements.same_payer(source, route)
+                and (reconciled := _hets_suffix_scope(source, scope, payload, npi, day))):
+            scoped, suffix_reconciled = reconciled, True
+            source = {key: value for key, value in source.items() if key != "_prebooking_identity_conflict"}
         if (not prebooking_requirements.same_payer(source, route)
                 or (source.get("provider") or {}).get("npi") != npi
-                or not prebooking.matches_identity(source, scope) or commercial.eligibility_errors(source)
+                or not prebooking.matches_identity(source, scoped) or commercial.eligibility_errors(source)
                 or prebooking_recovery.warning_actions(source)):
             return {"status": "unconfirmed"}
         # Both the exact retained lookup and the completed general check are
         # correlated to the original request for this member, provider and date.
-        return scoped_hets_protection(source, scope, npi, day, inquiry_date, request_date_verified=True)
+        proof = scoped_hets_protection(source, scoped, npi, day, inquiry_date, request_date_verified=True)
+        if suffix_reconciled and proof.get("evidence_ids"):
+            proof["evidence_ids"].append("HETS:verified_generational_suffix")
+        return proof
 
     if stedi_payers.original_medicare_271(payload):
         # The active primary HETS reply already covers this exact inquiry. A

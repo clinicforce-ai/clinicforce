@@ -19,6 +19,7 @@ from app.insurance.identity import generic_plan_label, payer_identity_verified
 UHC_REFERRAL = 'https://www.uhcprovider.com/en/health-plans-by-state/texas-health-plans/tx-commercial-plans.html'
 UHC_COMMERCIAL_PA = 'https://ams-gateway.uhcprovider.com/content/dam/provider/docs/public/prior-auth/pa-requirements/commercial/UHC-Commercial-PA-Requirements-11-2026.pdf'
 UHC_MEDICARE_PA = 'https://ams-gateway.uhcprovider.com/content/dam/provider/docs/public/prior-auth/pa-requirements/medicare/Med-Adv-Dual-Eff-10-1-26.pdf'
+UHC_MEDICARE_PA_DEC = 'https://www.uhcprovider.com/content/dam/provider/docs/public/prior-auth/pa-requirements/medicare/Med-Adv-Dual-Eff-12-1-26.pdf'
 _MAX_BYTES = 1_500_000
 _CODE = re.compile(r'(?<![A-Z0-9])(?:\d{5}|[A-Z]\d{4}|\d{4}[A-Z])(?![A-Z0-9])')
 _CACHE: dict[tuple[str, str], tuple[str, str]] = {}
@@ -40,7 +41,7 @@ def _read(url: str, checked_day: str) -> tuple[str, str] | None:
             with fitz.open(stream=response.content, filetype='pdf') as document:
                 if not 1 <= len(document) <= 80:
                     return None
-                if url in {UHC_COMMERCIAL_PA, UHC_MEDICARE_PA} and len(document) < 20:
+                if url in {UHC_COMMERCIAL_PA, UHC_MEDICARE_PA, UHC_MEDICARE_PA_DEC} and len(document) < 20:
                     return None
                 content = ' '.join(page.get_text(sort=True) for page in document)
         elif url.endswith('.html') and 'text/html' in media:

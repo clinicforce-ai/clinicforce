@@ -206,6 +206,20 @@ def nonbinding_oop_conflict(terms: dict, maximum_charge: int) -> tuple[int | Non
     return floor, issues
 
 
+def office_collection_benefits(benefits: dict, terms: dict) -> dict:
+    """Keep an independent office balance valid despite an unrelated annual disclosure."""
+    from app.insurance.benefit_review import annual_oop_conflict_with_known_remaining
+
+    if (terms.get("active") is not True or terms.get("service_date_matches") is False
+            or terms.get("network_status") != benefits.get("network_status") or terms.get("source_errors")
+            or benefits.get("oop_remaining_conflict_ids") or terms.get("oop_remaining_conflict_ids")
+            or terms.get("oop_balance_scope") in {"conflict", "family_rule_unverified", "family_fallback"}):
+        return benefits
+    reasons = benefits.get("review_reasons") or []
+    return {**benefits, "review_reasons": [reason for reason in reasons
+                        if not annual_oop_conflict_with_known_remaining(reason, terms)]}
+
+
 def separate_copay_bound(terms: dict, encounter_upper: int) -> int | None:
     """Resolve a pure copay using the payer's separate copay accumulator.
 

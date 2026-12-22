@@ -264,7 +264,9 @@ def build(result: dict, review: dict | None = None) -> dict:
             caps = [line.get('benefits', {}).get('copay_remaining_cents')
                     if line.get('benefits', {}).get('separate_copay_limit') else line.get('benefits', {}).get('oop_remaining_cents')
                     for line in office]
-            allowed = [line.get('allowed_cents') for line in office]
+            from app.insurance.prebooking_evidence import ESTIMATION_REFERENCE_BASES
+            allowed = [line.get('allowed_cents') for line in office if not (result.get('prebooking') is True
+                       and line.get('allowed_basis') in ESTIMATION_REFERENCE_BASES)]
             components['copay_cents'] = min([next(iter(amounts)),
                                             *(cap for cap in caps if type(cap) is int and cap >= 0),
                                             *(allowed if all(type(value) is int and value >= 0 for value in allowed) else [])])
