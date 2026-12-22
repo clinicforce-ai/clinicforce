@@ -43,6 +43,13 @@ export function officeOnlyCollectionRow(
   const visit = visitCopayRow(result, supported)
   if (visit) return visit
   const guidance = result.collection_guidance
+  if (supported && guidance?.basis === 'aetna_hsa_office_advance' && guidance.amount_cents != null)
+    return {
+      label: 'Amount to collect at visit',
+      value: money(guidance.amount_cents),
+      detail: guidance.reason,
+      emphasis: true,
+    }
   if (
     supported &&
     guidance?.amount_cents === 0 &&
