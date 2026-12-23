@@ -560,3 +560,14 @@ def test_bcbstx_explicit_payer_ppo_technical_plan_clears_routine_specialist_refe
     assert evaluate(result, context, [])['referral']['status'] == 'Required'
     result.pop('price_range')
     assert evaluate(result, {**context, 'plans': ['Medicare Advantage PPO']}, [])['referral']['status'] != 'Not required'
+
+
+@pytest.mark.parametrize('code',[str(code) for code in range(95907,95914)])
+def test_bcbstx_ppo_ncs_direct_access_referral_and_nonexhaustive_authorization_list(code):
+    result, context = case('BCBSTX', 'PREFERRED PROVIDER OPTION MEDICAL', code, day='2026-12-30')
+    decisions = evaluate(result, {**context,'pos':'11'}, [])
+    assert decisions['referral']['status']=='Not required'
+    assert decisions['authorization']['status']=='Verification required'
+    assert any(s.get('provider_contact')=='800-451-0287' for s in decisions['authorization']['sources'])
+    result['benefits']['network_status']='out_of_network'
+    assert evaluate(result,{**context,'pos':'11'},[])['referral']['status']!='Not required'

@@ -23,6 +23,16 @@ ROUTINE_OFFICE_AUTH_SOURCE = {
 }
 
 
+NCS_AUTH_SOURCE = {
+    'label': 'BCBSTX 2026 commercial prior-authorization lists for NCS',
+    'url': 'https://www.bcbstx.com/provider/claims/claims-eligibility/um/pri-aso',
+    'source_version': 'Fully insured and other ASO 2026 code lists checked 2026-12-23; CPT 95907–95913 absent; lists are non-exhaustive',
+    'verified_at': '2026-12-23', 'effective_from': '2026-01-01', 'effective_to': '2026-12-31',
+    'provider_contact': '800-451-0287',
+    'provider_contact_source': 'https://www.bcbstx.com/docs/provider/tx/standards/manuals/ppo-provider-manual/ppo-seca-support-services.pdf#page=5',
+}
+
+
 def same_day_visit(kind: str, result: dict, benefits: dict, context: dict,
                    codes: set[str], payer_names: set[str]) -> bool:
     day = str(context.get('service_date') or '')

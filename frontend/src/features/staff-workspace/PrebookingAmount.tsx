@@ -27,6 +27,7 @@ export default function PrebookingAmount({
   eligibility,
   scenario,
   collectionBasis,
+  unresolvedAmountLabel,
   staffDecisionLabel,
   autoFocus = true,
 }: {
@@ -39,6 +40,7 @@ export default function PrebookingAmount({
   eligibility?: EligibilityVerification
   scenario?: PrebookingEstimate['collection']['scenario']
   collectionBasis?: string
+  unresolvedAmountLabel?: string
   staffDecisionLabel?: string
   autoFocus?: boolean
 }) {
@@ -86,7 +88,7 @@ export default function PrebookingAmount({
       <span>{label}</span>
       <strong>
         {collectionBasis === 'eligibility_unresolved'
-          ? 'Coverage unverified'
+          ? unresolvedAmountLabel || 'Coverage unverified'
           : amount != null && Number.isFinite(amount)
             ? currency.format(amount / 100)
             : 'Check did not return a collection decision'}

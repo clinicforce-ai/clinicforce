@@ -213,3 +213,24 @@ export function estimateDisplay(result: PrebookingEstimate) {
   )
   return { estimateFacts, otherIssues }
 }
+
+export function unresolvedEligibilityLabel(result: PrebookingEstimate): string {
+  if (result.coverage.message.includes('AAA 72')) return 'Member ID rejected'
+  if (result.required_patient_identity_fields?.length) return 'Patient name required'
+  switch (result.recovery_reason) {
+    case 'payer_route':
+      return 'Payer route unresolved'
+    case 'provider_access':
+      return 'Payer access blocked'
+    case 'birth_date_mismatch':
+      return 'Birth date mismatch'
+    case 'payer_unavailable':
+      return 'Payer service unavailable'
+    case 'retained_receipt_conflict':
+      return 'Conflicting payer responses'
+    default:
+      return result.coverage.status === 'payer_rejected'
+        ? 'Insurer rejected inquiry'
+        : 'Awaiting applicable payer response'
+  }
+}

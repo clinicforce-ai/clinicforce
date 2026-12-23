@@ -14,7 +14,7 @@ from app.insurance import prebooking_runtime, prebooking_transactions, prebookin
 from app.core import clinic_store
 from app.logs.collection_audit import collection_event
 from app.insurance import (commercial, identity, prebooking, prebooking_271, prebooking_agent,
-                           prebooking_card_evidence, prebooking_diagnostics, prebooking_discovery, prebooking_ecw, prebooking_identity, prebooking_knowledge,
+                           prebooking_card_evidence, prebooking_diagnostics, prebooking_discovery, prebooking_ecw, prebooking_identity, prebooking_knowledge, prebooking_member_correction,
                            prebooking_requirements, stedi_payers)
 from app.insurance.prebooking_discovery import recover_policy as discover
 from app.insurance.prebooking_identity_correction import normalize_member
@@ -192,7 +192,7 @@ async def recover(client, details: dict, trial_details: dict, payer: dict, provi
                   service_date: str, today: str, inquiry_date: str | None, origin_ip_chain: str | None,
                   trial_coverage: str, discovery_used: bool, can_read_clinic_identity: bool,
                   staff_check: bool, on_start: Callable[[], None],
-                  provider_context: dict | None = None, prior_identity=None):
+                  provider_context: dict | None = None, prior_identity=None, owner_id: str | None = None):
     payload = payload_of(response)
     failure = failure_kind(response)
     attempted = [prebooking.request_body(details, payer, provider or {"npi": ""}, service_date=inquiry_date)]
@@ -383,12 +383,12 @@ async def recover(client, details: dict, trial_details: dict, payer: dict, provi
         alternate = await prebooking_patient_route.recovery_candidate(practice_id, details, payer, api_key,
             rendering_npi, billing_npi, service_date, budget=budget, allow_pattern="79" in codes(payload),
             confirm_birth_date=can_correct and codes(payload) == {"71"})
+        if not alternate and owner_id and codes(payload) == {"72"}:
+            alternate = await prebooking_member_correction.recover(practice_id, owner_id, details, payer, provider, api_key, service_date)
         if not alternate:
             return None
         candidate, route = alternate
         if prebooking_requirements.same_route(route, payer):
-            # Exact prior identity is useful even when the selected payer was
-            # correct. Preserve the recovered names if a fresh payer check fails.
             if not all(candidate.get(field) for field in ("given_name", "family_name")) or not preserve_identity(prebooking_identity.Resolution("matched", prebooking_identity._projection(candidate),
                                                                     retained_payer_identity=True)):
                 return None

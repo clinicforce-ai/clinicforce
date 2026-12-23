@@ -271,7 +271,7 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
             api_key=api_key, service_date=service_date, today=today, inquiry_date=inquiry_date,
             origin_ip_chain=chain, trial_coverage=trial_coverage, discovery_used=discovery_used,
             can_read_clinic_identity=not patient_self_service, provider_context=context, prior_identity=identity_resolution,
-            staff_check=not patient_self_service,
+            staff_check=not patient_self_service, owner_id=staff.get("id"),
             on_start=lambda: prebooking_progress.publish("recovering_eligibility"))
         if isinstance(recovered, tuple):
             details, payer, provider, response = recovered
