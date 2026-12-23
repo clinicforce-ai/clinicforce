@@ -89,17 +89,24 @@ def _model_ncs_count(reason: str) -> int | None:
         return None
     count, quote = proposals[0].get('count'), proposals[0].get('quote')
     if (type(count) is not int or not 1 <= count <= 99 or not isinstance(quote, str) or not quote
-            or quote not in reason or not re.search(r'\b(?:NCS|nerve[ -]?conduction)\b', quote, re.I)
+            or quote not in reason or not re.search(r'\b(?:NCS|nerve[ -]?conduction)\b', reason, re.I)
             or re.search(cpt_rules._UNCERTAIN_COUNT, reason, re.I)
             or re.search(r'\b\d+\s*(?:[-–]|to|or)\s*\d+\b', quote, re.I)):
         return None
     # The evidence must bind an exact number to studies, never to another quantity.
     explicit_counts = cpt_rules.documented_ncs_study_counts(quote)
     if not explicit_counts:
-        if re.search(r'\b(?:needle|EMG|electromyograph\w*)\b', quote, re.I):
+        # A natural-language quote may say only “four studies” following a
+        # separate NCS sentence. Accept it only when the entire reason identifies
+        # NCS and no competing test or different study count is mentioned.
+        if re.search(r'\b(?:needle|EMG|electromyograph\w*|MRI|CT|EEG|ultrasound|imaging|biopsy)\b', reason, re.I):
             return None
-        matches = re.findall(rf'\b({cpt_rules._COUNT_TOKEN})\s+stud(?:y|ies)\b', quote, re.I)
+        pattern = rf'\b({cpt_rules._COUNT_TOKEN})\s+stud(?:y|ies)\b'
+        matches = re.findall(pattern, quote, re.I)
+        all_counts = re.findall(pattern, reason, re.I)
         explicit_counts = {int(value) if value.isdigit() else cpt_rules._COUNT_WORDS[value.lower()] for value in matches}
+        if len(all_counts) != 1:
+            return None
     return count if explicit_counts == {count} else None
 
 

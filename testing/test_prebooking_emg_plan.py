@@ -169,7 +169,7 @@ def test_ncs_model_extracts_count_but_not_cpt_or_needle_units():
     with patch('app.insurance.cpt_policy.load', return_value=POLICY), patch.object(
             prebooking_emg_plan.boto3, 'client') as client:
         client.return_value.converse.return_value = {'output': {'message': {'content': [{'toolUse': {
-            'name': 'extract_planned_ncs_count', 'input': {'count': 4, 'quote': reason}}}]}}}
+            'name': 'extract_planned_ncs_count', 'input': {'count': 4, 'quote': 'Total of four studies'}}}]}}}
         result = prebooking_bootstrap.plan(reason, 'new', 'synthetic')
     assert selected(result) == [{'code': '95908', 'units': 1}]
     assert result['planning']['source'] == 'bedrock_extracted'
