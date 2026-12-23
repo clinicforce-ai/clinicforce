@@ -298,7 +298,7 @@ def evaluate(payload: dict, details: dict, service_date: str) -> dict:
                  for key in ("code", "errorCode", "industryCode")}
         messages = {
             "71": "The insurer rejected the birth date. Check the patient’s birth date and member ID.",
-            "72": "The insurer rejected the member ID. Check the full ID and prefix on the insurance card, then try again.",
+            "72": "The insurer rejected the member ID (AAA 72). No matching coverage was returned.",
             "73": "The insurer rejected the subscriber name.",
             "75": "The insurer could not find the subscriber. Check the insurer and member ID on the current card.",
             "62": "The insurer could not check coverage for the requested service date. Try again closer to the visit.",
@@ -393,6 +393,8 @@ def provisional_scope(reason: str, source: str | None, selected: list[dict] | No
             drug = prebooking_clinical_plan.documented_drug(reason)
             if not (source == "front_desk_correction" and selected_drugs) and (not drug or drug[1] is None):
                 return True
+    if source == "bedrock_extracted":
+        return False  # prepare_request revalidates this source from the reason before pricing.
     if source == "front_desk_correction" and selected:
         return False
     if source in {'bedrock_provisional', 'clinic_scenario'}:

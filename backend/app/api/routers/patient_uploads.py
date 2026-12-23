@@ -298,7 +298,7 @@ async def card_recovery_status(link_id: UUID, request: Request):
 
 
 @router.post("/api/staff/prebooking/card-recovery/{link_id}/identity", response_model=PrebookingRecoveryStatus,
-             description="Continue the same owner-bound Medicare estimate by supplying only its missing beneficiary name fields after electronic identity recovery. No card, DOB re-entry, patient record or new estimate is required. The corrected request resumes the existing agent workflow. Identical retries read the same continuation status.")
+             description="Continue the same owner-bound estimate by supplying only its missing patient name fields after electronic identity recovery. No card, DOB re-entry, patient record or new estimate is required. The corrected request resumes the existing agent workflow. Identical retries read the same continuation status.")
 async def staff_prebooking_name_answer(link_id: UUID, value: PrebookingNameAnswer, request: Request,
                                        background_tasks: BackgroundTasks):
     actor = await staff.require_staff(request)

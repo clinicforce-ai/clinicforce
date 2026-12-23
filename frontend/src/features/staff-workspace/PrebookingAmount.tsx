@@ -85,9 +85,11 @@ export default function PrebookingAmount({
     >
       <span>{label}</span>
       <strong>
-        {amount != null && Number.isFinite(amount)
-          ? currency.format(amount / 100)
-          : 'Check did not return a collection decision'}
+        {collectionBasis === 'eligibility_unresolved'
+          ? 'Coverage unverified'
+          : amount != null && Number.isFinite(amount)
+            ? currency.format(amount / 100)
+            : 'Check did not return a collection decision'}
       </strong>
       {staffDecisionLabel ? (
         <span

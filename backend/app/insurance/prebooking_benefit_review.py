@@ -262,7 +262,7 @@ def mark_unresolved_eligibility(result: dict) -> bool:
         return False
     collection.update(amount_cents=0, basis="eligibility_inactive" if coverage.get("status") == "inactive_today" else "eligibility_unresolved", decision="hold",
                       estimated_patient_responsibility_cents=None,
-                      reason="Hold collection at $0 until current applicable coverage can be established; patient responsibility is unknown. " +
+                      reason="Withhold collection until current applicable coverage can be established. Patient responsibility is unknown. " +
                           (coverage.get("message") or "Coverage is unresolved."))
     result.update(estimate_status="needs_review", patient_min_cents=None, patient_max_cents=None)
     return True
@@ -276,6 +276,29 @@ def eligibility_recovery_details(details: dict) -> dict:
             and not (details.get("given_name") and details.get("family_name"))):
         outcomes.setdefault("discovery", "verified_demographics_required")
     return outcomes
+
+
+def missing_identity_names(details: dict, failure: str) -> list[str]:
+    """Request only the names still absent after applicable electronic searches."""
+    if (not details.get("member_id") or not details.get("birth_date")
+            or failure not in {"identity_not_found", "identity_source_unavailable", "patient_identity", "payer_route"}
+            or details.get("_prebooking_identity_recovery_outcome") == "conflict"
+            or details.get("_prebooking_payer_identity_conflict")):
+        return []
+    return [field for field in ("given_name", "family_name") if not details.get(field)]
+
+
+def patient_identity_question_fields(details: dict, failure: str, coverage: dict, payload: dict, patient_self_service: bool) -> dict:
+    from app.insurance import prebooking_rejections
+
+    active = coverage["status"] == "active_today"
+    offer = not patient_self_service and not active and (coverage["status"] == "inactive_today" or needs_patient_card(details, failure))
+    names = missing_identity_names(details, failure) if offer else []
+    question = ("Enter the missing patient name to continue insurance discovery. A card upload is optional." if names else
+                "Which insurer and member ID are printed on your current insurance card?" if not active and (
+                    coverage["status"] == "inactive_today" or not details["member_id"] or
+                    prebooking_rejections.codes(payload) & prebooking_rejections.IDENTITY_CODES and needs_patient_card(details, failure)) else None)
+    return {"offer_patient_card": offer, "patient_question": question, "required_patient_identity_fields": names}
 
 
 def needs_patient_card(details: dict, failure: str) -> bool:

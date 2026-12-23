@@ -112,13 +112,27 @@ def selected_context(contexts: list[dict], context_id: str | None, service_date:
 async def _initial_visit(details: dict, practice_id: str, planning_source: str | None, planner, clinic_today):
     planning_provisional = prebooking.provisional_scope(details['reason'], planning_source, details.get('selected_services'))
     try:
+        if planning_source == "bedrock_extracted":
+            raise prebooking.ServicePlanNeedsRebuild("Revalidate the extracted NCS count from the visit reason.")
         if not details["selected_services"]:
             raise prebooking.ServicePlanNeedsRebuild("What type of visit or test is planned?")
         lines = prebooking.validate_services(details["selected_services"], details["visit_type"], details["reason"])
-        stated_ncs = cpt_rules.documented_ncs_code(details["reason"])
-        if (stated_ncs and planning_source != "front_desk_correction" and not details.get("planning_resume_job_id")
-                and any(line["code"] in cpt_rules.NCS_CODES and line["code"] != stated_ncs for line in lines)):
-            raise prebooking.ServicePlanNeedsRebuild("The automatic nerve level must match the stated study count.")
+        correction = re.search(r"(?:^|\n)Front desk confirmed (\d{1,2}) NCS studies are planned\.\s*$", details["reason"])
+        if correction and planning_source == "front_desk_correction":
+            stated_ncs = cpt_rules.ncs_code_for_study_count(int(correction[1]))
+            if stated_ncs and any(line["code"] in cpt_rules.NCS_CODES and line["code"] != stated_ncs for line in lines):
+                policy = await run_in_threadpool(cpt_policy.load, practice_id)
+                if not cpt_policy.allowed(policy, stated_ncs):
+                    raise prebooking.ServiceUnitsNeedConfirmation("The corrected nerve-study level is outside the clinic planning catalog.")
+                corrected = [{**row, "code": stated_ncs, "units": 1} if row["code"] in cpt_rules.NCS_CODES else row
+                             for row in details["selected_services"]]
+                lines = prebooking.validate_services(corrected, details["visit_type"], details["reason"])
+        elif planning_source != "front_desk_correction":
+            stated_ncs = cpt_rules.documented_ncs_code(details["reason"])
+            if (len(cpt_rules.documented_ncs_choices(details["reason"])) > 1
+                    or len(cpt_rules.documented_ncs_study_counts(details["reason"])) > 1
+                    or stated_ncs and any(line["code"] in cpt_rules.NCS_CODES and line["code"] != stated_ncs for line in lines)):
+                raise prebooking.ServicePlanNeedsRebuild("The automatic nerve level must match the stated study count.")
         if (prebooking_clinical_plan.intent(details["reason"])
                 and all(visit_estimate.clinical_group(line["code"]) == "visit" for line in lines)):
             raise prebooking.ServicePlanNeedsRebuild("Which planned procedure is being estimated?")

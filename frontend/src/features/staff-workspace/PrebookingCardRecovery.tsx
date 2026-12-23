@@ -42,11 +42,13 @@ export default function PrebookingCardRecovery({
   onEstimate,
   nameRequirement,
   requiredNames = [],
+  medicare = false,
 }: {
   recovery: NonNullable<PrebookingEstimate['card_recovery']>
   onEstimate: (estimate: PrebookingEstimate) => void
   nameRequirement?: string
   requiredNames?: NonNullable<PrebookingEstimate['required_patient_identity_fields']>
+  medicare?: boolean
 }) {
   const [state, setState] = useState<keyof typeof messages>('awaiting_card')
   const [copied, setCopied] = useState(false)
@@ -167,7 +169,9 @@ export default function PrebookingCardRecovery({
       </h2>
       <p role="status">
         {askForName
-          ? 'Medicare requires the missing name before verifying coverage and the deductible. Enter the details as printed on the Medicare card. A card upload is optional. ClinicForce will continue this estimate automatically.'
+          ? medicare
+            ? 'Medicare requires the missing name before verifying coverage and the deductible. Enter the patient’s name. A card upload is optional. ClinicForce will continue this estimate automatically.'
+            : 'The payer could not identify the patient using the member ID and birth date. Enter the patient’s name. A card upload is optional. ClinicForce will continue insurance discovery and this estimate automatically.'
           : messages[state]}
       </p>
       {askForName && (

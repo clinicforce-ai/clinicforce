@@ -61,7 +61,11 @@ def build(reason: str, visit_type: str, suggestions: dict, policy: dict | None =
         choices = sorted(code for code in cpt_rules.NCS_CODES if cpt_policy.allowed(policy, code))
         if choices:
             groups.append({"label": "Nerve-conduction study count", "description":
-                           "One provisional level is selected. Adjust the study-count slider when the planned count is known.",
+                           ("One provisional level is selected. Adjust the study-count slider when the planned count is known."
+                            if not scenario.get("ncs_study_count") and scenario.get("source") in {"clinic_scenario", "bedrock_provisional"}
+                            else f"{scenario['ncs_study_count']} planned nerve-conduction studies. Adjust the count if the visit plan changes."
+                            if scenario.get("ncs_study_count") else "The stated nerve-conduction CPT is selected. Adjust the count if the visit plan changes."
+                            if ncs else "Choose the planned nerve-conduction count when known."),
                            "selection_mode": "single", "codes": [{"code": code,
                            "label": f"NCS · {cpt_rules.NCS_STUDY_RANGES[code]} studies",
                            "reason": "One study-count level for the planned NCS service.",
@@ -123,6 +127,10 @@ def build(reason: str, visit_type: str, suggestions: dict, policy: dict | None =
                                      "default_units": 1} for code in codes]})
     return {"groups": groups, "notes": [str(note)[:500] for note in (suggestions.get("notes") or [])[:5]],
             "message": "ClinicForce selected a provisional EMG/NCS cost scenario; confirm any assumptions before final coding."
+            if scenario and scenario['kind'] == 'emg_ncs' and scenario.get("source") in {"clinic_scenario", "bedrock_provisional"} else
+            "The planned EMG/NCS scope needs a clinical detail before pricing."
+            if scenario and scenario['kind'] == 'emg_ncs' and scenario.get("source") == "question" else
+            "ClinicForce selected the planned EMG/NCS services from the visit reason."
             if scenario and scenario['kind'] == 'emg_ncs' else
             "Describe the planned visit or testing before ClinicForce checks its price."
             if scenario and scenario['kind'] == 'unknown' else

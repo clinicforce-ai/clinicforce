@@ -22,7 +22,8 @@ from app.logs import collection_audit
 SCAN_SECONDS = 15
 
 
-def begin(actor: dict, clinic: dict, value: PrebookingEstimateRequest, payer: dict) -> dict:
+def begin(actor: dict, clinic: dict, value: PrebookingEstimateRequest, payer: dict,
+          required_names: list[str] | None = None) -> dict:
     intake_links_store.check_rate(actor["id"], actor["practice_id"], "staff-prebooking-card")
     request = value.model_dump(mode="json")
     request.pop("planning_resume_job_id", None)  # The secure card link has its own continuation scope.
@@ -30,7 +31,7 @@ def begin(actor: dict, clinic: dict, value: PrebookingEstimateRequest, payer: di
     if payer.get("stediId") and payer.get("displayName"):
         request["insurer_text"] = payer["displayName"]
     request["member_id"] = prebooking_requirements.normalize_member(request, payer)["member_id"]
-    row, code = intake_links_store.create_link(clinic, actor, prebooking_request=request)
+    row, code = intake_links_store.create_link(clinic, actor, prebooking_request=request, prebooking_required_names=required_names)
     return {"link_id": row["id"], "url": f"{PUBLIC_BASE_URL.rstrip('/')}/{quote(row['clinic_code'])}/{code}"}
 
 
@@ -46,7 +47,7 @@ async def attach(answer: dict, actor: dict, clinic: dict | None, value: Prebooki
               "subscriber_family_name", "subscriber_birth_date")
     corrected = value.model_copy(update={key: details[key] for key in fields if details.get(key)})
     try:
-        answer["card_recovery"] = await run_in_threadpool(begin, actor, clinic, corrected, payer)
+        answer["card_recovery"] = await run_in_threadpool(begin, actor, clinic, corrected, payer, answer.get("required_patient_identity_fields"))
     except (DatabaseError, intake_links_store.UploadLinkError, KeyError, ValueError, RuntimeError):
         collection_audit.collection_event("prebooking_card_resume", stage="link_creation", outcome="source_unavailable")
         from app.insurance import prebooking_runtime
@@ -78,7 +79,7 @@ def retry_link(job_id: str, actor: dict) -> dict:
         value = PrebookingEstimateRequest.model_validate(pending["request"])
         if actor.get("role") != "admin" and value.billing_protection:
             value = value.model_copy(update={"billing_protection": None})
-        link = begin(actor, clinic, value, pending["payer"])
+        link = begin(actor, clinic, value, pending["payer"], result.get("required_patient_identity_fields"))
         result["card_recovery"] = link
         result.pop("card_link_retry_token", None)
         checkpoint.pop("card_link_retry_context", None)

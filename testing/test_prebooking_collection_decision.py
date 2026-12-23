@@ -78,9 +78,9 @@ def test_medicare_missing_identity_asks_only_for_missing_names(first, last, expe
     ("JDNSN", "1AA1AA1AA11", "Example", "Patient", "identity_not_found"),
     ("JDNSN", "", "", "", "identity_not_found"),
     ("JDNSN", "1AA1AA1AA11", "", "", "provider_access"),
-    ("EXAMPLE", "SYNTHETIC", "", "", "identity_not_found"),
+    ("EXAMPLE", "SYNTHETIC", "", "", "provider_access"),
 ])
-def test_only_original_medicare_name_dependency_requests_prominent_name_fields(payer, member, first, last, reason):
+def test_inapplicable_name_dependency_does_not_request_prominent_name_fields(payer, member, first, last, reason):
     from app.insurance import prebooking_unavailable
 
     result = prebooking_unavailable.result("primary", {"member_id": member, "birth_date": "1970-01-01",
@@ -375,3 +375,14 @@ def test_pending_protection_or_coverage_keeps_modeled_share_separate_from_comple
     assert result['collection']['estimated_patient_responsibility_cents'] is None
     assert result['estimate_status'] == 'conditional'
     assert result['patient_min_cents'] == result['patient_max_cents'] == 30499
+
+
+def test_commercial_missing_identity_requests_name_without_card():
+    from app.insurance import prebooking_unavailable
+    result = prebooking_unavailable.result('primary', {'member_id': 'EXAMPLE', 'birth_date': '1970-01-01',
+        'given_name': '', 'family_name': '', 'offer_patient_card': True},
+        {'stediId': 'EXAMPLE', 'displayName': 'Example Insurer'}, '2026-12-30', [],
+        'The payer rejected the inquiry.', recovery_reason='patient_identity')
+    assert result['required_patient_identity_fields'] == ['given_name', 'family_name']
+    assert 'A card upload is optional' in result['patient_question']
+    assert result['collection']['estimated_patient_responsibility_cents'] is None

@@ -198,3 +198,21 @@ def test_staff_inline_name_endpoint_continues_original_workflow_and_reuses_resul
     assert scope['prebooking_resume_link'] == link_id and scope.get('prebooking_verified_card') is None
     assert scope['origin_ip_chain'] == '203.0.113.1'
     assert intake_links_store.owned_request(link_id, actor['practice_id'])['intake_id'] is None
+
+
+def test_staff_commercial_name_dependency_resumes_without_card(card_link):
+    actor, _, _ = card_link
+    clinic = clinic_store.get_for_practice(actor['practice_id'], actor['practice_name'])
+    request = {'birth_date': '1980-01-01', 'payer_id': 'QDTRP', 'insurer_text': 'Example Insurance',
+        'member_id': 'SYNTHETIC', 'given_name': '', 'family_name': '', 'relationship': 'self',
+        'service_date': '2026-12-30', 'selected_services': [{'code': '95907', 'units': 1}]}
+    unrestricted, _ = intake_links_store.create_link(clinic, actor, prebooking_request=request)
+    names = {'given_name': 'Jane', 'family_name': 'Example'}
+    with pytest.raises(intake_links_store.UploadLinkError):
+        card.submit_staff_names(unrestricted['id'], actor, names, None)
+    link, _ = intake_links_store.create_link(clinic, actor, prebooking_request=request,
+        prebooking_required_names=['given_name', 'family_name'])
+    row, created = card.submit_staff_names(link['id'], actor, names, None)
+    assert created and row['prebooking_resume']['request'] == {**request, **names}
+    assert row['status'] == 'revoked' and row['intake_id'] is None
+    assert not card.submit_staff_names(link['id'], actor, names, None)[1]

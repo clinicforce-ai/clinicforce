@@ -54,7 +54,7 @@ def claim(row: dict, *, durable: bool = False) -> bool:
 
 
 def submit_staff_names(link_id: str, actor: dict, names: dict, origin_ip_chain: str | None) -> tuple[dict, bool]:
-    """Atomically consume the owner-bound patient link for missing Medicare names.
+    """Atomically consume the owner-bound patient link for missing patient names.
 
     This is a staff correction, not a patient upload: no intake, card, consent
     or patient record is manufactured. Revoking the public link prevents a
@@ -78,13 +78,16 @@ def submit_staff_names(link_id: str, actor: dict, names: dict, origin_ip_chain: 
             raise intake_links_store.UploadLinkError('Estimate is no longer awaiting names.', 409)
         request = job.get('request') or {}
         payer = {'stediId': request.get('payer_id')}
-        missing = set(prebooking_requirements.missing(request, payer))
-        if (not stedi_payers.original_medicare_route(payer) or not missing
-                or missing - {'given_name', 'family_name'}):
-            raise intake_links_store.UploadLinkError('This estimate does not require Medicare beneficiary names.', 422)
+        if stedi_payers.original_medicare_route(payer):
+            missing = set(prebooking_requirements.missing(request, payer))
+        else:
+            missing = set(job.get('required_identity_fields') or [])
+        if (not missing or missing - {'given_name', 'family_name'}
+                or any(request.get(field) for field in missing)):
+            raise intake_links_store.UploadLinkError('This estimate does not require missing patient names.', 422)
         if (set(names) != missing or any(not isinstance(name, str) or not name.strip() or len(name) > 100
                                         or any(ord(char) < 32 for char in name) for name in names.values())):
-            raise intake_links_store.UploadLinkError('Enter the missing beneficiary name exactly as printed on the Medicare card.', 422)
+            raise intake_links_store.UploadLinkError('Enter the missing patient name exactly as provided by the patient.', 422)
         corrected = {**request, **{field: name.strip() for field, name in names.items()}}
         continuation = {**job, 'request': corrected, 'state': 'checking', 'input_source': 'staff_names',
                         'started_at': datetime.now(timezone.utc).isoformat(), 'claim_token': str(uuid4()),

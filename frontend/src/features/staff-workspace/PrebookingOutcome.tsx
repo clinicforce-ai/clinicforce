@@ -67,7 +67,7 @@ function CardLinkUnavailable({
             I need the patient’s {nameRequirement}
           </h2>
           <p>
-            Medicare requires the missing name before verifying coverage and the deductible. A card
+            ClinicForce needs the missing name to continue coverage and benefit verification. A card
             upload is optional.
           </p>
         </>
@@ -104,7 +104,7 @@ export default function PrebookingOutcome(props: Props) {
   const nameRequirement =
     result?.collection.basis === 'eligibility_unresolved' &&
     !result.recovery_pending &&
-    result.eligibility_verification === 'unverified' &&
+    ['unverified', 'rejected'].includes(result.eligibility_verification ?? '') &&
     requiredNames.length
       ? requiredNames.length === 2
         ? 'first name and surname'
@@ -119,6 +119,9 @@ export default function PrebookingOutcome(props: Props) {
       onEstimate={props.onEstimate}
       nameRequirement={nameRequirement}
       requiredNames={requiredNames}
+      medicare={Boolean(
+        result.original_medicare || /^Medicare|^Original Medicare/i.test(result.payer),
+      )}
     />
   ) : result?.offer_patient_card ? (
     <CardLinkUnavailable

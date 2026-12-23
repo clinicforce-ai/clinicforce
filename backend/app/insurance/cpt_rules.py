@@ -63,22 +63,35 @@ _COUNT_WORDS = dict(zip(
     range(1, 21)))
 
 
-def documented_ncs_choices(reason: str) -> set[str]:
-    """Recognize exact current study counts and explicitly planned nerve codes."""
-    result = planned_cpt_codes(reason) & NCS_CODES
-    pattern = r"\b(\d{1,2}|" + "|".join(_COUNT_WORDS) + r")\s+(?:nerve[ -]?conduction|ncs)\s+stud(?:y|ies)\b"
+def ncs_code_for_study_count(count: int) -> str | None:
+    """One NCS CPT level per encounter; the count never becomes billing units."""
+    return str(95907 + min((count - 1) // 2, 6)) if type(count) is int and count > 0 else None
+
+
+_COUNT_TOKEN = r"(?:\d{1,2}|" + "|".join(_COUNT_WORDS) + r")"
+_UNCERTAIN_COUNT = r"\b(?:possible|consider|history|prior|previous|up to|at least|about|approximately|between|no|not|without|if)\b"
+
+
+def documented_ncs_study_counts(reason: str) -> set[int]:
+    """Extract stated study counts independently of limb, needle or unit quantities."""
+    result = set()
+    pattern = rf"\b({_COUNT_TOKEN})\s+(?:nerve[ -]?conduction|ncs)\s+stud(?:y|ies)\b"
     for clause in re.split(r"[.;\n]", reason):
         for match in re.finditer(pattern, clause, re.I):
             before = clause[:match.start()]
-            if re.search(r"\b(?:possible|consider|history|prior|previous|up to|at least|about|approximately|between)\b", before, re.I):
-                continue
-            if re.search(r"\b(?:to|or)\s*$|[-–]\s*$", before, re.I):
+            if re.search(_UNCERTAIN_COUNT, before, re.I) or re.search(r"\b(?:to|or)\s*$|[-–]\s*$", before, re.I):
                 continue
             value = match[1].lower()
             count = int(value) if value.isdigit() else _COUNT_WORDS[value]
             if count > 0:
-                result.add(str(95907 + min((count - 1) // 2, 6)))
+                result.add(count)
     return result
+
+
+def documented_ncs_choices(reason: str) -> set[str]:
+    """Recognize exact current study counts and explicitly planned nerve codes."""
+    return (planned_cpt_codes(reason) & NCS_CODES) | {
+        ncs_code_for_study_count(count) for count in documented_ncs_study_counts(reason)}
 
 
 def documented_ncs_code(reason: str) -> str | None:
