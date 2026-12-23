@@ -6,13 +6,10 @@ import {
   isPrebookingRateReference,
   issueText,
   estimateDisplay,
+  formatPrebookingMoney as money,
 } from './prebookingHints'
 import PrebookingPayerAnswers from './PrebookingPayerAnswers'
-
-const money = (cents: number | null | undefined) =>
-  cents == null
-    ? 'Not calculated'
-    : new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(cents / 100)
+import PrebookingServiceRows from './PrebookingServiceRows'
 
 const recoveryLabels: Record<string, { label: string; outcomes: Record<string, string> }> = {
   route: {
@@ -229,7 +226,8 @@ export default function StaffPrebookingResult({
           </div>
           <div className="prebooking-cost-card is-patient">
             <span>
-              {result.estimate_status === 'conditional'
+              {result.estimate_status === 'conditional' &&
+              result.patient_min_cents !== result.patient_max_cents
                 ? 'Conditional patient share estimate'
                 : 'Estimated patient responsibility'}
             </span>
@@ -239,14 +237,14 @@ export default function StaffPrebookingResult({
                 ? 'Any self-pay amount requires an explicit patient election.'
                 : patient
                   ? result.estimate_status === 'conditional'
-                    ? 'Modeled share before verified payments. Final liability depends on the remaining benefit evidence and claim adjudication.'
+                    ? 'Estimated share using the approved fee and available benefits.'
                     : 'Estimated insured share before verified payments.'
                   : estimateFacts.map((fact) => fact.label).join(' · ')}
             </small>
           </div>
         </div>
       )}
-      {!unresolvedEligibility && !priced && !serviceExcluded && (
+      {!unresolvedEligibility && !priced && !serviceExcluded && estimateFacts.length > 0 && (
         <div className="prebooking-unavailable" role="note">
           <strong>Remaining estimate limitation</strong>
           {estimateFacts.map((fact) => (
@@ -421,61 +419,11 @@ export default function StaffPrebookingResult({
           <BenefitTerms terms={result.benefits} network={result.network_status} />
         </section>
       )}
-      {result.lines.length > 0 && (
-        <section aria-labelledby="prebooking-services-title">
-          <h3 id="prebooking-services-title">Services included in this estimate</h3>
-          <div className="prebooking-service-list">
-            {result.lines.map((line) => (
-              <article className="prebooking-service-row" key={line.code}>
-                <div className="prebooking-service-name">
-                  <strong>
-                    {labels.get(line.code) ||
-                      (line.role === 'visit' ? 'Office visit' : 'Possible procedure or test')}
-                  </strong>
-                  <span className="prebooking-code-reference">
-                    CPT {line.code} × {line.units}
-                  </span>
-                </div>
-                <div>
-                  <span>
-                    {isPrebookingRateReference(line.rate_basis) ? 'Reference fee' : 'Allowed cost'}
-                  </span>
-                  <strong>{money(line.allowed_cents)}</strong>
-                </div>
-                <div>
-                  <span>
-                    {result.estimate_status === 'conditional'
-                      ? 'Modeled patient share'
-                      : 'Patient share'}
-                  </span>
-                  <strong>
-                    {line.modeled_patient_min_cents != null &&
-                    line.modeled_patient_max_cents != null
-                      ? `${money(line.modeled_patient_min_cents)}–${money(line.modeled_patient_max_cents)}`
-                      : money(line.patient_cents)}
-                  </strong>
-                </div>
-                <small className="prebooking-rate-source">
-                  {line.rate_source
-                    ? `${isPrebookingRateReference(line.rate_basis) ? 'Estimation reference' : 'Rate source'}: ${line.rate_source}`
-                    : 'No matched contract rate'}
-                </small>
-                {(line.issues.length > 0 || line.conditions.length > 0) && (
-                  <ul className="prebooking-line-issues">
-                    {[...line.issues, ...line.conditions].map((issue, index) => (
-                      <li key={index}>{issueText(issue)}</li>
-                    ))}
-                  </ul>
-                )}
-                <details className="prebooking-line-benefits">
-                  <summary>Service benefits</summary>
-                  <BenefitTerms terms={line.benefits} network={result.network_status} />
-                </details>
-              </article>
-            ))}
-          </div>
-        </section>
-      )}
+      <PrebookingServiceRows
+        result={result}
+        labels={labels}
+        summaryIssues={result.coverage.status === 'active_today' ? otherIssues : []}
+      />
       {result.coverage.status === 'active_today' && otherIssues.length > 0 && (
         <section className="prebooking-review" aria-labelledby="prebooking-review-title">
           <h3 id="prebooking-review-title">Other limits of this estimate</h3>
@@ -486,15 +434,15 @@ export default function StaffPrebookingResult({
           </ul>
         </section>
       )}
-      {result.estimate_status === 'conditional' && (
-        <p className="staff-small staff-muted">
-          {result.lines.some(
-            (line) => line.benefits.deductible_default_source === 'clinic_in_network_policy',
-          )
-            ? 'The payer did not specify deductible applicability. The clinic’s in-network deductible assumption was used.'
-            : 'Benefit or approval conditions may change the final amount.'}
-        </p>
-      )}
+      {result.estimate_status === 'conditional' &&
+        result.lines.some(
+          (line) => line.benefits.deductible_default_source === 'clinic_in_network_policy',
+        ) && (
+          <p className="staff-small staff-muted">
+            The payer did not specify deductible applicability. The clinic’s in-network deductible
+            assumption was used.
+          </p>
+        )}
     </section>
   )
 }

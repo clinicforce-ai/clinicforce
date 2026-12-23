@@ -173,8 +173,47 @@ def collection_amount(scenario: dict, selected: list[dict]) -> dict | None:
                          "minimum_cents": scenario["minimum_cents"], "maximum_cents": scenario["maximum_cents"]}}
 
 
+def project_fixed_office_reference(estimate: dict) -> None:
+    """Complete the office estimate from an approved fee and a supported fixed copay."""
+    from app.insurance.prebooking_reference_pricing import total_for_verified_coverage
+
+    scope = estimate.get("_pricing_scope") or {}
+    benefits, rows = scope.get("benefits") or {}, scope.get("priced_rows") or {}
+    lines, collection = estimate.get("lines") or [], estimate.get("collection") or {}
+    amount = collection.get("amount_cents")
+    if (estimate.get("patient_min_cents") is not None or set(estimate.get("financial_gaps") or []) != {"clinic_rate"}
+            or collection.get("basis") != "office_copay" or type(amount) is not int or amount <= 0
+            or estimate.get("collection_blocker") or len(lines) != 1 or len(rows) != 1
+            or estimate.get("network_status") != "in_network" or lines[0].get("role") != "visit"
+            or not identity.patient_benefits_bound(scope.get("comparison"))
+            or not network_participation.verified_in_network(benefits)
+            or any(estimate.get(key) for key in ("qmb_protected", "cost_share_protected", "original_medicare"))
+            or any(benefits.get(key) for key in ("has_secondary", "reported_secondary_payer", "resolved_secondary"))):
+        return
+    row_id, row = next(iter(rows.items()))
+    terms = row.get("benefits") or {}
+    line = lines[0]
+    copay, remaining, fee = terms.get("copay_cents"), terms.get("oop_remaining_cents"), estimate.get("allowed_total_cents")
+    if (set((scope.get("review") or {}).get("selected_ids") or []) != {row_id}
+            or row.get("code") != line.get("code") or row.get("units") != 1 or line.get("units") != 1
+            or row.get("modifiers") or row.get("conditions") or row.get("allowed_cents") != line.get("allowed_cents")
+            or type(fee) is not int or line.get("allowed_cents") != fee
+            or total_for_verified_coverage([row], rows, benefits, True) != fee
+            or terms.get("active") is not True or terms.get("deductible_applies") is not False
+                and terms.get("deductible_remaining_cents") != 0
+            or str(terms.get("coinsurance_percent")) not in {"0", "0.0", "0.00"}
+            or type(copay) is not int or type(remaining) is not int or not 0 < amount <= copay <= min(fee, remaining)
+            or any(terms.get(key) for key in ("source_errors", "oop_remaining_conflict_ids", "unresolved_limit_ids",
+                "diagnosis_unverified_ids", "separate_copay_limit", "has_secondary", "reported_secondary_payer"))):
+        return
+    estimate.update(estimate_status="conditional", patient_min_cents=copay, patient_max_cents=copay,
+                    plan_total_cents=None, financial_gaps=[])
+    line["patient_cents"] = copay
+
+
 def project_conditional_range(estimate: dict) -> None:
     """Expose a whole selected-service model without turning it into liability."""
+    project_fixed_office_reference(estimate)
     scope = estimate.get("_pricing_scope") or {}
     benefits, lines = scope.get("benefits") or {}, estimate.get("lines") or []
     candidates = scope.get("arrival_scenarios") or []
