@@ -211,9 +211,59 @@ def project_fixed_office_reference(estimate: dict) -> None:
     line["patient_cents"] = copay
 
 
+def project_fixed_diagnostic_reference(estimate: dict) -> None:
+    """Complete an invariant diagnostic copay when either returned household cap is nonbinding."""
+    from app.insurance import cpt_rules, prebooking_evidence
+    from app.insurance.prebooking_reference_pricing import total_for_verified_coverage
+
+    scope = estimate.get("_pricing_scope") or {}
+    benefits, rows = scope.get("benefits") or {}, scope.get("priced_rows") or {}
+    lines, collection = estimate.get("lines") or [], estimate.get("collection") or {}
+    amount, fee = collection.get("amount_cents"), estimate.get("allowed_total_cents")
+    if (estimate.get("patient_min_cents") is not None or set(estimate.get("financial_gaps") or []) != {"out_of_pocket"}
+            or collection.get("basis") != "diagnostic_day_copay" or type(amount) is not int or type(fee) is not int
+            or not 0 < amount <= fee or len(lines) != 1 or len(rows) != 1 or estimate.get("collection_blocker")
+            or estimate.get("network_status") != "in_network" or not identity.patient_benefits_bound(scope.get("comparison"))
+            or not network_participation.verified_in_network(benefits)
+            or any(estimate.get(key) for key in ("deposit_protected", "qmb_protected", "cost_share_protected", "original_medicare"))
+            or any(benefits.get(key) for key in ("has_secondary", "reported_secondary_payer", "resolved_secondary"))):
+        return
+    row_id, row = next(iter(rows.items()))
+    line, terms = lines[0], row.get("benefits") or {}
+    if (set((scope.get("review") or {}).get("selected_ids") or []) != {row_id}
+            or row.get("code") != line.get("code") or row.get("code") not in cpt_rules.NCS_CODES | cpt_rules.EMG_ADD_ONS
+            or row.get("units") != 1 or line.get("units") != 1 or row.get("modifiers") or row.get("conditions")
+            or line.get("allowed_cents") != fee or total_for_verified_coverage([row], rows, benefits, True) != fee
+            or terms.get("active") is not True or terms.get("copay_cents") != amount
+            or terms.get("deductible_applies") is True and terms.get("deductible_remaining_cents") != 0
+            or terms.get("deductible_applies") is not False and terms.get("deductible_applicability") != "DOES_NOT_APPLY"
+                and terms.get("deductible_remaining_cents") != 0
+            or str(terms.get("coinsurance_percent")) not in {"0", "0.0", "0.00"}
+            or prebooking_evidence.nonbinding_family_bound(terms, "oop", fee) is None
+            or terms.get("cost_share") in {"coinsurance", "cumulative"}
+            or any(terms.get(key) for key in ("source_errors", "oop_remaining_conflict_ids", "unresolved_limit_ids",
+                "diagnosis_unverified_ids", "separate_copay_limit", "has_secondary", "reported_secondary_payer"))):
+        return
+    # The already supported diagnostic copay is invariant for this one service.
+    # Keep the actual household rule unresolved and disclose the two reported balances.
+    levels = terms["accumulator_evidence"]["oop"]["in_network"]
+    individual, family = levels["individual"]["remaining_cents"], levels["family"]["remaining_cents"]
+    note = (f"The reported individual out-of-pocket remaining ${individual / 100:,.2f} and family remaining "
+            f"${family / 100:,.2f} both exceed the selected fee; either household rule supports the diagnostic copay.")
+    def relevant(issue: str) -> bool:
+        return not (issue.startswith("Separate medical and supplementary coverage was returned; unassigned out-of-pocket")
+                    or issue.startswith("The insurer did not return enough applicable benefit terms"))
+    estimate.update(estimate_status="conditional", patient_min_cents=amount, patient_max_cents=amount,
+                    financial_gaps=[], plan_total_cents=None,
+                    issues=[issue for issue in estimate.get("issues") or [] if relevant(issue)] + [note])
+    line.update(patient_cents=amount, issues=[issue for issue in line.get("issues") or [] if relevant(issue)])
+    collection["reason"] = "Collect the applicable diagnostic copay once. Either reported out-of-pocket balance supports this amount."
+
+
 def project_conditional_range(estimate: dict) -> None:
     """Expose a whole selected-service model without turning it into liability."""
     project_fixed_office_reference(estimate)
+    project_fixed_diagnostic_reference(estimate)
     scope = estimate.get("_pricing_scope") or {}
     benefits, lines = scope.get("benefits") or {}, estimate.get("lines") or []
     candidates = scope.get("arrival_scenarios") or []

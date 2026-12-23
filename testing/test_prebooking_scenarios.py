@@ -431,3 +431,31 @@ def test_family_deductible_dependency_reuses_reported_balance():
     assert "$1,907.03 remaining" in question
     assert "aggregate or embedded" in question
     assert "if embedded" in question
+
+
+@pytest.mark.parametrize('change', [None,'insufficient_cap','conflict','deductible','coinsurance','protection','other_gap','amount'])
+def test_fixed_diagnostic_copay_is_invariant_under_either_household_balance(change):
+    service = line('95907', rate=8440, copay=8000, percent='0', period='DAY', basis='bcbstx_rate_fallback')
+    terms = service['benefits']
+    terms.update(deductible_applies=False, oop_remaining_cents=None, oop_balance_scope='family_rule_unverified',
+        accumulator_evidence={'oop':{'in_network':{'individual':{'remaining_cents':584000},'family':{'remaining_cents':1784000}}}})
+    estimate = {'network_status':'in_network','allowed_total_cents':8440,'patient_min_cents':None,'patient_max_cents':None,
+        'financial_gaps':['out_of_pocket'],'estimate_status':'needs_review','collection':{'basis':'diagnostic_day_copay','amount_cents':8000},
+        'lines':[{'code':'95907','units':1,'role':'nerve','allowed_cents':8440,'patient_cents':None}],
+        '_pricing_scope':{'comparison':{'status':'matched','binding':'synthetic','match_version':2},
+            'benefits':{'active':True,'network_status':'in_network','network_source':'clinic_library_contract'},
+            'priced_rows':{service['id']:service},'review':{'selected_ids':[service['id']]}}}
+    if change=='insufficient_cap':terms['accumulator_evidence']['oop']['in_network']['individual']['remaining_cents']=1000
+    if change=='conflict':terms['accumulator_evidence']['oop']['in_network']['individual']['conflict']=True
+    if change=='deductible':terms['deductible_applies']=True
+    if change=='coinsurance':terms['coinsurance_percent']='20'
+    if change=='protection':estimate['qmb_protected']=True
+    if change=='other_gap':estimate['financial_gaps'].append('secondary_coverage')
+    if change=='amount':estimate['collection']['amount_cents']=2000
+    prebooking_scenarios.project_conditional_range(estimate)
+    if change is None:
+        assert estimate['patient_min_cents']==estimate['patient_max_cents']==8000
+        assert estimate['lines'][0]['patient_cents']==8000 and estimate['financial_gaps']==[]
+        assert '$5,840.00' in estimate['issues'][0] and '$17,840.00' in estimate['issues'][0]
+    else:
+        assert estimate['patient_max_cents'] is None

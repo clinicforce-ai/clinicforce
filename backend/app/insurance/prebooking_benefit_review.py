@@ -271,7 +271,7 @@ def mark_unresolved_eligibility(result: dict) -> bool:
 def eligibility_recovery_details(details: dict) -> dict:
     """Expose only the verification outcomes, never the underlying identifiers."""
     outcomes = {source: details[f"_prebooking_{source}_recovery_outcome"] for source in
-                ("identity", "route", "provider", "discovery") if details.get(f"_prebooking_{source}_recovery_outcome")}
+                ("identity", "route", "provider", "discovery", "member_id") if details.get(f"_prebooking_{source}_recovery_outcome")}
     if (outcomes.get("identity") in {"missing", "conflict", "unavailable"}
             and not (details.get("given_name") and details.get("family_name"))):
         outcomes.setdefault("discovery", "verified_demographics_required")

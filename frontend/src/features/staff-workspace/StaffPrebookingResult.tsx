@@ -7,6 +7,7 @@ import {
   issueText,
   estimateDisplay,
   formatPrebookingMoney as money,
+  unresolvedEligibilityLabel,
 } from './prebookingHints'
 import PrebookingPayerAnswers from './PrebookingPayerAnswers'
 import PrebookingServiceRows from './PrebookingServiceRows'
@@ -189,7 +190,13 @@ export default function StaffPrebookingResult({
           scenario={result.collection.scenario}
           responsibility={result.collection.estimated_patient_responsibility_cents}
           collectionBasis={result.collection.basis}
+          unresolvedAmountLabel={unresolvedEligibilityLabel(result)}
         />
+      )}
+      {result.eligibility_recovery?.member_id === 'corrected_prior_receipts' && (
+        <p role="note" className="staff-small">
+          Member ID corrected using the patient’s previous verified payer responses.
+        </p>
       )}
       {unresolvedEligibility && (
         <EligibilityRecoveryDetails recovery={result.eligibility_recovery} />

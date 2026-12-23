@@ -32,7 +32,12 @@ def _service_checks(selected: list[dict], scope: dict, network: str) -> list[str
                 published = verified_requirements.get(kind) or {}
                 if published.get("status") == "Not required" and published.get("sources"):
                     continue
-                reasons.append(f"Verify whether CPT {code} requires {kind}.")
+                contact = next((source.get("provider_contact") for source in published.get("sources") or []
+                                if source.get("provider_contact")), None)
+                if contact and kind == "authorization" and published.get("member_specific_check"):
+                    reasons.append(f"CPT {code}: {published['reason']} Contact BCBSTX PPO Provider Services at {contact}; ask whether this CPT at the selected office requires authorization on the planned date.")
+                else:
+                    reasons.append(f"Verify whether CPT {code} requires {kind}.")
     return reasons
 
 

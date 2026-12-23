@@ -242,6 +242,7 @@ export type PrebookingEstimate = {
   eligibility_verification?: EligibilityVerification
   eligibility_recovery?: {
     birth_date?: string
+    member_id?: string
     route?: string
     provider?: string
     identity?: string
