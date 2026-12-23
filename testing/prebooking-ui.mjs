@@ -175,9 +175,17 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
       benefits: { copay_cents: 2500, coinsurance_percent: '0', deductible_annual_cents: partial ? null : 100000, deductible_remaining_cents: partial ? null : 40000,
         oop_annual_cents: 300000, oop_remaining_cents: 120000, oop_scope: 'family' },
       lines: isEmg ? [{ code: ncsCode, units: 1, role: 'nerve', service_type: '73', allowed_cents: 20000, patient_cents: 5000,
-        rate_source: 'Synthetic NCS rate', benefits: { coinsurance_percent: '25' }, issues: [], conditions: [] },
+        rate_source: 'Synthetic NCS rate', benefits: { copay_cents: 5000, coinsurance_percent: '0',
+          deductible_annual_cents: 150000, deductible_remaining_cents: 150000, deductible_applicability: 'DOES_NOT_APPLY',
+          oop_annual_cents: 600000, oop_remaining_cents: null, oop_balance_scope: 'family_rule_unverified',
+          accumulator_evidence: { oop: { in_network: { individual: { annual_cents: 600000, remaining_cents: 584000, conflict: false },
+            family: { annual_cents: 1800000, remaining_cents: 1784000, conflict: false } } } } }, issues: [], conditions: [] },
         { code: '95886', units: 1, role: 'muscle', service_type: '73', allowed_cents: 10000, patient_cents: 2500,
-          rate_source: 'Synthetic EMG rate', benefits: { coinsurance_percent: '25' }, issues: [], conditions: [] }]
+          rate_source: 'Synthetic EMG rate', benefits: { copay_cents: 0, coinsurance_percent: '25',
+            deductible_annual_cents: 150000, deductible_remaining_cents: 150000, deductible_applicability: 'DOES_NOT_APPLY',
+            oop_annual_cents: 600000, oop_remaining_cents: null, oop_balance_scope: 'family_rule_unverified',
+            accumulator_evidence: { oop: { in_network: { individual: { annual_cents: 600000, remaining_cents: 584000, conflict: false },
+              family: { annual_cents: 1800000, remaining_cents: 1784000, conflict: false } } } } }, issues: [], conditions: [] }]
         : [{ code: officeCode, units: 1, role: 'visit', service_type: '98', allowed_cents: 10000, patient_cents: partial ? null : 2500,
           rate_source: 'Synthetic signed rate', benefits: { copay_cents: 2500 }, issues: [], conditions: [] }],
       allowed_total_cents: isEmg ? 30000 : 10000, plan_total_cents: partial ? null : isEmg ? 22500 : 7500,
@@ -628,10 +636,9 @@ try {
   assert.equal(await page.locator('.prebooking-result-footnote').count(), 0)
   assert.equal(await page.getByText(/Stedi check: ec_synthetic/).count(), 0)
   assert.equal(await page.locator('.prebooking-share').count(), 0)
-  const distinctBenefits = page.locator('.prebooking-line-benefits')
-  await distinctBenefits.getByText('Service-specific benefits').click()
-  assert.equal(await distinctBenefits.getByText('Copay', { exact: true }).count(), 0)
-  assert.equal(await distinctBenefits.getByText('Coinsurance', { exact: true }).count(), 1)
+  assert.equal(await page.locator('.prebooking-line-benefits').count(), 0)
+  assert.match(await page.locator('.prebooking-benefit-section').innerText(), /Copay\s+\$15\.00/)
+  assert.match(await page.locator('.prebooking-benefit-section').innerText(), /Coinsurance\s+0%/)
   copayOnly = false
   await page.getByLabel('Patient visit type').selectOption('established')
   await page.getByLabel('Reason for visit').fill('hand numbness; EMG planned')
@@ -642,6 +649,14 @@ try {
   assert.equal(await page.locator('.prebooking-baseline').count(), 0)
   assert.match(await page.getByText('Amount to collect at the visit').locator('..').innerText(), /\$0\.00/)
   assert.match(await page.locator('.nerve-study-ruler').innerText(), /95907/)
+  const diagnosticBenefits = await page.locator('.prebooking-benefit-section').innerText()
+  assert.match(diagnosticBenefits, /Copay\s+CPT 95907: \$50\.00 · CPT 95886: \$0\.00/)
+  assert.match(diagnosticBenefits, /Coinsurance\s+CPT 95907: 0% · CPT 95886: 25%/)
+  assert.match(diagnosticBenefits, /Annual deductible\s+\$1,500\.00/)
+  assert.match(diagnosticBenefits, /Deductible applicability\s+Does not apply to this service/)
+  assert.match(diagnosticBenefits, /Individual out-of-pocket remaining\s+\$5,840\.00/)
+  assert.match(diagnosticBenefits, /Family out-of-pocket remaining\s+\$17,840\.00/)
+  assert.equal(await page.locator('.prebooking-line-benefits').count(), 0)
   await page.getByLabel('Number of nerve conduction studies').fill('5')
   await page.getByText('Synthetic EMG rate').waitFor()
   assert.equal(checks, 8)

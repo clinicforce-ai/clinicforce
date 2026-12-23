@@ -1,6 +1,7 @@
 import type { PrebookingEstimate, PrebookingPlan } from '../../services/api/prebooking-eligibility'
 import type { ReactNode } from 'react'
-import PrebookingAmount, { BenefitTerms } from './PrebookingAmount'
+import PrebookingAmount from './PrebookingAmount'
+import PrebookingBenefitSummary from './PrebookingBenefitSummary'
 import {
   prebookingCoverageLabel,
   isPrebookingRateReference,
@@ -420,12 +421,7 @@ export default function StaffPrebookingResult({
           </div>
         </div>
       )}
-      {result.benefits && (
-        <section className="prebooking-benefit-section" aria-labelledby="prebooking-benefit-title">
-          <h3 id="prebooking-benefit-title">Payer benefit terms for this visit</h3>
-          <BenefitTerms terms={result.benefits} network={result.network_status} />
-        </section>
-      )}
+      <PrebookingBenefitSummary result={result} />
       <PrebookingServiceRows
         result={result}
         labels={labels}

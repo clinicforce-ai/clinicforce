@@ -1,6 +1,4 @@
 import type { PrebookingEstimate } from '../../services/api/prebooking-eligibility'
-import { BenefitTerms } from './PrebookingAmount'
-import { hasDistinctServiceBenefits } from './prebookingBenefitRows'
 import {
   formatPrebookingMoney as money,
   isPrebookingRateReference,
@@ -64,20 +62,6 @@ export default function PrebookingServiceRows({
                     <li key={index}>{issueText(issue)}</li>
                   ))}
                 </ul>
-              )}
-              {hasDistinctServiceBenefits(
-                line.benefits,
-                result.benefits,
-                result.network_status,
-              ) && (
-                <details className="prebooking-line-benefits">
-                  <summary>Service-specific benefits</summary>
-                  <BenefitTerms
-                    terms={line.benefits}
-                    baseline={result.benefits}
-                    network={result.network_status}
-                  />
-                </details>
               )}
             </article>
           )

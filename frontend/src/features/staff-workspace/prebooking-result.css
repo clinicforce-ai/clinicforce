@@ -259,19 +259,16 @@
 }
 
 .prebooking-service-name span,
-.prebooking-line-benefits,
 .prebooking-line-issues {
   color: var(--staff-muted);
   font-size: 13px;
 }
 
 .prebooking-rate-source,
-.prebooking-line-benefits,
 .prebooking-line-issues {
   grid-column: 1 / -1;
 }
 
-.prebooking-line-benefits summary,
 .prebooking-payer-answers summary {
   color: var(--staff-blue);
   cursor: pointer;
