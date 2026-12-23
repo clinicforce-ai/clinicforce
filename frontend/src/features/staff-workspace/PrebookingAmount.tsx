@@ -2,11 +2,8 @@ import { useEffect, useRef } from 'react'
 import type {
   CollectionDecision,
   EligibilityVerification,
-  PrebookingTerms,
   PrebookingEstimate,
 } from '../../services/api/prebooking-eligibility'
-
-import { differingBenefitRows } from './prebookingBenefitRows'
 
 const currency = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' })
 
@@ -133,52 +130,5 @@ export default function PrebookingAmount({
       {eligibility && decision !== 'self_pay' && <small>{eligibilityLabel[eligibility]}</small>}
       <small>{message}</small>
     </div>
-  )
-}
-
-export function BenefitTerms({
-  terms,
-  network,
-  baseline,
-}: {
-  terms: PrebookingTerms
-  network: PrebookingEstimate['network_status']
-  baseline?: PrebookingTerms | null
-}) {
-  if (terms.service_noncovered_public) {
-    const sources = (terms.prospective_public_plan_rule?.sources ?? [])
-      .flatMap<{ url?: string; page?: number; sha256?: string }>((source) =>
-        source.variant_sources?.length ? source.variant_sources : [source],
-      )
-      .filter((source) => source.url?.startsWith('https://'))
-    return (
-      <div>
-        <p role="note">
-          The official plan excludes this routine out-of-network service. No applicable copay,
-          coinsurance or deductible is calculated for the excluded service.
-        </p>
-        {sources.length > 0 && (
-          <ul>
-            {sources.map((source) => (
-              <li key={`${source.url}:${source.page}`}>
-                <a href={source.url} target="_blank" rel="noreferrer">
-                  Official plan document{source.page ? ` · Page ${source.page}` : ''}
-                </a>
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
-    )
-  }
-  return (
-    <dl className="prebooking-benefits">
-      {differingBenefitRows(terms, baseline, network).map(({ label, value }) => (
-        <div key={label}>
-          <dt>{label}</dt>
-          <dd>{value}</dd>
-        </div>
-      ))}
-    </dl>
   )
 }

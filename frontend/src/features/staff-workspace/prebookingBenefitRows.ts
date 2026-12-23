@@ -69,11 +69,20 @@ function benefitRows(
       { label: 'Family deductible remaining', value: benefitMoney(family.remaining_cents) },
     )
   }
-  if (familyReported && householdUnresolved) {
+  if (terms.deductible_applicability === 'DOES_NOT_APPLY') {
+    rows.push({ label: 'Deductible applicability', value: 'Does not apply to this service' })
+  } else if (familyReported && householdUnresolved) {
+    rows.push({
+      label: 'Deductible applicability',
+      value: 'Family deductible rule unconfirmed',
+    })
+  } else if (terms.deductible_applicability === 'APPLIES') {
     rows.push({
       label: 'Deductible applicability',
       value:
-        'Family amounts reported by the payer. The governing household rule remains unconfirmed.',
+        terms.deductible_default_source === 'clinic_in_network_policy'
+          ? 'Applied by clinic policy'
+          : 'Applies to this service',
     })
   }
   rows.push(
@@ -121,27 +130,40 @@ function benefitRows(
   return rows
 }
 
-export function differingBenefitRows(
-  terms: PrebookingTerms,
-  baseline: PrebookingTerms | null | undefined,
-  network: PrebookingEstimate['network_status'],
-) {
-  const rows = benefitRows(terms, network)
-  if (!baseline || baseline.service_noncovered_public) return rows
-  const shared = new Map(benefitRows(baseline, network).map((row) => [row.label, row.value]))
-  return rows.filter((row) => shared.get(row.label) !== row.value)
-}
-
-export function hasDistinctServiceBenefits(
-  terms: PrebookingTerms,
-  baseline: PrebookingTerms | null | undefined,
-  network: PrebookingEstimate['network_status'],
-) {
-  if (terms.service_noncovered_public)
-    return (
-      !baseline?.service_noncovered_public ||
-      JSON.stringify(terms.prospective_public_plan_rule?.sources ?? []) !==
-        JSON.stringify(baseline.prospective_public_plan_rule?.sources ?? [])
-    )
-  return differingBenefitRows(terms, baseline, network).length > 0
+/**
+ * Each selected service carries the calculator's scoped benefit evidence. The
+ * general medical response can legitimately lack those terms or describe a
+ * different service. Display shared values once and identify differing CPTs.
+ */
+export function visitBenefitRows(result: PrebookingEstimate): BenefitRow[] {
+  if (!result.lines.length) {
+    return result.benefits ? benefitRows(result.benefits, result.network_status) : []
+  }
+  const coveredLines = result.lines.filter((line) => !line.benefits.service_noncovered_public)
+  const grouped = new Map<string, Map<string, string[]>>()
+  for (const line of coveredLines) {
+    // Older office estimates may omit keys supplied by their office summary.
+    // Current service terms (including explicit nulls) take precedence.
+    const terms =
+      result.lines.length === 1 && line.role === 'visit' && result.benefits
+        ? { ...result.benefits, ...line.benefits }
+        : line.benefits
+    for (const { label, value } of benefitRows(terms, result.network_status)) {
+      const values = grouped.get(label) ?? new Map<string, string[]>()
+      const codes = values.get(value) ?? []
+      codes.push(line.code)
+      values.set(value, codes)
+      grouped.set(label, values)
+    }
+  }
+  return [...grouped].map(([label, values]) => {
+    const entries = [...values]
+    const shared = entries.length === 1 && entries[0][1].length === coveredLines.length
+    return {
+      label,
+      value: shared
+        ? entries[0][0]
+        : entries.map(([value, codes]) => `CPT ${codes.join(', ')}: ${value}`).join(' · '),
+    }
+  })
 }
