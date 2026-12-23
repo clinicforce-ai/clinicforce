@@ -88,7 +88,7 @@ def check_rate(address: str, practice_id: str, action: str) -> None:
         raise UploadLinkError("Too many upload attempts. Please try again in an hour or contact the clinic.", 429)
 
 
-def create_link(clinic: dict, actor: dict | None = None, patient_id: str | None = None, *, prebooking_request: dict | None = None) -> tuple[dict, str]:
+def create_link(clinic: dict, actor: dict | None = None, patient_id: str | None = None, *, prebooking_request: dict | None = None, prebooking_required_names: list[str] | None = None) -> tuple[dict, str]:
     if not clinic.get("npi"):
         raise UploadLinkError("A clinic administrator must set the clinic's NPI before creating patient upload links.")
     stamp = datetime.now(timezone.utc)
@@ -104,7 +104,8 @@ def create_link(clinic: dict, actor: dict | None = None, patient_id: str | None 
             (str(uuid4()), _hash(code), clinic["npi"], clinic["id"], clinic["name"], actor["id"] if actor else None,
              patient_id, stamp.isoformat(), (stamp + timedelta(hours=72 if actor else 1)).isoformat(),
              json.dumps([staff_store._event("Patient upload link created", actor or "Patient upload")]),
-             json.dumps({"state": "awaiting_card", "request": prebooking_request}) if prebooking_request else None)).fetchone()
+             json.dumps({"state": "awaiting_card", "request": prebooking_request,
+                         **({"required_identity_fields": prebooking_required_names} if prebooking_required_names else {})}) if prebooking_request else None)).fetchone()
     return dict(row), code
 
 

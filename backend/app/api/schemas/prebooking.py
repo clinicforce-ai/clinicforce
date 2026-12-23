@@ -162,7 +162,7 @@ class PrebookingEstimateRequest(PrebookingEligibility, PrebookingPlanRequest):
     member_id: str = Field(default="", max_length=80, description="Optional for name-and-birth-date discovery; needed for a member-bound insured estimate unless the payer returns it")
     selected_services: list[PrebookingRequestedService] = Field(default_factory=list, max_length=8, description="Optional requested services. Ambiguous or unsupported scope requires confirmation while independent eligibility proceeds.")
     planning_resume_job_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", description="Owner-bound previous clinical planning result; exact inquiry receipts are reused for iterative changes on the same patient, date and provider context.")
-    planning_source: Literal['explicit_reason', 'bedrock_provisional', 'clinic_scenario', 'front_desk_correction', 'office_baseline', 'reason'] | None = Field(
+    planning_source: Literal['explicit_reason', 'bedrock_extracted', 'bedrock_provisional', 'clinic_scenario', 'front_desk_correction', 'office_baseline', 'reason'] | None = Field(
         default=None, description='Source of the selected service scenario; provisional assumptions never authorize collection')
     payer_eligibility_support: Literal["NOT_SUPPORTED"] | None = Field(default=None, description="Stedi directory option marker; the server verifies an unsupported route before skipping a 270")
     network_context_id: str | None = Field(default=None, max_length=100)
@@ -232,6 +232,7 @@ class PrebookingPlanning(Model):
     source: str
     policy_version: int | None = Field(default=None, description='Active clinic CPT planning policy revision, when configured')
     codes: list[PrebookingSelectedService] = Field(default_factory=list)
+    ncs_study_count: int | None = Field(default=None, ge=1, le=99, description="Explicit planned nerve conduction study count; independent of billing units and needle examinations.")
     separate_office: bool = False
     question: str = ''
     assumptions: list[str] = Field(default_factory=list)
@@ -469,7 +470,7 @@ class PrebookingEstimateResponse(Model):
     collection_blocker: str | None = None
     self_pay_items: list[dict[str, Any]] = Field(default_factory=list)
     patient_question: str | None = Field(default=None, description="A missing patient fact ClinicForce can act on after electronic recovery.")
-    required_patient_identity_fields: list[Literal["given_name", "family_name"]] = Field(default_factory=list, description="Original Medicare beneficiary names still needed after scoped identity recovery. An empty list requires no prominent name request.")
+    required_patient_identity_fields: list[Literal["given_name", "family_name"]] = Field(default_factory=list, description="Patient name fields still needed after applicable electronic identity recovery. An empty list requires no prominent name request.")
     planning_question: str | None = Field(default=None, description="Care scope to confirm before pricing. Independent identity and coverage may already be verified.")
     planning_resume_job_id: str | None = Field(default=None, description="Owner-bound continuation for an unanswered planning question.")
     recovery_reason: str | None = Field(default=None, description="Classified payer or visit evidence gap, including birth_date_mismatch for an explicitly correctable rejected date of birth.")

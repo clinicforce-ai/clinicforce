@@ -49,6 +49,7 @@ export type PrebookingPlan = {
     kind: 'unknown' | 'other' | 'office' | 'emg_ncs'
     source: string
     policy_version?: number | null
+    ncs_study_count?: number | null
     question?: string
     assumptions?: string[]
   }

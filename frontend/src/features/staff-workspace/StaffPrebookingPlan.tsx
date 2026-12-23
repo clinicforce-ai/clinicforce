@@ -37,9 +37,10 @@ export default function StaffPrebookingPlan({
   const nerveCode = plan.groups
     .flatMap((group) => group.codes)
     .find((candidate) => /^959(0[7-9]|1[0-3])$/.test(candidate.code) && candidate.code in selected)
+  const statedCount = studyCountOverride ?? plan.planning.ncs_study_count
   const studyCount = nerveCode
-    ? studyCountOverride !== null && nerveCodeForStudyCount(studyCountOverride) === nerveCode.code
-      ? studyCountOverride
+    ? statedCount != null && nerveCodeForStudyCount(Math.min(statedCount, 13)) === nerveCode.code
+      ? Math.min(13, statedCount)
       : Math.min(13, (Number(nerveCode.code) - 95907) * 2 + 1)
     : 0
   const extras = plan.groups

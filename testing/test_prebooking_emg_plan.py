@@ -140,3 +140,64 @@ def test_provisional_result_still_identifies_missing_rate_and_share_evidence():
     assert any('provisional' in step['why'] for step in steps)
     assert any('Allowed amount for CPT 95907' in step['value_to_check'] for step in steps)
     assert any('diagnostic STC 73' in step['action'] for step in steps)
+
+
+def test_explicit_two_ncs_studies_produce_exact_count_and_ready_plan():
+    reason = '2 NCS studies are planned'
+    with patch('app.insurance.cpt_policy.load', return_value=POLICY), patch.object(
+            prebooking_emg_plan, '_model_question') as question:
+        result = prebooking_bootstrap.plan(reason, 'new', 'synthetic')
+    assert selected(result) == [{'code': '95907', 'units': 1}]
+    assert result['planning']['ncs_study_count'] == 2
+    assert result['planning']['source'] == 'explicit_reason'
+    assert not result['planning']['question']
+    assert 'provisional' not in result['message'].casefold()
+    assert 'provisional' not in result['groups'][0]['description'].casefold()
+    assert not prebooking.provisional_scope(reason, result['planning']['source'], selected(result))
+    question.assert_not_called()
+
+
+@pytest.mark.parametrize('count,code', [(1,'95907'),(2,'95907'),(3,'95908'),(4,'95908'),(5,'95909'),(6,'95909'),(7,'95910'),(8,'95910'),(9,'95911'),(10,'95911'),(11,'95912'),(12,'95912'),(13,'95913'),(20,'95913')])
+def test_ncs_count_maps_to_one_unit(count, code):
+    result = plan(f'{count} NCS studies are planned')
+    assert selected(result) == [{'code': code, 'units': 1}]
+    assert result['planning']['ncs_study_count'] == count
+
+
+def test_ncs_model_extracts_count_but_not_cpt_or_needle_units():
+    reason = 'NCS planned. Total of four studies on two extremities.'
+    with patch('app.insurance.cpt_policy.load', return_value=POLICY), patch.object(
+            prebooking_emg_plan.boto3, 'client') as client:
+        client.return_value.converse.return_value = {'output': {'message': {'content': [{'toolUse': {
+            'name': 'extract_planned_ncs_count', 'input': {'count': 4, 'quote': reason}}}]}}}
+        result = prebooking_bootstrap.plan(reason, 'new', 'synthetic')
+    assert selected(result) == [{'code': '95908', 'units': 1}]
+    assert result['planning']['source'] == 'bedrock_extracted'
+    assert result['planning']['ncs_study_count'] == 4
+    assert not result['planning']['question']
+
+
+@pytest.mark.parametrize('reason,count,quote', [
+    ('NCS planned for two extremities',2,'NCS planned for two extremities'),
+    ('NCS planned, three billing units',3,'NCS planned, three billing units'),
+    ('NCS planned with two needle EMG studies',2,'NCS planned with two needle EMG studies'),
+    ('NCS count 1-2 studies',2,'NCS count 1-2 studies'),
+    ('NCS planned',3,'3 NCS studies'),
+])
+def test_model_cannot_infer_study_count_from_other_quantities(reason, count, quote):
+    with patch.object(prebooking_emg_plan.boto3, 'client') as client:
+        client.return_value.converse.return_value = {'output': {'message': {'content': [{'toolUse': {
+            'name': 'extract_planned_ncs_count', 'input': {'count': count, 'quote': quote}}}]}}}
+        assert prebooking_emg_plan._model_ncs_count(reason) is None
+
+
+def test_corrected_slider_count_is_mapped_again_in_python():
+    import asyncio
+    details = {'reason':'2 NCS studies are planned\nFront desk confirmed 6 NCS studies are planned.',
+               'visit_type':'new', 'selected_services':[{'code':'95907','units':1}],
+               'planning_source':'front_desk_correction'}
+    with patch('app.insurance.cpt_policy.load', return_value=POLICY):
+        _, _, lines, provisional = asyncio.run(prebooking_bootstrap._initial_visit(
+            details, 'synthetic', 'front_desk_correction', prebooking_bootstrap.plan, lambda:'2026-12-22'))
+    assert [(line['code'],line['units']) for line in lines] == [('95909',1)]
+    assert not provisional
