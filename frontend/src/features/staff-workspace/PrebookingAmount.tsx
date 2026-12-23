@@ -6,6 +6,8 @@ import type {
   PrebookingEstimate,
 } from '../../services/api/prebooking-eligibility'
 
+import { differingBenefitRows } from './prebookingBenefitRows'
+
 const currency = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' })
 
 const eligibilityLabel = {
@@ -130,15 +132,14 @@ export default function PrebookingAmount({
   )
 }
 
-const benefitMoney = (cents: number | null | undefined) =>
-  cents == null ? 'No confirmed amount for this visit' : currency.format(cents / 100)
-
 export function BenefitTerms({
   terms,
   network,
+  baseline,
 }: {
   terms: PrebookingTerms
   network: PrebookingEstimate['network_status']
+  baseline?: PrebookingTerms | null
 }) {
   if (terms.service_noncovered_public) {
     const sources = (terms.prospective_public_plan_rule?.sources ?? [])
@@ -166,143 +167,14 @@ export function BenefitTerms({
       </div>
     )
   }
-  const deductible = terms.accumulator_evidence?.deductible?.[network]
-  const family = deductible?.family
-  const individual = deductible?.individual
-  const familyReported = family && (family.annual_cents != null || family.remaining_cents != null)
-  const householdUnresolved = ['family_rule_unverified', 'conflict'].includes(
-    terms.deductible_balance_scope ?? '',
-  )
-  const familyOnly =
-    familyReported &&
-    householdUnresolved &&
-    individual?.annual_cents == null &&
-    individual?.remaining_cents == null
-  const familySelected = terms.deductible_balance_scope === 'aggregate'
-  const oop = terms.accumulator_evidence?.oop?.[network]
-  const familyOop = oop?.family
-  const individualOop = oop?.individual
-  const unresolvedOop = terms.oop_balance_scope === 'family_rule_unverified'
-  const reportedIndividualOop = unresolvedOop && individualOop && !individualOop.conflict
-  const showFamilyOop =
-    terms.oop_scope !== 'family' &&
-    familyOop &&
-    (familyOop.annual_cents != null || familyOop.remaining_cents != null)
   return (
     <dl className="prebooking-benefits">
-      <div>
-        <dt>Copay</dt>
-        <dd>{benefitMoney(terms.copay_cents)}</dd>
-      </div>
-      <div>
-        <dt>Coinsurance</dt>
-        <dd>
-          {terms.coinsurance_percent == null
-            ? 'No confirmed rate for this visit'
-            : `${terms.coinsurance_percent}%`}
-        </dd>
-      </div>
-      <div>
-        <dt>{familySelected || familyOnly ? 'Family annual deductible' : 'Annual deductible'}</dt>
-        <dd>
-          {benefitMoney(
-            familySelected || familyOnly
-              ? (family?.annual_cents ?? terms.deductible_annual_cents)
-              : householdUnresolved
-                ? (individual?.annual_cents ?? terms.deductible_annual_cents)
-                : terms.deductible_annual_cents,
-          )}
-        </dd>
-      </div>
-      <div>
-        <dt>
-          {familySelected || familyOnly ? 'Family deductible remaining' : 'Deductible remaining'}
-        </dt>
-        <dd>
-          {benefitMoney(
-            familySelected || familyOnly
-              ? (family?.remaining_cents ?? terms.deductible_remaining_cents)
-              : householdUnresolved
-                ? (individual?.remaining_cents ?? terms.deductible_remaining_cents)
-                : terms.deductible_remaining_cents,
-          )}
-        </dd>
-      </div>
-      {familyReported && !familySelected && !familyOnly && (
-        <>
-          <div>
-            <dt>Family annual deductible</dt>
-            <dd>{benefitMoney(family.annual_cents)}</dd>
-          </div>
-          <div>
-            <dt>Family deductible remaining</dt>
-            <dd>{benefitMoney(family.remaining_cents)}</dd>
-          </div>
-        </>
-      )}
-      {familyReported && householdUnresolved && (
-        <div>
-          <dt>Deductible applicability</dt>
-          <dd>
-            Family amounts reported by the payer. The governing household rule remains unconfirmed.
-          </dd>
+      {differingBenefitRows(terms, baseline, network).map(({ label, value }) => (
+        <div key={label}>
+          <dt>{label}</dt>
+          <dd>{value}</dd>
         </div>
-      )}
-      <div>
-        <dt>
-          {terms.oop_scope === 'family'
-            ? 'Annual family out-of-pocket max'
-            : reportedIndividualOop
-              ? 'Individual annual out-of-pocket max'
-              : 'Annual out-of-pocket max'}
-        </dt>
-        <dd>
-          {benefitMoney(
-            terms.oop_annual_cents ?? (reportedIndividualOop ? individualOop.annual_cents : null),
-          )}
-        </dd>
-      </div>
-      <div>
-        <dt>
-          {terms.oop_scope === 'family'
-            ? 'Family out-of-pocket remaining'
-            : reportedIndividualOop
-              ? 'Individual out-of-pocket remaining'
-              : 'Out-of-pocket remaining'}
-        </dt>
-        <dd>
-          {benefitMoney(
-            terms.oop_remaining_cents ??
-              (reportedIndividualOop ? individualOop.remaining_cents : null),
-          )}
-        </dd>
-      </div>
-      {showFamilyOop && (
-        <>
-          <div>
-            <dt>Family annual out-of-pocket max</dt>
-            <dd>{benefitMoney(familyOop.annual_cents)}</dd>
-          </div>
-          <div>
-            <dt>Family out-of-pocket remaining</dt>
-            <dd>{benefitMoney(familyOop.remaining_cents)}</dd>
-          </div>
-        </>
-      )}
-      {terms.separate_copay_limit && (
-        <>
-          <div>
-            <dt>Individual copay limit remaining</dt>
-            <dd>{benefitMoney(terms.copay_remaining_cents)}</dd>
-          </div>
-          {terms.copay_family_remaining_cents != null && (
-            <div>
-              <dt>Family copay limit remaining</dt>
-              <dd>{benefitMoney(terms.copay_family_remaining_cents)}</dd>
-            </div>
-          )}
-        </>
-      )}
+      ))}
     </dl>
   )
 }

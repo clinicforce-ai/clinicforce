@@ -628,6 +628,10 @@ try {
   assert.equal(await page.locator('.prebooking-result-footnote').count(), 0)
   assert.equal(await page.getByText(/Stedi check: ec_synthetic/).count(), 0)
   assert.equal(await page.locator('.prebooking-share').count(), 0)
+  const distinctBenefits = page.locator('.prebooking-line-benefits')
+  await distinctBenefits.getByText('Service-specific benefits').click()
+  assert.equal(await distinctBenefits.getByText('Copay', { exact: true }).count(), 0)
+  assert.equal(await distinctBenefits.getByText('Coinsurance', { exact: true }).count(), 1)
   copayOnly = false
   await page.getByLabel('Patient visit type').selectOption('established')
   await page.getByLabel('Reason for visit').fill('hand numbness; EMG planned')

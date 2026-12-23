@@ -331,7 +331,7 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
             blockers.append(prebooking_collection.PUBLIC_NONCOVERAGE_BLOCKER if any((row.get("benefits") or {}).get("service_noncovered_public") for row in priced_rows.values()) else "This out-of-network visit has no member-bound payer allowance for every selected CPT; an in-network clinic fee is not an out-of-network allowance.")
     elif network != "in_network":
         blockers.append("The selected NMCT provider's network tier remains unconfirmed, so no insured clinic price was used.")
-    elif not clinic_rates:
+    elif not clinic_rates and allowed_total is None:
         blockers.append("ClinicForce has no matching NMCT contract or approved payer fee for every selected CPT on this plan, provider, office and date. The eligibility reply does not include the clinic's rates.")
     if price_ready:
         if not priced_lines_complete:

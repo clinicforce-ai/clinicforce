@@ -23,6 +23,39 @@ def alternatives(*lines):
     return prebooking_scenarios.alternatives({"mode": "services", "lines": lines}, {"cost_share": "payer_returned"})
 
 
+@pytest.mark.parametrize('change', [None, 'deductible', 'coinsurance', 'secondary', 'protection', 'unknown_rate', 'lower_rate', 'unverified_network'])
+def test_approved_office_reference_completes_fixed_copay_estimate(change):
+    service = line(rate=9633, copay=5500, percent='0', period='DAY', basis='medicare_fee_benchmark')
+    service['benefits'].update(deductible_applies=False, oop_remaining_cents=732810)
+    estimate = {'network_status': 'in_network', 'allowed_total_cents': 9633, 'patient_min_cents': None,
+                'patient_max_cents': None, 'financial_gaps': ['clinic_rate'], 'estimate_status': 'needs_review',
+                'lines': [{'code': '99213', 'units': 1, 'role': 'visit', 'allowed_cents': 9633,
+                           'rate_basis': 'medicare_fee_benchmark', 'patient_cents': None}],
+                'collection': {'basis': 'office_copay', 'amount_cents': 5500},
+                '_pricing_scope': {'comparison': {'status': 'matched', 'binding': 'synthetic', 'match_version': 2},
+                    'benefits': {'active': True, 'network_status': 'in_network', 'network_source': 'clinic_library_contract'},
+                    'priced_rows': {service['id']: service}, 'review': {'selected_ids': [service['id']]}}}
+    if change == 'deductible': service['benefits']['deductible_applies'] = None
+    if change == 'coinsurance': service['benefits']['coinsurance_percent'] = '20'
+    if change == 'secondary': estimate['financial_gaps'].append('secondary_coverage')
+    if change == 'protection': estimate['qmb_protected'] = True
+    if change == 'unknown_rate': service['rate_resolution']['status'] = 'RATE_UNAVAILABLE'
+    if change == 'lower_rate':
+        service.update(allowed_cents=3000, unit_allowed_cents=3000)
+        estimate.update(allowed_total_cents=3000)
+        estimate['lines'][0]['allowed_cents'] = 3000
+    if change == 'unverified_network': estimate['_pricing_scope']['benefits']['network_source'] = None
+    prebooking_scenarios.project_conditional_range(estimate)
+    assert estimate['collection']['amount_cents'] == 5500
+    if change is None:
+        assert estimate['patient_min_cents'] == estimate['patient_max_cents'] == 5500
+        assert estimate['lines'][0]['patient_cents'] == 5500
+        assert estimate['estimate_status'] == 'conditional'
+        assert estimate['financial_gaps'] == []
+    else:
+        assert estimate['patient_max_cents'] is None
+
+
 def test_missing_deductible_bounds_positive_cost_sharing_without_inventing_a_balance():
     service = line(units=2, rate=6000, basis="medicare_fee_benchmark")
     snapshot = deepcopy(service)

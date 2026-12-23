@@ -1,5 +1,10 @@
 import type { PrebookingEstimate } from '../../services/api/prebooking-eligibility'
 
+export const formatPrebookingMoney = (cents: number | null | undefined) =>
+  cents == null
+    ? 'Not calculated'
+    : new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(cents / 100)
+
 export function payerLookupHint(insurer: string): string {
   return /\b(phcs|multiplan|sbma)\b/i.test(insurer)
     ? 'PHCS/MultiPlan is the provider network, while SBMA administers the benefits. Stedi has no matching eligibility route for this search. Use the exact member ID on the card in the SBMA provider portal or provider eligibility line; check that the planned office visit or EMG is one of this member’s covered services, the $25 specialist copay applies, and the selected NMCT clinician participates in this PHCS product.'
@@ -195,7 +200,12 @@ export function remainingEstimateFacts(result: PrebookingEstimate) {
 }
 
 export function estimateDisplay(result: PrebookingEstimate) {
-  const estimateFacts = remainingEstimateFacts(result)
+  const estimateFacts =
+    result.estimate_status !== 'needs_review' &&
+    result.patient_min_cents != null &&
+    result.patient_max_cents != null
+      ? []
+      : remainingEstimateFacts(result)
   const otherIssues = specificEstimateIssues(result).filter(
     (issue) =>
       issue !== result.coverage.message &&
