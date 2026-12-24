@@ -25,9 +25,12 @@ def exercise_prebooking(request):
             or result["eligibility_verification"] != "unverified"
             or result["patient_max_cents"] is not None or result["check_ids"]
             or result["patient_given_name"] or result["patient_family_name"]
-            or not result.get("patient_question") or result.get("payer_call") is not None):
-        raise RuntimeError("Synthetic pre-booking did not return zero collection hold and a scope question")
-    print("PASS synthetic pre-booking zero collection hold and service-scope question", flush=True)
+            or result.get("planning_question") or result.get("patient_question") or result.get("payer_call") is not None
+            or result.get("patient_min_cents") is not None or result.get("allowed_total_cents") is not None
+            or result.get("network_status") != "unknown" or result.get("benefits") is not None
+            or result.get("lines")):
+        raise RuntimeError("Synthetic pre-booking must hold unverified eligibility without a financial estimate or testing question")
+    print("PASS synthetic pre-booking eligibility hold, unknown liability, no payer inquiry or clinical question", flush=True)
 
 
 def main():
