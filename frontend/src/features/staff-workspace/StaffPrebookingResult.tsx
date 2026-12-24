@@ -205,16 +205,18 @@ export default function StaffPrebookingResult({
       {safety}
       {result.planning_provisional && (
         <p className="staff-alert" role="note">
-          {result.collection.basis === 'diagnostic_day_copay'
-            ? result.clinical_order_status === 'not_established'
-              ? 'No dated eCW order was confirmed. The estimated services share one daily diagnostic copay.'
-              : 'The testing extent is estimated. The payer’s daily diagnostic copay applies once across these services.'
-            : result.collection.basis === 'independent_component' &&
-                result.collection.decision === 'partial'
-              ? 'Collect only the separately verified office visit copay. Confirm the EMG/NCS testing details before calculating any additional amount.'
-              : result.planning_question
-                ? `${result.planning_question} Coverage information is shown independently. Confirm the planned services before collection.`
-                : 'The testing extent is estimated. Any modeled patient share depends on the services performed.'}
+          {result.collection.office_copay_rule
+            ? 'The testing extent is estimated. The office and testing benefits were checked separately.'
+            : result.collection.basis === 'diagnostic_day_copay'
+              ? result.clinical_order_status === 'not_established'
+                ? 'No dated eCW order was confirmed. The estimated services share one daily diagnostic copay.'
+                : 'The testing extent is estimated. The payer’s daily diagnostic copay applies once across these services.'
+              : result.collection.basis === 'independent_component' &&
+                  result.collection.decision === 'partial'
+                ? 'The office copay is confirmed. Additional testing costs remain unresolved.'
+                : result.planning_question
+                  ? `${result.planning_question} Coverage information is shown independently. Confirm the planned services before collection.`
+                  : 'The testing extent is estimated. Any modeled patient share depends on the services performed.'}
         </p>
       )}
       {!unresolvedEligibility && (

@@ -233,6 +233,8 @@ def _scoped_financial_questions(result: dict, key: str) -> list[str]:
                 text = "What applicable deductible balance remains, and does the individual or family balance control?"
             elif type(terms.get("deductible_remaining_cents")) is int and terms.get("deductible_applicability") == "UNKNOWN":
                 text = "Does the reported remaining deductible apply to the selected service?"
+            elif terms.get("deductible_applicability") in {None, "UNKNOWN"} and terms.get("deductible_remaining_cents") is None:
+                text = "Does the deductible apply to this service? If so, what balance remains and which accumulator controls?"
         elif terms.get("oop_remaining_cents") is None and terms.get("oop_annual_cents") is not None:
             text = "What amount remains under the applicable out-of-pocket limit for these charges?"
         if text:
@@ -247,7 +249,7 @@ def guidance(result: dict, payer: dict, selected: list[dict], service_date: str,
     if _stedi_support_dependency(result):
         return None  # The unresolved rejection needs the clearinghouse, not a benefit estimate call.
     if (collection.get("amount_cents") is not None and collection.get("decision") not in {"deferred", "deposit", "partial"}
-            or result.get("planning_provisional")
+            or result.get("planning_provisional") and not collection.get("office_copay_rule")
             or ((result.get("patient_question") or result.get("offer_patient_card"))
                 and result.get("recovery_reason") != "coverage_inactive")):
         return None
@@ -270,6 +272,17 @@ def guidance(result: dict, payer: dict, selected: list[dict], service_date: str,
     for key in missing:
         for question in (_scoped_financial_questions(result, key) if question_set is _QUESTIONS else []) or question_set[key]:
             add_question(question, key)
+    rule = collection.get("office_copay_rule")
+    if rule in {"shared_deductible_unknown", "unresolved"} and set(missing) <= {"deductible", "cost_sharing", "service_coverage"}:
+        from app.insurance import cpt_rules
+        office = next(row["code"] for row in selected if cpt_rules.service_definition(row["code"])["group"] == "visit")
+        question_impacts.clear()
+        if rule == "shared_deductible_unknown":
+            add_question(f"Does the deductible apply to the specialist office visit (CPT {office}) when billed with same-day EMG/NCS? If so, what balance applies and is it charged before the daily copay?", "deductible")
+        elif "service_coverage" in missing:
+            add_question(f"Is CPT {office} covered in network at this office on the visit date? If covered, is there a separate specialist copay or deductible when billed with same-day EMG/NCS?", "service_coverage")
+        else:
+            add_question(f"For CPT {office}, does the specialist office copay apply separately from the same-day EMG/NCS copay? If so, what is the amount and does the deductible apply?", "cost_sharing")
     answer_scope = result.get("_payer_answer_scope") or {}
     if answer_scope and len(selected) == 1:
         fields = set(answer_scope.get("fields") or [])

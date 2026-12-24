@@ -94,6 +94,7 @@ export function remainingEstimateFacts(result: PrebookingEstimate) {
     : `ClinicForce could not match an applicable fee for ${services} to ${result.payer}${result.plan_name ? ` (${result.plan_name})` : ''} for this visit.`
   const confirmedOfficeCopay =
     result.collection.basis === 'office_copay' && (result.collection.amount_cents ?? 0) > 0
+  const officeRule = result.collection.office_copay_rule
   const facts: Record<string, { label: string; detail: string }> = {
     clinic_rate: {
       label: 'Plan fee unmatched',
@@ -104,14 +105,24 @@ export function remainingEstimateFacts(result: PrebookingEstimate) {
       detail: `The member-specific payer allowance for ${services} has not been established.`,
     },
     cost_sharing: {
-      label: 'Cost-sharing terms unresolved',
+      label:
+        officeRule === 'unresolved'
+          ? 'Separate office copay unresolved'
+          : 'Cost-sharing terms unresolved',
       detail:
-        'The applicable copay, coinsurance or order of cost sharing for the selected service remains unresolved.',
+        officeRule === 'unresolved'
+          ? 'The payer did not establish whether the specialist office visit adds a separate charge to the diagnostic copay.'
+          : 'The applicable copay, coinsurance or order of cost sharing for the selected service remains unresolved.',
     },
     deductible: {
-      label: 'Deductible terms unresolved',
+      label:
+        officeRule === 'shared_deductible_unknown'
+          ? 'Office deductible rule missing'
+          : 'Deductible terms unresolved',
       detail:
-        'The applicable remaining deductible or whether it applies to the selected service is missing.',
+        officeRule === 'shared_deductible_unknown'
+          ? 'The payer waived the testing deductible but did not specify whether it applies to the office evaluation.'
+          : 'The applicable remaining deductible or whether it applies to the selected service is missing.',
     },
     out_of_pocket: {
       label: 'Remaining limit unresolved',

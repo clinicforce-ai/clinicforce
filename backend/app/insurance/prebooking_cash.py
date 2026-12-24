@@ -211,12 +211,23 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
                     == {(row["code"], row["units"]) for row in result["lines"]}):
             result.update(planning_question=None, patient_question=None, estimate_status="conditional")
             return finish()
-        diagnostic_plan = bool(selected) and all(row["code"] in cpt_rules.NCS_CODES | cpt_rules.EMG_ADD_ONS for row in selected)
-        if not diagnostic_plan:
+        diagnostic_plan = cpt_rules.diagnostic_scenario(selected)
+        if diagnostic_plan:
+            result.update(planning_question=None, patient_question=None)
+        else:
             question = result.get("planning_question") or "What testing is listed on your order, including the number of nerve conduction studies if shown?"
             result["planning_question"] = question
             if not result.get("patient_question"):
                 result["patient_question"] = question
+        combined = scope.get("combined_copay")
+        if (combined and payment_preference == "insurance" and not protected
+                and collection.get("amount_cents") == combined["arrival_cents"]
+                and (result.get("coverage") or {}).get("status") == "active_today"
+                and result.get("network_status") == "in_network"
+                and result.get("patient_given_name") and result.get("patient_family_name")
+                and {(row["code"], row["units"]) for row in selected}
+                    == {(row["code"], row["units"]) for row in result["lines"]}):
+            return finish()
         if (provisional_office_copay and collection.get("basis") == "independent_component"
                 and type(collection.get("amount_cents")) is int and collection["amount_cents"] > 0
                 and (result.get("coverage") or {}).get("status") == "active_today"
@@ -225,7 +236,7 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
             result.update(patient_min_cents=None, patient_max_cents=None, plan_total_cents=None,
                           estimate_status="conditional")
             collection["reason"] = ("Collect the independently verified office-visit copay only. "
-                                    "Confirm the planned testing; its cost sharing remains unresolved.")
+                                    "The diagnostic cost sharing remains unresolved.")
         else:
             collection.update(amount_cents=None, basis='provisional_service_plan', components=None,
                 reason=('No independently supported diagnostic payment was established for these services.' if diagnostic_plan else 'Confirm the planned EMG/NCS scope from the order before collecting.'))

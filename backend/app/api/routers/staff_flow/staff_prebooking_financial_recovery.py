@@ -8,8 +8,7 @@ from fastapi.concurrency import run_in_threadpool
 from app.api.routers.staff_flow import prebooking_progress, prebooking_scenario_decision
 from app.insurance import (commercial, prebooking, prebooking_271, prebooking_agent, prebooking_benefit_review, prebooking_coordination, prebooking_diagnostics, prebooking_ecw, prebooking_knowledge, prebooking_library, prebooking_secondary,
                            prebooking_recovery, prebooking_runtime, stedi_payers, visit_estimate)
-from app.insurance import prebooking_clinical_evidence, prebooking_evidence, prebooking_financial_tools, prebooking_trace, prebooking_plan_identity, prebooking_public_plans
-from app.insurance import prebooking_protection_recovery
+from app.insurance import cpt_rules, prebooking_clinical_evidence, prebooking_evidence, prebooking_financial_tools, prebooking_trace, prebooking_plan_identity, prebooking_public_plans, prebooking_protection_recovery
 from app.insurance.prebooking_document_recovery import DocumentRecovery
 from app.logs.collection_audit import collection_event
 from app.insurance.stedi_benefits.fields import _procedure, _stedi_entries
@@ -72,8 +71,7 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
         evidence, equivalent = prebooking_financial_tools.observe_reply(reply, tool, payload, evidence,
             details, payer, provider["npi"], received_signatures, category)
         return equivalent
-    def unresolved_scope() -> set:
-        return prebooking_financial_tools.unresolved_scope(unresolved, recovered_categories, evidence)
+    def unresolved_scope() -> set: return prebooking_financial_tools.unresolved_scope(unresolved, recovered_categories, evidence)
     def gaps_now() -> set:
         gaps = {"service_noncovered"} if prebooking_benefit_review.public_noncoverage(current) else set((current or {}).get("financial_gaps") or [])
         if current is None or not gaps and not prebooking_benefit_review.supported_collection(current) and not any((current or {}).get(key) for key in ("qmb_protected", "cost_share_protected")):
@@ -340,12 +338,9 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
             registered = found
             current = await price(evidence) or current
         return complete()
-    def unresolved_lines():
-        return prebooking_financial_tools.pending_service_lines(lines, current, unresolved_scope())
-    def pending_categories():
-        return prebooking_financial_tools.pending_categories(unresolved_lines(), context, category_attempts, evidence, current)
-    def pending_lines():
-        return prebooking_financial_tools.pending_procedures(unresolved_lines(), cpt_attempts, evidence, generic_categories)
+    def unresolved_lines(): return prebooking_financial_tools.pending_service_lines(lines, current, unresolved_scope())
+    def pending_categories(): return prebooking_financial_tools.pending_categories(unresolved_lines(), context, category_attempts, evidence, current)
+    def pending_lines(): return prebooking_financial_tools.pending_procedures(unresolved_lines(), cpt_attempts, evidence, generic_categories)
     async def discover_provider_contact():
         nonlocal evidence
         evidence = await prebooking_financial_tools.discover_provider_contact(evidence, payer, current, diagnostics)
@@ -383,7 +378,11 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
         has_raw = evidence.get("x12") or any(source.get("x12") for source in (evidence.get("_service_payloads") or {}).values())
         if has_raw:
             tools["inspect_raw_271"] = inspect_raw
-        if provisional:
+        if prebooking_financial_tools.deductible_research(current or {}, gaps) and not plan_identity.get("conflict"):
+            source = "research_plan_documents" if plan_identity.get("cms_plan_id") else "discover_plan_identity"
+            if (source, revision(source)) not in recovery.scopes and (source != "discover_plan_identity" or not portal):
+                return {**tools, source: research_plan if source == "research_plan_documents" else discover_plan}
+        if provisional and not cpt_rules.combined_diagnostic_scenario(lines):
             return prebooking_financial_tools.provisional_menu(gaps, context, current, evidence, payer, details,
                 portal, coordination_checked, tools, verify_medicare_protection, read_financial_policy, check_coordination)
         if gaps & (_PAYER_GAPS | {"clinic_rate", "network_tier"}):
@@ -415,7 +414,7 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
                    "targeted_category_inquiry": targeted_category}
         tools.update({name: actions[name] for name in prebooking_financial_tools.available_inquiries(
             gaps, context, protected, evidence, payer, details, registered, recovery.attempts, has_raw,
-            pending_lines(), pending_categories())})
+            pending_lines(), pending_categories()) if not provisional or name not in prebooking_financial_tools.SERVICE_TOOLS})
         if "diagnosis_applicability" in gaps and not portal:
             tools["read_clinical_orders"] = read_clinical_orders
         if (uncertain or paid_deadline or current is None or unresolved_scope() or gaps & {"calculation_evidence", "cost_sharing"}) and os.getenv("PREBOOKING_DIAGNOSTICS_LOG_GROUP"):
@@ -439,7 +438,7 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
         if ("targeted_service_inquiry", revision("targeted_service_inquiry")) not in recovery.scopes:
             tools = prebooking_financial_tools.prioritize_exact_service(tools, current, gaps)
         untried = {name for name in tools if (name, revision(name)) not in recovery.scopes}
-        if (prebooking_scenario_decision.can_review_sources(untried) and gaps & _PAYER_GAPS
+        if (not provisional and prebooking_scenario_decision.can_review_sources(untried) and gaps & _PAYER_GAPS
                 and "propose_financial_scenario" not in tools):
             tools["review_financial_evidence"] = propose_financial_scenario
         if not untried and gaps & _PAYER_GAPS and not evidence.get("_prebooking_provider_contact"):
@@ -466,7 +465,7 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
             **prebooking_knowledge.facts("billing_protection" if "billing_protection" in gaps_now() else None),
             "cause": "financial_evidence", "gaps": sorted(gaps_now()), **prebooking_benefit_review.completeness(current),
             "completed_service_categories": sorted(evidence.get("_service_payloads") or {}),
-            "financial_state": prebooking_evidence.pricing_facts(current),
+            "financial_state": prebooking_evidence.pricing_facts(current), "combined_copay": ((current or {}).get("_pricing_scope") or {}).get("combined_copay"),
             "arrival_decision": arrival_decision(), "financial_scenarios": prebooking_scenario_decision.proposals(current),
             "billing_review_requested_source": requested_evidence,
             "uncertain_submission": uncertain, "diagnostics": diagnostic_facts, "evidence_summary": diagnostics,

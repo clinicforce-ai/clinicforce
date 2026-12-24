@@ -5,7 +5,8 @@ import json
 from app.insurance import commercial, prebooking_evidence, prebooking_recovery, prebooking_secondary, stedi_payers, visit_estimate
 from app.logs.collection_audit import collection_event
 
-PAID_TOOLS = {'targeted_service_inquiry', 'targeted_category_inquiry', 'verify_secondary_benefits',
+SERVICE_TOOLS = {'targeted_service_inquiry', 'targeted_category_inquiry'}
+PAID_TOOLS = SERVICE_TOOLS | {'verify_secondary_benefits',
               'check_payer_coordination', 'check_medicare_protection'}
 
 
@@ -63,6 +64,12 @@ def observe_reply(reply, tool, primary, evidence, details, payer, provider_npi, 
 
 
 def pending_service_lines(lines, current, unresolved):
+    combined = ((current or {}).get("_pricing_scope") or {}).get("combined_copay")
+    if combined:
+        # Never request the already proven diagnostic rows just because
+        # the shared copay has no arbitrary per-CPT allocation.
+        return [line for line in lines if line["code"] == combined["office_code"] and
+                (combined["office_rule"] == "unresolved" or "98" in unresolved)]
     # Match the selected line order, rather than treating repeated CPTs as
     # interchangeable. A priced modifier/unit combination cannot clear another.
     prices = (current or {}).get("lines") or []
@@ -133,7 +140,7 @@ def available_inquiries(gaps, context, protected, evidence, payer, details, regi
 
 def provisional_menu(gaps, context, current, evidence, payer, details, portal, coordination_checked,
                      tools, verify_medicare, read_policy, verify_coordination):
-    """Research independent protections while the caller confirms testing scope."""
+    """Research protections for provisional plans with no independent office component."""
     tools.pop("propose_financial_scenario", None)
     protected = current and (current.get("qmb_protected") or current.get("cost_share_protected"))
     if protected:
@@ -197,3 +204,22 @@ def record_retained_conflict(reply: dict, evidence: dict, category: str | None) 
 def unresolved_scope(unresolved: set, recovered: set, evidence: dict) -> set:
     # A broad category reply cannot settle conflicting exact scoped receipts.
     return (unresolved - recovered) | set(evidence.get('_prebooking_retained_scope_conflicts') or [])
+
+
+def deductible_research(estimate: dict, gaps: set[str]) -> bool:
+    """A supported arrival copay can coexist with a resolvable office deductible."""
+    from app.insurance import cpt_rules, identity, network_participation
+    if "deductible" not in gaps or estimate.get("network_status") != "in_network":
+        return False
+    scope = estimate.get("_pricing_scope") or {}
+    benefits = scope.get("benefits") or {}
+    plan = benefits.get("plan_details") or {}
+    if (not plan.get("medicare_ppo_evidence") or plan.get("medicare_hmo_evidence")
+            or not identity.patient_benefits_bound(scope.get("comparison"))
+            or benefits.get("active") is not True or benefits.get("service_date_matches") is False
+            or estimate.get("collection_blocker") or estimate.get("qmb_protected") or estimate.get("cost_share_protected")
+            or not network_participation.verified_in_network(benefits)):
+        return False
+    return any(cpt_rules.service_definition(row["code"])["group"] == "visit"
+               and (row.get("benefits") or {}).get("deductible_applies") is None
+               for row in (scope.get("priced_rows") or {}).values())
