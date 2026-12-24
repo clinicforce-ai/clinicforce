@@ -13,7 +13,7 @@ POLICY = {"version": 2, **cpt_policy_seed.active_config()}
 def plan(monkeypatch, reason, visit_type="established"):
     monkeypatch.setattr(prebooking_bootstrap.cpt_policy, "load", lambda _: POLICY)
     monkeypatch.setattr(prebooking_bootstrap.cpt_suggester, "suggest_preliminary_cpt_codes", lambda *_, **__: {"groups": []})
-    monkeypatch.setattr(prebooking_bootstrap.prebooking_emg_plan, "_model_question", lambda *_: {})
+    monkeypatch.setattr(prebooking_bootstrap.prebooking_emg_plan, "_model_scope", lambda *_: {})
     result = prebooking_bootstrap.plan(reason, visit_type, "primary")
     PrebookingPlanResponse.model_validate(result)
     return result
@@ -89,7 +89,7 @@ def test_verified_returning_multiline_preserves_testing(monkeypatch):
 def test_spelled_nerve_study_count_stays_exact_and_needle_scope_provisional(monkeypatch):
     result = plan(monkeypatch, "Hand numbness, EMG and six nerve conduction studies planned")
     assert selected(result) == [("95909", 1), ("95886", 1)]
-    assert result["planning"]["question"] and "needle" in result["planning"]["question"].lower()
+    assert not result["planning"]["question"] and any("needle" in x for x in result["planning"]["assumptions"])
     assert result["planning"]["source"] == "clinic_scenario"
     conflict = plan(monkeypatch, "EMG, six nerve conduction studies; CPT 95913")
     assert not selected(conflict) and "disagree" in conflict["planning"]["question"]

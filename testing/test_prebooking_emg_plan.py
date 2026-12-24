@@ -1,6 +1,7 @@
 """Synthetic pre-booking electrodiagnostic planning and collection boundaries."""
 
-from unittest.mock import patch
+import asyncio
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -13,7 +14,7 @@ POLICY = {'practice_id': 'synthetic', 'version': 2, **cpt_policy_seed.active_con
 
 def plan(reason: str, model: dict | None = None) -> dict:
     with patch('app.insurance.cpt_policy.load', return_value=POLICY), patch.object(
-            prebooking_emg_plan, '_model_question', return_value=model or {}), patch.object(
+            prebooking_emg_plan, '_model_scope', return_value=model or {}), patch.object(
             prebooking_emg_plan, '_missing_reason_question',
             return_value='What service is planned for this visit?'):
         return prebooking_bootstrap.plan(reason, 'new', 'synthetic')
@@ -48,7 +49,7 @@ def test_bare_emg_automatically_selects_a_labeled_provisional_bundle():
     assert selected(result) == [{'code': '95907', 'units': 1}, {'code': '95886', 'units': 1}]
     assert result['planning']['source'] == 'bedrock_provisional'
     assert result['planning']['policy_version'] == 2
-    assert result['planning']['question']
+    assert not result['planning']['question']
     assert prebooking.validate_services(selected(result), 'new', 'emg')
     with pytest.raises(ValueError, match='missing its nerve-conduction level'):
         prebooking.validate_services([{'code': '99204', 'units': 1}], 'new', 'emg')
@@ -68,7 +69,7 @@ def test_front_desk_study_count_replans_before_rechecking():
 def test_complete_scope_in_reason_needs_no_bedrock_question():
     reason = '5 NCS studies with complete needle EMG of the right arm'
     with patch('app.insurance.cpt_policy.load', return_value=POLICY), patch.object(
-            prebooking_emg_plan, '_model_question') as model:
+            prebooking_emg_plan, '_model_scope') as model:
         result = prebooking_bootstrap.plan(reason, 'new', 'synthetic')
     assert selected(result) == [{'code': '95909', 'units': 1}, {'code': '95886', 'units': 1}]
     assert result['planning']['question'] == ''
@@ -76,24 +77,24 @@ def test_complete_scope_in_reason_needs_no_bedrock_question():
     model.assert_not_called()
 
 
-def test_bedrock_cannot_turn_missing_scope_into_a_financial_question():
-    model = {'missing_fact': 'both', 'question': 'What is your insurance copay for the nerve study?'}
-    result = plan('EMG', model)
-    assert 'insurance' not in result['planning']['question'].lower()
-    assert 'copay' not in result['planning']['question'].lower()
-    assert 'study count' in result['planning']['question']
+def test_bedrock_cannot_create_scope_from_an_unsupported_quote():
+    result = plan("2 EMG planned", {"needle_extent": "limited", "quote": "limited needle EMG"})
+    assert selected(result) == [{"code":"95907","units":1}, {"code":"95886","units":1}]
+    assert result["planning"]["ncs_study_count"] is None
+    assert not result["planning"]["question"]
+    assert len(result["planning"]["assumptions"]) == 2
 
 
-def test_bedrock_scope_question_is_used_when_it_matches_the_unresolved_fact():
-    model = {'missing_fact': 'both',
-             'question': 'Do you know the planned nerve-study count and needle exam areas?'}
-    result = plan('EMG', model)
-    assert result['planning']['question'] == model['question']
+def test_bedrock_uses_grounded_needle_extent_without_inventing_a_count():
+    result = plan("Focused needle EMG planned", {"needle_extent":"limited", "quote":"Focused needle EMG"})
+    assert selected(result) == [{"code":"95907","units":1}, {"code":"95885","units":1}]
+    assert result["planning"]["ncs_study_count"] is None
+    assert not result["planning"]["question"]
 
 
 def test_missing_catalog_code_or_conflicting_needle_scope_cannot_make_partial_bundle():
     old_policy = {'practice_id': 'synthetic', 'version': 1, **cpt_policy_seed.original_config()}
-    with patch.object(prebooking_emg_plan, '_model_question', return_value={}):
+    with patch.object(prebooking_emg_plan, '_model_scope', return_value={}):
         missing_base = prebooking_emg_plan.propose('EMG', old_policy)
     assert missing_base['codes'] == []
     assert '95907' in missing_base['question']
@@ -125,7 +126,7 @@ def test_provisional_scope_never_turns_into_a_collectible_deposit():
                                          '2026-12-16', selected(plan('emg')))
     assert finalized['collection']['amount_cents'] == 0
     assert finalized['collection']['basis'] == 'provisional_service_plan'
-    assert finalized['planning_question'] == finalized['patient_question']
+    assert not finalized.get('planning_question') and not finalized.get('patient_question')
     assert finalized['estimate_status'] == 'conditional'
     assert finalized['payer_call'] is None
 
@@ -145,7 +146,7 @@ def test_provisional_result_still_identifies_missing_rate_and_share_evidence():
 def test_explicit_two_ncs_studies_produce_exact_count_and_ready_plan():
     reason = '2 NCS studies are planned'
     with patch('app.insurance.cpt_policy.load', return_value=POLICY), patch.object(
-            prebooking_emg_plan, '_model_question') as question:
+            prebooking_emg_plan, '_model_scope') as question:
         result = prebooking_bootstrap.plan(reason, 'new', 'synthetic')
     assert selected(result) == [{'code': '95907', 'units': 1}]
     assert result['planning']['ncs_study_count'] == 2
@@ -201,3 +202,24 @@ def test_corrected_slider_count_is_mapped_again_in_python():
             details, 'synthetic', 'front_desk_correction', prebooking_bootstrap.plan, lambda:'2026-12-22'))
     assert [(line['code'],line['units']) for line in lines] == [('95909',1)]
     assert not provisional
+
+@pytest.mark.parametrize("order_codes,matched", [(["95909", "95885"], True), ([], False), (["95909"], False)])
+def test_payer_bound_order_search_after_identity(monkeypatch, order_codes, matched):
+    from app.insurance import prebooking_ecw
+    details = {"given_name": "Test", "family_name": "Patient", "birth_date": "1980-01-01",
+               "member_id": "EXAMPLE", "reason": "2 EMG planned", "visit_type": "new"}
+    selected_lines = prebooking.validate_services(selected(plan(details["reason"])), "new", details["reason"])
+    orders = [{"status": "active", "intent": "order", "subject": {"reference": "Patient/chart"},
+               "occurrenceDateTime": "2026-12-24", "code": {"coding": [{"code": code}]}} for code in order_codes]
+    monkeypatch.setattr(prebooking_ecw.ecw_backend, "configured", lambda: True)
+    monkeypatch.setattr(prebooking_ecw.ecw_backend, "settings", lambda: ("example", "https://example.invalid"))
+    monkeypatch.setattr(prebooking_ecw.ecw_backend, "_access_token", AsyncMock(return_value="test"))
+    monkeypatch.setattr(prebooking_ecw, "_linked_patient", lambda *_: None)
+    monkeypatch.setattr(prebooking_ecw, "_exact_demographic_patient", AsyncMock(return_value={"id":"chart"}))
+    search = AsyncMock(return_value=(orders, None, None))
+    monkeypatch.setattr(prebooking_ecw.ecw_backend, "_optional_search", search)
+    lines, provisional = asyncio.run(prebooking_bootstrap.recover_order_scope(
+        "synthetic", details, "2026-12-24", selected_lines, True, None, False, verified_identity=True))
+    assert search.await_count == 1 and search.await_args.args[3:] == ("ServiceRequest", {"patient":"chart"})
+    assert provisional is not matched
+    assert {row["code"] for row in lines} == (set(order_codes) if matched else {"95907", "95886"})

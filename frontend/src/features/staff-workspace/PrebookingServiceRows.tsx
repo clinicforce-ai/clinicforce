@@ -46,9 +46,14 @@ export default function PrebookingServiceRows({
                     : 'Patient share'}
                 </span>
                 <strong>
-                  {line.modeled_patient_min_cents != null && line.modeled_patient_max_cents != null
-                    ? `${money(line.modeled_patient_min_cents)}–${money(line.modeled_patient_max_cents)}`
-                    : money(line.patient_cents)}
+                  {result.collection.basis === 'diagnostic_day_copay' &&
+                  result.lines.length > 1 &&
+                  line.patient_cents == null
+                    ? 'Shared daily copay'
+                    : line.modeled_patient_min_cents != null &&
+                        line.modeled_patient_max_cents != null
+                      ? `${money(line.modeled_patient_min_cents)}–${money(line.modeled_patient_max_cents)}`
+                      : money(line.patient_cents)}
                 </strong>
               </div>
               <small className="prebooking-rate-source">

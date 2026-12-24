@@ -103,7 +103,7 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
       { label: 'Planned needle EMG', description: 'Provisional one-limb scope.', selection_mode: 'multiple', codes: [{ code: '95886', label: 'Needle EMG', reason: 'Provisional needle exam.', role: 'diagnostic_test', service_type: '73', selected_by_default: true, default_units: 1 }] },
     ] : [{ label: 'Office visit included in estimate', description: 'Starting visit scenario.', selection_mode: 'single', codes: (planRequest.visit_type === 'established' ? ['99213'] : ['99202', '99203', '99204', '99205']).map((code) => ({ code, label: 'Office visit', reason: 'Office visit planning baseline; the billed level can differ.', role: 'consultation', service_type: '98', selected_by_default: code === (planRequest.visit_type === 'established' ? '99213' : '99204'), default_units: 1 })) }],
       notes: isEmg ? [] : ['No separate test is established.'], message: isEmg ? 'Provisional EMG/NCS plan.' : 'Starting estimate.',
-      planning: isEmg ? { kind: 'emg_ncs', source: 'bedrock_provisional', question: 'Do you know the study count?', assumptions: ['Provisional testing scope.'] } : { kind: 'other', source: 'reason', question: '', assumptions: [] } }
+      planning: isEmg ? { kind: 'emg_ncs', source: 'bedrock_provisional', question: '', assumptions: ['Provisional testing scope.'] } : { kind: 'other', source: 'reason', question: '', assumptions: [] } }
   } else if (url.pathname === '/api/staff/prebooking-estimate/recovery/synthetic-job') {
     recoveryPolls++
     if (recoveryHttpError) {
@@ -649,6 +649,8 @@ try {
   assert.equal(await page.locator('.prebooking-baseline').count(), 0)
   assert.match(await page.getByText('Amount to collect at the visit').locator('..').innerText(), /\$0\.00/)
   assert.match(await page.locator('.nerve-study-ruler').innerText(), /95907/)
+  assert.equal(await page.locator('#prebooking-plan-answer').count(), 0)
+  assert.equal(await page.getByRole('button', { name: 'Confirm selected procedures and quantities' }).count(), 0)
   const diagnosticBenefits = await page.locator('.prebooking-benefit-section').innerText()
   assert.match(diagnosticBenefits, /Copay\s+CPT 95907: \$50\.00 · CPT 95886: \$0\.00/)
   assert.match(diagnosticBenefits, /Coinsurance\s+CPT 95907: 0% · CPT 95886: 25%/)
@@ -662,6 +664,8 @@ try {
   assert.equal(checks, 8)
   assert.equal(plans, 2, 'clinician correction should preserve the plan instead of rebuilding it')
   assert.equal(await page.getByLabel('Number of nerve conduction studies').inputValue(), '5')
+  assert.equal(await page.locator('#prebooking-plan-answer').count(), 0)
+  await page.getByText('5 nerve-conduction studies selected for this estimate.').waitFor()
   assert.match(await page.locator('.nerve-study-ruler').innerText(), /95909/)
   assert.match(await page.locator('.prebooking-cost-grid').innerText(), /\$300\.00/)
   assert.match(await page.locator('.prebooking-cost-grid').innerText(), /\$75\.00/)

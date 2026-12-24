@@ -383,6 +383,7 @@ export type PrebookingEstimate = {
   pricing_reference_lines?: PrebookingEstimate['deposit_lines']
   stedi_eligibility_support?: 'NOT_SUPPORTED' | null
   estimate_status: 'priced' | 'conditional' | 'needs_review'
+  clinical_order_status?: 'matched' | 'not_established' | null
   planning_provisional?: boolean
   financial_gaps?: string[]
   issues: string[]

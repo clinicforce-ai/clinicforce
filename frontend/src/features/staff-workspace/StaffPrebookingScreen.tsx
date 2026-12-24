@@ -119,7 +119,21 @@ export default function StaffPrebookingScreen({
         setSelected(
           Object.fromEntries(scope.selected_services.map(({ code, units }) => [code, units])),
         )
-        setPlan((current) => (current ? reconciledPlan(current, scope) : current))
+        setPlan((current) => {
+          if (!current) return current
+          const reconciled = reconciledPlan(current, scope)
+          if (estimate.clinical_order_status !== 'matched') return reconciled
+          return {
+            ...reconciled,
+            message: 'ClinicForce used the dated eCW order for the selected testing.',
+            planning: {
+              ...reconciled.planning,
+              source: 'explicit_reason',
+              question: '',
+              assumptions: [],
+            },
+          }
+        })
         if (scope.correction) setAutoCorrectionFrom(scope.requested)
       }
     }
@@ -401,6 +415,10 @@ export default function StaffPrebookingScreen({
               try {
                 setSelected(withStudyCount(selected, count, plan))
                 setStudyCorrection(count)
+                setPlan({
+                  ...plan,
+                  planning: { ...plan.planning, question: '', ncs_study_count: count },
+                })
                 setSelectionEdited(true)
                 clearResult()
                 setError('')

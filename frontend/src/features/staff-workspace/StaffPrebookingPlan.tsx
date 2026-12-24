@@ -37,6 +37,7 @@ export default function StaffPrebookingPlan({
   const nerveCode = plan.groups
     .flatMap((group) => group.codes)
     .find((candidate) => /^959(0[7-9]|1[0-3])$/.test(candidate.code) && candidate.code in selected)
+  const diagnosticScenario = plan.planning.kind === 'emg_ncs' && Boolean(nerveCode)
   const statedCount = studyCountOverride ?? plan.planning.ncs_study_count
   const studyCount = nerveCode
     ? statedCount != null && nerveCodeForStudyCount(Math.min(statedCount, 13)) === nerveCode.code
@@ -51,7 +52,7 @@ export default function StaffPrebookingPlan({
     <section className="prebooking-plan" aria-labelledby="prebooking-plan-title">
       <h2 id="prebooking-plan-title">Services in this estimate</h2>
       <p className="staff-small">{plan.message}</p>
-      {plan.planning.question && (
+      {plan.planning.question && !diagnosticScenario && (
         <div className="staff-field">
           <label htmlFor="prebooking-plan-answer">{plan.planning.question}</label>
           <input
@@ -74,11 +75,15 @@ export default function StaffPrebookingPlan({
           </button>
         </div>
       )}
-      {plan.planning.assumptions?.map((assumption) => (
-        <p className="staff-small staff-muted" key={assumption}>
-          {assumption}
-        </p>
-      ))}
+      {plan.planning.assumptions
+        ?.filter(
+          (assumption) => studyCountOverride == null || !assumption.startsWith('The NCS level'),
+        )
+        .map((assumption) => (
+          <p className="staff-small staff-muted" key={assumption}>
+            {assumption}
+          </p>
+        ))}
       {baseline && (
         <div className="prebooking-baseline">
           <strong>Office visit · {baseline.code}</strong>
@@ -110,7 +115,15 @@ export default function StaffPrebookingPlan({
           {extras.map((group, index) => (
             <div key={`${group.label}:${index}`} className="prebooking-service-group">
               <h4>{group.label}</h4>
-              {group.description && <p className="staff-small staff-muted">{group.description}</p>}
+              {group.description && (
+                <p className="staff-small staff-muted">
+                  {diagnosticScenario &&
+                  group.codes.some((candidate) => candidate.code === nerveCode?.code) &&
+                  studyCountOverride != null
+                    ? `${studyCountOverride} nerve-conduction studies selected for this estimate.`
+                    : group.description}
+                </p>
+              )}
               {plan.planning.kind === 'emg_ncs' &&
                 group.codes.some((candidate) => /^959(0[7-9]|1[0-3])$/.test(candidate.code)) && (
                   <NerveStudyRuler
@@ -179,7 +192,7 @@ export default function StaffPrebookingPlan({
           ))}
         </div>
       )}
-      {isProvisionalPlan(plan) && Object.keys(selected).length > 0 && (
+      {isProvisionalPlan(plan) && !diagnosticScenario && Object.keys(selected).length > 0 && (
         <button type="button" disabled={busy} onClick={onConfirm}>
           Confirm selected procedures and quantities
         </button>

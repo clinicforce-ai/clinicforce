@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from app.insurance import practice_prices, prebooking_benefit_review, prebooking_booking, prebooking_library, prebooking_medicare, prebooking_scenarios
-from app.insurance import insurance_product, network_participation, prebooking_collection, prebooking_payer_call, stedi_payers
+from app.insurance import cpt_rules, insurance_product, network_participation, prebooking_collection, prebooking_payer_call, stedi_payers
 from app.logs.collection_audit import collection_event
 from app.insurance.prebooking_oon_advance import _approved_oon_office_component, _approved_oon_office_reference
 from psycopg import Error as DatabaseError
@@ -198,10 +198,25 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
         collection.update(amount_cents=None, basis="needs_review", components=None,
             reason="Stedi reports no remaining in-network out-of-pocket balance. ClinicForce needs applicable service evidence before determining what to collect.")
     if result.get('planning_provisional'):
-        question = result.get("planning_question") or "What testing is listed on your order, including the number of nerve conduction studies if shown?"
-        result["planning_question"] = question
-        if not result.get("patient_question"):
-            result["patient_question"] = question
+        scope = result.get("_pricing_scope") or {}
+        if (not protected and payment_preference == "insurance" and not result.get("collection_blocker")
+                and not result.get("financial_gaps") and collection.get("basis") == "diagnostic_day_copay"
+                and type(collection.get("amount_cents")) is int and collection["amount_cents"] > 0
+                and scope.get("fixed_diagnostic_day_copay") == collection["amount_cents"]
+                and result.get("patient_min_cents") == result.get("patient_max_cents") == collection["amount_cents"]
+                and (result.get("coverage") or {}).get("status") == "active_today"
+                and result.get("network_status") == "in_network"
+                and result.get("patient_given_name") and result.get("patient_family_name")
+                and {(row["code"], row["units"]) for row in selected}
+                    == {(row["code"], row["units"]) for row in result["lines"]}):
+            result.update(planning_question=None, patient_question=None, estimate_status="conditional")
+            return finish()
+        diagnostic_plan = bool(selected) and all(row["code"] in cpt_rules.NCS_CODES | cpt_rules.EMG_ADD_ONS for row in selected)
+        if not diagnostic_plan:
+            question = result.get("planning_question") or "What testing is listed on your order, including the number of nerve conduction studies if shown?"
+            result["planning_question"] = question
+            if not result.get("patient_question"):
+                result["patient_question"] = question
         if (provisional_office_copay and collection.get("basis") == "independent_component"
                 and type(collection.get("amount_cents")) is int and collection["amount_cents"] > 0
                 and (result.get("coverage") or {}).get("status") == "active_today"
@@ -213,7 +228,7 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
                                     "Confirm the planned testing; its cost sharing remains unresolved.")
         else:
             collection.update(amount_cents=None, basis='provisional_service_plan', components=None,
-                reason='Confirm the planned EMG/NCS scope from the order before collecting.')
+                reason=('No independently supported diagnostic payment was established for these services.' if diagnostic_plan else 'Confirm the planned EMG/NCS scope from the order before collecting.'))
             result['estimate_status'] = 'conditional' if result.get('patient_max_cents') is not None else 'needs_review'
         return finish()
     identity_problem = result.get("recovery_reason") in {"patient_identity", "birth_date_mismatch", "identity_not_found", "identity_conflict", "identity_source_unavailable"}

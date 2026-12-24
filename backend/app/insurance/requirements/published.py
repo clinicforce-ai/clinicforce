@@ -350,10 +350,12 @@ def _published_rule(kind: str, result: dict, context: dict, plans: list[str], co
         if kind == 'authorization' and day >= '2026-10-01':
             return rule('Verification required', 'CPT 11104/11105 is absent from the central October 2026 participating-provider list; confirm the member and any delegated authorization rule.', UHC_MA_2026_AUTH_SOURCE, check=True)
     bcbstx_ppo_follow_up = bcbstx_ppo.office_follow_up(exact, in_network, office, day, names, plans)
-    bcbstx_ppo_ncs = codes <= cpt_rules.NCS_CODES and str(context.get('pos') or '') == '11' and bcbstx_ppo.office_follow_up(exact, in_network, True, day, names, plans)
-    if kind == 'referral' and (bcbstx_ppo_follow_up and codes <= bcbstx_ppo.ROUTINE_OFFICE_CODES or bcbstx_ppo_ncs):
+    bcbstx_ppo_testing = bool(codes & cpt_rules.NCS_CODES) and codes <= cpt_rules.NCS_CODES | cpt_rules.EMG_ADD_ONS and str(context.get('pos') or '') == '11' and bcbstx_ppo.office_follow_up(exact, in_network, True, day, names, plans)
+    if kind == 'referral' and (bcbstx_ppo_follow_up and codes <= bcbstx_ppo.ROUTINE_OFFICE_CODES or bcbstx_ppo_testing):
         return rule('Not required', 'BCBSTX PPO permits direct access to in-network specialists without a PCP referral.', BCBSTX_PPO_REFERRAL_SOURCE)
-    if kind == 'authorization' and bcbstx_ppo_ncs:
+    if kind == 'authorization' and bcbstx_ppo_testing and codes & cpt_rules.EMG_ADD_ONS:
+        return rule('Verification required', 'The payer response leaves member-specific authorization for the selected electrodiagnostic tests unresolved.', bcbstx_ppo.NCS_AUTH_SOURCE, check=True)
+    if kind == 'authorization' and bcbstx_ppo_testing:
         return rule('Verification required', 'The 2026 commercial lists omit the selected NCS code; the payer response does not identify the member-specific authorization requirement.', bcbstx_ppo.NCS_AUTH_SOURCE, check=True)
     aetna_plan = benefits.get('plan_details') or {}
     aetna_signature_diagnostics = (
