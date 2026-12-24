@@ -71,7 +71,10 @@ function benefitRows(
   }
   if (terms.deductible_applicability === 'DOES_NOT_APPLY') {
     for (const row of rows) {
-      if (row.label.toLowerCase().includes('deductible') && row.value === 'No confirmed amount for this visit') {
+      if (
+        row.label.toLowerCase().includes('deductible') &&
+        row.value === 'No confirmed amount for this visit'
+      ) {
         row.value = 'Not applicable to this service'
       }
     }
