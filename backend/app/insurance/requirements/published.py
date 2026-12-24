@@ -14,10 +14,10 @@ from app.insurance.requirements.aetna_value_plus import office_99213 as aetna_va
 from app.insurance.requirements.uhc_choice_plus import UHC_TEXAS_CHOICE_PLUS_SOURCE, _uhc_choice_plus_referral
 from app.insurance.requirements.uhc_texas import decision as uhc_tx_qmb_office_decision, UHC_TX_MA_REFERRAL_SOURCE
 from app.insurance.requirements.fep_sources import FEP_PSHB_2026_SOURCE, FEP_STANDARD_2026_SOURCE
-from app.insurance.requirements import bcbstx_ppo
+from app.insurance.requirements import bcbstx_ppo, humana_ppo
 BCBSTX_PAYER_NAMES = bcbstx_ppo.PAYER_NAMES
 # Saved estimates re-evaluate requirement decisions when a published rule changes.
-PUBLISHED_RULESET_VERSION = '2026-12-24-bcbstx-diagnostic-referral-v28'
+PUBLISHED_RULESET_VERSION = '2026-12-24-humana-ppo-referral-v29'
 BLUECARD_PPO_REFERRAL_SOURCE = {
     'label': 'BCBSTX BlueCard provider manual, PPO definition',
     'url': 'https://www.bcbstx.com/content/dam/hcsc/docs/provider/tx/claims/bluecard/bluecard-program-prov-manual.pdf',
@@ -29,18 +29,6 @@ BLUECARD_PA_SOURCE = {
     'url': 'https://www.bcbstx.com/provider/claims/claims-eligibility/bluecard-preauth',
     'source_version': 'Provider requirements checked November 2026', 'verified_at': '2026-11-03',
     'effective_from': '2026-01-01', 'effective_to': '2026-12-31',
-}
-HUMANA_VALUE_CHOICE_057_SOURCE = {
-    'label': '2026 Humana Value Choice (PPO) H7617-057 Summary of Benefits',
-    'url': 'https://assets.humana.com/is/content/humana/H7617057000SB26pdf',
-    'source_version': '2026 H7617-057 summary', 'verified_at': '2026-10-29',
-    'effective_from': '2026-01-01', 'effective_to': '2026-12-31',
-}
-HUMANA_2026_MA_PAL = {
-    'label': 'Humana Medicare Advantage and D-SNP Prior Authorization and Notification List',
-    'url': 'https://assets.humana.com/is/content/humana/FINAL_Medicare%20and%20DSNP%20Prior%20Authorization%20and%20Notification%20List%20-%207-1-2026pdf',
-    'source_version': 'July 1, 2026 list, revised October 1, 2026', 'verified_at': '2026-10-29',
-    'effective_from': '2026-10-01', 'effective_to': '2026-12-31',
 }
 UHC_GROUP_PPO_OON_SOURCE = {
     'label': 'UnitedHealthcare Group Medicare Advantage PPO out-of-network provider guide',
@@ -350,11 +338,18 @@ def _published_rule(kind: str, result: dict, context: dict, plans: list[str], co
         if kind == 'authorization' and day >= '2026-10-01':
             return rule('Verification required', 'CPT 11104/11105 is absent from the central October 2026 participating-provider list; confirm the member and any delegated authorization rule.', UHC_MA_2026_AUTH_SOURCE, check=True)
     bcbstx_ppo_follow_up = bcbstx_ppo.office_follow_up(exact, in_network, office, day, names, plans)
-    bcbstx_ppo_testing = bool(codes & cpt_rules.NCS_CODES) and codes <= cpt_rules.NCS_CODES | cpt_rules.EMG_ADD_ONS and str(context.get('pos') or '') == '11' and bcbstx_ppo.office_follow_up(exact, in_network, True, day, names, plans)
+    tests = codes & (cpt_rules.NCS_CODES | cpt_rules.EMG_ADD_ONS)
+    bcbstx_ppo_testing = (bool(tests & cpt_rules.NCS_CODES) and codes - tests <= bcbstx_ppo.ROUTINE_OFFICE_CODES
+        and len(codes - tests) <= 1 and str(context.get('pos') or '') == '11'
+        and bcbstx_ppo.office_follow_up(exact, in_network, True, day, names, plans))
     if kind == 'referral' and (bcbstx_ppo_follow_up and codes <= bcbstx_ppo.ROUTINE_OFFICE_CODES or bcbstx_ppo_testing):
         return rule('Not required', 'BCBSTX PPO permits direct access to in-network specialists without a PCP referral.', BCBSTX_PPO_REFERRAL_SOURCE)
     if kind == 'authorization' and bcbstx_ppo_testing:
-        return rule('Verification required', bcbstx_ppo.diagnostic_authorization_reason(codes), bcbstx_ppo.NCS_AUTH_SOURCE, check=True)
+        decision = rule('Verification required', bcbstx_ppo.diagnostic_authorization_reason(tests), bcbstx_ppo.NCS_AUTH_SOURCE, check=True)
+        if day >= '2026-11-29' and codes - tests:
+            decision["cleared_office_codes"] = sorted(codes - tests)
+            decision["sources"].append({**bcbstx_ppo.ROUTINE_OFFICE_AUTH_SOURCE, "source_type": "clinic_confirmation"})
+        return decision
     aetna_plan = benefits.get('plan_details') or {}
     aetna_signature_diagnostics = (
         'aetna' in names and in_network and str(context.get('pos') or '') == '11'
@@ -381,12 +376,14 @@ def _published_rule(kind: str, result: dict, context: dict, plans: list[str], co
                     source, source_type='clinic_confirmation')
     if len(exact) != 1 and benefits.get('original_medicare') is not True:
         return None
+    if kind == 'referral' and office and humana_ppo.applies(benefits, context, plans, codes):
+        return rule('Not required', 'Humana Medicare PPO members can see a specialist without a PCP referral.', humana_ppo.REFERRAL_SOURCE)
     if product == 'humanavaluechoiceppoh7617057' and 'humana' in names:
         if kind == 'referral' and office and codes <= {'99202', '99203', '99204', '99205', '99212', '99213', '99214', '99215'}:
-            return rule('Not required', 'This PPO permits direct specialist visits without a PCP referral.', HUMANA_VALUE_CHOICE_057_SOURCE)
+            return rule('Not required', 'This PPO permits direct specialist visits without a PCP referral.', humana_ppo.HUMANA_VALUE_CHOICE_057_SOURCE)
         if (kind == 'authorization' and office and codes <= {'99202', '99203', '99204', '99205', '99212', '99213', '99214', '99215'}
                 and str(context.get('pos') or '') == '11' and day >= '2026-10-01'):
-            return rule('Not required', 'Routine office E/M is absent from the current Medicare Advantage prior authorization list; additional services need separate review.', HUMANA_2026_MA_PAL)
+            return rule('Not required', 'Routine office E/M is absent from the current Medicare Advantage prior authorization list; additional services need separate review.', humana_ppo.HUMANA_2026_MA_PAL)
     if product in {'fepbluebasicpshb', 'fepbluestandardfehb'}:
         source = FEP_PSHB_2026_SOURCE if product == 'fepbluebasicpshb' else FEP_STANDARD_2026_SOURCE
         if kind == 'referral':

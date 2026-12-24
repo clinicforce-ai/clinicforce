@@ -203,7 +203,11 @@ def profile_rules(payload: dict, estimate: dict, payer: dict, day: str) -> dict:
     candidates = sorted(set(candidates))
     if not 1 <= len(candidates) <= 4:
         return unresolved("cms_candidate_scope_unresolved")
-    results = [public.research(candidate, day[:4], payer["displayName"], "all", payer) for candidate in candidates]
+    from app.insurance import cpt_rules
+    lines = estimate.get("lines") or []
+    topic = "specialist_office" if lines and all(
+        cpt_rules.service_definition(line["code"])["group"] == "visit" for line in lines) else "all"
+    results = [public.research(candidate, day[:4], payer["displayName"], topic, payer) for candidate in candidates]
     if any(result.get("status") != "rules_recovered" or result.get("plan_id") != candidate
            or result.get("year") != day[:4] for candidate, result in zip(candidates, results)):
         return unresolved("cms_candidate_rule_unavailable")

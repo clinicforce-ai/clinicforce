@@ -315,6 +315,8 @@ export type PrebookingEstimate = {
   patient_min_cents: number | null
   patient_max_cents: number | null
   collection: {
+    office_copay_rule?:
+      'shared' | 'shared_deductible_unknown' | 'separate' | 'no_office_copay' | 'unresolved' | null
     amount_cents: number | null
     scenario?: {
       services: Array<{ code: string; units: number }>

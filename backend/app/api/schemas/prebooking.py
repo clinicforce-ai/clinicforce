@@ -354,6 +354,8 @@ class PrebookingCollection(Model):
     reason: str = Field(description="Collection policy and any remaining insurer benefit or pricing uncertainty")
     balance_billing_cents: int | None = Field(default=None, ge=0, description="Additional charge independently authorized for this exact out-of-network visit.")
     secondary_share_cents: int | None = Field(default=None, ge=0, description="Amount covered by a verified secondary plan.")
+    office_copay_rule: Literal["shared", "shared_deductible_unknown", "separate", "no_office_copay", "unresolved"] | None = Field(
+        default=None, description="Whether an office copay adds to the diagnostic copay for the same visit. A shared copay can leave office deductible liability unresolved.")
     components: PrebookingCollectionComponents | None
     scenario: PrebookingCollectionScenario | None = Field(default=None, description="Optional financial range behind a refundable advance")
 
@@ -492,7 +494,7 @@ class PrebookingEstimateResponse(Model):
     estimate_status: Literal["priced", "conditional", "needs_review"]
     clinical_order_status: Literal["matched", "not_established"] | None = Field(default=None,
         description="Whether a dated patient-bound eCW order established the selected testing scope. An unavailable or incomplete order leaves the scenario provisional.")
-    planning_provisional: bool = Field(default=False, description='Selected testing extent is a cost-planning assumption. A separately supported fixed diagnostic day copay may still apply.')
+    planning_provisional: bool = Field(default=False, description='Selected testing extent is a cost-planning assumption. A separately supported fixed diagnostic day copay may still apply. An explicitly planned office visit is checked separately for additional cost sharing.')
     issues: list[str]
     next_steps: list[PrebookingNextStep] = Field(default_factory=list,
         description="Ordered reasons, actions and exact values needed to resolve an unknown insured share; empty when the numeric arrival policy is set")

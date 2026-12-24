@@ -112,6 +112,9 @@ def apply(terms: dict, payload: dict, research: dict, code: str, day: str, rules
                      else "coinsurance" if Decimal(rule["coinsurance_percent"]) else "copay"),
                  cost_share_sequence=rule.get("cost_share_sequence") or "deductible_first",
                  prospective_public_plan_rule={"category": category, "sources": sources})
+    if plan_deductible == 0 and not rule["deductible_applies"] and terms.get("deductible_annual_cents") is None:
+        # The source establishes the annual plan amount, not a member accumulator.
+        terms["deductible_annual_cents"] = 0
     # Only the exact service rule resolves a missing generic term. Any
     # explicit contradictory member evidence, limits and protections remain.
     resolved = {"Confirm which copay or coinsurance term applies, including any visit-count conditions.",

@@ -306,6 +306,6 @@ def test_provisional_testing_preserves_only_independently_confirmed_office_copay
         assert result["collection"]["basis"] == "independent_component"
         assert result["collection"]["decision"] == "partial"
         assert result["collection"]["estimated_patient_responsibility_cents"] is None
-        assert result["patient_question"] == result["planning_question"]
+        assert not result.get("patient_question") and not result.get("planning_question")
     else:
         assert not calls

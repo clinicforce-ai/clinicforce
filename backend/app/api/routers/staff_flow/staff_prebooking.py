@@ -43,7 +43,7 @@ async def prebooking_estimate_plan(value: PrebookingPlanRequest, request: Reques
              "A supported payer and patient policy are reconciled against bound historical evidence before a materially justified first inquiry. ClinicForce matches the returned member and patient before using the result. "
              "Exact member and DOB recovery supports numeric identifiers and verified Medicare routing independently of issuer prefixes. Payers requiring additional identity use retained 271, clinic records and eCW. Directory-bound response aliases preserve independently matched payer evidence. Verified duplicate chart registrations are reconciled before payer filtering, including during financial research. Bedrock reviews applicable "
              "gaps before and after pricing, including exact service and QMB evidence, and uses explicit remote POS with verified provider identity. Collection is a nonnegative amount with its insured, refundable deposit, "
-             "self-pay, billing protection or claim-first basis. A Bedrock research specialist can propose a supported cost-sharing scenario. The billing decision specialist can request a distinct applicable source check when missing evidence could change the decision and review the updated scenario. A bounded refundable advance can leave final claim liability unresolved. A verified diagnostic day copay can be collected once when every selected diagnostic line supports the same amount despite estimated extent. A proven office copay may be collected independently of provisional diagnostic testing; verified fixed copays take precedence over larger fee-only advances. Applicable signed payer collection restrictions and current HETS protection govern collection. QMB clearance can use the verified original inquiry date when a complete bound HETS response omits a service-date echo. "
+             "self-pay, billing protection or claim-first basis. A Bedrock research specialist can propose a supported cost-sharing scenario. The billing decision specialist can request a distinct applicable source check when missing evidence could change the decision and review the updated scenario. A bounded refundable advance can leave final claim liability unresolved. A verified diagnostic day copay can be collected once when every selected diagnostic line supports the same amount despite estimated extent. For a combined office and testing visit, ClinicForce researches the office benefit separately and collects one shared daily copay unless an additional service charge is supported. A proven office copay may be collected independently of provisional diagnostic testing; verified fixed copays take precedence over larger fee-only advances. Applicable signed payer collection restrictions and current HETS protection govern collection. QMB clearance can use the verified original inquiry date when a complete bound HETS response omits a service-date echo. "
              "A bound Aetna commercial office inquiry with an earlier payer date echo and applicable plan period can support a refundable fixed copay using the actual snapshot. "
              "An active enrollment starting on the exact requested date confirms coverage across calendar years. Missing next-year financial terms remain a recovery dependency. "
              "When recovery continues beyond the interactive window, the response has a pending decision and null amount; poll recovery_job_id for the completed decision or explicit unavailable result. An unresolved insurance identity can include "
@@ -452,6 +452,7 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
         except (ValueError, TypeError, KeyError, AttributeError, IndexError):
             category_active = False
         if not prebooking.matches_identity(service_payload, details):
+            payload["_prebooking_additional_financial_conflict"] = True
             issues.append(f"Service category {category} returned a different patient or member ID from the general-medical check.")
             unresolved_categories.add(category)
             continue
@@ -486,6 +487,7 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
         estimate["lines"] = [{**row, "allowed_cents": None, "patient_cents": None, "rate_source": None}
                              if row["service_type"] in unresolved_categories else row for row in estimate["lines"]]
         estimate["collection"] = _unresolved_collection()
+        (estimate.get("_pricing_scope") or {}).pop("combined_copay", None)
         estimate["collection_blocker"] = (estimate.get("collection_blocker") or base.get("collection_blocker")
             or "ClinicForce could not establish coverage for every planned service.")
     await run_in_threadpool(apply_independent_office_component, estimate, staff["practice_id"], details,

@@ -141,3 +141,23 @@ def test_later_card_evidence_preserves_agreeing_profile_and_removes_conflicting_
     assert updated == {"_prebooking_card_financial_conflict": True}
     assert "plan_research" not in diagnostics
     assert "_prebooking_plan_research" in payload
+
+
+def test_office_deductible_is_researched_before_accepting_only_a_copay():
+    from app.insurance.prebooking_financial_tools import deductible_research
+    payload, estimate = evidence()
+    benefits = estimate["lines"][0]["benefits"]
+    benefits.update(network_status="in_network", network_source="clinic_library_contract",
+                    plan_details={"medicare_ppo_evidence": "active.30"})
+    estimate.update(network_status="in_network", collection={"amount_cents": 3000, "basis": "office_copay"},
+                    _pricing_scope={"benefits": benefits, "comparison": {
+                        "status": "matched", "binding": "synthetic", "match_version": 2},
+                        "priced_rows": {"office": {"code": "99204", "benefits": {"deductible_applies": None}}}})
+    assert deductible_research(estimate, {"deductible"})
+    assert not deductible_research(estimate, {"clinic_rate"})
+    assert not deductible_research({**estimate, "qmb_protected": True}, {"deductible"})
+    benefits["plan_details"]["medicare_hmo_evidence"] = "active.other"
+    assert not deductible_research(estimate, {"deductible"})
+    benefits["plan_details"].pop("medicare_hmo_evidence")
+    estimate["_pricing_scope"]["priced_rows"]["office"]["benefits"]["deductible_applies"] = False
+    assert not deductible_research(estimate, {"deductible"})

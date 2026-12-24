@@ -215,6 +215,7 @@ def decision_facts(estimate: dict | None) -> dict:
             "clinical_order_status": estimate.get("clinical_order_status"),
             "planning_provisional": bool(estimate.get("planning_provisional")),
             "fixed_diagnostic_day_copay": scope.get("fixed_diagnostic_day_copay"),
+            "combined_copay": scope.get("combined_copay"),
             "network": estimate.get("network_status"),
             "protected": bool(estimate.get("qmb_protected") or estimate.get("cost_share_protected")),
             "collection_blocked": bool(estimate.get("collection_blocker")),

@@ -70,12 +70,22 @@ function benefitRows(
     )
   }
   if (terms.deductible_applicability === 'DOES_NOT_APPLY') {
+    for (const row of rows) {
+      if (
+        row.label.toLowerCase().includes('deductible') &&
+        row.value === 'No confirmed amount for this visit'
+      ) {
+        row.value = 'Not applicable to this service'
+      }
+    }
     rows.push({ label: 'Deductible applicability', value: 'Does not apply to this service' })
   } else if (familyReported && householdUnresolved) {
     rows.push({
       label: 'Deductible applicability',
       value: 'Family deductible rule unconfirmed',
     })
+  } else if (terms.deductible_applicability === 'UNKNOWN') {
+    rows.push({ label: 'Deductible applicability', value: 'Unconfirmed for this service' })
   } else if (terms.deductible_applicability === 'APPLIES') {
     rows.push({
       label: 'Deductible applicability',

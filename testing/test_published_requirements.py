@@ -62,6 +62,31 @@ def test_humana_card_member_mismatch_is_reference_only():
         plan, {**pending, 'reference_only': False}, 'Humana Health Plan', benefits, True, '2026-10-30') is None
 
 
+@pytest.mark.parametrize("change", [None, "no_ppo", "hmo", "other_payer", "conflict", "inactive", "wrong_date", "wrong_pos", "different_code", "payer_referral"])
+def test_humana_verified_medicare_ppo_office_referral(change):
+    result, context = case("Humana", "HumanaChoice", "99204", day="2026-12-24")
+    benefits = result["benefits"]
+    plan = benefits["plan_details"] = {"names": ["HumanaChoice"], "medicare_ppo_evidence": "active.30", "response_payer_name": "HUMANA"}
+    if change == "no_ppo": plan.pop("medicare_ppo_evidence")
+    if change == "hmo": plan["medicare_hmo_evidence"] = "active.hmo"
+    if change == "other_payer": context["payer_names"] = ["Other"]
+    if change == "conflict": context["plans"].append("HMO")
+    if change == "inactive": benefits["active"] = False
+    if change == "wrong_date": benefits["service_date_matches"] = False
+    if change == "wrong_pos": context["pos"] = "22"
+    if change == "different_code": result["codes"][0]["code"] = "95907"
+    if change == "payer_referral":
+        result["price_range"] = {"lines": [{"id": "0", "code": "99204", "benefits": {
+            "requirements": {"referral": {"payer_signal": "required"}}}}]}
+    decisions = evaluate(result, context, [])
+    if change:
+        assert decisions["referral"]["status"] != "Not required"
+    else:
+        assert decisions["referral"]["status"] == "Not required"
+        assert "humana.com" in decisions["referral"]["sources"][0]["url"]
+        assert decisions["authorization"]["status"] != "Not required"
+
+
 def test_humana_exact_ppo_office_visit_has_scoped_referral_and_authorization_rules():
     result, context = case('Humana', 'Humana Value Choice PPO H7617-057', '99214', day='2026-10-29')
     decisions = evaluate(result, context, [])
@@ -584,3 +609,17 @@ def test_bcbstx_ppo_combined_diagnostic_visit_has_one_authorization_dependency()
     assert len(reasons) == 1 and "800-451-0287" in reasons[0] and "95907 and 95886" in reasons[0]
     for changes in ({"pos": "22"}, {"plans": ["HMO"]}):
         assert evaluate(result, {**context, **changes}, [])["referral"]["status"] != "Not required"
+
+
+@pytest.mark.parametrize("office", ["99204", "99213"])
+def test_combined_bcbstx_office_and_testing_keeps_only_diagnostic_authorization_question(office):
+    from app.insurance import prebooking_booking
+    result, context = case("BCBSTX", "Blue Choice PPO", office, "95907", "95886", day="2026-12-24")
+    evidence = evaluate(result, context, [])
+    assert evidence["referral"]["status"] == "Not required"
+    rows = {row["id"]: {"benefits": {"active": True, "service_coverage_confirmed": True}} for row in result["codes"]}
+    checks = prebooking_booking._service_checks(result["codes"], {"priced_rows": rows, "requirement_evidence": evidence}, "in_network")
+    assert len(checks) == 1 and "95907 and 95886" in checks[0] and office not in checks[0]
+    rows["0"]["benefits"]["requirements"] = {"authorization": {"payer_signal": "required"}}
+    checks = prebooking_booking._service_checks(result["codes"], {"priced_rows": rows, "requirement_evidence": evidence}, "in_network")
+    assert any(office in question for question in checks)

@@ -463,22 +463,8 @@ def test_fixed_diagnostic_copay_is_invariant_under_either_household_balance(chan
 
 @pytest.mark.parametrize("change", [None, "different_day", "different_source", "conflict", "secondary", "deductible", "unverified", "unrelated", "protected"])
 def test_diagnostic_day_copay_survives_assumed_extent_only_when_shared(change):
-    from app.insurance import prebooking_cash
-    rows = [line(code, rate=rate, copay=8000, percent="0", period="DAY", basis="bcbstx_rate_fallback")
-            for code, rate in (("95886", 8918), ("95907", 8440))]
-    for row in rows:
-        row["benefits"].update(copay_id="shared-day", deductible_applies=False, service_coverage_confirmed=True,
-            oop_remaining_cents=None, oop_balance_scope="family_rule_unverified",
-            accumulator_evidence={"oop":{"in_network":{"individual":{"remaining_cents":576000},"family":{"remaining_cents":1776000}}}})
-    estimate = {"coverage":{"status":"active_today"}, "patient_given_name":"A", "patient_family_name":"B",
-                "planning_provisional":True, "network_status":"in_network", "allowed_total_cents":17358,
-                "patient_min_cents":None, "patient_max_cents":None, "financial_gaps":["out_of_pocket"],
-                "estimate_status":"needs_review", "collection":{"basis":"diagnostic_day_copay","amount_cents":8000},
-                "lines":[{"code":row["code"],"units":1,"allowed_cents":row["allowed_cents"],"patient_cents":None,
-                          "issues":[],"benefits":row["benefits"]} for row in rows],
-                "_pricing_scope":{"comparison":{"status":"matched","binding":"synthetic","match_version":2},
-                    "benefits":{"active":True,"network_status":"in_network","network_source":"clinic_library_contract"},
-                    "priced_rows":{row["id"]:row for row in rows}, "review":{"selected_ids":[row["id"] for row in rows]}}}
+    estimate, rows = diagnostic_estimate()
+    terms = rows[0]["benefits"]
     terms = rows[0]["benefits"]
     if change == "different_day": terms["copay_period"] = "PROCEDURE"
     if change == "different_source": terms["copay_id"] = "separate"
@@ -499,3 +485,84 @@ def test_diagnostic_day_copay_survives_assumed_extent_only_when_shared(change):
         assert not result.get("planning_question") and not result["financial_gaps"]
         assert "Confirm the services planned for this visit." not in result["booking_readiness"]["reasons"]
         assert not result["payer_call"]
+
+
+def diagnostic_estimate():
+    rows = [line(code, rate=rate, copay=8000, percent="0", period="DAY", basis="bcbstx_rate_fallback")
+            for code, rate in (("95886", 8918), ("95907", 8440))]
+    for row in rows:
+        row["benefits"].update(copay_id="shared-day", deductible_applies=False, service_coverage_confirmed=True,
+            oop_remaining_cents=None, oop_balance_scope="family_rule_unverified",
+            accumulator_evidence={"oop":{"in_network":{"individual":{"remaining_cents":576000},"family":{"remaining_cents":1776000}}}})
+    estimate = {"coverage":{"status":"active_today"}, "patient_given_name":"A", "patient_family_name":"B",
+                "planning_provisional":True, "network_status":"in_network", "allowed_total_cents":17358,
+                "patient_min_cents":None, "patient_max_cents":None, "financial_gaps":["out_of_pocket"],
+                "estimate_status":"needs_review", "collection":{"basis":"diagnostic_day_copay","amount_cents":8000},
+                "lines":[{"code":row["code"],"units":1,"allowed_cents":row["allowed_cents"],"patient_cents":None,
+                          "issues":[],"benefits":row["benefits"]} for row in rows],
+                "_pricing_scope":{"comparison":{"status":"matched","binding":"synthetic","match_version":2},
+                    "benefits":{"active":True,"network_status":"in_network","network_source":"clinic_library_contract"},
+                    "priced_rows":{row["id"]:row for row in rows}, "review":{"selected_ids":[row["id"] for row in rows]}}}
+    return estimate, rows
+
+
+@pytest.mark.parametrize("case,expected", [
+    ("unconfirmed", 8000), ("office_deductible_unknown", 8000), ("missing_office", 8000), ("shared", 8000), ("separate", 12000), ("different", 8000),
+    ("protected", 0), ("secondary", 0), ("conflict", 0), ("paid", 5000),
+])
+def test_combined_visit_preserves_supported_daily_copay(monkeypatch, case, expected):
+    from app.api.routers.staff_flow import staff_prebooking_pricing as pricing
+
+    diagnostic, rows = diagnostic_estimate()
+    prebooking_scenarios.project_conditional_range(diagnostic)
+    office = line("99204", rate=16000, copay=8000, percent="0", period="DAY", basis="bcbstx_rate_fallback")
+    office["benefits"].update(deepcopy(rows[0]["benefits"]), copay_id="office",
+        reported_options=[{"id":"office", "kind":"copay", "payer_note":"SPECIALIST OFFICE VISIT"}])
+    if case in {"separate", "different"}:
+        office["benefits"]["copay_cents"] = 4000
+    if case == "separate":
+        office["benefits"]["copay_period"] = "PROCEDURE"
+    if case in {"unconfirmed", "office_deductible_unknown"}:
+        office["benefits"]["deductible_applies"] = None
+    if case == "office_deductible_unknown":
+        office["benefits"]["reported_options"][0]["payer_note"] = "DIAGNOSTIC MEDICAL PROCEDURE - PROFESSIONAL;OFFICE VISIT - PROFESSIONAL"
+    if case == "unconfirmed":
+        office["benefits"]["reported_options"][0]["payer_note"] = "OFFICE VISIT - PROFESSIONAL"
+    selected = [office, *rows]
+    estimate = deepcopy(diagnostic)
+    estimate.update(patient_min_cents=None, patient_max_cents=None, allowed_total_cents=33358,
+                    financial_gaps=["out_of_pocket", "deductible"], collection={"amount_cents":None})
+    scope = estimate["_pricing_scope"]
+    scope["priced_rows"][office["id"]] = office
+    scope["review"]["selected_ids"].append(office["id"])
+    scope.pop("fixed_diagnostic_day_copay")
+    estimate["lines"].insert(0, {**office, "role":"visit", "patient_cents":None})
+    if case == "missing_office":
+        estimate.update(allowed_total_cents=None, collection_blocker="ClinicForce could not establish coverage for every planned service.")
+    if case == "protected": estimate["qmb_protected"] = True
+    if case == "secondary": scope["benefits"]["has_secondary"] = True
+    if case == "conflict": office["benefits"]["oop_remaining_conflict_ids"] = ["conflict"]
+    if case == "paid": scope["review"]["payments"] = {"amount_cents":3000, "reference":"receipt"}
+    def component(*args, **kwargs):
+        if args[-1] == rows:
+            return diagnostic
+        return {"collection":{"amount_cents":None}, "network_status":"in_network"}
+    monkeypatch.setattr(pricing, "_estimate_from_payer", component)
+    payer = {"stediId":"example", "displayName":"Example"}
+    pricing.apply_independent_office_component(estimate, "practice", {"reason":"EMG plus separate specialist office visit"},
+        {"place_of_service":"11"}, payer, {"roles":["Neurology"]}, {}, "2026-12-24", selected, provisional=True,
+        unresolved={"98"} if case == "missing_office" else set())
+    result = prebooking_cash.finalize(estimate, "practice", payer, "2026-12-24", selected)
+    assert result["collection"]["amount_cents"] == expected
+    assert not result.get("planning_question") and not result.get("patient_question")
+    assert "Confirm the services planned for this visit." not in result["booking_readiness"]["reasons"]
+    if case == "office_deductible_unknown":
+        assert result["collection"]["office_copay_rule"] == "shared_deductible_unknown"
+        assert result["financial_gaps"] == ["deductible"]
+        assert len(result["payer_call"]["questions"]) == 1 and "CPT 99204" in result["payer_call"]["questions"][0]
+    if case in {"unconfirmed", "different", "office_deductible_unknown", "missing_office"}:
+        assert result["collection"]["decision"] == "partial"
+        assert result["collection"]["estimated_patient_responsibility_cents"] is None
+    if case in {"shared", "separate", "paid"}:
+        assert result["collection"]["decision"] == "insured"
+        assert result["collection"]["estimated_patient_responsibility_cents"] == (12000 if case == "separate" else 8000)

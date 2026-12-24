@@ -63,6 +63,19 @@ _COUNT_WORDS = dict(zip(
     range(1, 21)))
 
 
+def diagnostic_scenario(lines: list[dict]) -> bool:
+    """A testing plan can include one separately selected office evaluation."""
+    codes = [line["code"] for line in lines]
+    tests = NCS_CODES | EMG_ADD_ONS
+    return bool(set(codes) & tests) and len([code for code in codes if code not in tests]) <= 1 and all(
+        code in tests or service_definition(code)["family"] == "office_consultation" for code in codes)
+
+
+def combined_diagnostic_scenario(lines: list[dict]) -> bool:
+    return diagnostic_scenario(lines) and any(
+        service_definition(line["code"])["family"] == "office_consultation" for line in lines)
+
+
 def ncs_code_for_study_count(count: int) -> str | None:
     """One NCS CPT level per encounter; the count never becomes billing units."""
     return str(95907 + min((count - 1) // 2, 6)) if type(count) is int and count > 0 else None

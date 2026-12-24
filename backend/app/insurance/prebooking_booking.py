@@ -36,7 +36,11 @@ def _service_checks(selected: list[dict], scope: dict, network: str) -> list[str
                     continue
                 contact = next((source.get("provider_contact") for source in published.get("sources") or []
                                 if source.get("provider_contact")), None)
-                if contact and kind == "authorization" and published.get("member_specific_check"):
+                if (kind == "authorization" and cpt_rules.service_definition(code)["family"] == "office_consultation"
+                        and code in (published.get("cleared_office_codes") or [])):
+                    continue
+                if (contact and kind == "authorization" and published.get("member_specific_check")
+                        and code in cpt_rules.NCS_CODES | cpt_rules.EMG_ADD_ONS):
                     authorization_contact = contact
                     authorization_codes.append(code)
                 else:
@@ -56,7 +60,7 @@ def assess(result: dict, scope: dict, payment_preference: str, selected: list[di
     secondary = scheduling.get("medicare_secondary") or {}
     if scheduling.get("status") == "do_not_schedule" or advantage.get("network_status") == "out_of_network":
         return _status("do_not_schedule", "The Medicare coverage card explains the scheduling restriction.")
-    diagnostic_plan = bool(selected) and all(row["code"] in cpt_rules.NCS_CODES | cpt_rules.EMG_ADD_ONS for row in selected)
+    diagnostic_plan = cpt_rules.diagnostic_scenario(selected)
     if not selected or result.get("planning_provisional") and not diagnostic_plan:
         return _status("verification_required", "Confirm the services planned for this visit.")
     if payment_preference == "self_pay":

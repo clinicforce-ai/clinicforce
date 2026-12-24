@@ -1,4 +1,5 @@
 """Price an unscheduled visit from bound payer and clinic evidence."""
+from app.api.routers.staff_flow.prebooking_components import apply_independent_office_component
 from app.api.routers.staff_flow.staff_prebooking_protection import bound_protection
 from app.api.routers.commercial_flow.commercial_previsit_medicare import apply_part_b_met_deductible
 from app.insurance import (commercial, cpt_rules, identity, network_participation, payer_allowance, payer_fees,
@@ -459,42 +460,8 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
             "estimate_status": "conditional" if snapshot_accepted or reference_ready or ready and (contract_gap == "clinic_rate" or price.get("conditional") or collection.get("basis") == "refundable_reference_advance" or "diagnosis_applicability" in gaps or original_medicare and not assigned) else "priced" if ready else "needs_review",
             "issues": prebooking_benefit_review.display_estimate_issues(issues, gaps)[:20]}
     prebooking_scenarios.project_conditional_range(estimate)
-    if collection.get("amount_cents") is None:
+    if component_review is None and (collection.get("amount_cents") is None or cpt_rules.diagnostic_scenario(lines)):
         apply_independent_office_component(estimate, practice_id, details, context, payer, provider,
                                            payload, service_date, lines,
                                            provisional=prebooking.provisional_scope(details["reason"], details.get("planning_source")))
     return estimate
-def apply_independent_office_component(estimate: dict, practice_id: str, details: dict, context: dict | None,
-                                       payer: dict, provider: dict, payload: dict, service_date: str,
-                                       lines: list[dict], *, provisional: bool, unresolved: set[str] | None = None) -> None:
-    """Reuse the standalone office decision for a separately selected visit component."""
-    estimate.pop("_independent_office", None)
-    office = [line for line in lines if visit_estimate.clinical_group(line["code"]) == "visit"]
-    reason = details.get("reason") or ""
-    separate_office = len(office) == 1 and (office[0]["code"] in cpt_rules.planned_cpt_codes(reason)
-                                           or cpt_rules.separate_office_requested(reason))
-    if (not context or not estimate.get("_pricing_scope") or len(lines) <= 1 or len(office) != 1
-            or office[0].get("units") != 1 or office[0].get("modifiers")
-            or (estimate.get("collection") or {}).get("amount_cents") is not None
-            or "98" in (unresolved or set()) or (provisional and not separate_office) or estimate.get("deposit_protected") or details.get("collection_blocker")
-            or estimate.get("qmb_protected") or estimate.get("cost_share_protected")
-            or estimate.get("collection_blocker") not in (None, "ClinicForce could not establish coverage for every planned service.",
-                prebooking_collection.POTENTIAL_OOP_ZERO_BLOCKER, prebooking_collection.UNRESOLVED_SERVICE_LIMIT_BLOCKER)
-            or set(estimate.get("financial_gaps") or []) & {"billing_protection", "secondary_coverage", "provider_network", "network_tier"}):
-        return
-    scoped = estimate.get("_pricing_scope") or {}
-    try:
-        component = _estimate_from_payer(practice_id, details, context, payer, provider, payload, service_date,
-                                         office, component_review=scoped.get("review"))
-    except (ValueError, TypeError, KeyError, AttributeError, IndexError, RuntimeError, DatabaseError):
-        return
-    if component.get("network_status") == "out_of_network" and not component.get("collection_blocker"):
-        estimate["_independent_office"] = component
-    collection = component["collection"]
-    if (collection.get("basis") == "office_copay" and type(collection.get("amount_cents")) is int
-            and collection["amount_cents"] > 0 and not component.get("collection_blocker")
-            and not (provisional and component.get("network_status") != "in_network")):
-        estimate["collection"] = {**collection, "basis": "independent_component",
-            "reason": "Collect only the supported office-visit copay. Other planned service responsibility remains unresolved."}
-        if provisional:
-            estimate["collection"]["_provisional_office_copay"] = True
