@@ -392,14 +392,8 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
         answer = prebooking_unavailable.planning_hold(base, question)
         await prebooking_card_resume.attach(answer, staff, config[0], value, payer, details)
         return JSONResponse(answer, headers=_staff.NO_STORE)
-    if planning_provisional and prebooking.matches_identity(payload, details) and not details.get("_order_checked"):
-        lines, planning_provisional = await prebooking_bootstrap.recover_order_scope(
-            staff["practice_id"], details, service_date, lines, planning_provisional, ecw_policy,
-            patient_self_service, verified_identity=True)
-    if details.get("_order_checked"):
-        base.update(planning_provisional=planning_provisional,
-                    planning_question=details.get("_planning_question") if planning_provisional else None,
-                    clinical_order_status="matched" if details.get("_order_matched") else "not_established")
+    lines, planning_provisional = await prebooking_bootstrap.bound_order_scope(
+        staff["practice_id"], details, service_date, lines, base, payload, ecw_policy, patient_self_service)
     lines, base["visit_classification"] = await prebooking_office_history.resolve(value.visit_type, details, staff["practice_id"], service_date, context, ecw_policy, lines)
     prebooking_progress.publish("checking_benefits")
     from app.insurance import prebooking_variable_copay

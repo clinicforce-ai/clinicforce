@@ -571,3 +571,16 @@ def test_bcbstx_ppo_ncs_direct_access_referral_and_nonexhaustive_authorization_l
     assert any(s.get('provider_contact')=='800-451-0287' for s in decisions['authorization']['sources'])
     result['benefits']['network_status']='out_of_network'
     assert evaluate(result,{**context,'pos':'11'},[])['referral']['status']!='Not required'
+
+
+def test_bcbstx_ppo_combined_diagnostic_visit_has_one_authorization_dependency():
+    from app.insurance import prebooking_booking
+    result, context = case("BCBSTX", "PREFERRED PROVIDER OPTION MEDICAL", "95907", "95886", day="2026-12-24")
+    evidence = evaluate(result, context, [])
+    assert evidence["referral"]["status"] == "Not required"
+    assert evidence["authorization"]["status"] == "Verification required"
+    rows = {row["id"]: {"benefits": {"active": True, "service_coverage_confirmed": True}} for row in result["codes"]}
+    reasons = prebooking_booking._service_checks(result["codes"], {"priced_rows": rows, "requirement_evidence": evidence}, "in_network")
+    assert len(reasons) == 1 and "800-451-0287" in reasons[0] and "95907 and 95886" in reasons[0]
+    for changes in ({"pos": "22"}, {"plans": ["HMO"]}):
+        assert evaluate(result, {**context, **changes}, [])["referral"]["status"] != "Not required"

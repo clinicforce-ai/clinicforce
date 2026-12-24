@@ -17,7 +17,7 @@ from app.insurance.requirements.fep_sources import FEP_PSHB_2026_SOURCE, FEP_STA
 from app.insurance.requirements import bcbstx_ppo
 BCBSTX_PAYER_NAMES = bcbstx_ppo.PAYER_NAMES
 # Saved estimates re-evaluate requirement decisions when a published rule changes.
-PUBLISHED_RULESET_VERSION = '2026-12-21-bcbstx-office-referral-v27'
+PUBLISHED_RULESET_VERSION = '2026-12-24-bcbstx-diagnostic-referral-v28'
 BLUECARD_PPO_REFERRAL_SOURCE = {
     'label': 'BCBSTX BlueCard provider manual, PPO definition',
     'url': 'https://www.bcbstx.com/content/dam/hcsc/docs/provider/tx/claims/bluecard/bluecard-program-prov-manual.pdf',
@@ -353,10 +353,8 @@ def _published_rule(kind: str, result: dict, context: dict, plans: list[str], co
     bcbstx_ppo_testing = bool(codes & cpt_rules.NCS_CODES) and codes <= cpt_rules.NCS_CODES | cpt_rules.EMG_ADD_ONS and str(context.get('pos') or '') == '11' and bcbstx_ppo.office_follow_up(exact, in_network, True, day, names, plans)
     if kind == 'referral' and (bcbstx_ppo_follow_up and codes <= bcbstx_ppo.ROUTINE_OFFICE_CODES or bcbstx_ppo_testing):
         return rule('Not required', 'BCBSTX PPO permits direct access to in-network specialists without a PCP referral.', BCBSTX_PPO_REFERRAL_SOURCE)
-    if kind == 'authorization' and bcbstx_ppo_testing and codes & cpt_rules.EMG_ADD_ONS:
-        return rule('Verification required', 'The payer response leaves member-specific authorization for the selected electrodiagnostic tests unresolved.', bcbstx_ppo.NCS_AUTH_SOURCE, check=True)
     if kind == 'authorization' and bcbstx_ppo_testing:
-        return rule('Verification required', 'The 2026 commercial lists omit the selected NCS code; the payer response does not identify the member-specific authorization requirement.', bcbstx_ppo.NCS_AUTH_SOURCE, check=True)
+        return rule('Verification required', bcbstx_ppo.diagnostic_authorization_reason(codes), bcbstx_ppo.NCS_AUTH_SOURCE, check=True)
     aetna_plan = benefits.get('plan_details') or {}
     aetna_signature_diagnostics = (
         'aetna' in names and in_network and str(context.get('pos') or '') == '11'

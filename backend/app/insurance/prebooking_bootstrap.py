@@ -241,3 +241,16 @@ async def recover_order_scope(practice_id, details, service_date, lines, plannin
                 except ValueError:
                     pass
     return lines, planning_provisional
+
+
+async def bound_order_scope(practice_id, details, service_date, lines, base, payload, ecw_policy, patient_self_service):
+    """Revisit clinical evidence after the payer has supplied a bound identity."""
+    provisional = base["planning_provisional"]
+    if provisional and prebooking.matches_identity(payload, details) and not details.get("_order_checked"):
+        lines, provisional = await recover_order_scope(
+            practice_id, details, service_date, lines, provisional, ecw_policy, patient_self_service, verified_identity=True)
+    if details.get("_order_checked"):
+        base.update(planning_provisional=provisional,
+                    planning_question=details.get("_planning_question") if provisional else None,
+                    clinical_order_status="matched" if details.get("_order_matched") else "not_established")
+    return lines, provisional
