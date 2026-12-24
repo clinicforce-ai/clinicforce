@@ -83,7 +83,7 @@ def build(reason: str, visit_type: str, suggestions: dict, policy: dict | None =
         needle_choices = [code for code in sorted(cpt_rules.EMG_ADD_ONS) if cpt_policy.allowed(policy, code)]
         if needle_choices:
             groups.append({"label": "Planned needle EMG", "description":
-                           "Choose the intended needle exam extent and number of limbs or areas.",
+                           "The selected needle exam is included in the estimate. Adjust it only if new information is available.",
                            "selection_mode": "single", "codes": [{"code": code,
                            "label": {"95885": "Limited needle EMG", "95886": "Complete needle EMG",
                                      "95887": "Non-limb needle EMG"}[code],
@@ -126,7 +126,7 @@ def build(reason: str, visit_type: str, suggestions: dict, policy: dict | None =
                                      "selected_by_default": code == default_code,
                                      "default_units": 1} for code in codes]})
     return {"groups": groups, "notes": [str(note)[:500] for note in (suggestions.get("notes") or [])[:5]],
-            "message": "ClinicForce selected a provisional EMG/NCS cost scenario; confirm any assumptions before final coding."
+            "message": "ClinicForce estimated the EMG/NCS scope from the visit reason and clinic planning options."
             if scenario and scenario['kind'] == 'emg_ncs' and scenario.get("source") in {"clinic_scenario", "bedrock_provisional"} else
             "The planned EMG/NCS scope needs a clinical detail before pricing."
             if scenario and scenario['kind'] == 'emg_ncs' and scenario.get("source") == "question" else

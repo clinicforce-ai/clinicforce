@@ -163,7 +163,7 @@ class PrebookingEstimateRequest(PrebookingEligibility, PrebookingPlanRequest):
     selected_services: list[PrebookingRequestedService] = Field(default_factory=list, max_length=8, description="Optional requested services. Ambiguous or unsupported scope requires confirmation while independent eligibility proceeds.")
     planning_resume_job_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", description="Owner-bound previous clinical planning result; exact inquiry receipts are reused for iterative changes on the same patient, date and provider context.")
     planning_source: Literal['explicit_reason', 'bedrock_extracted', 'bedrock_provisional', 'clinic_scenario', 'front_desk_correction', 'office_baseline', 'reason'] | None = Field(
-        default=None, description='Source of the selected service scenario; provisional assumptions never authorize collection')
+        default=None, description='Source of the selected service scenario. Only independently supported benefits authorize collection.')
     payer_eligibility_support: Literal["NOT_SUPPORTED"] | None = Field(default=None, description="Stedi directory option marker; the server verifies an unsupported route before skipping a 270")
     network_context_id: str | None = Field(default=None, max_length=100)
     appointment_id: str | None = Field(default=None, max_length=120,
@@ -490,7 +490,9 @@ class PrebookingEstimateResponse(Model):
     deposit_lines: list[PrebookingDepositLine] = Field(default_factory=list, description="Clinic cash or dated fee references used only to set a refundable deposit, never an insurer allowed amount")
     stedi_eligibility_support: Literal["NOT_SUPPORTED"] | None = Field(default=None, description="Stedi directory confirms this payer has no live eligibility route; no patient 270 was submitted")
     estimate_status: Literal["priced", "conditional", "needs_review"]
-    planning_provisional: bool = Field(default=False, description='Selected testing extent is a cost-planning assumption; do not collect from this scenario')
+    clinical_order_status: Literal["matched", "not_established"] | None = Field(default=None,
+        description="Whether a dated patient-bound eCW order established the selected testing scope. An unavailable or incomplete order leaves the scenario provisional.")
+    planning_provisional: bool = Field(default=False, description='Selected testing extent is a cost-planning assumption. A separately supported fixed diagnostic day copay may still apply.')
     issues: list[str]
     next_steps: list[PrebookingNextStep] = Field(default_factory=list,
         description="Ordered reasons, actions and exact values needed to resolve an unknown insured share; empty when the numeric arrival policy is set")

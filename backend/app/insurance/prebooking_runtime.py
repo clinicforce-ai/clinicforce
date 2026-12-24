@@ -355,7 +355,7 @@ class Execution:
 
     async def required(self, name: str, action: Callable[[], Awaitable], **facts):
         result = await action()
-        outcome = "received" if result is not None else "no_evidence"
+        outcome = "no_evidence" if result is None or name == "read_ecw_orders" and not result else "received"
         if isinstance(result, dict) and "collection" in result:
             outcome = ("amount_supported" if result["collection"].get("amount_cents") is not None
                        else "more_evidence_required")

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 
 import httpx
 from psycopg import Error as DatabaseError
@@ -160,14 +161,19 @@ async def _demographic_policy(details: dict, payer: dict, service_date: str) -> 
         token = await ecw_backend._access_token(client, client_id, issuer, ecw_backend.SCOPES)
         params = {"given": details["given_name"], "family": details["family_name"],
                   "birthdate": details["birth_date"]}
-        matches = await ecw_backend._search(client, issuer, token, "Patient", params)
-        expected = tuple(map(identity.normalized, (params["given"], params["family"])))
-        exact = {row["id"]: row for row in matches if row.get("id") and row.get("active") is not False
-                 and row.get("birthDate") == params["birthdate"]
-                 and tuple(map(identity.normalized, _name(row))) == expected}
-        if len(exact) != 1:
+        patient = await _exact_demographic_patient(client, issuer, token, params)
+        if not patient:
             return None
-        return await _coverage(client, issuer, token, next(iter(exact.values())), details, service_date, payer)
+        return await _coverage(client, issuer, token, patient, details, service_date, payer)
+
+
+async def _exact_demographic_patient(client, issuer, token, params):
+    matches = await ecw_backend._search(client, issuer, token, "Patient", params)
+    expected = tuple(map(identity.normalized, (params["given"], params["family"])))
+    exact = {row["id"]: row for row in matches if row.get("id") and row.get("active") is not False
+             and row.get("birthDate") == params["birthdate"]
+             and tuple(map(identity.normalized, _name(row))) == expected}
+    return next(iter(exact.values())) if len(exact) == 1 else None
 
 
 def matches_payer(name: str, payer: dict) -> bool:
@@ -292,7 +298,8 @@ async def saved_coverage(policy: dict, payer: dict, service_date: str) -> dict:
 
 
 async def planned_study(practice_id: str, details: dict, service_date: str, *,
-                        ecw_patient_id: str | None = None, allow_clinic_lookup: bool = True) -> list[dict]:
+                        ecw_patient_id: str | None = None, allow_clinic_lookup: bool = True,
+                        verified_identity: bool = False) -> list[dict]:
     """Recover exact dated orders from an already linked patient when the requested scope is unclear."""
     if not ecw_backend.configured():
         return []
@@ -301,13 +308,23 @@ async def planned_study(practice_id: str, details: dict, service_date: str, *,
         if not patient_id and allow_clinic_lookup:
             linked = await run_in_threadpool(_linked_patient, practice_id, details, None)
             patient_id = (linked or {}).get("ecw_patient_id")
-        if not patient_id:
+        if not patient_id and not (verified_identity and allow_clinic_lookup):
             return []
         client_id, issuer = ecw_backend.settings()
         async with httpx.AsyncClient(timeout=4, follow_redirects=False) as client:
             token = await asyncio.wait_for(ecw_backend._access_token(client, client_id, issuer, ecw_backend.SCOPES), 4)
-            rows, _, _ = await asyncio.wait_for(ecw_backend._optional_search(
+            if not patient_id:
+                params = {"given": details["given_name"], "family": details["family_name"], "birthdate": details["birth_date"]}
+                patient = await asyncio.wait_for(_exact_demographic_patient(client, issuer, token, params), 4)
+                if not patient:
+                    return []
+                patient_id = patient["id"]
+            rows, timed_out, unavailable = await asyncio.wait_for(ecw_backend._optional_search(
                 client, issuer, token, "ServiceRequest", {"patient": patient_id}), 4)
+            if timed_out or unavailable:
+                return []
+            collection_event("prebooking_recovery_attempt", stage="clinical_scope", source="read_ecw_orders",
+                             outcome="orders_returned" if rows else "no_orders", count=len(rows))
     except (asyncio.TimeoutError, ecw_backend.EcwBackendError, httpx.HTTPError, ValueError, TypeError):
         return []
     candidates = set()
@@ -319,7 +336,9 @@ async def planned_study(practice_id: str, details: dict, service_date: str, *,
         codes = set(_coding(row.get("code"), "procedure"))
         if len(codes) == 1 and codes <= cpt_rules.NCS_CODES | cpt_rules.EMG_ADD_ONS:
             candidates.update(codes)
-    if len(candidates & cpt_rules.NCS_CODES) != 1 or len(candidates & cpt_rules.EMG_ADD_ONS) != 1:
+    if len(candidates & cpt_rules.NCS_CODES) != 1 or len(candidates & cpt_rules.EMG_ADD_ONS) > 1:
+        return []
+    if not candidates & cpt_rules.EMG_ADD_ONS and re.search(r"\b(?:EMG|needle|electromyograph\w*)\b", details.get("reason", ""), re.I):
         return []
     return [{"code": code, "units": 1} for code in sorted(candidates)]
 

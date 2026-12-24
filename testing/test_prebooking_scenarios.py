@@ -459,3 +459,43 @@ def test_fixed_diagnostic_copay_is_invariant_under_either_household_balance(chan
         assert '$5,840.00' in estimate['issues'][0] and '$17,840.00' in estimate['issues'][0]
     else:
         assert estimate['patient_max_cents'] is None
+
+
+@pytest.mark.parametrize("change", [None, "different_day", "different_source", "conflict", "secondary", "deductible", "unverified", "unrelated", "protected"])
+def test_diagnostic_day_copay_survives_assumed_extent_only_when_shared(change):
+    from app.insurance import prebooking_cash
+    rows = [line(code, rate=rate, copay=8000, percent="0", period="DAY", basis="bcbstx_rate_fallback")
+            for code, rate in (("95886", 8918), ("95907", 8440))]
+    for row in rows:
+        row["benefits"].update(copay_id="shared-day", deductible_applies=False, service_coverage_confirmed=True,
+            oop_remaining_cents=None, oop_balance_scope="family_rule_unverified",
+            accumulator_evidence={"oop":{"in_network":{"individual":{"remaining_cents":576000},"family":{"remaining_cents":1776000}}}})
+    estimate = {"coverage":{"status":"active_today"}, "patient_given_name":"A", "patient_family_name":"B",
+                "planning_provisional":True, "network_status":"in_network", "allowed_total_cents":17358,
+                "patient_min_cents":None, "patient_max_cents":None, "financial_gaps":["out_of_pocket"],
+                "estimate_status":"needs_review", "collection":{"basis":"diagnostic_day_copay","amount_cents":8000},
+                "lines":[{"code":row["code"],"units":1,"allowed_cents":row["allowed_cents"],"patient_cents":None,
+                          "issues":[],"benefits":row["benefits"]} for row in rows],
+                "_pricing_scope":{"comparison":{"status":"matched","binding":"synthetic","match_version":2},
+                    "benefits":{"active":True,"network_status":"in_network","network_source":"clinic_library_contract"},
+                    "priced_rows":{row["id"]:row for row in rows}, "review":{"selected_ids":[row["id"] for row in rows]}}}
+    terms = rows[0]["benefits"]
+    if change == "different_day": terms["copay_period"] = "PROCEDURE"
+    if change == "different_source": terms["copay_id"] = "separate"
+    if change == "conflict": terms["accumulator_evidence"]["oop"]["in_network"]["individual"]["conflict"] = True
+    if change == "secondary": estimate["_pricing_scope"]["benefits"]["has_secondary"] = True
+    if change == "deductible": terms["deductible_applies"] = True
+    if change == "unverified": terms["service_coverage_confirmed"] = False
+    if change == "unrelated": estimate["financial_gaps"].append("clinic_rate")
+    if change == "protected": estimate["qmb_protected"] = True
+    prebooking_scenarios.project_conditional_range(estimate)
+    result = prebooking_cash.finalize(estimate, "synthetic", {"displayName":"Example"}, "2026-12-24", rows)
+    if change:
+        assert result["collection"]["amount_cents"] == 0
+    else:
+        assert result["collection"]["amount_cents"] == result["collection"]["estimated_patient_responsibility_cents"] == 8000
+        assert result["collection"]["decision"] == "insured"
+        assert result["estimate_status"] == "conditional" and result["planning_provisional"]
+        assert not result.get("planning_question") and not result["financial_gaps"]
+        assert "Confirm the services planned for this visit." not in result["booking_readiness"]["reasons"]
+        assert not result["payer_call"]

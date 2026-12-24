@@ -64,6 +64,7 @@ export function withStudyCount(
 export function reconciledPlan(
   plan: PrebookingPlan,
   scope: PrebookingVisitClassification,
+  orderStatus?: string | null,
 ): PrebookingPlan {
   const effective = Object.fromEntries(
     scope.selected_services.map(({ code, units }) => [code, units]),
@@ -110,6 +111,14 @@ export function reconciledPlan(
         },
       ],
     })
+  }
+  if (orderStatus === 'matched') {
+    return {
+      ...plan,
+      groups,
+      message: 'ClinicForce used the dated eCW order for the selected testing.',
+      planning: { ...plan.planning, source: 'explicit_reason', question: '', assumptions: [] },
+    }
   }
   return { ...plan, groups }
 }

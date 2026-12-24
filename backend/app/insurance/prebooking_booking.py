@@ -1,6 +1,6 @@
 """Review scheduling prerequisites separately from financial collection."""
 
-from app.insurance import identity, prebooking_benefit_review, stedi_payers
+from app.insurance import cpt_rules, identity, prebooking_benefit_review, stedi_payers
 
 
 def _status(status: str, *reasons: str) -> dict:
@@ -11,6 +11,8 @@ def _service_checks(selected: list[dict], scope: dict, network: str) -> list[str
     rows = scope.get("priced_rows") or {}
     verified_requirements = scope.get("requirement_evidence") or {}
     reasons = []
+    authorization_codes = []
+    authorization_contact = None
     for service in selected:
         code = service["code"]
         terms = (rows.get(service.get("id")) or {}).get("benefits") or {}
@@ -35,9 +37,14 @@ def _service_checks(selected: list[dict], scope: dict, network: str) -> list[str
                 contact = next((source.get("provider_contact") for source in published.get("sources") or []
                                 if source.get("provider_contact")), None)
                 if contact and kind == "authorization" and published.get("member_specific_check"):
-                    reasons.append(f"CPT {code}: {published['reason']} Contact BCBSTX PPO Provider Services at {contact}; ask whether this CPT at the selected office requires authorization on the planned date.")
+                    authorization_contact = contact
+                    authorization_codes.append(code)
                 else:
                     reasons.append(f"Verify whether CPT {code} requires {kind}.")
+    if authorization_codes:
+        codes = " and ".join(authorization_codes)
+        reasons.append(f"BCBSTX PPO Provider Services at {authorization_contact} can confirm the remaining authorization question. "
+                       f"Ask whether prior authorization is required for CPT {codes} at this office on the planned date.")
     return reasons
 
 
@@ -49,7 +56,8 @@ def assess(result: dict, scope: dict, payment_preference: str, selected: list[di
     secondary = scheduling.get("medicare_secondary") or {}
     if scheduling.get("status") == "do_not_schedule" or advantage.get("network_status") == "out_of_network":
         return _status("do_not_schedule", "The Medicare coverage card explains the scheduling restriction.")
-    if result.get("planning_provisional") or not selected:
+    diagnostic_plan = bool(selected) and all(row["code"] in cpt_rules.NCS_CODES | cpt_rules.EMG_ADD_ONS for row in selected)
+    if not selected or result.get("planning_provisional") and not diagnostic_plan:
         return _status("verification_required", "Confirm the services planned for this visit.")
     if payment_preference == "self_pay":
         if (result.get("collection") or {}).get("basis") == "clinic_self_pay":

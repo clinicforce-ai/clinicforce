@@ -119,7 +119,9 @@ export default function StaffPrebookingScreen({
         setSelected(
           Object.fromEntries(scope.selected_services.map(({ code, units }) => [code, units])),
         )
-        setPlan((current) => (current ? reconciledPlan(current, scope) : current))
+        setPlan((current) =>
+          current ? reconciledPlan(current, scope, estimate.clinical_order_status) : current,
+        )
         if (scope.correction) setAutoCorrectionFrom(scope.requested)
       }
     }

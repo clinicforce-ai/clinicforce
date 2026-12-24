@@ -192,7 +192,7 @@ async def prepare_request(details, staff, planning_source, configure, planner, c
     return prepared["clinic"], prepared["visit"]
 
 
-async def recover_order_scope(practice_id, details, service_date, lines, planning_provisional, ecw_policy, patient_self_service):
+async def recover_order_scope(practice_id, details, service_date, lines, planning_provisional, ecw_policy, patient_self_service, *, verified_identity=False):
     """Use a dated, patient-bound order to resolve a provisional testing scope."""
     source = (ecw_policy or {}).get("source") or {}
     reason = details["reason"]
@@ -218,19 +218,39 @@ async def recover_order_scope(practice_id, details, service_date, lines, plannin
                     details["_planning_question"] = scenario["question"] or "Confirm the repeated injection scope before collection."
                 except ValueError:
                     pass
-    if planning_provisional and not details.get("planning_question") and not details.get("planning_resume_job_id") and details["given_name"] and details["family_name"] and (not patient_self_service or ecw_policy):
+    diagnostic = any(row["code"] in cpt_rules.NCS_CODES for row in lines)
+    if (planning_provisional and diagnostic and not details.get("planning_question")
+            and not details.get("planning_resume_job_id") and details["given_name"] and details["family_name"]
+            and (not patient_self_service or ecw_policy) and (verified_identity or source.get("_patient_id"))
+            and not details.get("_order_checked")):
+        details["_order_checked"] = True
         ordered = await prebooking_runtime.required("read_ecw_orders", lambda:
             prebooking_ecw.planned_study(practice_id, details, service_date,
                 ecw_patient_id=((ecw_policy or {}).get("source") or {}).get("_patient_id"),
-                allow_clinic_lookup=not patient_self_service))
+                allow_clinic_lookup=not patient_self_service, verified_identity=verified_identity))
         if ordered:
             office = [{"code": row["code"], "units": row["units"]}
                       for row in lines if visit_estimate.clinical_group(row["code"]) == "visit"]
-            candidate = details["reason"] + "\nDated eCW order lists " + " and ".join(row["code"] for row in ordered)
+            candidate = details["reason"] + "\nDated eCW order lists CPT " + " and ".join(row["code"] for row in ordered)
             if not prebooking.provisional_scope(candidate, None):
                 try:
                     lines = prebooking.validate_services([*office, *ordered], details["visit_type"], candidate)
                     details["reason"], planning_provisional = candidate, False
+                    details["_order_matched"] = True
+                    details.pop("_planning_question", None)
                 except ValueError:
                     pass
     return lines, planning_provisional
+
+
+async def bound_order_scope(practice_id, details, service_date, lines, base, payload, ecw_policy, patient_self_service):
+    """Revisit clinical evidence after the payer has supplied a bound identity."""
+    provisional = base["planning_provisional"]
+    if provisional and prebooking.matches_identity(payload, details) and not details.get("_order_checked"):
+        lines, provisional = await recover_order_scope(
+            practice_id, details, service_date, lines, provisional, ecw_policy, patient_self_service, verified_identity=True)
+    if details.get("_order_checked"):
+        base.update(planning_provisional=provisional,
+                    planning_question=details.get("_planning_question") if provisional else None,
+                    clinical_order_status="matched" if details.get("_order_matched") else "not_established")
+    return lines, provisional

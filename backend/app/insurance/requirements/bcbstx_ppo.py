@@ -1,5 +1,5 @@
 """Scoped BCBSTX PPO office requirement evidence for the published rules."""
-from app.insurance import stedi_cpt_authorization
+from app.insurance import cpt_rules, stedi_cpt_authorization
 from app.insurance.identity import generic_plan_label, patient_benefits_bound
 from app.insurance.requirements.evidence import _key
 
@@ -77,3 +77,9 @@ def office_follow_up(exact: set[str], in_network: bool, office: bool, day: str,
 def member_product_key(plans: list[str], exact: set[str]) -> str:
     return next((_key(plan) for plan in plans if _key(plan).startswith('preferredprovideroption')),
                 next(iter(exact), 'bluechoiceppo'))
+
+
+def diagnostic_authorization_reason(codes: set[str]) -> str:
+    if codes & cpt_rules.EMG_ADD_ONS:
+        return 'The payer response leaves member-specific authorization for the selected electrodiagnostic tests unresolved.'
+    return 'The 2026 commercial lists omit the selected NCS code; the payer response does not identify the member-specific authorization requirement.'
