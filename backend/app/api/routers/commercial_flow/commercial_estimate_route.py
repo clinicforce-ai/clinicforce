@@ -13,6 +13,7 @@ from app.api.routers.commercial_flow.commercial_previsit_appointment import load
     "response and member ID preserves that visit binding for reuse. A recent single discovery "
     "candidate with an address conflict can trigger "
     "one automatic member-specific payer inquiry; only a matching active 271 supplies benefits. BCBSTX can reject a next-month visit date with AAA 62. For a single NMCT insured office E/M with one active eCW policy and no conflicting evidence, the clinic no-upfront hold returns amount_cents=0 and claim_after_service only until the visit month opens; it does not assert coverage, network or patient share. Recheck eligibility in the visit month before collection. "
+    "For an uncoded new-patient visit with only limb numbness or tingling, the active clinic office default supplies a provisional E/M level when available and authorized. For a new NMCT right-arm sensory complaint, the editable estimate can include one model-proposed NCS range and one limited or complete needle EMG limb. Removing testing preserves the office service. A fresh check requests office and diagnostic benefits subject to payer routing. For one NMCT POS 11 office visit with a matched active UHC group and only the Choice Plus network, the individual in-network STC 98 PHY VISIT - SPECIALIST copay can set collection_guidance.amount_cents under nmct_fixed_office_copay_advance without a UHC fee. The clinic contract, deductible waiver, zero coinsurance, sufficient out-of-pocket balance and collection checks must pass. Verified prior payments reduce the amount to a minimum of zero. "
     "A completed Stedi response uses its payer-returned patient name and member ID for visit-estimate identity; an eCW name difference does not trigger a second payer inquiry or block an otherwise supported collection amount. "
     "A completed empty eCW Coverage read with no payer, insurance candidate or active saved eligibility selects Cash for NMCT and other eligible commercial visits and skips Stedi; a failed coverage read does not. A current saved view corrects an older Insurance result from the retained completed-empty read and reprices selected services from the active clinic cash schedule without changing historical snapshots or submitting another payer inquiry. This does not assert that the patient is uninsured. "
     "Exactly two active visit-date Optum Care and UnitedHealthcare eCW records with the same nonempty member ID and no group conflict keep an unresolved saved visit in Insurance review; this does not verify benefits or an amount to collect. "
@@ -335,7 +336,9 @@ async def previsit_estimate(value: _api.PrevisitInput, request: _api.Request, ba
             check_from = max([*holds, *([check_from] if check_from else [])])
     inputs['_selected_service_types'] = _api._reviewed_service_types(
         prior_cases, value.appointment_id, inputs['service_date'],
-        _api._visit_context_token(inputs, source))
+        _api._visit_context_token(inputs, source),
+        arm_preview=(_api.network_participation.is_nmct_practice(session['practice_id'])
+                     and _api.cpt_rules.right_arm_study_preview(inputs)))
     timing = _api._eligibility_timing(inputs['service_date'], check_from)
     if timing:
         if card_task:

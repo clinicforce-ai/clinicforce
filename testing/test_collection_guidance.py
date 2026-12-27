@@ -3692,3 +3692,28 @@ def test_bcbstx_uncoded_botox_injection_uses_only_sourced_refundable_copay():
     deferred = deepcopy(result)
     deferred['collection_policy']['mode'] = 'defer_to_claim'
     assert collection_guidance.build(deferred)['amount_cents'] == 0
+
+
+@pytest.mark.parametrize('code', ['99203', '99204'])
+def test_nmct_choice_plus_specialist_visit_copay_without_allowance(code):
+    result = scenario()
+    result.pop('collection_policy')
+    result.update(payer='United Healthcare', payment_mode='insurance', service_date='2026-12-10',
+        appointment_context={'place_of_service': '11'}, nmct_fixed_office_copay_advance_enabled=True,
+        plan_details={'stedi': {'names': [], 'network_names': ['UNITEDHEALTHCARE CHOICE PLUS'],
+                                'group_number': 'synthetic'}})
+    result['benefits'].update(coverage_evidence={'status': 'ACTIVE', 'start': '2026-01-01', 'end': '2026-12-31'})
+    price = result['price_range']
+    price.update(complete=False, patient_min_cents=None, patient_max_cents=None)
+    line = price['lines'][0]
+    line.update(code=code, calculation=None, allowed_cents=None, rate_resolution={'status': 'RATE_UNAVAILABLE'})
+    line['benefits'].update(copay_cents=4000, coinsurance_percent='0', deductible_applies=False,
+        oop_remaining_cents=120000, copay_period='VISIT', copay_id='specialist',
+        reported_options=[{'id': 'specialist', 'kind': 'copay', 'service_type_code': '98',
+            'amount_cents': 4000, 'network': 'IN_NETWORK', 'time_period': 'VISIT',
+            'coverage_level': 'INDIVIDUAL', 'payer_note': 'PHY VISIT - SPECIALIST'}])
+    assert collection_guidance.build(result)['amount_cents'] == 4000
+    paid = {'payments': {'reference': 'receipt', 'amount_cents': 4500}}
+    assert collection_guidance.build(result, paid)['amount_cents'] == 0
+    result['benefits']['coverage_evidence']['end'] = '2026-12-01'
+    assert collection_guidance.build(result)['amount_cents'] in {None, 0}
