@@ -9,7 +9,7 @@ from psycopg import Error as DatabaseError
 
 from app.core import staff_store
 from app.insurance import (collection_guidance, commercial_store, contract_requirements, encounter_summary,
-                           identity, network_participation, prebooking_knowledge, visit_estimate)
+                           identity, network_participation, prebooking_copay, prebooking_knowledge, visit_estimate)
 from app.insurance.collection.requirements import _cleared_with_source
 from app.insurance.prebooking_evidence import (ESTIMATION_REFERENCE_BASES, nonbinding_family_bound,
                                                nonbinding_oop_conflict, office_collection_benefits)
@@ -22,12 +22,14 @@ POTENTIAL_OOP_ZERO_BLOCKER = ("The payer reports a potentially controlling exhau
 
 UNRESOLVED_SERVICE_LIMIT_BLOCKER = ("The payer reports an unresolved benefit limit for the planned service. "
                                     "Confirm whether the service is covered and which remaining limit applies before collecting.")
-def _terms(benefits: dict) -> dict:
+
+def _terms(benefits: dict, code: str = "") -> dict:
     values = {key: benefits.get(key) for key in ("copay_cents", "coinsurance_percent",
               "deductible_annual_cents", "deductible_remaining_cents", "oop_annual_cents",
               "oop_remaining_cents", "copay_remaining_cents", "copay_family_remaining_cents", "separate_copay_limit",
               "deductible_applicability", "deductible_default_source", "authorization_signal",
               "referral_signal", "resolved_service_type", "accumulator_evidence", "oop_balance_scope", "deductible_balance_scope", "service_coverage_confirmed", "service_noncovered_public", "prospective_public_plan_rule")}
+    values["copay_scope"] = prebooking_copay.scope(benefits, code) if code else None
     if benefits.get("oop_balance_scope") == "aggregate":
         values["oop_scope"] = "family"
     return values
@@ -54,7 +56,7 @@ def configured_policy(practice_id: str, payer_id: str) -> dict:
 def _prospective_collection(practice_id: str, payer_id: str, benefits: dict, comparison: dict,
                             price: dict, lines: list[dict], network_evidence: dict | None,
                             ready: bool, *, payer_name: str = "", billing_protection: dict | None = None,
-                            medicare_assignment: bool = False, review: dict | None = None, place_of_service: str | None = None) -> dict:
+                            medicare_assignment: bool = False, review: dict | None = None, place_of_service: str | None = None, service_date: str = "") -> dict:
     missing = {"amount_cents": None, "basis": "needs_review", "reason":
                "ClinicForce did not calculate one patient share for these services or find an applicable fixed office copay in the insurer's reply.",
                "components": None}
@@ -113,7 +115,6 @@ def _prospective_collection(practice_id: str, payer_id: str, benefits: dict, com
                            "review_reasons": [reason for reason in terms.get("review_reasons") or [] if reason not in immaterial]},
                        "issues": [issue for issue in row.get("issues") or [] if issue not in immaterial]}
                 price = {**price, "lines": [row]}
-    # Keep reported medical limits, while projecting the proven separate copay bucket.
     priced_rows = price.get("lines") or []
     if priced_rows and all(type((row.get("calculation") or {}).get("separate_copay_calculation_balance")) is int
                            for row in priced_rows):
@@ -159,12 +160,15 @@ def _prospective_collection(practice_id: str, payer_id: str, benefits: dict, com
                 "service_selection_status": "confirmed",
                 "plan_details": {"stedi": benefits.get("plan_details") or {}},
                 "nmct_fixed_office_copay_advance_enabled": office_copay_candidate and in_network,
-                "collection_policy": policy}
+                "collection_policy": policy, "service_date": service_date}
     try:
         guidance = collection_guidance.build(evidence, review)
         summary = encounter_summary.build({**evidence, "collection_guidance": guidance}, review)
     except (ValueError, TypeError, KeyError, AttributeError, IndexError):
         return {**missing, "reason": "The clinic collection formula could not be completed; review the payer check and clinic policy."}
+    if office_copay_candidate and in_network and not summary.get("integrity_error"):
+        if advance := prebooking_copay.office_advance(evidence, review):
+            return advance
     independent_copay = guidance.get("basis") == "office_copay" and office_copay_candidate
     independent_diagnostic = guidance.get("basis") == "diagnostic_day_copay" and diagnostic_copay_candidate
     if invariant and (summary.get("collect_today_cents") is None or guidance.get("basis") == "claim_after_service"):
@@ -202,8 +206,6 @@ def _prospective_collection(practice_id: str, payer_id: str, benefits: dict, com
                    and type(collected) is int and collected == max(0, covered_share - (summary.get("payments_verified_cents") or 0)))
     amount = (collected if not summary.get("integrity_error")
               and (summary.get("complete") or independent_copay or independent_diagnostic or oon_advance) else None)
-    # A separately proven set of ordinary office cost shares can support a
-    # fixed advance without resolving every specialty-vs-encounter priority.
     proof = (price["lines"][0].get("arrival_office_scope_floor") if office_copay_candidate
              and in_network and not price.get("conditional") and not price.get("service_issues") else None)
     if (amount is None and proof and not summary.get("integrity_error")
@@ -261,7 +263,7 @@ def _prospective_collection(practice_id: str, payer_id: str, benefits: dict, com
             "components": components if complete_components else None}
 
 def operational_blocker(benefits: dict, price: dict, collection: dict | None = None) -> str | None:
-    if benefits.get("has_secondary") or benefits.get("reported_secondary_payer"):
+    if (benefits.get("has_secondary") or benefits.get("reported_secondary_payer")) and not (collection or {}).get("_commercial_copay"):
         return "The payer reports another policy that can affect the patient balance."
     if any(benefits.get(key) for key in ("source_errors", "coverage_dates_invalid", "coverage_status_conflict")):
         return "The payer’s coverage evidence for this visit is incomplete or conflicting."
@@ -298,8 +300,7 @@ def operational_blocker(benefits: dict, price: dict, collection: dict | None = N
             and 0 <= amount <= office_scope["minimum_cents"]
             and (collection or {}).get("basis") in {"office_copay", "invariant_service_share"}):
         invariant = True
-    # A full-fee deposit cannot override an applicable unresolved visit or
-    # dollar limit. Known nonbinding limits have their own evidence proof.
+    # A deposit cannot override an unresolved service limit.
     if amount is None and any(set(terms.get("unresolved_limit_ids") or []) -
             set((terms.get("oop_nonbinding_floor") or {}).get("nonbinding_limit_ids") or [])
             for terms in scoped_terms):

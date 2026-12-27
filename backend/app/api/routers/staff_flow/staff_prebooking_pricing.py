@@ -62,6 +62,9 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
         benefits.pop("reported_secondary_payer", None)
         benefits["review_reasons"] = [reason for reason in benefits.get("review_reasons") or []
                                       if reason != "Confirm which plan pays first and how additional coverage applies."]
+    elif (coordination.get("ordered") and coordination.get("mode") == "commercial_secondary_pending"
+          and coordination.get("check_id") in (coordination.get("evidence_ids") or [])):
+        benefits.update(has_secondary=True, verified_commercial_secondary=True)
     elif details.get("ecw_multiple_policies"):
         benefits["has_secondary"] = True
     if ((not context or context["rendering_npi"] != provider["npi"])
@@ -194,7 +197,7 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
     collection = _prospective_collection(practice_id, payer["stediId"], benefits, comparison,
                                          price, lines, result.get("network_evidence"), ready, payer_name=payer["displayName"],
                                          billing_protection=clearance or protection,
-                                         medicare_assignment=assigned, review=review, place_of_service=(context or {}).get("place_of_service"))
+                                         medicare_assignment=assigned, review=review, place_of_service=(context or {}).get("place_of_service"), service_date=service_date)
     from app.insurance import prebooking_aetna_snapshot
     snapshot_advance = (prebooking_aetna_snapshot.advance(practice_id, payer, payload, benefits, comparison,
         price, lines, context, details, review, service_date) if collection.get("amount_cents") is None else None)
@@ -308,7 +311,7 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
                              "rate_source": row.get("rate_source") if price_ready or sourced or medicare_advance else None,
                              "rate_basis": row.get("allowed_basis") if price_ready or sourced or medicare_advance else None,
                              "rate_scope_issue": row.get("rate_scope_issue") if sourced else None,
-                             "benefits": _terms(row.get("benefits") or {} if verified or original_medicare else {"accumulator_evidence": (row.get("benefits") or {}).get("accumulator_evidence")}),
+                             "benefits": _terms(row.get("benefits") or {} if verified or original_medicare else {"accumulator_evidence": (row.get("benefits") or {}).get("accumulator_evidence")}, selected["code"]),
                              "issues": prebooking_benefit_review.display_line_issues(row, collection), "conditions": row.get("conditions") or []})
     blockers = []
     if not identity.patient_benefits_bound(comparison):
@@ -438,7 +441,7 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
             if confirmed_source == "payer_participation_message":
                 network_evidence["reason"] = "The payer confirmed the provider's participation status for this plan."
     secondary_evidence = ({key: coordination.get(key) for key in ("mode", "check_id", "evidence_ids", "rule_source", "percent", "plan")}
-                          if benefits.get("resolved_secondary") else None)
+                          if benefits.get("resolved_secondary") or benefits.get("verified_commercial_secondary") else None)
     estimate = {"_pricing_scope": {"inputs": inputs, "source": source, "priced_rows": priced_rows, "review": review,
                                   "benefits": benefits, "comparison": comparison, "arrival_scenarios": price.get("_arrival_scenarios"), "payer_answer_scope": price.get("_payer_answer_scope"),
                                   "requirement_evidence": result.get("requirement_evidence")},

@@ -253,9 +253,9 @@ class PrebookingContextOption(Model):
 class PrebookingContextsResponse(Model):
     contexts: list[PrebookingContextOption]
 
-
 class PrebookingEstimateTerms(Model):
     copay_cents: int | None
+    copay_scope: Literal["specialist", "office", "diagnostic", "primary_care"] | None = None
     coinsurance_percent: str | None
     deductible_annual_cents: int | None
     deductible_remaining_cents: int | None

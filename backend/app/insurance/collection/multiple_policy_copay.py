@@ -59,8 +59,9 @@ def quote(result: dict, review: dict | None = None) -> dict | None:
     benefits = result.get('benefits') or {}
     identity = result.get('identity') or benefits.get('identity') or {}
     policy = result.get('collection_policy') or {}
+    prospective = result.get("prebooking") is True and benefits.get("verified_commercial_secondary") is True
     if (not _multiple(result) or result.get('payment_mode') != 'insurance'
-            or not result.get('checked_at') or not _card_matches(result)
+            or not (prospective or result.get('checked_at')) or not _card_matches(result)
             or not patient_plan_applies(benefits, identity, str(result.get('service_date') or ''))
             or benefits.get('historical_only') or benefits.get('source_errors')
             or benefits.get('network_conflict') or _medicare_blocks_advance(result)
@@ -69,7 +70,8 @@ def quote(result: dict, review: dict | None = None) -> dict | None:
             or policy.get('mode') not in {'collect_verified_copay', 'collect_supported_advance'}):
         return None
     potential = stedi_office_copay.potential(result, review)
-    if (not potential or any(issue.get('code') not in _ALLOWED_COPAY_NOTES
+    if (not potential or prospective and type(potential.get('oop_remaining_cents')) is not int
+            or any(issue.get('code') not in _ALLOWED_COPAY_NOTES
                              for issue in potential.get('issues') or [])):
         return None
     amount = potential.get('amount_cents')

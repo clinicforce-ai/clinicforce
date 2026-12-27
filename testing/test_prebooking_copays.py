@@ -1,0 +1,94 @@
+"""Staff copay labels and arrival decisions use the same selected benefit."""
+import pytest
+
+from app.insurance import network_participation, prebooking_collection
+from test_collection_guidance import scenario
+from testing.synthetic_policy import COPAY_POLICY
+
+
+def office_case():
+    case = scenario(1500)
+    match = {"status": "matched", "binding": "synthetic-binding", "match_version": 2}
+    benefits = case["benefits"]
+    benefits.update(identity=match, service_date_matches=True, oop_remaining_cents=330000)
+    price = case["price_range"]
+    price.update(complete=False, patient_min_cents=None, patient_max_cents=None)
+    line = price["lines"][0]
+    line.update(allowed_cents=12000, allowed_basis="clinic_contract", calculation=None)
+    line["benefits"].update(active=True, network_status="in_network", service_coverage_confirmed=True,
+        service_date_matches=True, copay_cents=1500, coinsurance_percent="0",
+        oop_remaining_cents=330000, copay_period="VISIT", copay_id="selected",
+        reported_options=[{"id": "selected", "kind": "copay", "service_type_code": "98",
+            "amount_cents": 1500, "network": "IN_NETWORK", "time_period": "VISIT",
+            "coverage_level": "INDIVIDUAL", "payer_note": "PHYSICIAN OFFICE VISIT SPECIALIST"}])
+    return match, benefits, price, [{"id": "office", "code": "99203", "units": 1}]
+
+
+@pytest.mark.parametrize("note,code,scope", [
+    ("PHY VISIT - SPECIALIST", "99203", "specialist"),
+    ("Office Visit", "99203", "office"),
+    ("Specialist AND PCP", "99203", "office"),
+    ("PRIMARY CARE PROVIDER", "99203", "primary_care"),
+    ("DIAGNOSTIC MEDICAL PROCEDURE - PROFESSIONAL; OFFICE VISIT - PROFESSIONAL", "95907", "diagnostic"),
+    ("DIAGNOSTIC MEDICAL PROCEDURE - PROFESSIONAL; OFFICE VISIT - PROFESSIONAL", "99203", "office"),
+    ("", "99203", None),
+])
+def test_label_follows_selected_row_only(note, code, scope):
+    terms = office_case()[2]["lines"][0]["benefits"]
+    row = terms["reported_options"][0]
+    row["payer_note"] = note
+    terms["reported_options"].append({**row, "id": "other", "payer_note": "Specialist"})
+    assert prebooking_collection._terms(terms, code).get("copay_scope") == scope
+    row["amount_cents"] += 1
+    assert prebooking_collection._terms(terms, code).get("copay_scope") is None
+
+
+@pytest.mark.parametrize("balance,expected", [(330000, 1500), (500, 500), (0, None)])
+def test_active_commercial_policies_use_one_capped_copay(monkeypatch, balance, expected):
+    match, benefits, price, services = office_case()
+    benefits.update(has_secondary=True, verified_commercial_secondary=True, oop_remaining_cents=balance)
+    price["lines"][0]["benefits"]["oop_remaining_cents"] = balance
+    monkeypatch.setattr(prebooking_collection, 'configured_policy', lambda *_: COPAY_POLICY)
+    result = prebooking_collection._prospective_collection(network_participation.NMCT_PRACTICE_ID,
+        'EXAMPLE', benefits, match, price, services, {'source': 'clinic_library_contract'}, False, place_of_service='11', service_date='2026-12-27')
+    assert result["amount_cents"] == expected
+    if expected:
+        assert prebooking_collection.operational_blocker(benefits, price, result) is None
+
+
+@pytest.mark.parametrize("balance,expected", [(8000, 8000), (7999, None)])
+def test_diagnostic_copay_uses_the_copay_not_the_total_fee_as_cap_threshold(balance, expected):
+    from app.insurance import prebooking_scenarios
+    from test_prebooking_scenarios import diagnostic_estimate
+
+    result, rows = diagnostic_estimate()
+    for row in rows:
+        row["benefits"].update(oop_balance_scope="individual", oop_remaining_cents=balance)
+    prebooking_scenarios.project_conditional_range(result)
+    assert result["patient_max_cents"] == expected
+
+
+@pytest.mark.parametrize("flag", ["qmb_status", "coverage_status_conflict", "source_errors",
+                                  "verified_commercial_secondary", "original_medicare", "network_conflict"])
+def test_other_coverage_never_overrides_protection_or_unverified_policy(monkeypatch, flag):
+    match, benefits, price, services = office_case()
+    benefits.update(has_secondary=True, verified_commercial_secondary=True)
+    benefits[flag] = False if flag == "verified_commercial_secondary" else "protected"
+    monkeypatch.setattr(prebooking_collection, 'configured_policy', lambda *_: COPAY_POLICY)
+    result = prebooking_collection._prospective_collection(network_participation.NMCT_PRACTICE_ID,
+        'EXAMPLE', benefits, match, price, services, {'source': 'clinic_library_contract'}, False,
+        place_of_service='11', service_date='2026-12-27')
+    assert result["amount_cents"] is None
+
+
+def test_fixed_copay_is_the_arrival_amount_even_with_additional_coinsurance(monkeypatch):
+    match, benefits, price, services = office_case()
+    benefits["plan_details"] = {"names": ["Commercial PPO"]}
+    price["lines"][0]["benefits"].update(coinsurance_percent="20", cost_share="cumulative",
+                                        deductible_applies=False, copay_period="VISIT")
+    monkeypatch.setattr(prebooking_collection, 'configured_policy', lambda *_: COPAY_POLICY)
+    result = prebooking_collection._prospective_collection(network_participation.NMCT_PRACTICE_ID,
+        'EXAMPLE', benefits, match, price, services, {'source': 'clinic_library_contract'}, False,
+        place_of_service='11', service_date='2026-12-27')
+    assert result["amount_cents"] == 1500
+    assert result["basis"] == "office_copay"

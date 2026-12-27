@@ -211,16 +211,30 @@ def project_fixed_office_reference(estimate: dict) -> None:
     line["patient_cents"] = copay
 
 
+def diagnostic_cap(terms: dict, copay: int) -> tuple[int, int | None] | None:
+    from app.insurance.prebooking_evidence import nonbinding_family_bound
+    if nonbinding_family_bound(terms, "oop", copay) is not None:
+        levels = terms["accumulator_evidence"]["oop"]["in_network"]
+        return levels["individual"]["remaining_cents"], levels["family"]["remaining_cents"]
+    balance = terms.get("oop_remaining_cents")
+    if (terms.get("oop_balance_scope") not in {"conflict", "family_fallback", "family_rule_unverified"}
+            and not terms.get("oop_remaining_conflict_ids") and type(balance) is int and balance >= copay):
+        return balance, None
+    return None
+
+
 def project_fixed_diagnostic_reference(estimate: dict) -> None:
-    """Complete an invariant diagnostic copay when either returned household cap is nonbinding."""
-    from app.insurance import cpt_rules, prebooking_evidence
+    """Recognize one daily diagnostic copay across a verified set of services."""
+    from app.insurance import cpt_rules
     from app.insurance.prebooking_reference_pricing import total_for_verified_coverage
 
     scope = estimate.get("_pricing_scope") or {}
     benefits, rows = scope.get("benefits") or {}, scope.get("priced_rows") or {}
     lines, collection = estimate.get("lines") or [], estimate.get("collection") or {}
     amount, fee = collection.get("amount_cents"), estimate.get("allowed_total_cents")
-    if (estimate.get("patient_min_cents") is not None or set(estimate.get("financial_gaps") or []) != {"out_of_pocket"}
+    already_priced = estimate.get("patient_min_cents") == estimate.get("patient_max_cents") == amount
+    if (not (already_priced and not estimate.get("financial_gaps") or estimate.get("patient_min_cents") is None
+             and set(estimate.get("financial_gaps") or []) == {"out_of_pocket"})
             or collection.get("basis") != "diagnostic_day_copay" or type(amount) is not int or type(fee) is not int
             or not 0 < amount <= fee or not lines or len(lines) != len(rows) or estimate.get("collection_blocker")
             or estimate.get("network_status") != "in_network" or not identity.patient_benefits_bound(scope.get("comparison"))
@@ -250,7 +264,7 @@ def project_fixed_diagnostic_reference(estimate: dict) -> None:
                 or terms.get("deductible_applies") is not False and terms.get("deductible_applicability") != "DOES_NOT_APPLY"
                     and terms.get("deductible_remaining_cents") != 0
                 or str(terms.get("coinsurance_percent")) not in {"0", "0.0", "0.00"}
-                or prebooking_evidence.nonbinding_family_bound(terms, "oop", fee) is None
+                or not diagnostic_cap(terms, amount)
                 or terms.get("cost_share") in {"coinsurance", "cumulative"}
                 or any(terms.get(key) for key in ("source_errors", "oop_remaining_conflict_ids", "unresolved_limit_ids",
                     "diagnosis_unverified_ids", "separate_copay_limit", "has_secondary", "reported_secondary_payer",
@@ -261,13 +275,16 @@ def project_fixed_diagnostic_reference(estimate: dict) -> None:
                 or terms.get("service_coverage_confirmed") is not True):
             return
         sources.add((terms.get("copay_id"), terms.get("copay_period")))
-        levels = terms["accumulator_evidence"]["oop"]["in_network"]
-        balances.add((levels["individual"]["remaining_cents"], levels["family"]["remaining_cents"]))
+        balances.add(diagnostic_cap(terms, amount))
     if len(sources) != 1 or len(balances) != 1:
         return
+    scope["fixed_diagnostic_day_copay"] = amount
+    if already_priced:
+        return
     individual, family = next(iter(balances))
-    note = (f"The reported individual out-of-pocket remaining ${individual / 100:,.2f} and family remaining "
-            f"${family / 100:,.2f} both exceed the selected fee; either household rule supports the diagnostic copay.")
+    note = ("The confirmed remaining out-of-pocket balance supports the diagnostic copay." if family is None else
+            f"The reported individual out-of-pocket remaining ${individual / 100:,.2f} and family remaining "
+            f"${family / 100:,.2f} both cover the copay; either household rule supports the diagnostic copay.")
     def relevant(issue: str) -> bool:
         return not (issue.startswith("Separate medical and supplementary coverage was returned; unassigned out-of-pocket")
                     or issue.startswith("The insurer did not return enough applicable benefit terms")
@@ -279,8 +296,7 @@ def project_fixed_diagnostic_reference(estimate: dict) -> None:
         # A shared copay is a visit charge, with no arbitrary allocation to one CPT.
         line.update(patient_cents=amount if len(lines) == 1 else None,
                     issues=[issue for issue in line.get("issues") or [] if relevant(issue)])
-    scope["fixed_diagnostic_day_copay"] = amount
-    collection["reason"] = "Collect the applicable diagnostic copay once. Either reported out-of-pocket balance supports this amount."
+    collection["reason"] = "Collect the applicable diagnostic copay once. The remaining out-of-pocket balance supports this amount."
 
 
 def project_conditional_range(estimate: dict) -> None:

@@ -163,7 +163,7 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
       benefits: { copay_cents: 1500, coinsurance_percent: '0', deductible_annual_cents: null, deductible_remaining_cents: null,
         oop_annual_cents: null, oop_remaining_cents: 100000 },
       lines: [{ code: officeCode, units: 1, role: 'visit', service_type: '98', allowed_cents: null, patient_cents: null,
-        rate_source: null, rate_scope_issue: 'The available schedule covers a different plan product.', benefits: { copay_cents: 1500 }, issues: [], conditions: [] }],
+        rate_source: null, rate_scope_issue: 'The available schedule covers a different plan product.', benefits: { copay_cents: 1500, copay_scope: 'specialist' }, issues: [], conditions: [] }],
       allowed_total_cents: null, plan_total_cents: null, patient_min_cents: null, patient_max_cents: null,
       collection: { amount_cents: 1500, decision: 'partial', basis: 'office_copay', reason: 'The insurer reports a $15 office visit copay under the approved clinic policy.', components: null },
       estimate_status: 'needs_review', financial_gaps: ['clinic_rate'], issues: ['The insurer did not return enough applicable benefit terms to calculate the patient share.', 'The payer reported annual individual out-of-pocket limits (in-network $1,800.00, combined in- and out-of-network $0.00 and $3,000.00). The combined in- and out-of-network figures disagree. The confirmed in-network remaining balance of $1,000.00 supports the office copay.'] }
@@ -175,19 +175,19 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
       benefits: { copay_cents: 2500, coinsurance_percent: '0', deductible_annual_cents: partial ? null : 100000, deductible_remaining_cents: partial ? null : 40000,
         oop_annual_cents: 300000, oop_remaining_cents: 120000, oop_scope: 'family' },
       lines: isEmg ? [{ code: ncsCode, units: 1, role: 'nerve', service_type: '73', allowed_cents: 20000, patient_cents: 5000,
-        rate_source: 'Synthetic NCS rate', benefits: { copay_cents: 5000, coinsurance_percent: '0',
+        rate_source: 'Synthetic NCS rate', benefits: { copay_cents: 5000, copay_scope: 'diagnostic', coinsurance_percent: '0',
           deductible_annual_cents: 150000, deductible_remaining_cents: 150000, deductible_applicability: 'DOES_NOT_APPLY',
           oop_annual_cents: 600000, oop_remaining_cents: null, oop_balance_scope: 'family_rule_unverified',
           accumulator_evidence: { oop: { in_network: { individual: { annual_cents: 600000, remaining_cents: 584000, conflict: false },
             family: { annual_cents: 1800000, remaining_cents: 1784000, conflict: false } } } } }, issues: [], conditions: [] },
         { code: '95886', units: 1, role: 'muscle', service_type: '73', allowed_cents: 10000, patient_cents: 2500,
-          rate_source: 'Synthetic EMG rate', benefits: { copay_cents: 0, coinsurance_percent: '25',
+          rate_source: 'Synthetic EMG rate', benefits: { copay_cents: 0, copay_scope: 'diagnostic', coinsurance_percent: '25',
             deductible_annual_cents: 150000, deductible_remaining_cents: 150000, deductible_applicability: 'DOES_NOT_APPLY',
             oop_annual_cents: 600000, oop_remaining_cents: null, oop_balance_scope: 'family_rule_unverified',
             accumulator_evidence: { oop: { in_network: { individual: { annual_cents: 600000, remaining_cents: 584000, conflict: false },
               family: { annual_cents: 1800000, remaining_cents: 1784000, conflict: false } } } } }, issues: [], conditions: [] }]
         : [{ code: officeCode, units: 1, role: 'visit', service_type: '98', allowed_cents: 10000, patient_cents: partial ? null : 2500,
-          rate_source: 'Synthetic signed rate', benefits: { copay_cents: 2500 }, issues: [], conditions: [] }],
+          rate_source: 'Synthetic signed rate', benefits: { copay_cents: 2500, copay_scope: 'office' }, issues: [], conditions: [] }],
       allowed_total_cents: isEmg ? 30000 : 10000, plan_total_cents: partial ? null : isEmg ? 22500 : 7500,
       patient_min_cents: partial ? null : isEmg ? 7500 : 2500, patient_max_cents: partial ? null : isEmg ? 7500 : 2500,
       collection: { amount_cents: isEmg || partial ? 0 : 2500, decision: isEmg || partial ? 'deferred' : 'insured', basis: isEmg ? 'provisional_service_plan' : partial ? 'needs_review' : 'anticipated_services', reason: isEmg ? 'Do not collect from a provisional scope.' : partial ? 'The amount to collect has not been calculated.' : 'Synthetic approved advance.', components: null },
@@ -637,7 +637,7 @@ try {
   assert.equal(await page.getByText(/Stedi check: ec_synthetic/).count(), 0)
   assert.equal(await page.locator('.prebooking-share').count(), 0)
   assert.equal(await page.locator('.prebooking-line-benefits').count(), 0)
-  assert.match(await page.locator('.prebooking-benefit-section').innerText(), /Copay\s+\$15\.00/)
+  assert.match(await page.locator('.prebooking-benefit-section').innerText(), /Specialist copay\s+\$15\.00/)
   assert.match(await page.locator('.prebooking-benefit-section').innerText(), /Coinsurance\s+0%/)
   copayOnly = false
   await page.getByLabel('Patient visit type').selectOption('established')
@@ -652,7 +652,7 @@ try {
   assert.equal(await page.locator('#prebooking-plan-answer').count(), 0)
   assert.equal(await page.getByRole('button', { name: 'Confirm selected procedures and quantities' }).count(), 0)
   const diagnosticBenefits = await page.locator('.prebooking-benefit-section').innerText()
-  assert.match(diagnosticBenefits, /Copay\s+CPT 95907: \$50\.00 · CPT 95886: \$0\.00/)
+  assert.match(diagnosticBenefits, /Diagnostic copay\s+CPT 95907: \$50\.00 · CPT 95886: \$0\.00/)
   assert.match(diagnosticBenefits, /Coinsurance\s+CPT 95907: 0% · CPT 95886: 25%/)
   assert.match(diagnosticBenefits, /Annual deductible\s+\$1,500\.00/)
   assert.match(diagnosticBenefits, /Deductible applicability\s+Does not apply to this service/)
