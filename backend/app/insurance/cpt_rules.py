@@ -14,6 +14,17 @@ NCS_STUDY_RANGES = {
 }
 
 
+def right_arm_study_preview(inputs: dict) -> bool:
+    """An editable estimate for an uncoded new visit, independent of an order."""
+    return bool(inputs.get('visit_type') == 'new'
+                and inputs.get('emg_required') is None and not inputs.get('diagnoses')
+                and not any(row.get('service_status') == 'scheduled' for row in inputs.get('lines') or [])
+                and re.fullmatch(
+                    r'(?:reason:\s*)?(?:(?:right|rt|r)\.?\s+(?:arm|upper extremity)|rue)'
+                    r'\s+(?:numbness|tingling|paresthesias?)',
+                    str(inputs.get('appointment_reason') or inputs.get('reason') or '').strip(), re.I))
+
+
 def new_patient_office_fallback(reason: str, scheduled: list, emg: bool,
                                 choices: list[dict], by_code: dict) -> tuple | None:
     """Keep one provisional E/M when an uncoded clinical reason names a new visit."""

@@ -8,6 +8,7 @@ from app.insurance.cpt_rules import EMG_ADD_ONS, NCS_CODES
 from app.insurance.library_network_exclusions import product_kind
 from app.insurance.network_participation import verified_in_network
 from app.insurance.provider_specialty import office_role
+from app.insurance.payer_fees import payer_key
 from app.insurance.prebooking_evidence import ESTIMATION_REFERENCE_BASES
 
 
@@ -49,7 +50,13 @@ def _prebooking_variable_office_copay(result: dict, terms: dict, source: dict) -
 def _nmct_fixed_office_copay(result: dict, benefits: dict, price: dict,
                              lines: list[dict], amount: int) -> bool:
     """Approve one sourced office copay independent of deductible uncertainty."""
-    names = (((result.get('plan_details') or {}).get('stedi') or {}).get('names') or [])
+    plan = (result.get('plan_details') or {}).get('stedi') or {}
+    names = plan.get('names') or []
+    choice_plus = (payer_key(str(result.get('payer') or '')) == 'uhc'
+                   and not result.get('prebooking') and not names
+                   and plan.get('network_names') == ['UNITEDHEALTHCARE CHOICE PLUS']
+                   and bool(plan.get('group_number'))
+                   and not re.search(r'\b(?:medicare|medicaid|chip)\b', str(plan.get('group_name') or ''), re.I))
     aetna_office = (benefits.get('network_source') == 'payer_participation_message'
                     and re.search(r'\baetna\b', str(result.get('payer') or ''), re.I)
                     and [re.sub(r'[^a-z0-9]', '', str(name).casefold()) for name in names]
@@ -62,7 +69,7 @@ def _nmct_fixed_office_copay(result: dict, benefits: dict, price: dict,
             or benefits.get('qmb_status') == 'protected'
             or (result.get('billing_protection') or {}).get('status') == 'qmb'
             or (result.get('collection_policy') or {}).get('mode') == 'defer_to_claim'
-            or len(names) != 1):
+            or len(names) != 1 and not choice_plus):
         return False
     line = lines[0]
     terms = line.get('benefits') or {}
@@ -85,6 +92,9 @@ def _nmct_fixed_office_copay(result: dict, benefits: dict, price: dict,
     # A reference schedule is planning evidence, not an applicable contracted allowance.
     reference_only = (result.get('prebooking') is True and line.get('allowed_basis') in ESTIMATION_REFERENCE_BASES
                       and (line.get('rate_resolution') or {}).get('status') in {'RESOLVED', 'RATE_UNAVAILABLE'})
+    reference_only = reference_only or (
+        choice_plus and line.get('allowed_basis') == 'bcbstx_rate_fallback'
+        and (line.get('rate_resolution') or {}).get('status') == 'RESOLVED')
     if (line.get('code') not in {str(n) for n in (*range(99202, 99206), *range(99212, 99216))}
             or line.get('units') != 1 or line.get('modifiers') or line.get('conditions')
             or not (reference_only or line.get('allowed_cents') is None
@@ -108,6 +118,19 @@ def _nmct_fixed_office_copay(result: dict, benefits: dict, price: dict,
                        and annual_oop_conflict_with_known_remaining(issue, terms)) for issue in line.get('issues') or [])):
         return False
     note = str(row.get('payer_note') or '')
+    # UHC uses this exact label for its specialist physician office visit.
+    uhc_specialist = (
+        choice_plus
+        and (result.get('appointment_context') or {}).get('place_of_service') == '11'
+        and identity.patient_plan_applies(benefits, result.get('identity') or benefits.get('identity'),
+                                str(result.get('service_date') or ''))
+        and not benefits.get('has_secondary') and not terms.get('has_secondary')
+        and not (result.get('card_check') or {}).get('conflicts')
+        and terms.get('deductible_applies') is False
+        and terms.get('copay_period') == row.get('time_period') == 'VISIT'
+        and re.fullmatch(r'PHY VISIT\s*-\s*SPECIALIST', note.strip(), re.I))
+    office_label = (re.search(r'\bSpecialist Visit or Evaluation\b', note, re.I) if aetna_office
+                    else re.search(r'\boffice\b.*\b(?:specialist|primary care|pcp)\b', note, re.I))
     return (row.get('amount_cents') == copay
             and (row.get('service_type_code') == '98' or exact_variable
                  or result.get('prebooking') is True and result.get('place_of_service') == '11'
@@ -120,8 +143,7 @@ def _nmct_fixed_office_copay(result: dict, benefits: dict, price: dict,
             and not row.get('diagnosis_scoped')
             and (exact_location or (row.get('places_of_service') == ['11'] if aetna_office else
                  not row.get('places_of_service') or '11' in row['places_of_service'])
-            ) and (exact_location or exact_variable or bool(re.search(r'\bSpecialist Visit or Evaluation\b', note, re.I) if aetna_office
-                     else re.search(r'\boffice\b.*\b(?:specialist|primary care|pcp)\b', note, re.I)))
+            ) and (uhc_specialist or len(names) == 1 and (exact_location or exact_variable or bool(office_label)))
             and not re.search(r'\b(?:virtual|telehealth|telemedicine|on.demand|remote)\b', note, re.I))
 
 
