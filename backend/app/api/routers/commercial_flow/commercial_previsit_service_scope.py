@@ -24,6 +24,14 @@ def cash_preview_selection(result: dict, available: dict) -> list[str] | None:
     return selected
 
 
+def inquiry_service_types(cases: list[dict], appointment_id: str, inputs: dict,
+                          source: dict, practice_id: str) -> list[str]:
+    arm_preview = (_api.network_participation.is_nmct_practice(practice_id)
+                   and _api.cpt_rules.right_arm_study_preview(inputs))
+    return reviewed_service_types(cases, appointment_id, inputs['service_date'],
+                                  _api._visit_context_token(inputs, source), arm_preview=arm_preview)
+
+
 def reviewed_service_types(cases: list[dict], appointment_id: str, service_date: str,
                            context_token: str, *, arm_preview: bool = False) -> list[str]:
     """Carry selected or provisional combined-care CPT categories into a fresh inquiry."""
