@@ -89,6 +89,7 @@ export type PrebookingTerms = {
     }>
   } | null
   copay_cents: number | null
+  copay_scope?: 'specialist' | 'office' | 'diagnostic' | 'primary_care' | null
   coinsurance_percent: string | null
   deductible_annual_cents: number | null
   deductible_remaining_cents: number | null

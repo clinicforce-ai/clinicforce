@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from datetime import datetime, timezone
 
-from app.insurance import (commercial, identity, prebooking, prebooking_ecw, prebooking_recovery,
+from app.insurance import (commercial, identity, insurance_product, prebooking, prebooking_ecw, prebooking_recovery,
                            prebooking_knowledge, prebooking_requirements, stedi_payers)
 from app.insurance.stedi_benefits.fields import _dates_apply, _procedure, _stedi_entries, coverage_kind
 from app.insurance.stedi_benefits.payer_order import reported_secondary_payer
@@ -12,10 +12,8 @@ from app.insurance.stedi_benefits.payer_order import reported_secondary_payer
 _MEDIGAP = re.compile(r"^(?:STANDARD\s+)?(?:MEDICARE\s+SUPPLEMENT(?:\s+INSURANCE)?|MEDIGAP)\s+(?:STANDARD\s+)?PLAN\s+([ABCDFGM])$", re.I)
 _OFFICE = {"99202", "99203", "99204", "99205", "99212", "99213", "99214", "99215"}
 
-
 def _same(name: str, route: dict) -> bool:
     return bool(name and prebooking_ecw.matches_payer(name, route))
-
 
 def _order(primary: dict, secondary: dict, registered: dict, candidate: dict, roles: dict,
            payload: dict, day: str) -> bool:
@@ -31,7 +29,6 @@ def _order(primary: dict, secondary: dict, registered: dict, candidate: dict, ro
     return (type(first) is int and type(second) is int and first < second
             and roles.get("status") not in {"no_cob_found", "no_benefit_overlap"}
             and _same(named.get("payer") or "", secondary))
-
 
 def _exact_exclusion(payload: dict, line: dict, pos: str, day: str) -> dict | None:
     if line.get("modifiers"):
@@ -224,6 +221,15 @@ async def verify(client, payer: dict, primary: dict, details: dict, provider: di
         if proof and len(proof) == len(lines) and all(proof) and not stedi_payers.original_medicare_route(route):
             result.update(mode="no_secondary_service_coverage", status="secondary_terms_verified",
                           evidence_ids=[row["evidence_path"] for row in proof])
+    # A verified second plan can leave the residual unknown.
+    if (not result.get("mode") and result.get("check_id") and not state_route and not medigap
+            and not public_primary and not public_program_reported(evidence, commercial.plan_details(evidence))
+            and not stedi_payers.original_medicare_route(route)
+            and not any(secondary_terms.get(key) for key in ("source_errors", "coverage_dates_invalid",
+                "coverage_status_conflict", "has_secondary", "qmb_status", "reported_secondary_payer"))):
+        if all(insurance_product.classify(commercial.plan_details(payload).get("names"),
+                payer_id=info["stediId"]) == "commercial" for payload, info in ((primary, payer), (evidence, route))):
+            result.update(mode="commercial_secondary_pending", evidence_ids=[result["check_id"]])
     return result
 
 

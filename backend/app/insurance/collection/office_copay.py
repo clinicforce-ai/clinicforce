@@ -463,13 +463,13 @@ def diagnostic_day_copay_amount(price: dict, lines: list[dict], guidance: dict,
             cap = term.get('oop_remaining_cents')
             scope = term.get('oop_balance_scope')
             if scope == 'family_rule_unverified':
-                cap = nonbinding_family_bound(term, 'oop', encounter_upper)
+                cap = nonbinding_family_bound(term, 'oop', min(next(iter(amounts)), encounter_upper))
                 if cap is not None:
                     irrelevant_reasons = ["Confirm whether the family or individual out of pocket controls this service.",
                                           "Confirm which family out of pocket rule applies to this service.",
                                           "Confirm the remaining individual out-of-pocket maximum."]
             elif scope == 'conflict':
-                cap, irrelevant_reasons = nonbinding_oop_conflict(term, encounter_upper)
+                cap, irrelevant_reasons = nonbinding_oop_conflict(term, min(next(iter(amounts)), encounter_upper))
             elif scope == 'family_fallback':
                 return None
             if type(cap) is not int or cap <= 0:

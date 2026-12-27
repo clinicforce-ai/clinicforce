@@ -311,13 +311,15 @@ def full_deductible_covers_line(line: dict, terms: dict, codes: list[dict], *, d
 
 
 def pricing_facts(result: dict | None) -> list[dict]:
+    from app.insurance import prebooking_copay
     """Give Bedrock the actual selected terms and rejected line reasons."""
     facts = []
     priced = list(((result or {}).get("_pricing_scope") or {}).get("priced_rows", {}).values())
     for index, line in enumerate((result or {}).get("lines") or []):
         matched = priced[index] if index < len(priced) and all(priced[index].get(key) == line.get(key) for key in ("code", "units")) else {}
         terms = matched.get("benefits") or line.get("benefits") or {}
-        facts.append({"line_id": matched.get("id"), "code": line.get("code"), "units": line.get("units"),
+        facts.append({"copay_scope": prebooking_copay.scope(terms, line.get("code")) if line.get("code") else None,
+                      "line_id": matched.get("id"), "code": line.get("code"), "units": line.get("units"),
                       "allowed_cents": line.get("allowed_cents"), "patient_cents": line.get("patient_cents"),
                       "rate_basis": line.get("rate_basis"), "issues": line.get("issues") or [],
                       "arrival_cost_share_range": matched.get("arrival_cost_share_range"),

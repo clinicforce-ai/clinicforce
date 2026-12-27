@@ -7,6 +7,13 @@ const benefitMoney = (cents: number | null | undefined) =>
 
 type BenefitRow = { label: string; value: string }
 
+const copayLabels = {
+  specialist: 'Specialist copay',
+  office: 'Office copay',
+  diagnostic: 'Diagnostic copay',
+  primary_care: 'Primary care copay',
+}
+
 function benefitRows(
   terms: PrebookingTerms,
   network: PrebookingEstimate['network_status'],
@@ -34,7 +41,10 @@ function benefitRows(
     familyOop &&
     (familyOop.annual_cents != null || familyOop.remaining_cents != null)
   const rows = [
-    { label: 'Copay', value: benefitMoney(terms.copay_cents) },
+    {
+      label: terms.copay_scope ? copayLabels[terms.copay_scope] : 'Copay',
+      value: benefitMoney(terms.copay_cents),
+    },
     {
       label: 'Coinsurance',
       value:

@@ -25,10 +25,14 @@ def quote(result: dict, review: dict | None = None) -> dict | None:
     day = result.get('service_date') or ''
     card = result.get('card_check') or {}
     plan = (result.get('plan_details') or {}).get('stedi') or benefits.get('plan_details') or {}
-    if (result.get('payment_mode') != 'insurance' or result.get('prebooking')
+    prospective = result.get('prebooking') is True
+    if (result.get('payment_mode') != 'insurance'
             or result.get('nmct_fixed_office_copay_advance_enabled') is not True
-            or not result.get('appointment_id') or not day
-            or result.get('eligibility_request_state') != 'complete'
+            or not day or (not prospective and (not result.get('appointment_id')
+                or result.get('eligibility_request_state') != 'complete'))
+            or prospective and (result.get('service_selection_status') != 'confirmed'
+                or len(lines) != 1 or not (result.get('collection_policy') or {}).get('approved_at')
+                or benefits.get('service_date_matches') is not True)
             or (result.get('appointment_context') or {}).get('place_of_service') != '11'
             or result.get('billing_note') or result.get('eligibility_failure')
             or (result.get('collection_policy') or {}).get('mode') == 'defer_to_claim'
@@ -65,6 +69,8 @@ def quote(result: dict, review: dict | None = None) -> dict | None:
                 and not line.get('conditions')):
             selected.extend(row for row in terms.get('reported_options') or []
                             if row.get('id') == terms['copay_id'] and row.get('amount_cents') == value)
+    if prospective and not selected:
+        return None
     rows = selected or [row for row in benefits.get('reported_options') or []
                        if row.get('kind') == 'copay' and row.get('service_type_code') == '98'
                        and not row.get('procedure_code')]
@@ -87,6 +93,8 @@ def quote(result: dict, review: dict | None = None) -> dict | None:
         return None
     # A known remaining limit is needed even if the proposed procedure fee is missing.
     remaining = benefits.get('oop_remaining_cents')
+    if prospective and remaining is None:
+        remaining = lines[0]['benefits'].get('oop_remaining_cents')
     if type(remaining) is not int or remaining < 0:
         return None
     caps = [copay, remaining]
@@ -114,6 +122,8 @@ def quote(result: dict, review: dict | None = None) -> dict | None:
 def apply(result: dict, guidance: dict, review: dict | None) -> dict:
     if (guidance.get('integrity_error') or guidance.get('source_errors')
             or guidance.get('basis') in {'claim_after_service', 'qmb_protection', 'ecw_billing_note', 'out_of_pocket_limit'}):
+        return guidance
+    if result.get('prebooking'):
         return guidance
     decision = quote(result, review)
     if not decision or not decision['evidence_ids']:

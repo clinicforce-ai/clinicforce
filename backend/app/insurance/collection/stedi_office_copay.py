@@ -100,7 +100,8 @@ def eligible(result: dict, review: dict | None = None) -> tuple[int, int, str] |
             or row.get('time_period') not in {'', 'VISIT', '27', 'DAY', '7', 'SERVICE', 'PROCEDURE'}
             or row.get('places_of_service') and '11' not in row['places_of_service']
             or not (re.search(r'\boffice\b', note, re.I) or umr_specialist_card)
-            or not re.search(r'\b(?:specialist|primary care|pcp)\b', note, re.I)):
+            or not re.search(r'\b(?:specialist|primary care|pcp)\b', note, re.I)
+                and not (prospective and re.fullmatch(r'(?:physician )?office visit(?: - professional)?', note, re.I))):
         return None
     caps = [copay]
     separate_copay_remaining = None
@@ -168,13 +169,15 @@ def potential(result: dict, review: dict | None = None) -> dict | None:
         return None
     row = rows[0]
     note = str(row.get('payer_note') or '')
+    prospective = result.get('prebooking') is True
     if (row.get('amount_cents') != copay or row.get('service_type_code') != '98'
             or row.get('network') not in {'IN_NETWORK', 'IN_AND_OUT_OF_NETWORK', 'Y'}
             or str(row.get('coverage_level') or '').upper() not in {'INDIVIDUAL', 'IND', 'EMPLOYEE_ONLY'}
-            or row.get('time_period') not in {'VISIT', '27', '', None}
+            or row.get('time_period') not in ({'VISIT', '27', 'DAY', '7'} if prospective else {'VISIT', '27', '', None})
             or row.get('places_of_service') and '11' not in row['places_of_service']
             or not re.search(r'\b(?:office|visit)\b', note, re.I)
-            or not re.search(r'\b(?:specialist|primary care|pcp)\b', note, re.I)):
+            or not re.search(r'\b(?:specialist|primary care|pcp)\b', note, re.I)
+                and not (prospective and re.fullmatch(r'(?:physician )?office visit(?: - professional)?', note, re.I))):
         return None
     caps = [copay]
     separate_copay_remaining = None
@@ -224,7 +227,8 @@ def potential(result: dict, review: dict | None = None) -> dict | None:
         issues.append({'code': 'medicare_protection_unknown'})
     selected = [code for code in result.get('codes') or []
                 if code.get('id') == line.get('id') and code.get('code') == line.get('code')]
-    if (result.get('service_selection_status') != 'approved'
+    confirmed = result.get('prebooking') is True and result.get('service_selection_status') == 'confirmed' and selected
+    if (not confirmed and result.get('service_selection_status') != 'approved'
             and not any(code.get('source') == 'eCW scheduled service' for code in selected)):
         issues.append({'code': 'office_not_selected', 'office_code': line['code']})
     other = [item for item in lines if item is not line]
