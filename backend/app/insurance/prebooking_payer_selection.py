@@ -152,6 +152,33 @@ async def ordered_coverage(client, practice_id, details, payer, provider, reply,
     return scope, route, selected, checked, ordered
 
 
+async def correct_incomplete_office(client, details, payer, provider, response, day, today, inquiry_date, ids, lines):
+    """Ask about the selected office CPT once after an inconclusive medical answer."""
+    from app.insurance import commercial, prebooking, prebooking_recovery, prebooking_requirements
+
+    prior = prebooking_recovery.payload_of(response)
+    scope = details.get("_prebooking_office_visit_scope")
+    if (day < today or not scope or len(lines) != 1 or response.get("outcome") != "complete"
+            or response.get("retained_request_scope") or response.get("submission_state") == "uncertain"
+            or stedi_payers.original_medicare_route(payer) or not prior.get("id")
+            or commercial.eligibility_errors(prior) or prebooking_recovery.warning_actions(prior)
+            or not prebooking_requirements.same_payer(prior, payer)
+            or not prebooking.matches_identity(prior, details)
+            or not provider.get("npi") or (prior.get("provider") or {}).get("npi") != provider["npi"]):
+        return None
+    reply = await prebooking_recovery.check(client, details, payer, provider, inquiry_date, ids,
+                                            procedure=lines[0], pos=scope["pos"])
+    if reply.get("outcome") == "retained_receipt_conflict" or reply.get("submission_state") == "uncertain":
+        return reply
+    fresh = prebooking_recovery.payload_of(reply)
+    if (reply.get("outcome") != "complete" or not prebooking_requirements.same_payer(fresh, payer)
+            or (fresh.get("provider") or {}).get("npi") != provider["npi"]
+            or not prebooking.matches_identity(fresh, details) or prebooking_recovery.warning_actions(fresh)
+            or prebooking.evaluate(fresh, details, day)["status"] != "active_today"):
+        return None
+    return reply
+
+
 def receipt_scopes(lines: list[dict], context: dict | None, *, provisional: bool) -> dict:
     return {'_prebooking_hets_visit_scope': hets_visit_scope(lines, context, provisional=provisional),
             '_prebooking_office_visit_scope': office_visit_scope(lines, context, provisional=provisional)}

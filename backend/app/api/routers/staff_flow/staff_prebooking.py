@@ -251,8 +251,6 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
             client = stedi.Client(stedi.Settings("production", api_key), forwarded_for=chain)
             response = await prebooking_recovery.check(
                 client, details, payer, provider, inquiry_date, check_ids, after_credential_refresh=True)
-    if response.get("outcome") == "retained_receipt_conflict":
-        return await unavailable(prebooking_unavailable.RECEIPT_CONFLICT, payer, reason="retained_receipt_conflict", receipts=response.get("receipt_ids"))
     payload = prebooking_recovery.payload_of(response)
     trial_details = prebooking.fill_payer_name(payload, details) if response.get("outcome") == "complete" else details
     trial_coverage = prebooking.evaluate(payload, trial_details, service_date)["status"]
@@ -263,8 +261,12 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
             payload = recovered_raw
             response = {**response, "payload": payload}
             trial_coverage = "active_today"
+    if trial_coverage == "needs_review" and (corrected := await prebooking_payer_selection.correct_incomplete_office(
+            client, trial_details, payer, provider, response, service_date, today, inquiry_date, check_ids, lines)):
+        response, payload = corrected, prebooking_recovery.payload_of(corrected)
+        trial_coverage = prebooking.evaluate(payload, trial_details, service_date)["status"]
     failure = prebooking_recovery.failure_kind(response)
-    if trial_coverage != "active_today":
+    if trial_coverage != "active_today" and response.get("outcome") != "retained_receipt_conflict":
         recovered = await prebooking_recovery.recover(
             client, details, trial_details, payer, provider, response, check_ids,
             practice_id=staff["practice_id"], rendering_npi=rendering_npi, billing_npi=billing_npi,

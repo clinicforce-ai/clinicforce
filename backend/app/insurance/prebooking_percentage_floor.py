@@ -55,15 +55,22 @@ def _nonbinding_oop(terms: dict, upper: int) -> tuple[int, list[str]] | None:
 def percentage_line_floor(terms: dict, line: dict, rules: dict, upper: int) -> dict | None:
     """Evaluate the zero-deductible bound with the existing cent calculator.
 
-    For an explicit zero copay and a percentage between zero and 100, applying
+    For a zero or unreported copay and a percentage between zero and 100, applying
     any deductible to a line can only increase patient cost before the OOP cap.
     The cap is proven nonbinding even if every line charged its full allowance.
     This mathematical lower bound leaves the actual deductible rule unresolved.
     """
+    missing_copay = terms.get('copay_cents') is None and not terms.get('copay_id')
+    if missing_copay and (terms.get('service_coverage_confirmed') is not True
+            or terms.get('service_date_matches') is not True
+            or terms.get('copay_conflict_ids') or terms.get('cost_share') == 'copay'
+            or any(row.get('kind') == 'copay' for row in terms.get('reported_options') or [])):
+        return None
     if (type(upper) is not int or not 0 < upper <= 100_000_000
             or terms.get('network_status') != 'in_network' or terms.get('active') is not True
-            or type(terms.get('copay_cents')) is not int or terms['copay_cents'] != 0
-            or not terms.get('copay_id') or not terms.get('coinsurance_id')
+            or not missing_copay and (type(terms.get('copay_cents')) is not int
+                or terms['copay_cents'] != 0 or not terms.get('copay_id'))
+            or not terms.get('coinsurance_id') or terms.get('coinsurance_conflict_ids')
             or any(terms.get(key) for key in ('has_secondary', 'reported_secondary_payer', 'resolved_secondary',
                 'excluded_service_evidence_ids', 'historical_only', 'unresolved_limit_ids', 'diagnosis_unverified_ids'))
             or terms.get('qmb_status') == 'protected'
@@ -105,7 +112,9 @@ def percentage_line_floor(terms: dict, line: dict, rules: dict, upper: int) -> d
     projected = {**terms, 'deductible_applies': False, 'oop_remaining_cents': oop,
                  'oop_balance_scope': 'verified_nonbinding_visit_bound',
                  'review_reasons': reasons, 'requires_review': bool(reasons)}
-    proof = prebooking_invariants.collection_outcomes(projected, line, rules)
+    if missing_copay:
+        rules = {**rules, 'cost_share': 'coinsurance'}
+    proof = prebooking_invariants.collection_outcomes(projected, line, rules, coinsurance_only=missing_copay)
     if not proof or not proof['invariant'] or proof['bounded_missing_balances']:
         return None
     return {'amount_cents': proof['minimum_cents'], 'allowed_cents': line['allowed_cents'],

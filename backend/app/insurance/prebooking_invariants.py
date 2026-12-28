@@ -47,15 +47,11 @@ def _balance_options(terms, kind, ceiling):
     # facts. No balance larger than the selected allowed charge can alter it.
     return [0, ceiling], True
 
-def collection_outcomes(terms: dict, line: dict, rules: dict) -> dict | None:
-    """Evaluate one selected service's liability range without changing payer facts.
+def collection_outcomes(terms: dict, line: dict, rules: dict, *, coinsurance_only: bool = False) -> dict | None:
+    """Bound one service using monetary extrema for each monotone balance.
 
-    Cost sharing with one ordinary OOP cap is monotone in the deductible and
-    OOP balances for either calculation sequence. When a balance is entirely
-    absent, testing the two monetary extrema therefore bounds every possible
-    intermediate value. For separate copay caps require finite evidenced
-    balances instead. Collection policy, billing protection, identity, and
-    broader selected-service dependencies remain the caller's responsibility.
+    Separate copay limits require finite evidenced balances. The caller checks
+    patient identity, coverage, billing protections and collection policy.
     """
     rate, units = line.get('unit_allowed_cents'), line.get('units')
     from app.insurance.prebooking_evidence import ESTIMATION_REFERENCE_BASES
@@ -73,7 +69,9 @@ def collection_outcomes(terms: dict, line: dict, rules: dict) -> dict | None:
         return None
     member_sources = [terms.get('copay_id'), terms.get('coinsurance_id')]
     document_sources = (terms.get('prospective_public_plan_rule') or {}).get('sources') or []
-    if not all(member_sources) and not document_sources:
+    if not all(member_sources) and not document_sources and not (
+            coinsurance_only and terms.get('copay_cents') is None and not terms.get('copay_id')
+            and terms.get('coinsurance_id') and rules.get('cost_share') == 'coinsurance'):
         return None
     copay = terms.get('copay_cents')
     try:
@@ -82,7 +80,9 @@ def collection_outcomes(terms: dict, line: dict, rules: dict) -> dict | None:
             return None
     except InvalidOperation:
         return None
-    # A returned zero is evidence; a missing charge component isn't.
+    # A missing copay may be omitted only in the separate coinsurance advance.
+    if coinsurance_only and copay is None:
+        copay = 0
     if type(copay) is not int or copay < 0:
         return None
     period = str(terms.get('copay_period') or '').upper()

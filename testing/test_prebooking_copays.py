@@ -173,3 +173,49 @@ def test_expired_secondary_does_not_suppress_primary_copay(monkeypatch):
         network_participation.NMCT_PRACTICE_ID, "EXAMPLE", benefits, match, price, services,
         {"source": "clinic_library_contract"}, False, place_of_service="11", service_date="2026-12-27")
     assert result["amount_cents"] == 1500
+
+
+@pytest.mark.parametrize("cap,expected", [(330000, 1300), (900, 700)])
+def test_visit_copay_precedes_additional_coinsurance(monkeypatch, cap, expected):
+    match, benefits, price, services = office_case()
+    benefits["plan_details"] = {"names": ["Commercial PPO"]}
+    price["lines"][0]["benefits"].update(coinsurance_percent="20", cost_share="payer_returned",
+                                        deductible_applies=False, oop_remaining_cents=cap)
+    monkeypatch.setattr(prebooking_collection, 'configured_policy', lambda *_: {})
+    result = prebooking_collection._prospective_collection(network_participation.NMCT_PRACTICE_ID,
+        'EXAMPLE', benefits, match, price, services, {'source': 'clinic_library_contract'}, False,
+        place_of_service='11', service_date='2026-12-27', review={"payments": {"amount_cents": 200, "reference": "paid"}})
+    assert result["amount_cents"] == expected
+    assert result["basis"] == "office_copay"
+
+
+@pytest.mark.parametrize("basis,expected", [("prior_contract_reference", 1500), ("clinic_contract", 900)])
+def test_planning_reference_does_not_override_stedi_copay(monkeypatch, basis, expected):
+    match, benefits, price, services = office_case()
+    benefits["plan_details"] = {"names": ["Commercial PPO"]}
+    line = price["lines"][0]
+    line.update(allowed_cents=900, allowed_basis=basis)
+    terms = line["benefits"]
+    terms.update(copay_period="", cost_share="copay", deductible_applies=False)
+    terms["reported_options"][0]["time_period"] = ""
+    monkeypatch.setattr(prebooking_collection, 'configured_policy', lambda *_: {})
+    result = prebooking_collection._prospective_collection(network_participation.NMCT_PRACTICE_ID,
+        'EXAMPLE', benefits, match, price, services, {'source': 'clinic_library_contract'}, False,
+        place_of_service='11', service_date='2026-12-27')
+    assert result["amount_cents"] == expected
+
+
+@pytest.mark.parametrize('family_cap,expected', [(5000, 1500), (None, None)])
+def test_fixed_copay_when_either_household_cap_covers_it(monkeypatch, family_cap, expected):
+    match, benefits, price, services = office_case()
+    benefits["plan_details"] = {"names": ["Commercial PPO"]}
+    terms = price["lines"][0]["benefits"]
+    terms.update(cost_share="copay", deductible_applies=False, oop_balance_scope="family_rule_unverified",
+                 oop_remaining_cents=None, accumulator_evidence={"oop": {"in_network": {
+                     "individual": {"remaining_cents": 2500}, "family": {"remaining_cents": family_cap}}}})
+    monkeypatch.setattr(prebooking_collection, 'configured_policy', lambda *_: {})
+    result = prebooking_collection._prospective_collection(network_participation.NMCT_PRACTICE_ID,
+        'EXAMPLE', benefits, match, price, services, {'source': 'clinic_library_contract'}, False,
+        place_of_service='11', service_date='2026-12-27')
+    assert result["amount_cents"] == expected
+    assert terms["oop_remaining_cents"] is None

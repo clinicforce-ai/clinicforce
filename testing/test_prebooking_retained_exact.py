@@ -410,3 +410,71 @@ def test_bound_office_receipt_already_answers_the_service_inquiry():
         DETAILS, PAYER, PROVIDER, DAY, lines, context)
     assert payload['_service_payloads']['98']['id'] == 'ec_office'
     assert '_service_payloads' not in payload['_service_payloads']['98']
+
+
+@pytest.mark.parametrize("group", ["GROUP", "DIFFERENT", None])
+def test_office_request_reuses_only_corroborated_group(group):
+    original = copy.deepcopy(BODY)
+    original['subscriber']['additionalInformation'] = {'groupNumber': 'GROUP'}
+    original['encounter'].update(services=[{'system': 'STC', 'value': '98'}], placeOfService={'code': '11'})
+    plan = {'service_types': ['30', '98'], 'pos': '11', 'office_only': True}
+    assert lookup._planned_request(original, BODY, plan) == original
+    reply = copy.deepcopy(response('ec_group'))
+    reply['subscriber']['groupNumber'] = group
+    reply['plans'] = [{'name': 'Example PPO', 'benefits': {'statuses': [
+        {'service': {'system': 'STC', 'value': '30'}, 'status': 'ACTIVE_COVERAGE'}]}}]
+    assert lookup._corroborated_office_receipt(original, reply, DAY) is (group == 'GROUP')
+
+
+@pytest.mark.parametrize("variant", ["current", "past", "mismatch", "uncertain", "no_receipt"])
+def test_incomplete_general_check_uses_one_scoped_office_correction(monkeypatch, variant):
+    from app.insurance import prebooking_payer_selection, prebooking_recovery
+
+    line = {'code': '99213', 'confirmed': True, 'units': 1}
+    scope = prebooking_payer_selection.office_visit_scope(
+        [line], {'status': 'verified', 'place_of_service': '11'}, provisional=False)
+    details = {**DETAILS, '_prebooking_office_visit_scope': scope}
+    prior = copy.deepcopy(response('ec_incomplete'))
+    reply = {'outcome': 'complete', 'payload': prior}
+    if variant == 'mismatch':
+        prior['subscriber']['dateOfBirth'] = '1981-01-01'
+    if variant == 'uncertain':
+        reply['submission_state'] = 'uncertain'
+    if variant == 'no_receipt':
+        prior.pop('id')
+    fresh = copy.deepcopy(response('ec_scoped'))
+    fresh['plans'] = [{'name': 'Example PPO', 'benefits': {'statuses': [
+        {'service': {'system': 'STC', 'value': '30'}, 'status': 'ACTIVE_COVERAGE'}]}}]
+    check = AsyncMock(return_value={'outcome': 'complete', 'payload': fresh})
+    monkeypatch.setattr(prebooking_recovery, "check", check)
+    result = asyncio.run(prebooking_payer_selection.correct_incomplete_office(
+        CLIENT, details, PAYER, PROVIDER, reply, DAY, '2026-12-22' if variant == 'past' else DAY, DAY, [], [line]))
+    if variant == 'current':
+        check.assert_awaited_once_with(CLIENT, details, PAYER, PROVIDER, DAY, [], procedure=line, pos='11')
+        assert result['payload']['id'] == 'ec_scoped'
+    else:
+        check.assert_not_awaited()
+        assert result is None
+
+
+@pytest.mark.parametrize("change", [None, "subscriber", "dependent", "middle", "pos"])
+def test_category_receipt_with_dependent_preserves_both_people_and_request_scope(change):
+    details = {**DETAILS, "relationship": "dependent", "subscriber_given_name": "Alex",
+               "subscriber_family_name": "Example", "subscriber_birth_date": "1970-01-01"}
+    expected = prebooking.request_body(details, PAYER, PROVIDER, service_date=DAY)
+    original = copy.deepcopy(expected)
+    original['encounter']['services'] = [{'system': 'STC', 'value': '98'}]
+    for field in ('subscriber', 'dependent'):
+        original[field]['name']['person']['middleName'] = 'A'
+    plan = {'service_types': ['30', '98'], 'pos': '11', 'office_only': True}
+    if change == 'pos':
+        original['encounter']['placeOfService'] = {'code': '10'}
+    scoped = lookup._planned_request(original, expected, plan)
+    assert lookup.same_request(original, scoped) is (change != 'pos')
+    reply = {**copy.deepcopy(original), 'plans': [{'name': 'Example PPO', 'benefits': {'statuses': [
+        {'service': {'system': 'STC', 'value': '30'}, 'status': 'ACTIVE_COVERAGE'}]}}]}
+    if change in ('subscriber', 'dependent'):
+        reply[change]['name']['person']['firstName'] = 'Different'
+    if change == 'middle':
+        reply['dependent']['name']['person']['middleName'] = 'B'
+    assert lookup._corroborated_office_receipt(original, reply, DAY) is (change in (None, 'pos'))

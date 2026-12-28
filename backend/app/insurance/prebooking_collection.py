@@ -102,7 +102,7 @@ def _prospective_collection(practice_id: str, payer_id: str, benefits: dict, com
         copay = terms.get("copay_cents")
         if type(copay) is int and copay > 0 and (bound := nonbinding_family_bound(terms, "oop", copay)) is not None:
             # Either household cap permits the copay; use the bound only in this projection.
-            row = {**row, "benefits": {**terms, "oop_remaining_cents": bound},
+            row = {**row, "benefits": {**terms, "oop_remaining_cents": bound, "oop_balance_scope": "verified_nonbinding_visit_bound"},
                    "issues": [issue for issue in row.get("issues") or [] if issue not in {
                        "Confirm whether the family or individual out of pocket controls this service.",
                        "Confirm whether the family or individual out-of-pocket maximum controls this service.",
@@ -259,7 +259,7 @@ def _prospective_collection(practice_id: str, payer_id: str, benefits: dict, com
                     "reason": "Verify the contracted allowance before collecting the estimated member share under the clinic’s signed Blue Cross agreement."}
         basis = "refundable_reference_advance"
         reason = "Collect the calculated share as a refundable advance. An approved fee reference was used. Reconcile the advance after claim processing."
-    return {"amount_cents": amount, "basis": basis, "reason": reason,
+    return {**(missing if amount is None else {}), "amount_cents": amount, "basis": basis, "reason": reason,
             "components": components if complete_components else None}
 
 def operational_blocker(benefits: dict, price: dict, collection: dict | None = None) -> str | None:

@@ -8,6 +8,7 @@ from app.insurance.benefit_review import selected_service_blocker
 from app.insurance.collection.requirements import requirement_blocker
 from app.insurance.identity import patient_benefits_bound
 from app.insurance.network_participation import verified_in_network
+from app.insurance.prebooking_evidence import ESTIMATION_REFERENCE_BASES
 
 
 BASIS = 'visit_copay_advance'
@@ -15,7 +16,7 @@ _PERIODS = {'VISIT', '27', 'DAY', '7'}
 _OFFICE_NOTE = re.compile(r'(?:office visit(?: copay)?(?: specialist| primary care)?|specialist(?: visit or evaluation| office visit)?|physician office visit|per visit|highest benefit)', re.I)
 
 
-def quote(result: dict, review: dict | None = None) -> dict | None:
+def quote(result: dict, review: dict | None = None, *, clinic_visit_rule: bool = False) -> dict | None:
     """Use one supported visit-level copay, independent of the proposed CPT prices."""
     benefits = result.get('benefits') or {}
     price = result.get('price_range') or {}
@@ -26,12 +27,13 @@ def quote(result: dict, review: dict | None = None) -> dict | None:
     card = result.get('card_check') or {}
     plan = (result.get('plan_details') or {}).get('stedi') or benefits.get('plan_details') or {}
     prospective = result.get('prebooking') is True
+    periods = _PERIODS | {'', None} if prospective and clinic_visit_rule else _PERIODS
     if (result.get('payment_mode') != 'insurance'
             or result.get('nmct_fixed_office_copay_advance_enabled') is not True
             or not day or (not prospective and (not result.get('appointment_id')
                 or result.get('eligibility_request_state') != 'complete'))
             or prospective and (result.get('service_selection_status') != 'confirmed'
-                or len(lines) != 1 or not (result.get('collection_policy') or {}).get('approved_at')
+                or len(lines) != 1 or not clinic_visit_rule and not (result.get('collection_policy') or {}).get('approved_at')
                 or benefits.get('service_date_matches') is not True)
             or (result.get('appointment_context') or {}).get('place_of_service') != '11'
             or result.get('billing_note') or result.get('eligibility_failure')
@@ -63,7 +65,7 @@ def quote(result: dict, review: dict | None = None) -> dict | None:
     for line in lines:
         terms = line.get('benefits') or {}
         value = terms.get('copay_cents')
-        if (type(value) is int and value > 0 and terms.get('copay_period') in _PERIODS
+        if (type(value) is int and value > 0 and terms.get('copay_period') in periods
                 and terms.get('copay_id') and not terms.get('diagnosis_unverified_ids')
                 and not terms.get('unresolved_limit_ids') and not terms.get('separate_copay_limit')
                 and not line.get('conditions')):
@@ -77,7 +79,7 @@ def quote(result: dict, review: dict | None = None) -> dict | None:
     applicable = [row for row in rows if row.get('kind') == 'copay'
                   and row.get('network') in {'IN_NETWORK', 'Y'}
                   and str(row.get('coverage_level') or '').upper() in {'INDIVIDUAL', 'IND', 'EMPLOYEE_ONLY'}
-                  and row.get('time_period') in _PERIODS
+                  and row.get('time_period') in periods
                   and not row.get('diagnosis_scoped') and not row.get('quantity')
                   and (not row.get('places_of_service') or '11' in row['places_of_service'])
                   and row.get('plan_association') != 'supplementary']
@@ -106,7 +108,8 @@ def quote(result: dict, review: dict | None = None) -> dict | None:
         if terms.get('copay_id') in {row.get('id') for row in applicable}:
             if type(terms.get('oop_remaining_cents')) is int:
                 caps.append(terms['oop_remaining_cents'])
-            if type(line.get('allowed_cents')) is int:
+            if (type(line.get('allowed_cents')) is int
+                    and not (prospective and line.get('allowed_basis') in ESTIMATION_REFERENCE_BASES)):
                 caps.append(line['allowed_cents'])
     payments = (review or {}).get('payments') or {}
     paid = payments.get('amount_cents') if payments.get('reference') else (result.get('arrival_collection') or {}).get('payments_received_cents', 0)
