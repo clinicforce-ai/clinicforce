@@ -266,7 +266,7 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
         response, payload = corrected, prebooking_recovery.payload_of(corrected)
         trial_coverage = prebooking.evaluate(payload, trial_details, service_date)["status"]
     failure = prebooking_recovery.failure_kind(response)
-    if trial_coverage != "active_today":
+    if trial_coverage != "active_today" and response.get("outcome") != "retained_receipt_conflict":
         recovered = await prebooking_recovery.recover(
             client, details, trial_details, payer, provider, response, check_ids,
             practice_id=staff["practice_id"], rendering_npi=rendering_npi, billing_npi=billing_npi,

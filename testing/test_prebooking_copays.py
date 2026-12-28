@@ -187,3 +187,19 @@ def test_visit_copay_precedes_additional_coinsurance(monkeypatch, cap, expected)
         place_of_service='11', service_date='2026-12-27', review={"payments": {"amount_cents": 200, "reference": "paid"}})
     assert result["amount_cents"] == expected
     assert result["basis"] == "office_copay"
+
+
+@pytest.mark.parametrize("basis,expected", [("prior_contract_reference", 1500), ("clinic_contract", 900)])
+def test_planning_reference_does_not_override_stedi_copay(monkeypatch, basis, expected):
+    match, benefits, price, services = office_case()
+    benefits["plan_details"] = {"names": ["Commercial PPO"]}
+    line = price["lines"][0]
+    line.update(allowed_cents=900, allowed_basis=basis)
+    terms = line["benefits"]
+    terms.update(copay_period="", cost_share="copay", deductible_applies=False)
+    terms["reported_options"][0]["time_period"] = ""
+    monkeypatch.setattr(prebooking_collection, 'configured_policy', lambda *_: {})
+    result = prebooking_collection._prospective_collection(network_participation.NMCT_PRACTICE_ID,
+        'EXAMPLE', benefits, match, price, services, {'source': 'clinic_library_contract'}, False,
+        place_of_service='11', service_date='2026-12-27')
+    assert result["amount_cents"] == expected

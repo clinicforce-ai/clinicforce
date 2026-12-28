@@ -122,7 +122,7 @@ def office_advance(evidence: dict, review: dict | None) -> dict | None:
             or source.get("plan_association") == "supplementary"
             or type(terms.get("oop_remaining_cents")) is not int
             or terms["oop_remaining_cents"] <= 0
-            or terms.get("copay_period") not in {"VISIT", "27", "DAY", "7"}
+            or terms.get("copay_period") not in {"VISIT", "27", "DAY", "7", "", None}
             or terms.get("cost_share") == "coinsurance"
             or terms.get("deductible_applies") is True and terms.get("deductible_remaining_cents") != 0
                and terms.get("cost_share_sequence") != "copay_first"
@@ -149,6 +149,8 @@ def office_advance(evidence: dict, review: dict | None) -> dict | None:
         # Apply the clinic's single-visit rule to the selected payer row even
         # when the remaining estimate also includes coinsurance.
         if (scope(terms, rows[0]["code"]) not in {"office", "specialist"}
+                or re.search(r"\b(?:pcp|primary care|telehealth|telemedicine|virtual|remote)\b",
+                             str(source.get("payer_note") or ""), re.I)
                 or source.get("service_type_code") != "98"
                 or policy.get("mode") in {"defer_to_claim", "disabled"}
                 or source.get("network") not in {"IN_NETWORK", "Y"}
