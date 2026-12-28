@@ -46,14 +46,14 @@ def test_zero_or_missing_visit_copay_preserves_existing_calculation(copay):
     assert collection_guidance.build(result) == with_copay
 
 
-def test_copay_capped_by_remaining_balance_and_paid_amount():
+def test_full_copay_with_positive_remaining_balance_and_recorded_payment():
     result = booked()
     result['benefits']['oop_remaining_cents'] = 2000
     review = {'payments': {'reference': 'synthetic-payment', 'amount_cents': 500}}
     guidance = collection_guidance.build(result, review)
-    assert guidance['amount_cents'] == 1500
+    assert guidance['amount_cents'] == 3500
     result['collection_guidance'] = guidance
-    assert encounter_summary.build(result, review)['collect_today_cents'] == 1500
+    assert encounter_summary.build(result, review)['collect_today_cents'] == 3500
 
 
 @pytest.mark.parametrize('change', ['conflict', 'secondary', 'protected', 'inactive', 'ambiguous',

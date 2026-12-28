@@ -71,8 +71,7 @@ def _prospective_collection(practice_id: str, payer_id: str, benefits: dict, com
         and len(price.get("lines") or []) == 1
         and price["lines"][0].get("id") == lines[0]["id"]
         and visit_estimate.clinical_group(lines[0]["code"]) == "visit")
-    # Prospective daily copays require an independently established OOP cap.
-    from app.insurance.collection.office_copay import diagnostic_copay_scope, diagnostic_day_copay_amount
+    from app.insurance.collection.office_copay import diagnostic_day_copay_amount, positive_balance
     from app.insurance.benefit_review import selected_service_blocker
     diagnostic_rows = price.get("lines") or []
     diagnostic_amount = diagnostic_day_copay_amount(price, diagnostic_rows, {}, [], prospective=True)
@@ -80,7 +79,7 @@ def _prospective_collection(practice_id: str, payer_id: str, benefits: dict, com
         and benefits.get("active") is True and identity.patient_benefits_bound(comparison)
         and in_network and not price.get("conditional") and not price.get("service_issues")
         and bool(lines) and [row.get("id") for row in diagnostic_rows] == [row["id"] for row in lines]
-        and diagnostic_copay_scope(diagnostic_rows)
+        and prebooking_copay.diagnostic_copay_scope(diagnostic_rows)
         and selected_service_blocker("in_network", comparison, diagnostic_rows) is None
         and all(not row.get("conditions") for row in diagnostic_rows)
         and bool(diagnostic_amount))
@@ -224,8 +223,8 @@ def _prospective_collection(practice_id: str, payer_id: str, benefits: dict, com
                         "_invariant_share_cents": 0,
                         "reason": "Every applicable office benefit reports zero copay, deductible and coinsurance."}
             if floor > 0:
-                office_terms = price["lines"][0].get("benefits") or {}
-                return {"amount_cents": floor if type(office_terms.get("oop_remaining_cents")) is int and office_terms["oop_remaining_cents"] > 0 else max(0, floor - paid), "basis": "office_copay", "components": None,
+                return {"amount_cents": floor if positive_balance(price["lines"][0].get("benefits") or {}, benefits) else max(0, floor - paid),
+                        "basis": "office_copay", "components": None,
                         "reason": "The smallest independently supported office copay is collected once. "
                                   "Reconcile any difference between the reported office and specialty terms after claim processing."}
     components = summary.get("components") or {}

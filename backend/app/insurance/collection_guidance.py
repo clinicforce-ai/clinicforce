@@ -346,9 +346,9 @@ def build(result: dict, review: dict | None = None) -> dict:
             guidance['patient_message'] = 'No payment is requested at arrival for the proposed covered office visit and biopsy. Final coding, authorization, payer order and the processed claim determine any later responsibility.' if guidance['basis'].endswith('office_biopsy') else 'No payment is requested at arrival for the proposed covered virtual visit. Final coding, payer order and the processed claim determine any later responsibility.'
         if full_copay:
             guidance['reason'] += ' The full copay is due once. Review recorded payments separately.'
-        elif amount > 0 and not payments.get('reference') and strict.get('payments_received_cents') is None:
+        if amount > 0 and not payments.get('reference') and strict.get('payments_received_cents') is None:
             assumptions.append('No prior payments or credits were deducted because the clinic ledger is unavailable. Tell us if you already paid for this visit and show your receipt to avoid paying twice.')
-        elif payments.get('reference') or strict.get('payments_received_cents') is not None:
+        elif not full_copay and (payments.get('reference') or strict.get('payments_received_cents') is not None):
             guidance['reason'] += ' Recorded payments have been deducted.'
     else:
         guidance.update(status='action_required', basis='missing_collection_inputs')
