@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from app.api.routers import commercial_estimator as _api
-from .commercial_previsit_rate_reference import attach_emg_fee_estimate
+from .commercial_previsit_rate_reference import attach_visit_fee_estimate
 from app.api.routers.commercial_flow.commercial_previsit_catalog import build_catalog
 from app.api.routers.commercial_flow.commercial_previsit_requirements import attach_requirements
 from app.api.routers.commercial_flow.commercial_previsit_rate_reference import _attach_uhc_dsnp_office_reference
@@ -375,6 +375,7 @@ def _finish_previsit(result: dict, case: dict, inputs: dict, source: dict, paylo
         apply_nmct_aetna_office_attestation(result, result['benefits'], session['practice_id'],
             inputs, pricing_source or source, (result.get('plan_details') or {}).get('stedi') or {})
     aetna_office_planning.attach(result, inputs)
+    attach_visit_fee_estimate(result, session['practice_id'], inputs, source, review)
     result['collection_guidance'] = _api.arrival_zero_default.apply_booked(
         result, _api.collection_guidance.build(result, review), review)
     result.pop('botox_preview', None)
@@ -394,7 +395,6 @@ def _finish_previsit(result: dict, case: dict, inputs: dict, source: dict, paylo
             except (_api.HTTPException, _api.commercial.CommercialError):
                 pass
         result['emg_option'] = _api.collection_guidance.emg_option(result, emg_rates, emg_rules, payload, inputs['service_date'], review)
-    attach_emg_fee_estimate(result, session['practice_id'], inputs, source)
     result['encounter_summary'] = _api.encounter_summary.build(result, review)
     result['evidence_resolution'] = evidence_resolution.build(result, source)
     from app.insurance import payer_call_resolution

@@ -612,14 +612,45 @@ def test_uhc_emg_reference_share_reprices_each_level_without_authorizing_collect
         lines = [{**row, 'benefits': {**terms, 'resolved_service_type': '98' if row['code'].startswith('992') else '73'}}
                  for row in result['codes']]
         result['price_range'] = {'mode': 'services', 'lines': lines, 'complete': False}
-        ref.attach_emg_fee_estimate(result, NMCT_PRACTICE_ID, inputs, source)
+        ref.attach_visit_fee_estimate(result, NMCT_PRACTICE_ID, inputs, source)
         assert result['emg_fee_estimate']['coinsurance_cents'] == expected
+        assert result['visit_fee_estimate']['remaining_cents'] == expected
         assert result['collection_guidance']['amount_cents'] == 0
         assert not result['price_range']['complete']
+    result['benefits']['oop_remaining_cents'] = 1000
+    ref.attach_visit_fee_estimate(result, NMCT_PRACTICE_ID, inputs, source,
+                                  {'payments': {'reference': 'receipt', 'amount_cents': 200}})
+    assert result['visit_fee_estimate']['remaining_cents'] == 800
+    assert result['visit_fee_estimate']['oop_reduction_cents'] == 5102
+    assert result['visit_fee_estimate']['payments_cents'] == 200
     lines[-1]['benefits']['resolved_service_type'] = '73'
-    ref.attach_emg_fee_estimate(result, NMCT_PRACTICE_ID, inputs, source)
+    ref.attach_visit_fee_estimate(result, NMCT_PRACTICE_ID, inputs, source)
     assert 'emg_fee_estimate' not in result
     lines[-1]['benefits']['resolved_service_type'] = '98'
     result['benefits']['service_date_matches'] = False
-    ref.attach_emg_fee_estimate(result, NMCT_PRACTICE_ID, inputs, source)
+    ref.attach_visit_fee_estimate(result, NMCT_PRACTICE_ID, inputs, source)
     assert 'emg_fee_estimate' not in result
+
+
+def test_non_emg_clinic_fee_conditional_share_uses_own_category_and_no_unverified_payment():
+    from app.api.routers.commercial_flow.commercial_previsit_rate_reference import attach_visit_fee_estimate
+    identity = {'status': 'matched', 'match_version': 2, 'binding': 'synthetic'}
+    benefits = {'active': True, 'network_status': 'in_network', 'network_source': 'clinic_library_contract',
+                'identity': identity, 'coverage_level': 'individual', 'service_coverage_confirmed': True,
+                'resolved_service_type': '98', 'copay_cents': 0, 'copay_id': 'copay',
+                'coinsurance_percent': '15', 'coinsurance_id': 'percent',
+                'deductible_applies': False, 'deductible_waiver_ids': ['waiver']}
+    code = {'id': 'office', 'code': '99214', 'units': 1}
+    line = {**code, 'benefits': benefits, 'unit_allowed_cents': 12345, 'allowed_basis': 'clinic_contract',
+            'rate_resolution': {'status': 'RESOLVED'}}
+    inputs = {'service_date': '2026-12-10', 'place_of_service': '11', 'rendering_provider': {'npi': 'synthetic'}}
+    result = {'payer': 'Example Health', 'identity': identity, 'service_date': inputs['service_date'],
+              'payment_mode': 'insurance', 'eligibility_request_state': 'complete', 'ecw_coverage_active': True,
+              'benefits': benefits, 'codes': [code], 'price_range': {'mode': 'services', 'lines': [line]}}
+    source = {'active_coverages': 1}
+    attach_visit_fee_estimate(result, 'clinic', inputs, source, {'payments': {'amount_cents': 700}})
+    assert result['visit_fee_estimate']['remaining_cents'] == 1852
+    assert 'emg_fee_estimate' not in result
+    benefits['copay_cents'] = 2500
+    attach_visit_fee_estimate(result, 'clinic', inputs, source)
+    assert 'visit_fee_estimate' not in result
