@@ -74,6 +74,18 @@ class AsyncEvidenceTests(IsolatedAsyncioTestCase):
         await api._post_stedi_eligibility(client, {}, {**body, 'dependent': {'name': 'Dependent'}}, {**body, 'dependent': {'name': 'Dependent'}})
         assert client.post.await_count == 1
 
+        client.post.reset_mock()
+        nameless = {'payerId': 'payer', 'subscriber': {'memberId': 'ABC123', 'dateOfBirth': '1980-01-01'}}
+        await api._post_stedi_eligibility(client, {}, nameless, nameless)
+        assert client.post.await_count == 1
+
+        client.post.reset_mock()
+        client.post.side_effect = [httpx.Response(400, json={'errors': [{'code': 'invalid'}]}),
+                                   httpx.Response(200, json={'errors': [{'code': '73'}]})]
+        with patch.object(api, '_request_validation', return_value=True):
+            await api._post_stedi_eligibility(client, {}, body, nameless)
+        assert client.post.await_count == 2
+
 
     async def test_insurance_card_requires_patient_binding_and_never_fetches_external_url(self):
         document = {'resourceType': 'DocumentReference', 'id': 'card', 'status': 'current', 'subject': {'reference': 'Patient/right'},
