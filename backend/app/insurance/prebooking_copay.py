@@ -53,12 +53,18 @@ def _medicare_specialist_advance(evidence: dict, review: dict | None) -> dict | 
     rule = terms.get("published_plan_rule") or {}
     source = selected_row(terms)
     copay = terms.get("copay_cents")
+    # Scheduling questions are evaluated separately. Actual adverse requirements
+    # still block the advance through requirement_blocker and contract_blocker.
+    scheduling_questions = {
+        "Confirm whether authorization applies to this service and, if required, that it is approved.",
+        "Confirm the plan's referral requirement and, if required, that a referral is on file.",
+    }
     if (not (insurance_product.is_medicare_advantage(plan.get("names")) or plan.get("medicare_ppo_evidence"))
             or protection.get("status") != "not_qmb" or protection.get("service_date") != day
             or protection.get("identity_binding") != evidence["identity"].get("binding")
             or not protection.get("reference") or not protection.get("verified_at")
             or evidence["place_of_service"] != "11" or requirement_blocker(evidence)
-            or evidence["collection_policy"].get("mode") == "defer_to_claim"
+            or evidence["collection_policy"].get("mode") in {"defer_to_claim", "disabled"}
             or any(benefits.get(key) for key in ("has_secondary", "reported_secondary_payer", "historical_only",
                 "source_errors", "coverage_dates_invalid", "coverage_status_conflict", "network_conflict"))
             or not rule.get("url") or not rule.get("effective_from", "") <= day <= rule.get("effective_to", "")
@@ -69,11 +75,13 @@ def _medicare_specialist_advance(evidence: dict, review: dict | None) -> dict | 
             or source.get("coverage_level") not in {"INDIVIDUAL", "IND"}
             or source.get("time_period") not in {"", None, "VISIT", "27"}
             or source.get("places_of_service") and "11" not in source["places_of_service"]
-            or scope(terms, line["code"]) in {"primary_care", "diagnostic"}
+            or scope(terms, line["code"]) != "specialist"
             or re.search(r"\b(?:pcp|primary care|telehealth|telemedicine|virtual)\b", str(source.get("payer_note") or ""), re.I)
             or terms.get("copay_period") != "VISIT" or terms.get("cost_share") != "copay"
             or str(terms.get("coinsurance_percent")) not in {"0", "0.0", "0.00"}
-            or terms.get("deductible_applies") is not False or terms.get("requires_review")
+            or terms.get("deductible_applies") is not False
+            or terms.get("requires_review") and not terms.get("review_reasons")
+            or set(terms.get("review_reasons") or []) - scheduling_questions
             or line.get("units") != 1 or line.get("issues") or price.get("complete") is not True
             or price.get("patient_min_cents") != copay or price.get("patient_max_cents") != copay):
         return None

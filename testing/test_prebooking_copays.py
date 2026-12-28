@@ -149,7 +149,8 @@ def test_medicare_specialist_advance_requires_bound_clearance(monkeypatch, statu
     benefits["plan_details"] = {"names": ["Medicare Advantage PPO"], "medicare_ppo_evidence": True}
     price.update(complete=True, patient_min_cents=1500, patient_max_cents=1500)
     terms = price["lines"][0]["benefits"]
-    terms.update(cost_share="copay", deductible_applies=False,
+    terms.update(cost_share="copay", deductible_applies=False, requires_review=True,
+                 review_reasons=["Confirm the plan's referral requirement and, if required, that a referral is on file."],
                  published_plan_rule={"office_specialist_copay_cents": 1500, "url": "https://example.test",
                                       "effective_from": "2026-01-01", "effective_to": "2026-12-31"})
     terms["reported_options"][0]["time_period"] = ""
