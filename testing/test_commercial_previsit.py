@@ -22,10 +22,12 @@ class PrevisitFlowTest(unittest.IsolatedAsyncioTestCase):
 
         day = '2026-11-30'
         checked = {'request_state': 'complete', 'checked_at': '2026-11-30T02:00:00+00:00',
-                   'benefits': {'active': True, 'service_date_matches': False}}
+                   'benefits': {'active': True, 'service_date_matches': False,
+                                'returned_service_dates': {'start': '2026-11-29'}}}
 
         async def reuse(saved):
-            return await reuse_previsit_case(api, case={'id': 'test', 'previsit': saved}, result={'issues': []},
+            return await reuse_previsit_case(api, case={'id': 'test', 'previsit': saved,
+                'previsit_context': {'result': {'service_date': day}}}, result={'issues': []},
                 inputs={'service_date': day}, source={}, session={'practice_id': 'test'},
                 coverage={}, provider={}, background_tasks=None, requested_stc=['98'],
                 payer_id='test', refresh_benefits=False)
