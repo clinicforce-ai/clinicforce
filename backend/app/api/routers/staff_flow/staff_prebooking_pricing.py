@@ -182,7 +182,7 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
                            "aetna_fee_schedule", "bcbstx_rate_fallback", "prior_contract_reference", "payer_out_of_network"}
                                for row in priced_rows.values()) and reconciled and price.get("complete") is True)
     allowed_total = sum(row["allowed_cents"] for row in priced_rows.values()) if price_ready or reference_ready else prebooking_reference_pricing.total_for_verified_coverage(lines, priced_rows, benefits, verified and bool(plan) and network_participation.is_nmct_practice(practice_id))
-    protection = review.get("billing_protection") or bound_protection(details, names, comparison, benefits)
+    protection = review.get("billing_protection") or bound_protection(details, payer_fees.fee_schedule_products(payer["displayName"], product), comparison, benefits)
     clearance = prebooking_collection.qmb_clearance(payload, benefits, comparison, service_date)
     if (not clearance and hets_protection.get("status") == "not_qmb" and hets_protection.get("service_date") == service_date
             and hets_protection.get("evidence_ids") and hets_protection.get("reference") and hets_protection.get("verified_at")
