@@ -7,12 +7,32 @@ from app.insurance import insurance_product, nmct_visit_policy
 from app.insurance.benefit_review import selected_service_blocker
 from app.insurance.collection.requirements import requirement_blocker
 from app.insurance.identity import patient_benefits_bound
+from app.insurance.provider_specialty import office_role
 from app.insurance.network_participation import verified_in_network
 
 
 BASIS = 'visit_copay_advance'
 _PERIODS = {'VISIT', '27', 'DAY', '7'}
 _OFFICE_NOTE = re.compile(r'(?:office visit(?: copay)?(?: specialist| primary care)?|specialist(?: visit or evaluation| office visit)?|physician office visit|per visit|highest benefit)', re.I)
+
+
+def specialist_rows(result: dict, benefits: dict, plan: dict) -> list[dict]:
+    """Aetna lists the office visit separately from imaging and lab services."""
+    if (plan.get('names') != ['Aetna Choice POS II'] or not result.get('appointment_id')
+            or not str(result.get('payer') or '').casefold().startswith('aetna')
+            or office_role(((result.get('appointment_context') or {}).get('rendering_provider') or {}).get('roles') or []) == 'primary_care'):
+        return []
+    return [row for row in benefits.get('reported_options') or []
+            if row.get('kind') == 'copay' and row.get('service_type_code') == '98'
+            and row.get('network') in {'IN_NETWORK', 'Y'} and row.get('places_of_service') == ['11']
+            and row.get('coverage_level') in {'FAMILY', 'INDIVIDUAL', 'EMPLOYEE_ONLY', 'IND'}
+            and row.get('time_period') in _PERIODS | {'', None}
+            and not row.get('procedure_code') and not row.get('diagnosis_scoped')
+            and not row.get('effective_dates') and not row.get('quantity')
+            and row.get('plan_association') != 'supplementary'
+            and re.fullmatch(r'(?:All Other In-Network Providers )?(?:GYN Visit,COPAY INCLUDED IN OOP )?'
+                             r'Specialist Visit or Evaluation(?:,COPAY INCLUDED IN OOP)?',
+                             str(row.get('payer_note') or '').strip(), re.I)]
 
 
 def quote(result: dict, review: dict | None = None, *, clinic_visit_rule: bool = False) -> dict | None:
@@ -26,6 +46,14 @@ def quote(result: dict, review: dict | None = None, *, clinic_visit_rule: bool =
     card = result.get('card_check') or {}
     plan = (result.get('plan_details') or {}).get('stedi') or benefits.get('plan_details') or {}
     prospective = result.get('prebooking') is True
+    product = insurance_product.classify(plan.get('names'))
+    medicare = product.startswith('medicare_advantage_') or bool(
+        plan.get('medicare_hmo_evidence') or plan.get('medicare_ppo_evidence'))
+    proof = result.get('billing_protection') or {}
+    cleared = (proof.get('status') == 'not_qmb' and proof.get('reference') and proof.get('verified_at')
+               and identity.get('binding') and proof.get('identity_binding') == identity['binding']
+               and proof.get('service_date') == day)
+    specialist = [] if prospective else specialist_rows(result, benefits, plan)
     periods = _PERIODS | {'', None} if prospective and clinic_visit_rule else _PERIODS
     if (result.get('payment_mode') != 'insurance'
             or result.get('nmct_fixed_office_copay_advance_enabled') is not True
@@ -47,8 +75,10 @@ def quote(result: dict, review: dict | None = None, *, clinic_visit_rule: bool =
                 'original_medicare', 'oop_remaining_conflict_ids'))
             or benefits.get('qmb_status') == 'protected'
             or (result.get('billing_protection') or {}).get('status') == 'qmb'
-            or insurance_product.classify(plan.get('names')) != 'commercial'
-            or plan.get('medicare_hmo_evidence') or plan.get('medicare_ppo_evidence')
+            or not medicare and product != 'commercial'
+            or medicare and (prospective or not cleared or not benefits.get('oop_id')
+                             or benefits.get('oop_balance_scope') == 'family_fallback')
+            or benefits.get('separate_copay_limit')
             or card.get('conflicts') or card.get('status') in {'conflict', 'mismatch', 'multiple_cards'}
             or card.get('independent_ecw_check') or result.get('agreement_exclusion')
             or result.get('refresh_requires_selection') or price.get('service_issues')
@@ -64,7 +94,8 @@ def quote(result: dict, review: dict | None = None, *, clinic_visit_rule: bool =
     for line in lines:
         terms = line.get('benefits') or {}
         value = terms.get('copay_cents')
-        if (type(value) is int and value > 0 and terms.get('copay_period') in periods
+        if (type(value) is int and value > 0 and (terms.get('copay_period') in periods
+                or medicare and terms.get('copay_period') in {'', None} and terms.get('resolved_service_type') == '98')
                 and terms.get('copay_id') and not terms.get('diagnosis_unverified_ids')
                 and not terms.get('unresolved_limit_ids')
                 and not line.get('conditions')):
@@ -72,17 +103,28 @@ def quote(result: dict, review: dict | None = None, *, clinic_visit_rule: bool =
                             if row.get('id') == terms['copay_id'] and row.get('amount_cents') == value)
     if prospective and not selected:
         return None
-    rows = selected or [row for row in benefits.get('reported_options') or []
+    rows = selected or specialist or [row for row in benefits.get('reported_options') or []
                        if row.get('kind') == 'copay' and row.get('service_type_code') == '98'
                        and not row.get('procedure_code')]
+    if medicare and selected and all(row.get('service_type_code') == '98' for row in selected):
+        periods = periods | {'', None}
+    if not selected and specialist:
+        periods = periods | {'', None}
+    if not selected and any((line.get('benefits') or {}).get('copay_conflict_ids')
+                            or (line.get('benefits') or {}).get('unresolved_limit_ids')
+                            or (line.get('benefits') or {}).get('diagnosis_unverified_ids')
+                            for line in lines):
+        return None
     applicable = [row for row in rows if row.get('kind') == 'copay'
-                  and row.get('network') in {'IN_NETWORK', 'Y'}
-                  and str(row.get('coverage_level') or '').upper() in {'INDIVIDUAL', 'IND', 'EMPLOYEE_ONLY'}
+                  and (row.get('network') in {'IN_NETWORK', 'Y'} or medicare and row in selected
+                       and row.get('network') == 'IN_AND_OUT_OF_NETWORK')
+                  and (str(row.get('coverage_level') or '').upper() in {'INDIVIDUAL', 'IND', 'EMPLOYEE_ONLY'}
+                       or row in specialist and row.get('coverage_level') == 'FAMILY')
                   and row.get('time_period') in periods
                   and not row.get('diagnosis_scoped') and not row.get('quantity')
                   and (not row.get('places_of_service') or '11' in row['places_of_service'])
                   and row.get('plan_association') != 'supplementary']
-    if not selected and any(row.get('effective_dates') or
+    if not selected and not specialist and any(row.get('effective_dates') or
             (str(row.get('payer_note') or '').strip() and not _OFFICE_NOTE.fullmatch(str(row['payer_note']).strip()))
             for row in applicable):
         return None
@@ -91,6 +133,9 @@ def quote(result: dict, review: dict | None = None, *, clinic_visit_rule: bool =
         return None
     copay = amounts.pop()
     if type(copay) is not int or not 0 < copay <= 100_000:
+        return None
+    if not selected and specialist and (not benefits.get('oop_id')
+            or benefits.get('oop_balance_scope') == 'family_fallback'):
         return None
     applicable_ids = {row.get('id') for row in applicable}
     balances = [benefits.get('oop_remaining_cents')]
@@ -108,7 +153,8 @@ def quote(result: dict, review: dict | None = None, *, clinic_visit_rule: bool =
     if type(paid) is not int or paid < 0:
         return None
     labels = {nmct_visit_policy.copay_row_type(row) for row in applicable}
-    return {'amount_cents': 0 if 0 in known else copay, 'copay_cents': copay,
+    amount = min(copay, min(known)) if medicare else (0 if 0 in known else copay)
+    return {'amount_cents': amount, 'copay_cents': copay,
             'copay_type': labels.pop() if len(labels) == 1 else 'Visit',
             'evidence_ids': sorted({row['id'] for row in applicable if row.get('id')}),
             'payments_cents': paid, 'scope': 'selected_service' if selected else 'office_encounter'}
@@ -130,6 +176,11 @@ def apply(result: dict, guidance: dict, review: dict | None) -> dict:
                'reason': ('Collect the full payer-reported visit copay once as a refundable advance. The proposed CPT '
                           'cost sharing is calculated separately. Apply the advance to the processed claim and refund any excess.'),
                'patient_message': 'The visit copay is a provisional advance. Final responsibility follows the services actually performed and the processed claim.'}
+    if decision['amount_cents'] == 0:
+        updated.update(status='zero_advance', reason='The remaining out-of-pocket balance is $0.',
+                       patient_message='No payment is due at check-in.')
+    elif decision['amount_cents'] < decision['copay_cents']:
+        updated['reason'] = 'The remaining medical out-of-pocket limit caps the visit copay.'
     for key in ('policy_setup_required', 'positive_advance_policy_missing', 'range_min_cents', 'range_max_cents',
                 'scope', 'office_only_line_id', 'office_visit_copay_advance', 'unresolved_service_issues'):
         updated.pop(key, None)

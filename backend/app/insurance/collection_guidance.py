@@ -62,16 +62,19 @@ def build(result: dict, review: dict | None = None) -> dict:
     unresolved_order, same_policy_conflict, primary_secondary_copay, medicare_secondary = secondary_order.state(result)
     payer_plan = ((result.get('plan_details') or {}).get('stedi') or benefits.get('plan_details') or {})
     medical_names = payer_fees.fee_schedule_products(str(result.get('payer') or ''), payer_plan)
-    ma_plan = insurance_product.is_medicare_advantage(medical_names) or bool(payer_plan.get('medicare_hmo_evidence'))
+    ma_plan = insurance_product.is_medicare_advantage(medical_names) or bool(
+        payer_plan.get('medicare_hmo_evidence') or payer_plan.get('medicare_ppo_evidence'))
     qmb_clearance = result.get('billing_protection') or {}
     member_bound = patient_benefits_bound(identity)
     qmb_protected = (member_bound and benefits.get('qmb_status') == 'protected' or
         member_bound and qmb_clearance.get('status') == 'qmb'
         and qmb_clearance.get('identity_binding') == identity.get('binding') and qmb_clearance.get('reference') and qmb_clearance.get('verified_at'))
-    qmb_unresolved = ma_plan and (not payer_plan.get('medicare_hmo_evidence')
+    booked = bool(result.get('appointment_id') and not result.get('prebooking'))
+    qmb_unresolved = ma_plan and (booked or not payer_plan.get('medicare_hmo_evidence')
         or benefits.get('qmb_status') == 'protected' or qmb_clearance.get('status') == 'qmb') and not (qmb_clearance.get('status') == 'not_qmb'
         and qmb_clearance.get('reference') and qmb_clearance.get('verified_at')
-        and qmb_clearance.get('identity_binding') == identity.get('binding') and not qmb_protected)
+        and qmb_clearance.get('identity_binding') == identity.get('binding') and not qmb_protected
+        and (not booked or identity.get('binding') and qmb_clearance.get('service_date') == result.get('service_date')))
     unapproved_services = result.get('service_selection_status') == 'preview'
     recommended = (result.get('service_plan') or {}).get('recommended_ids') or []
     proposed_ids = [line.get('id') for line in result.get('codes') or []]

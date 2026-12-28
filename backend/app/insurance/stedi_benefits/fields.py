@@ -160,6 +160,17 @@ def oop_plan_association(row: dict, payload: dict) -> str:
                         and benefit['service'].get('value') == '30']
         names = {str(benefit.get('planCoverageDescription') or benefit.get('planCoverage') or '').strip().casefold()
                  for benefit in same_plan_30 if benefit.get('planCoverageDescription') or benefit.get('planCoverage')}
+        # UHC can put a vision status beside the medical HMO status in one
+        # plan. Its unnamed STC 30 limit carries the medical insurance type.
+        hmo_type = 'HEALTH_MAINTENANCE_ORGANIZATION_HMO_MEDICARE_RISK'
+        if (row.get('code') == 'G' and row.get('insuranceType') == hmo_type
+                and len(plans) == 1 and len(medical) == 1 and medical[0].get('insuranceType') == hmo_type
+                and str(payload.get('payerId') or '') in {'87726', 'KMQTZ'}
+                and not re.search(r'\b(?:DENTAL|VISION|PHARMACY|PRESCRIPTION|RX|HEARING)\b', notes)
+                and all(coverage_kind(other, payload) == 'supplementary'
+                        and other.get('insuranceType') != hmo_type
+                        for other in same_plan_30 if other.get('status') and other is not medical[0])):
+            return 'medical'
         if (medical and re.search(r'\bDIAGNOSTIC MEDICAL PROCEDURE\s*-\s*PROFESSIONAL\b', notes)
                 and not re.search(r'\b(?:DENTAL|VISION|PHARMACY|PRESCRIPTION|RX|HEARING)\b', notes)):
             return 'medical'

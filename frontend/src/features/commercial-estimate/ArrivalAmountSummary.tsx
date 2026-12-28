@@ -42,6 +42,16 @@ export default function ArrivalAmountSummary({
   referenceOnly?: boolean
   visibleAmount: boolean
 }) {
+  const guidance = result.collection_guidance
+  if (model.supportedAmount && guidance?.basis === 'visit_copay_advance' && !model.calculating) {
+    return (
+      <>
+        <span>Amount to collect at visit</span>
+        <strong role="status">{money(guidance.amount_cents!)}</strong>
+        <p>{guidance.reason}</p>
+      </>
+    )
+  }
   const early = earlyArrival(result, model)
   if (early) return early
   if (isProvisionalOfficeArrival(result, model)) return <ProvisionalOfficeArrival result={result} />

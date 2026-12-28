@@ -274,13 +274,15 @@ def refresh_saved_uhc_registration_benefits(result: dict, case: dict) -> bool:
     old = result.get('benefits') or {}
     identity_review = (result.get('identity') or {}).get('status') == 'review'
     oop_conflict = bool(old.get('oop_remaining_conflict_ids'))
+    hmo_limit = (old.get('oop_remaining_cents') is None and old.get('oop_quarantined_ids')
+                 and ((result.get('plan_details') or {}).get('stedi') or {}).get('medicare_hmo_evidence'))
     pos = inputs.get('place_of_service')
     if (str(result.get('payer') or '').casefold().replace(' ', '') != 'unitedhealthcare'
-            or not (identity_review or oop_conflict)
+            or not (identity_review or oop_conflict or hmo_limit)
             or old.get('active') is not True or old.get('has_secondary')
             or old.get('coverage_status_conflict') or old.get('source_errors')
             or case.get('previsit', {}).get('request_state') != 'complete'
-            or (pos != '10' and not (pos == '11' and identity_review))
+            or (pos != '10' and not (pos == '11' and (identity_review or hmo_limit)))
             or not case.get('previsit_raw_object_key') or not case.get('previsit_raw_sha256')):
         return False
     try:
@@ -292,6 +294,18 @@ def refresh_saved_uhc_registration_benefits(result: dict, case: dict) -> bool:
         fresh = _api._case_benefits(payload, inputs, source, case)
         matched = fresh.get('identity') or {}
         expected_rule = 'uhc_middle_name_variant' if pos == '11' else 'payer_registration_variant'
+        if hmo_limit and not identity_review:
+            if (fresh.get('oop_id') not in old['oop_quarantined_ids']
+                    or fresh.get('oop_remaining_cents') is None or fresh.get('oop_remaining_conflict_ids')
+                    or fresh.get('active') is not True or fresh.get('service_date_matches') is False
+                    or fresh.get('has_secondary') or fresh.get('coverage_status_conflict')
+                    or fresh.get('coverage_dates_invalid') or fresh.get('source_errors')
+                    or not insurance_identity.patient_benefits_bound(matched)
+                    or matched.get('binding') != (result.get('identity') or {}).get('binding')
+                    or not matched.get('binding') or inputs.get('service_date') != result.get('service_date')):
+                return False
+            result['benefits'] = fresh
+            return True
         if (identity_review and matched.get('reconciliation_rule') != expected_rule
                 or oop_conflict and fresh.get('oop_remaining_conflict_ids')
                 or not patient_plan_applies(fresh, matched, str(inputs.get('service_date') or ''))
