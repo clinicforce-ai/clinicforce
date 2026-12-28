@@ -340,7 +340,7 @@ def qmb_clearance(payload: dict, benefits: dict, comparison: dict, service_date:
     references = explicit_clearance_ids(payload, service_date)
     if references:
         return {"status": "not_qmb", "identity_binding": comparison["binding"],
-                "reference": references[0], "verified_at": datetime.now(timezone.utc).isoformat()}
+                "reference": references[0], "service_date": service_date, "verified_at": datetime.now(timezone.utc).isoformat()}
     return None
 
 

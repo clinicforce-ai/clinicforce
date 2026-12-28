@@ -162,3 +162,14 @@ def test_medicare_specialist_advance_requires_bound_clearance(monkeypatch, statu
                             "reference": "test", "verified_at": "2026-12-27T00:00:00Z"},
         review={"payments": {"amount_cents": 200, "reference": "payment"}})
     assert result["amount_cents"] == expected
+
+
+def test_expired_secondary_does_not_suppress_primary_copay(monkeypatch):
+    match, benefits, price, services = office_case()
+    benefits.update(has_secondary=False, resolved_secondary="inactive_secondary", plan_details={"names": ["Commercial PPO"]})
+    price["lines"][0]["benefits"].update(cost_share="cumulative", deductible_applies=False)
+    monkeypatch.setattr(prebooking_collection, "configured_policy", lambda *_: COPAY_POLICY)
+    result = prebooking_collection._prospective_collection(
+        network_participation.NMCT_PRACTICE_ID, "EXAMPLE", benefits, match, price, services,
+        {"source": "clinic_library_contract"}, False, place_of_service="11", service_date="2026-12-27")
+    assert result["amount_cents"] == 1500

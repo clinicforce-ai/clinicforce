@@ -105,7 +105,8 @@ def office_advance(evidence: dict, review: dict | None) -> dict | None:
     policy = evidence["collection_policy"]
     source = selected_row(terms)
     if (not benefits.get("service_date_matches") or not evidence.get("service_date")
-            or benefits.get("original_medicare") or benefits.get("resolved_secondary")
+            or benefits.get("original_medicare")
+            or benefits.get("resolved_secondary") not in {None, "inactive_secondary"}
             or benefits.get("network_conflict") or benefits.get("coverage_status_conflict")
             or benefits.get("qmb_status") == "protected" or evidence["billing_protection"].get("status") == "qmb"
             or price.get("conditional") or price.get("service_issues") or rows[0].get("conditions")
