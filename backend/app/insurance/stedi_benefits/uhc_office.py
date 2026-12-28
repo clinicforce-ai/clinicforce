@@ -1,11 +1,25 @@
 """Interpret UHC's highest-tier annotations on otherwise identical office rows."""
 
+import re
 from decimal import Decimal, InvalidOperation
 from app.insurance import insurance_product
 
 from app.insurance.stedi_benefits.fields import (
-    _benefit_notes, _network_indicator, _procedure, _stedi_cents, _stedi_entries, choice_plus_271, plan_details,
+    _benefit_notes, _network_indicator, _procedure, _stedi_cents, _stedi_entries, choice_plus_271, coverage_kind, plan_details,
 )
+
+
+def medical_hmo_limit(row: dict, payload: dict, medical: list[dict], plan_rows: list[dict], notes: str) -> bool:
+    """Match a UHC STC 30 HMO limit to the medical status beside a separate vision status."""
+    hmo_type = 'HEALTH_MAINTENANCE_ORGANIZATION_HMO_MEDICARE_RISK'
+    return (row.get('code') == 'G' and row.get('insuranceType') == hmo_type
+            and len(payload.get('plans') or []) == 1 and len(medical) == 1
+            and medical[0].get('insuranceType') == hmo_type
+            and str(payload.get('payerId') or '') in {'87726', 'KMQTZ'}
+            and not re.search(r'\b(?:DENTAL|VISION|PHARMACY|PRESCRIPTION|RX|HEARING)\b', notes)
+            and all(coverage_kind(other, payload) == 'supplementary'
+                    and other.get('insuranceType') != hmo_type
+                    for other in plan_rows if other.get('status') and other is not medical[0]))
 
 
 def highest_tier_duplicate(payload: dict, rows: list[dict]) -> bool:

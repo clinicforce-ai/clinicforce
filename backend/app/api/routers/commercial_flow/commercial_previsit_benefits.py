@@ -224,3 +224,16 @@ def refresh_saved_expired_inactive_coverage(result: dict, case: dict) -> None:
                  plan_min_cents=None, plan_max_cents=None)
     for line in price.get('lines') or []:
         line['calculation'] = None
+
+
+def verified_hmo_limit(result: dict, fresh: dict, inputs: dict) -> bool:
+    """Only rebind an existing quarantined balance for the original member and visit."""
+    matched = fresh.get('identity') or {}
+    return bool(fresh.get('oop_id') in result['benefits']['oop_quarantined_ids']
+                and fresh.get('oop_remaining_cents') is not None and not fresh.get('oop_remaining_conflict_ids')
+                and fresh.get('active') is True and fresh.get('service_date_matches') is not False
+                and not fresh.get('has_secondary') and not fresh.get('coverage_status_conflict')
+                and not fresh.get('coverage_dates_invalid') and not fresh.get('source_errors')
+                and patient_benefits_bound(matched) and matched.get('binding')
+                and matched['binding'] == (result.get('identity') or {}).get('binding')
+                and inputs.get('service_date') == result.get('service_date'))

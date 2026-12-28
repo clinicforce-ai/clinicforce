@@ -17,6 +17,7 @@ def _aetna_prior_day(result: dict, benefits: dict, names: list[str], lines: list
             or result.get('nmct_fixed_office_copay_advance_enabled') is not True
             or (result.get('appointment_context') or {}).get('place_of_service') != '11'
             or not verified_in_network(benefits) or dates.get('end') or benefits.get('has_secondary')
+            or benefits.get('separate_copay_limit')
             or not lines or any((line.get('benefits') or {}).get('active') is not True
                                 or (line.get('benefits') or {}).get('source_errors') for line in lines)
             or (result.get('card_check') or {}).get('conflicts') or result.get('billing_note')
@@ -50,7 +51,6 @@ def apply(result: dict, guidance: dict, lines: list[dict], planning: dict) -> bo
             and benefits['oop_remaining_cents'] == 0 and benefits.get('oop_id')
             and benefits.get('active') is True
             and benefits.get('oop_balance_scope') != 'family_fallback'
-            and not benefits.get('separate_copay_limit')
             and (esa_office_date_exception or _aetna_prior_day(result, benefits, names, lines)
                  or benefits.get('service_date_matches') is not False
                  and (benefits.get('service_date_matches') is True

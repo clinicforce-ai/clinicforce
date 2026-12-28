@@ -7,7 +7,7 @@ from app.api.routers.commercial_flow.commercial_previsit_saved_identity import r
 from app.api.routers.commercial_flow.commercial_previsit_pricing import _verified_umr_choice_plus, price_unlinked_visit
 from app.api.routers.commercial_flow.commercial_previsit_rate_reference import refresh_saved_temporary_rates
 from app.api.routers.commercial_flow import commercial_previsit_epo
-from app.api.routers.commercial_flow.commercial_previsit_benefits import refresh_expired_other_payer
+from app.api.routers.commercial_flow.commercial_previsit_benefits import refresh_expired_other_payer, verified_hmo_limit
 from app.insurance import aetna_fees, blue_cross_proxy, bluecard_mri_planning, choice_plus_emg_proxy, cigna_clinic_quote, cpt_emg_preview, group_contract_support, identity as insurance_identity, payer_fees, published_plan_benefits, uhc_dsnp_office_proxy
 from app.insurance.identity import patient_plan_applies
 from app.insurance.stedi_benefits.normalize import ambiguous_combined_zero_oop
@@ -295,14 +295,7 @@ def refresh_saved_uhc_registration_benefits(result: dict, case: dict) -> bool:
         matched = fresh.get('identity') or {}
         expected_rule = 'uhc_middle_name_variant' if pos == '11' else 'payer_registration_variant'
         if hmo_limit and not identity_review:
-            if (fresh.get('oop_id') not in old['oop_quarantined_ids']
-                    or fresh.get('oop_remaining_cents') is None or fresh.get('oop_remaining_conflict_ids')
-                    or fresh.get('active') is not True or fresh.get('service_date_matches') is False
-                    or fresh.get('has_secondary') or fresh.get('coverage_status_conflict')
-                    or fresh.get('coverage_dates_invalid') or fresh.get('source_errors')
-                    or not insurance_identity.patient_benefits_bound(matched)
-                    or matched.get('binding') != (result.get('identity') or {}).get('binding')
-                    or not matched.get('binding') or inputs.get('service_date') != result.get('service_date')):
+            if not verified_hmo_limit(result, fresh, inputs):
                 return False
             result['benefits'] = fresh
             return True

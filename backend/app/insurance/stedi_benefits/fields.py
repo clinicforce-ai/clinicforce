@@ -18,7 +18,6 @@ def _deductible_message(note: str) -> bool | None:
     return None
 
 
-
 def eligibility_errors(payload: dict) -> list[dict]:
     """Both Stedi layouts can put AAA errors on the subscriber or dependent."""
     rows = list(payload.get('errors') or [])
@@ -27,7 +26,6 @@ def eligibility_errors(payload: dict) -> list[dict]:
         if isinstance(party, dict):
             rows.extend(party.get('aaaErrors') or [])
     return [row for row in rows if isinstance(row, dict)]
-
 
 
 def _stedi_cents(value: object) -> int | None:
@@ -40,7 +38,6 @@ def _stedi_cents(value: object) -> int | None:
     if not amount.is_finite() or amount < 0 or amount > Decimal("1000000"):
         return None
     return int((amount * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
-
 
 
 def _stedi_entries(payload: dict[str, Any]) -> list[dict[str, Any]]:
@@ -160,17 +157,10 @@ def oop_plan_association(row: dict, payload: dict) -> str:
                         and benefit['service'].get('value') == '30']
         names = {str(benefit.get('planCoverageDescription') or benefit.get('planCoverage') or '').strip().casefold()
                  for benefit in same_plan_30 if benefit.get('planCoverageDescription') or benefit.get('planCoverage')}
-        # UHC can put a vision status beside the medical HMO status in one
-        # plan. Its unnamed STC 30 limit carries the medical insurance type.
-        hmo_type = 'HEALTH_MAINTENANCE_ORGANIZATION_HMO_MEDICARE_RISK'
-        if (row.get('code') == 'G' and row.get('insuranceType') == hmo_type
-                and len(plans) == 1 and len(medical) == 1 and medical[0].get('insuranceType') == hmo_type
-                and str(payload.get('payerId') or '') in {'87726', 'KMQTZ'}
-                and not re.search(r'\b(?:DENTAL|VISION|PHARMACY|PRESCRIPTION|RX|HEARING)\b', notes)
-                and all(coverage_kind(other, payload) == 'supplementary'
-                        and other.get('insuranceType') != hmo_type
-                        for other in same_plan_30 if other.get('status') and other is not medical[0])):
-            return 'medical'
+        if row.get('insuranceType') == 'HEALTH_MAINTENANCE_ORGANIZATION_HMO_MEDICARE_RISK':
+            from app.insurance.stedi_benefits.uhc_office import medical_hmo_limit
+            if medical_hmo_limit(row, payload, medical, same_plan_30, notes):
+                return 'medical'
         if (medical and re.search(r'\bDIAGNOSTIC MEDICAL PROCEDURE\s*-\s*PROFESSIONAL\b', notes)
                 and not re.search(r'\b(?:DENTAL|VISION|PHARMACY|PRESCRIPTION|RX|HEARING)\b', notes)):
             return 'medical'
@@ -192,7 +182,6 @@ def oop_plan_association(row: dict, payload: dict) -> str:
 def choice_plus_271(payload: dict) -> bool:
     return (str(payload.get('payerId') or '') in {'87726', 'KMQTZ'}
             and [name.casefold() for name in plan_details(payload)['names']] == ['unitedhealthcare choice plus'])
-
 
 
 def _procedure(row: dict) -> str:
