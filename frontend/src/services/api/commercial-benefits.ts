@@ -50,6 +50,7 @@ export type PrevisitBenefits = null | {
     | 'clinic_attested_cigna_ppo'
     | 'clinic_attested_aetna_office'
     | 'clinic_product_roster'
+    | 'clinic_nmct_insurer_policy'
     | null
   network_evidence_ids?: string[]
   selected_benefit_ids?: string[]

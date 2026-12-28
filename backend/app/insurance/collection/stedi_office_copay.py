@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from datetime import date
 
-from app.insurance import aetna_fees, insurance_product
+from app.insurance import aetna_fees, insurance_product, nmct_visit_policy
 from app.insurance.collection.requirements import requirement_blocker
 from app.insurance.identity import patient_plan_applies, patient_plan_without_response_day
 from app.insurance.network_participation import verified_out_of_network
@@ -151,12 +151,15 @@ def apply(result: dict, guidance: dict, review: dict | None = None) -> dict:
     if decision is None:
         return guidance
     amount, copay, returned = decision
+    terms = result['price_range']['lines'][0]['benefits']
+    copay_type = nmct_visit_policy.copay_type(terms, result['benefits']) or 'Office visit'
     return {**guidance, 'amount_cents': amount, 'status': 'estimated', 'basis': 'office_copay',
             'payer_reported_office_copay_cents': copay, 'payer_response_date': returned,
+            'copay_type': copay_type,
             'unresolved_collection_reason': guidance.get('reason'),
             'collection_rule': {'mode': 'nmct_stedi_provisional_office_copay',
                                 'reference': 'NMCT provisional office-copay collection from returned Stedi benefits'},
-            'reason': ('Collect the Stedi-reported office copay as a provisional advance using the returned '
+            'reason': (f'Collect the Stedi-reported {copay_type.lower()} copay as a provisional advance using the returned '
                        f'{returned} benefit date, capped by the remaining individual out-of-pocket balance '
                        'and less verified payments. Additional deductible or coinsurance may follow the claim. '
                        'Reconcile the processed claim and refund any excess.'),

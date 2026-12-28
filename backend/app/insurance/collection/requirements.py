@@ -157,6 +157,8 @@ def summarize_requirements(result: dict, lines: list[dict], guidance: dict, acti
             actions.append('Contact the payer about the denied or expired referral for this service.' if kind == 'referral' else
                            'Contact the payer about the denied or expired authorization for this service.')
         elif requirements and all(item.get('cleared') for item in requirements):
+            if all(line['benefits'].get(kind + '_basis') == 'NMCT routine office visit policy' for line in lines):
+                guidance['requirement_sources'][kind] = 'NMCT routine office visit policy'
             guidance['requirements'][kind] = 'On file' if any(item.get('required') == 'required' for item in requirements) else 'Not required'
             if kind == 'authorization' and any('absent indicator' in line.get('benefits', {}).get('authorization_basis', '') for line in lines):
                 guidance['requirements'][kind] = 'No requirement indicated'

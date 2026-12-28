@@ -3772,3 +3772,37 @@ def test_nmct_choice_plus_specialist_visit_copay_without_allowance(code):
     assert collection_guidance.build(result, paid)['amount_cents'] == 0
     result['benefits']['coverage_evidence']['end'] = '2026-12-01'
     assert collection_guidance.build(result)['amount_cents'] in {None, 0}
+
+
+
+@pytest.mark.parametrize('copay,remaining,paid,expected,label', [
+    ('35', '1500', 0, 3500, 'Specialist office visit'),
+    ('35', '25', 500, 2000, 'Specialist office visit'),
+    ('0', '1500', 0, 3600, None),
+    (None, '1500', 0, 3600, None),
+    ('35', '0', 0, 0, None),
+])
+def test_nmct_booked_stedi_cost_share_priority(copay, remaining, paid, expected, label):
+    payload = office_coinsurance_payload()
+    rows = payload['plans'][0]['benefits']
+    if copay is None:
+        rows.pop('coPayment')
+    else:
+        rows['coPayment'][0]['amount'] = copay
+    rows['deductible'][0]['amount'] = '20'
+    rows['outOfPocket'][0]['amount'] = remaining
+    day = '2026-10-07'
+    benefits = commercial.normalize_stedi_271(payload, '98', False, service_date=day, provider_npi='1234567890')
+    codes = [{'code': '99213', 'id': 'office', 'units': 1}]
+    price = visit_estimate.price_lines(codes, [{'code': '99213', 'allowed_cents': 10000}], benefits,
+        {'cost_share': 'payer_returned', 'nmct_visit_copay': True, 'provider_npi': '1234567890',
+         'place_of_service': '11'}, payload=payload, service_date=day)
+    result = {**scenario(), 'codes': codes, 'payment_mode': 'insurance', 'benefits': benefits,
+              'price_range': price, 'nmct_fixed_office_copay_advance_enabled': True,
+              'service_selection_status': 'approved'}
+    review = {'payments': {'reference': 'synthetic', 'amount_cents': paid}}
+    guidance = collection_guidance.build(result, review)
+    assert guidance['amount_cents'] == expected
+    assert guidance.get('copay_type') == label
+    assert encounter_summary.build({**result, 'collection_guidance': guidance}, review)['collect_today_cents'] == expected
+    assert guidance['requirements'] == {'referral': 'Not required', 'authorization': 'Not required'}

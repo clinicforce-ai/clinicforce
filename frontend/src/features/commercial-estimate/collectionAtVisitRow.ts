@@ -495,5 +495,11 @@ export function collectionAtVisitRow(
     row.value = money(0)
     row.detail = result.collection_guidance?.reason
   }
+  const guidance = result.collection_guidance
+  if (guidance?.copay_type && guidance.amount_cents != null && !model.previousEstimate && !model.calculating) {
+    row.label = `Amount to collect at visit · ${guidance.copay_type} copay`
+    row.value = money(guidance.amount_cents)
+    row.detail = guidance.reason
+  }
   return row
 }

@@ -73,7 +73,7 @@ def apply_nmct_cigna_administrator_attestation(result: dict, benefits: dict, pra
             or benefits.get('network_conflict') or network_participation.verified_out_of_network(benefits)
             or benefits.get('network_source') == 'payer_participation_message'
             or (network_participation.verified_in_network(benefits)
-                and benefits.get('network_source') != 'clinic_attested_cigna_tpa')
+                and benefits.get('network_source') not in {'clinic_attested_cigna_tpa', 'clinic_nmct_insurer_policy'})
             or str(inputs.get('place_of_service') or '') != '11'):
         return False
     returned_npi = str(((payload or {}).get('provider') or {}).get('npi') or '')
@@ -209,7 +209,7 @@ def record_confirmed_out_of_network(result: dict, benefits: dict) -> None:
 
 
 def resolve_unlinked_blue_route(result: dict, practice_id: str, inputs: dict, source: dict,
-                                payer_id: str, route_payer: dict | None, benefits: dict) -> bool:
+                                payer_id: str, route_payer: dict | None, benefits: dict, *, allow_absence: bool = True) -> bool:
     """Select a supported BlueCard or absent-contract tier without a clinic payer connection."""
     route = group_contract_support.eligibility_route(result, payer_id, route_payer)
     supported = group_contract_support.resolve(practice_id, route, inputs, source, result, benefits)
@@ -218,7 +218,7 @@ def resolve_unlinked_blue_route(result: dict, practice_id: str, inputs: dict, so
         benefits['network_status'] = 'in_network'
         benefits['network_source'] = 'clinic_group_agreement'
         return True
-    if (route and source.get('payer_plan_bound') is True and benefits.get('active') is True
+    if (allow_absence and route and source.get('payer_plan_bound') is True and benefits.get('active') is True
             and benefits.get('service_date_matches') is not False
             and group_contract_support.no_blue_contract(practice_id, route, str(inputs.get('service_date') or ''))):
         benefits['network_status'] = 'out_of_network'
@@ -328,15 +328,18 @@ def recheck_saved_inventory(result: dict, case: dict, practice_id: str, payer: d
 def recheck_saved_network_evidence(result: dict, case: dict, practice_id: str, payer: dict | None) -> None:
     """Project current contract support from saved case context without a payer call or write."""
     benefits = result.get('benefits') or {}
-    if benefits.get('original_medicare') is True: clear_commercial_network(result, benefits); return
+    payer_name = str((payer or {}).get('display_name') or result.get('payer') or '')
     context = case.get('previsit_context') or {}
     source = ((case.get('previsit_discovery') or {}).get('pricing_source') or context.get('source') or {})
     plan = ((result.get('plan_details') or {}).get('stedi') or {})
     identity = result.get('identity') or benefits.get('identity') or {}
     date = str((context.get('inputs') or {}).get('service_date') or '')
     exact = {**source, 'payer_plan_bound': patient_plan_applies(benefits, identity, date)}
+    if benefits.get('original_medicare') is True:
+        clear_commercial_network(result, benefits)
+        network_participation.apply_nmct_insurer_policy(result, benefits, practice_id, payer_name)
+        return
     names = [plan['identified_product']] if plan.get('identified_product') else plan.get('names') or []
-    payer_name = str((payer or {}).get('display_name') or result.get('payer') or '')
     nmct_document = (network_participation.nmct_library_contract(
         staff_store.list_library(practice_id), payer_name, date)
         if network_participation.is_nmct_practice(practice_id) and payer_name else None)
@@ -368,8 +371,14 @@ def recheck_saved_network_evidence(result: dict, case: dict, practice_id: str, p
                 _clear_saved_tier(result, 'NMCT has a current insurer contract. Recalculate the saved out-of-network amount.')
             if _current_nmct_linked_group_agreement(result, case, practice_id, payer, nmct_document):
                 return
+            if benefits.get('network_source') == 'clinic_group_agreement':
+                _clear_saved_tier(result, 'The provider agreement no longer matches this visit. Recalculate the fee.')
+                if network_participation.apply_nmct_insurer_policy(result, benefits, practice_id, payer_name):
+                    return
             if apply_nmct_library_contract(result, benefits, nmct_document):
                 return
+        if not nmct_document and benefits.get('network_status') == 'out_of_network' and benefits.get('network_source') != 'payer_participation_message':
+            _clear_saved_tier(result, 'Recalculate this visit under the current NMCT insurer policy.')
         if not nmct_document and apply_nmct_aetna_office_attestation(
                 result, benefits, practice_id, context.get('inputs') or {}, source, plan):
             return
@@ -394,6 +403,8 @@ def recheck_saved_network_evidence(result: dict, case: dict, practice_id: str, p
                     str(context.get('payer_id') or ''), payload, context.get('inputs') or {}, source):
                 return
             _clear_saved_tier(result, 'The saved delegated Cigna benefit evidence no longer supports this clinic network assertion. Refresh the visit before collection.')
+        if network_participation.apply_nmct_insurer_policy(result, benefits, practice_id, payer_name):
+            return
         if (not nmct_document and payer_name
                 and exact['payer_plan_bound'] and benefits.get('active') is True
                 and benefits.get('service_date_matches') is not False

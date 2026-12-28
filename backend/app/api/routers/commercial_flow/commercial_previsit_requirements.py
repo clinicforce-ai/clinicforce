@@ -6,7 +6,7 @@ import json
 import re
 from types import ModuleType
 from app.insurance.identity import patient_benefits_bound
-from app.insurance import stedi_cpt_authorization, visit_estimate
+from app.insurance import cpt_rules, network_participation, stedi_cpt_authorization, visit_estimate
 from app.insurance.requirements.published import PUBLISHED_RULESET_VERSION
 from app.insurance import plan_matrix
 from app.insurance.requirements.public_source_lookup import lookup as public_source_lookup
@@ -26,7 +26,7 @@ def requirement_sources(documents: list[dict]) -> list[dict]:
 def _rules_version(rows: list[dict]) -> str:
     scope = sorted((row['id'], row['updated_at']) for row in rows)
     digest = hashlib.sha256(json.dumps(scope).encode()).hexdigest()[:16]
-    return f'{PUBLISHED_RULESET_VERSION}:{digest}'
+    return f'{PUBLISHED_RULESET_VERSION}:nmct-office-v1:{digest}'
 
 
 async def check_cpt_authorization(api: ModuleType, result: dict, case: dict, payload: dict,
@@ -38,6 +38,12 @@ async def check_cpt_authorization(api: ModuleType, result: dict, case: dict, pay
         codes = [result['botox_preview']['code']]
     benefits = result.get('benefits') or {}
     identity = result.get('identity') or benefits.get('identity') or {}
+    plan = (result.get('plan_details') or {}).get('stedi') or {}
+    if (network_participation.is_nmct_practice(session.get('practice_id'))
+            and cpt_rules.nmct_routine_office(set(codes), benefits, [
+                result.get('plan'), result.get('payer'), plan.get('identified_product'),
+                *(plan.get('names') or []), *(plan.get('network_names') or [])])):
+        return case
     pos = '' if visit_estimate.telehealth_pos_unresolved(inputs) else str(inputs.get('place_of_service') or '')
     if (not codes or not api_key
             or not stedi_cpt_authorization.visit_coverage_bound(benefits, inputs['service_date'])
@@ -142,6 +148,7 @@ def attach_requirements(api: ModuleType, result: dict, case: dict, inputs: dict,
     identified_product = ((result.get('plan_details') or {}).get('stedi') or {}).get('identified_product')
     requirement_context = {
         'stored_rules': stored_rules,
+        'nmct': network_participation.is_nmct_practice(session['practice_id']) and not source.get('prebooking'),
         'service_date': inputs['service_date'], 'payer_verified': bool(connection),
         'payer_names': [result.get('payer'), source.get('payer'), connection.get('display_name'),
                         connection.get('stedi_payer_id'), *(connection.get('aliases') or [])],
@@ -167,7 +174,14 @@ def attach_requirements(api: ModuleType, result: dict, case: dict, inputs: dict,
     }
     requirement_documents = [document for document in library_sources if document]
     matrix_data = plan_matrix.uploaded(requirement_documents, inputs['service_date'])
-    result['public_source_rules'] = public_source_lookup(result, requirement_context, matrix_data)
+    def public_rules(visit: dict) -> dict:
+        codes = {row.get('code') for row in visit.get('codes') or []}
+        if requirement_context['nmct'] and cpt_rules.nmct_routine_office(
+                codes, visit.get('benefits') or {}, requirement_context['plans']):
+            return {}
+        return public_source_lookup(visit, requirement_context, matrix_data)
+
+    result['public_source_rules'] = public_rules(result)
     result['public_source_checked_day'] = date.today().isoformat()
     result['requirement_evidence'] = api.contract_requirements.evaluate(result, requirement_context, requirement_documents)
     result['published_requirements_version'] = _rules_version(stored_rules)
@@ -176,7 +190,7 @@ def attach_requirements(api: ModuleType, result: dict, case: dict, inputs: dict,
         # Research the other suggested choices without changing the requirement
         # summary for the services actually selected for this visit.
         candidate_result = {**result, 'codes': candidates, 'price_range': {'lines': []}}
-        candidate_result['public_source_rules'] = public_source_lookup(candidate_result, requirement_context, matrix_data)
+        candidate_result['public_source_rules'] = public_rules(candidate_result)
         result['candidate_requirements'] = api.contract_requirements.evaluate(
             candidate_result, requirement_context, requirement_documents)['procedures']
     else:
@@ -223,7 +237,11 @@ def refresh_saved_family_terms(api: ModuleType, result: dict, case: dict) -> Non
 def refresh_saved_requirements(api: ModuleType, result: dict, case: dict, practice_id: str) -> None:
     """Recheck new saves when source documents or the projected network changes."""
     refresh_saved_family_terms(api, result, case)
-    if 'requirement_sources' not in result and 'published_requirements_version' not in result:
+    if ('requirement_sources' not in result and 'published_requirements_version' not in result
+            and not (network_participation.is_nmct_practice(practice_id)
+                     and (result.get('benefits') or {}).get('active') is True
+                     and result.get('codes') and result.get('insurance_details')
+                     and (result.get('plan_details') or {}).get('stedi'))):
         return
     documents = api.staff_store.list_library(practice_id)
     rules_version = _rules_version(api.commercial_store.list_cpt_requirements(practice_id))

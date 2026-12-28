@@ -2,15 +2,15 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from datetime import date
 
-from app.insurance import commercial, cpt_rules, fep_focus_diagnostics, identity
+from app.insurance import commercial, cpt_rules, fep_focus_diagnostics, identity, nmct_visit_policy
 from app.insurance.stedi_benefits import accumulators
 from app.insurance import published_plan_benefits, prebooking_evidence, prebooking_published_terms, prebooking_invariants, prebooking_scenarios
 from app.insurance.prebooking_evidence import ESTIMATION_REFERENCE_BASES
 from app.insurance.network_participation import verified_out_of_network
 from app.insurance.stedi_benefits.linked import merge_linked_medical_oop
 from app.insurance.pricing.epo_office import _apply_bcbstx_epo_office_terms
+from app.insurance.pricing.requirements import review_valid, resolve_requirements
 
 
 def _workflow_condition(reason: str) -> bool:
@@ -23,40 +23,6 @@ def service_type(code: str, rules: dict) -> str | None:
     if configured:
         return str(configured)
     return cpt_rules.service_definition(code)['service_type']
-
-
-
-def review_valid(review: dict, service_date: str, units: int | None) -> bool:
-    try:
-        return (bool(review.get('reference')) and bool(review.get('verified_at'))
-                and date.fromisoformat(review['valid_from']) <= date.fromisoformat(service_date) <= date.fromisoformat(review['valid_to'])
-                and units is not None and review.get('units', 0) >= units)
-    except (ValueError, KeyError, TypeError):
-        return False
-
-
-
-def resolve_requirements(benefits: dict, review: dict, service_date: str, units: int | None) -> dict:
-    value = deepcopy(benefits)
-    requirements = {}
-    for kind in ('referral', 'authorization'):
-        signal = value.get(kind + '_signal', 'unknown')
-        evidence = review.get(kind) or {}
-        valid = review_valid(evidence, service_date, units)
-        status = evidence.get('status') if valid else 'expired' if evidence else 'not_verified'
-        cleared = (signal == 'not_required' and not (valid and status in {'pending', 'denied'})) or (valid and status == 'valid') or (valid and status == 'not_required' and signal != 'required')
-        requirements[kind] = {'required': 'not_required' if valid and status == 'not_required' and signal != 'required' else signal, 'payer_signal': signal, 'status': 'not_applicable' if signal == 'not_required' and cleared else status,
-                              'reference': evidence.get('reference'), 'verified_at': evidence.get('verified_at'),
-                              'verified_by': evidence.get('verified_by'), 'valid_to': evidence.get('valid_to'), 'cleared': cleared}
-        if not cleared and signal == 'not_required':
-            value.setdefault('review_reasons', []).append(f"Resolve the conflicting {kind} verification before pricing this service.")
-        if cleared:
-            phrase = 'authorization' if kind == 'authorization' else 'referral'
-            value['review_reasons'] = [reason for reason in value.get('review_reasons', [])
-                                       if phrase not in reason.lower()]
-    value['requirements'] = requirements
-    value['requires_review'] = bool(value.get('review_reasons'))
-    return value
 
 
 
@@ -163,6 +129,11 @@ def price_lines(codes: list[dict], rates: list[dict], benefits: dict, rules: dic
                                              if reason != 'Confirm which plan pays first and how additional coverage applies.']
         raw_benefits['review_reasons'] = list(dict.fromkeys([*raw_benefits.get('review_reasons', []), *integrity]))
         raw_benefits['requires_review'] = bool(raw_benefits['review_reasons'])
+        if rules.get('nmct_visit_copay') and not rules.get('prospective_accumulators') and cpt_rules.nmct_routine_office(
+                {code['code']}, benefits, rules.get('nmct_plan_names') or []):
+            for kind in ('referral', 'authorization'):
+                raw_benefits[kind + '_signal'] = 'not_required'
+                raw_benefits[kind + '_basis'] = 'NMCT routine office visit policy'
         applied = resolve_requirements(raw_benefits, review, service_date, units)
         line_rules = dict(rules)
         if applied.get('cost_share'):
@@ -364,6 +335,8 @@ def price_lines(codes: list[dict], rates: list[dict], benefits: dict, rules: dic
                 rules.get("prospective_accumulators") and prebooking_evidence.independent_after_unresolved(
                     line, applied, lines, deductible_used.get(deductible_key, 0), oop_used.get(oop_key, 0))):
             line['issues'].append('Resolve the preceding service before allocating the remaining visit balances.')
+        if rules.get('nmct_visit_copay') and not rules.get('original_medicare') and not rules.get('prospective_accumulators'):
+            nmct_visit_policy.apply_cost_share(line, line_rules)
         if applied.get('oop_remaining_cents') == 0 and not applied.get('separate_copay_limit'):
             line['issues'] = [reason for reason in line['issues'] if reason not in {
                 'Confirm the remaining individual deductible that applies to this visit.',
@@ -399,6 +372,8 @@ def price_lines(codes: list[dict], rates: list[dict], benefits: dict, rules: dic
             calculation_benefits = {**deepcopy(applied), **bounds}
             calculation_benefits['review_reasons'] = []
             calculation_benefits['requires_review'] = False
+            if line.get('nmct_copay_type'):
+                calculation_benefits['deductible_applies'] = False
             if full_deductible:
                 calculation_benefits['coinsurance_percent'] = '0'
                 line_rules['cost_share'] = 'coinsurance'
@@ -460,6 +435,7 @@ def price_lines(codes: list[dict], rates: list[dict], benefits: dict, rules: dic
     all_rates = bool(lines) and all(line['allowed_cents'] is not None for line in lines)
     result = {'mode': 'alternatives' if alternatives else 'services', 'lines': lines, 'complete': complete,
               'copay_application': 'nmct_visit' if nmct_visit_copay else 'payer_period',
+              'nmct_visit_policy_version': 1 if nmct_visit_copay and not rules.get('prospective_accumulators') else None,
               'service_issues': service_issues,
               'conditional': any(line['conditions'] for line in lines),
               'collection': {'action': 'verify_before_collecting', 'amount_cents': None,

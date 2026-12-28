@@ -15,6 +15,7 @@ from app.insurance.stedi_benefits.payer_order import primary_secondary_order
 from app.insurance.stedi_benefits.linked import merge_linked_medical_oop
 from app.api.routers.commercial_flow.commercial_previsit_medicare import bind as bind_medicare_part_b, price_original_medicare, apply_part_b_met_deductible
 from app.api.routers.commercial_flow import commercial_previsit_epo
+from app.api.routers.commercial_flow.commercial_previsit_nmct_contract import apply_inventory_tier
 from app.insurance.choice_plus_emg_proxy import unconfirmed_date_fee_reference
 def _commercial_slot(appointment_id: str) -> str:
     return "commercial:" + _api.hashlib.sha256(appointment_id.encode()).hexdigest()
@@ -96,6 +97,8 @@ def _previsit_range(practice_id: str, inputs: dict, source: dict, payer_id: str,
     office_types = _api._office_service_types(practice_id, source)
     rates, rules, issues = [], {'office_service_types': office_types, **_api._benefit_context(inputs, source)}, []
     evidence = network_evidence or {}
+    rules['nmct_plan_names'] = [source.get('plan'), payer_name, *(source.get('payer_plan_names') or []),
+                                *(source.get('payer_network_names') or [])]
     if commercial_previsit_epo.current_nmct_scope(practice_id, inputs, source, benefits, evidence, payer_name):
         rules['bcbstx_epo_office'] = True
     if source.get("prebooking") and _api.network_participation.verified_in_network(benefits):
@@ -287,23 +290,17 @@ def _previsit_benefits(payload: dict, coverage: dict, service_date: str | None =
             if comparison.get('policy_differences') else
             'Confirm patient identity: the payer-returned patient details differ from eCW.')
     return benefits
-def _apply_inventory_tier(result: dict, benefits: dict, inventory: dict, exclusion: dict) -> None:
-    """Use a certified clinic inventory as an operational, never payer-confirmed, tier."""
-    if benefits.get('network_conflict'):
-        return
-    if benefits.get('network_status') == 'in_network' and benefits.get('network_source') in {'payer_participation_message', 'clinic_product_roster'}:
-        benefits['network_conflict'] = True
-        benefits['network_status'] = 'unknown'
-        result['network_evidence'] = {**inventory, 'decision': 'conflicting_network_evidence',
-            'reason': 'NMCT’s current product roster or a payer statement conflicts with its certified UHC agreement inventory. Verify the exact product before quoting an in-network amount.'}
-        return
-    benefits['network_status'] = 'out_of_network'
-    benefits['network_source'] = 'clinic_contract_inventory'
-    benefits['network_evidence_ids'] = [exclusion['document_id']]
-    result['network_evidence'] = {**inventory, 'agreement_exclusion': exclusion,
-        'document_id': exclusion['document_id'], 'page': exclusion.get('page'),
-        'locator': exclusion.get('locator'),
-        'reason': 'NMCT’s certified complete agreement inventory excludes this Regional or Local Medicare Advantage PPO product; out-of-network benefits are used for estimation, without claiming payer confirmation.'}
+def price_unlinked_visit(result, practice_id, inputs, source, payer_name, benefits, payload, review):
+    # Stedi can support a fixed copay even without an approved rate connection.
+    return _api.visit_estimate.price_lines(result['codes'], [], benefits, {'cost_share': 'payer_returned',
+        'office_service_types': _api._office_service_types(practice_id, source), 'nmct_visit_copay': _api.network_participation.is_nmct_practice(practice_id),
+        'nmct_plan_names': [source.get('plan'), payer_name, *(source.get('payer_plan_names') or []),
+                            *(source.get('payer_network_names') or [])],
+        **_api._benefit_context(inputs, source)}, payload=payload,
+        service_date=inputs.get('service_date', ''), reviews=(review or {}).get('lines'),
+        alternatives=not (review or {}).get('selected_ids') and bool(result['codes']) and all(row.get('source') in {
+            'conditional office E/M alternative', 'conditional NCS alternative'} for row in result['codes']))
+
 
 def _attach_previsit_pricing(result: dict, practice_id: str, inputs: dict, source: dict,
                              payer_id: str, benefits: dict, *, payload: dict | None = None,
@@ -329,15 +326,18 @@ def _attach_previsit_pricing(result: dict, practice_id: str, inputs: dict, sourc
     nmct_contract = (_api.network_participation.nmct_library_contract(
         _api.staff_store.list_library(practice_id), payer_name, service_date)
         if nmct and payer_name else None)
-    exclusion = library_network_exclusions.applicable_exclusion(
+    insurer_policy = not source.get('prebooking') and _api.network_participation.apply_nmct_insurer_policy(
+        result, benefits, practice_id, payer_name, plan_bound=source.get('payer_plan_bound') is True)
+    exclusion = None if insurer_policy else library_network_exclusions.applicable_exclusion(
         practice_id, (route_payer or {}).get('display_name') or result.get('payer') or '',
         [*((source.get('payer_plan_names') or []) if source.get('payer_plan_bound') else []),
          source.get('plan') or ''], service_date)
     inventory = (inventory_certification.applicable(practice_id, route_payer, inputs, source, exclusion)
-                 if route_payer else None)
-    apply_admin_nonparticipation(result, benefits, scoped_admin_nonparticipation(
-        practice_id, route_payer, inputs, source,
-        source.get('payer_plan_names') or [], str((source.get('payer_plan_scope') or {}).get('group_number') or '')))
+                 if route_payer and not insurer_policy else None)
+    if not insurer_policy:
+        apply_admin_nonparticipation(result, benefits, scoped_admin_nonparticipation(
+            practice_id, route_payer, inputs, source,
+            source.get('payer_plan_names') or [], str((source.get('payer_plan_scope') or {}).get('group_number') or '')))
     apply_nmct_cigna_administrator_attestation(result, benefits, practice_id, payer_id, payload, inputs, source)
     apply_nmct_product_attestation(result, benefits, practice_id, payer_name, payload, inputs, source, nmct_contract)
     if exclusion:
@@ -376,7 +376,7 @@ def _attach_previsit_pricing(result: dict, practice_id: str, inputs: dict, sourc
     if len(connections) != 1:
         apply_nmct_library_contract(result, benefits, nmct_contract)
         if (not exclusion and len(route_connections) <= 1 and resolve_unlinked_blue_route(
-                result, practice_id, inputs, source, payer_id, route_payer, benefits)):
+                result, practice_id, inputs, source, payer_id, route_payer, benefits, allow_absence=not insurer_policy)):
             priced_payer_id, priced_source = bluecard_pricing_route(
                 source, result.get('network_evidence') or {}, payer_connections, payer_id)
             result['price_range'], issues = _api._previsit_range(
@@ -386,11 +386,11 @@ def _attach_previsit_pricing(result: dict, practice_id: str, inputs: dict, sourc
             result['issues'].extend(issues)
             attach_blue_cross_reference_if_unpriced(result, practice_id, inputs, source, payer_name)
             return
-        if nmct:
+        if nmct and not insurer_policy:
             apply_nmct_contract_absence(result, benefits, payer_name, nmct_contract,
                                         service_date, source.get('payer_plan_bound') or source.get('payer_medical_scope_bound') is True)
-        if inventory and not nmct_contract:
-            _apply_inventory_tier(result, benefits, inventory, exclusion)
+        if not insurer_policy and inventory and not nmct_contract:
+            apply_inventory_tier(result, benefits, inventory, exclusion)
         if _api.network_participation.verified_out_of_network(benefits):
             priced_source = {**source, **((result.get('network_evidence') or {}).get('scope') or {})}
             result['price_range'], issues = _api._previsit_range(
@@ -411,12 +411,8 @@ def _attach_previsit_pricing(result: dict, practice_id: str, inputs: dict, sourc
             "Clinic pricing: this payer's clinic estimator connection is still a draft."
             if not connections and len(draft) == 1 else
             "Clinic pricing: no single approved plan and provider contract is linked to this Stedi payer.")
-        result['price_range'] = _api.visit_estimate.price_lines(result['codes'], [], benefits, {'cost_share': 'payer_returned',
-            'office_service_types': _api._office_service_types(practice_id, source), 'nmct_visit_copay': nmct,
-            **_api._benefit_context(inputs, source)}, payload=payload,
-            service_date=inputs.get('service_date', ''), reviews=(review or {}).get('lines'),
-            alternatives=not (review or {}).get('selected_ids') and bool(result['codes']) and all(row.get('source') in {
-                'conditional office E/M alternative', 'conditional NCS alternative'} for row in result['codes']))
+        result['price_range'] = price_unlinked_visit(
+            result, practice_id, inputs, source, payer_name, benefits, payload, review)
         attach_blue_cross_reference_if_unpriced(result, practice_id, inputs, source, payer_name)
         return
     connection = connections[0]
@@ -479,15 +475,19 @@ def _attach_previsit_pricing(result: dict, practice_id: str, inputs: dict, sourc
             and group_contract_support.no_blue_contract(practice_id, connection, service_date)):
         benefits['network_status'] = 'out_of_network'
         benefits['network_source'] = 'clinic_no_blue_contract'
-    if (inventory and not nmct_contract and benefits.get('network_source') != 'clinic_library_contract'
+    if (not insurer_policy and inventory and not nmct_contract and benefits.get('network_source') != 'clinic_library_contract'
             and not _api.network_participation.verified_out_of_network(benefits)):
-        _apply_inventory_tier(result, benefits, inventory, exclusion)
+        apply_inventory_tier(result, benefits, inventory, exclusion)
     apply_nmct_library_contract(result, benefits, nmct_contract)
-    if nmct:
+    if insurer_policy and benefits.get('network_source') not in {'clinic_library_contract', 'clinic_group_agreement'}:
+        _api.network_participation.apply_nmct_insurer_policy(
+            result, benefits, practice_id, payer_name, plan_bound=source.get('payer_plan_bound') is True)
+    if nmct and not insurer_policy:
         apply_nmct_contract_absence(result, benefits, payer_name, nmct_contract,
                                     service_date, source.get('payer_plan_bound'))
-    apply_nmct_cigna_administrator_attestation(result, benefits, practice_id, payer_id, payload, inputs, source)
-    apply_nmct_product_attestation(result, benefits, practice_id, payer_name, payload, inputs, source, nmct_contract)
+    if not insurer_policy:
+        apply_nmct_cigna_administrator_attestation(result, benefits, practice_id, payer_id, payload, inputs, source)
+        apply_nmct_product_attestation(result, benefits, practice_id, payer_name, payload, inputs, source, nmct_contract)
     if _api.network_participation.verified_out_of_network(benefits):
         record_confirmed_out_of_network(result, benefits)
     priced_source = {**source, **((result.get('network_evidence') or {}).get('scope') or {})}

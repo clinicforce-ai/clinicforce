@@ -466,7 +466,8 @@ def test_original_medicare_prices_without_commercial_connection(monkeypatch):
         review={'selected_ids': ['office']})
     assert result['price_range']['lines'][0]['allowed_cents'] == 9633
     assert result['price_range']['patient_min_cents'] == 1927
-    assert benefits['network_status'] == 'unknown'
+    assert benefits['network_status'] == 'in_network'
+    assert benefits['network_source'] == 'clinic_nmct_insurer_policy'
     assert 'temporary_rate_reference' not in result
     result.update(stedi_payer={'id': 'JDNSN'}, benefits=benefits, identity=identity,
                   selected_ids=['office'], service_selection_status='approved')

@@ -17,8 +17,8 @@ from app.insurance.collection.healthselect_zero import applies as healthselect_z
 from app.insurance.collection.humana_office import apply as apply_humana_office_copay, defer_emg as defer_humana_emg
 from app.insurance.identity import patient_benefits_bound
 from app.insurance.benefit_review import annual_oop_conflict_with_known_remaining, selected_service_blocker, selected_service_detail
-from app.insurance.network_participation import participation_conflict, verified_in_network, verified_out_of_network
-from app.insurance import encounter_summary, payer_fees, insurance_product
+from app.insurance.network_participation import collection_source_label, verified_in_network, verified_out_of_network
+from app.insurance import encounter_summary, payer_fees, insurance_product, nmct_visit_policy
 from app.insurance.published_plan_benefits import FEP_PSHB_2026, FEP_STANDARD_2026, GEHA_HIGH_PSHB_MA_16615_2026
 def emg_option(result: dict, rates: list[dict], rules: dict, payload: dict | None, service_date: str, review: dict) -> dict:
     return _emg_option(result, rates, rules, payload, service_date, review, build_collection=build)
@@ -43,31 +43,7 @@ def build(result: dict, review: dict | None = None) -> dict:
                            'Out of network' if verified_out_of_network(benefits) else
                            ('No provider-plan network match' if candidate_network or
                             (result.get('network_evidence') or {}).get('network_name') else 'Not reported'),
-                'network_source': ('Signed Texas BlueCard agreement and scoped clinic provider-network record'
-                                   if (result.get('network_evidence') or {}).get('product_network_source') == 'signed_bluecard_agreement' else
-                                   'Clinic Blue contract policy and scoped provider-network record'
-                                   if (result.get('network_evidence') or {}).get('product_network_source') == 'clinic_blue_contract_policy' else
-                                   'Current signed clinic agreement; review member product and clinician tier'
-                                   if (result.get('network_evidence') or {}).get('decision') == 'in_network_contract_supported' else
-                                   'Payer statement about the requesting provider' if verified_in_network(benefits) and benefits.get('network_source') == 'payer_participation_message' else
-                                   'Current Clinical Library contract' if verified_in_network(benefits) and benefits.get('network_source') == 'clinic_library_contract' else
-                                   'Clinic-stated PHCS/MultiPlan participation; payer-specific provider tier not returned' if benefits.get('network_source') == 'clinic_attested_phcs_roster' else
-                                   'Clinic-stated Aetna Choice POS II office participation for the matched group and provider; payer confirmation not returned' if benefits.get('network_source') == 'clinic_attested_aetna_office' else
-                                   ('Clinic-stated Cigna participation for this Allegiance-administered office visit; provider tier not independently confirmed by the administrator' if benefits.get('network_source') == 'clinic_attested_cigna_tpa' else 'Clinic-stated Cigna PPO participation for the matched office provider; payer confirmation not returned') if benefits.get('network_source') in {'clinic_attested_cigna_tpa', 'clinic_attested_cigna_ppo'} else
-                                   'Legacy NMCT clinic policy; recalculate against current Clinical Library contracts' if benefits.get('network_source') == 'clinic_nmct_policy' else
-                                   'No contract linked to this exact payer product and provider' if benefits.get('network_source') == 'clinic_library_absent' else
-                                   'Payer and clinic provider participation evidence conflict' if participation_conflict(benefits) else
-                                   'In-network label has no current product/provider participation source' if benefits.get('network_status') == 'in_network' else
-                                   'Payer statement about the requesting provider' if verified_out_of_network(benefits) and benefits.get('network_source') == 'payer_participation_message' else
-                                   'Certified clinic agreement inventory; payer participation not independently confirmed' if verified_out_of_network(benefits) and benefits.get('network_source') == 'clinic_contract_inventory' else
-                                   'No current Blue contract registered in the clinic Library' if verified_out_of_network(benefits) and benefits.get('network_source') == 'clinic_no_blue_contract' else
-                                   'No current insurer contract registered in the NMCT Clinical Library' if verified_out_of_network(benefits) and benefits.get('network_source') == 'clinic_no_insurer_contract' else
-                                   'Clinic administrator attestation for this product and provider; payer participation not independently confirmed' if verified_out_of_network(benefits) and (result.get('network_evidence') or {}).get('source') == 'clinic_admin_attestation' else
-                                   'Current scoped clinic nonparticipation rule' if verified_out_of_network(benefits) else
-                                   'The plan returned out-of-network benefit terms without establishing this provider tier' if benefits.get('network_status') == 'out_of_network' else
-                                   f'No exact product and rendering-provider link to the {candidate_network} agreement' if candidate_network else
-                                   f'No exact product and rendering-provider link in the {(result.get("network_evidence") or {}).get("network_name")} agreement' if (result.get('network_evidence') or {}).get('network_name') else
-                                   (result.get('network_evidence') or {}).get('reason') or 'No provider participation result available'),
+                'network_source': collection_source_label(result, benefits, candidate_network),
                 'requirements': {}, 'requirement_sources': {}}
     if result.get('eligibility_timing', {}).get('status') == 'too_early':
         guidance.update(status='too_early', basis='appointment_window', reason=result['eligibility_timing']['message'],
@@ -76,7 +52,9 @@ def build(result: dict, review: dict | None = None) -> dict:
         return guidance
     if result.get('payment_mode') == 'cash': return cash.build(result, review, guidance, price, lines)
     identity = result.get('identity') or benefits.get('identity') or {}
-    if zero_oop.apply(result, guidance, lines, planning): return guidance
+    if zero_oop.apply(result, guidance, lines, planning):
+        summarize_requirements(result, lines, guidance, actions)
+        return guidance
     if guidance['network'] == 'Not reported' and lines and all(line.get('benefits', {}).get('network_independent') for line in lines):
         guidance.update(network='Same benefits in / out of network', network_source='Payer benefit schedule. Provider participation not reported.')
     adverse = summarize_requirements(result, lines, guidance, actions)
@@ -132,6 +110,22 @@ def build(result: dict, review: dict | None = None) -> dict:
     medicare_office_share = secondary_order.original_medicare_office_share(result, safe=bool(safe_without_order), qmb_protected=bool(qmb_protected))
     amount = None
     cigna_oap_televisit = False
+    if (safe and verified_in_network(benefits) and not primary_secondary_copay
+            and not qmb_protected and not qmb_unresolved and not benefits.get('original_medicare')
+            and result.get('nmct_fixed_office_copay_advance_enabled') is True
+            and not result.get('prebooking')
+            and (result.get('billing_note') or {}).get('kind') != 'no_collection'
+            and (result.get('collection_policy') or {}).get('mode') != 'defer_to_claim'):
+        amount = nmct_visit_policy.visit_copay(result, price, benefits, guidance)
+        if amount is not None:
+            payments = (review or {}).get('payments') or {}
+            if payments.get('reference'):
+                amount = max(0, amount - payments['amount_cents'])
+            if result.get('delegated_office_diagnosis_exception_pending') is True:
+                assumptions.append('The standard specialist copay is provisional because eCW did not return a primary diagnosis. '
+                                   'An alcohol or mental-health diagnosis can change it.')
+            guidance.update(amount_cents=amount, patient_message=advance_patient_message(guidance))
+            return finalize_guidance(result, guidance, review, lines, True, amount, None, assumptions, build)
     if safe and preview_zero_oop and verified_in_network(benefits) and not primary_secondary_copay:
         amount = 0
         guidance.update(status='estimated', basis='out_of_pocket_limit',

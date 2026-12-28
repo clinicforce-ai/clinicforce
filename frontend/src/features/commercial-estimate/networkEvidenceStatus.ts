@@ -32,6 +32,7 @@ export function networkEvidenceStatus(result: PrevisitEstimate | null) {
       'clinic_attested_cigna_ppo',
       'clinic_attested_aetna_office',
       'clinic_product_roster',
+      'clinic_nmct_insurer_policy',
     ].includes(benefits.network_source || '')
   const outOfNetworkConfirmed =
     benefits?.network_status === 'out_of_network' &&
