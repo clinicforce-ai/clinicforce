@@ -110,9 +110,13 @@ def _planned_request(original: dict, expected: dict, planned: dict) -> dict | No
     if planned.get('office_only'):
         # Preserve the submitted demographics and require independent corroboration below.
         subscriber = original.get('subscriber') or {}
-        if original.get('dependent') or set(subscriber) - {'memberId', 'dateOfBirth', 'name', 'address', 'gender'}:
+        if set(subscriber) - {'memberId', 'dateOfBirth', 'name', 'address', 'gender', 'additionalInformation'}:
             return None
-        for key in ('address', 'gender'):
+        extra = subscriber.get('additionalInformation')
+        if extra is not None and (not isinstance(extra, dict) or set(extra) != {'groupNumber'}
+                                  or not identity.normalized(extra['groupNumber'])):
+            return None
+        for key in ('address', 'gender', 'additionalInformation'):
             if key in subscriber:
                 scoped['subscriber'][key] = subscriber[key]
         if not scoped['subscriber'].get('name') and subscriber.get('name'):
@@ -196,14 +200,24 @@ def _matching_address(submitted: dict, returned: dict) -> bool:
 
 def _corroborated_office_receipt(original: dict, payload: dict, day: str) -> bool:
     """A scoped 98 reply must itself establish general medical eligibility."""
-    from app.insurance import prebooking
+    from app.insurance import commercial, prebooking
 
     subscriber = original['subscriber']
     returned = payload.get('subscriber') or {}
     name = (subscriber.get('name') or {}).get('person') or {}
     details = {'member_id': subscriber.get('memberId'), 'birth_date': identity.birth_date(subscriber.get('dateOfBirth')),
                'given_name': name.get('firstName'), 'family_name': name.get('lastName'), 'relationship': 'self'}
-    if (not details['birth_date'] or payload.get('dependent') or not prebooking.matches_identity(payload, details)
+    group = (subscriber.get('additionalInformation') or {}).get('groupNumber')
+    if group and identity.normalized(group) != identity.normalized(commercial.plan_details(payload).get('group_number')):
+        return False
+    if dependent := original.get('dependent'):
+        person = (dependent.get('name') or {}).get('person') or {}
+        details.update(relationship='dependent', subscriber_given_name=details['given_name'],
+                       subscriber_family_name=details['family_name'], subscriber_birth_date=details['birth_date'],
+                       given_name=person.get('firstName'), family_name=person.get('lastName'),
+                       birth_date=identity.birth_date(dependent.get('dateOfBirth')))
+    if (not details['birth_date'] or bool(payload.get('dependent')) != bool(original.get('dependent'))
+            or not prebooking.matches_identity(payload, details)
             or 'gender' in subscriber and subscriber['gender'] != returned.get('gender')):
         return False
     if 'address' in subscriber and not _matching_address(subscriber['address'], returned.get('address')):
@@ -389,7 +403,7 @@ async def retained_hets_visit(client, details: dict, payer: dict, provider: dict
     planned = details.get('_prebooking_hets_visit_scope' if medicare else '_prebooking_office_visit_scope')
     execution = prebooking_runtime.current.get()
     if (not planned or prebooking_requirements.missing(details, payer)
-            or not medicare and (not planned.get('office_only') or details.get('relationship') == 'dependent'
+            or not medicare and (not planned.get('office_only')
                                 or details.get('remote_pos'))
             or not execution or not execution.practice_id or execution.seconds_left() <= 15):
         return None

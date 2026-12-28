@@ -137,9 +137,7 @@ def office_advance(evidence: dict, review: dict | None) -> dict | None:
         return None
     if advance := _medicare_specialist_advance(evidence, review):
         return advance
-    if (policy.get("mode") not in {"collect_verified_copay", "collect_supported_advance"}
-            or not all(policy.get(key) for key in ("approved_by", "approved_at", "reference"))
-            or terms.get("copay_period") != source.get("time_period")):
+    if terms.get("copay_period") != source.get("time_period"):
         return None
     secondary = benefits.get("verified_commercial_secondary") is True
     evidence = {**evidence, "appointment_context": {"place_of_service": evidence["place_of_service"]}}
@@ -148,10 +146,17 @@ def office_advance(evidence: dict, review: dict | None) -> dict | None:
     else:
         if benefits.get("reported_secondary_payer"):
             return None
-        if (terms.get("cost_share") != "cumulative" and terms.get("cost_share_sequence") != "copay_first"
-                or not scope(terms, rows[0]["code"])):
+        # Apply the clinic's single-visit rule to the selected payer row even
+        # when the remaining estimate also includes coinsurance.
+        if (scope(terms, rows[0]["code"]) not in {"office", "specialist"}
+                or source.get("service_type_code") != "98"
+                or policy.get("mode") in {"defer_to_claim", "disabled"}
+                or source.get("network") not in {"IN_NETWORK", "Y"}
+                or any(benefits.get(key) for key in ("has_secondary", "historical_only",
+                    "source_errors", "coverage_dates_invalid", "medicare_part_b_secondary"))
+                or (terms.get("published_plan_rule") and not policy)):
             return None
-        proposal = visit_copay.quote(evidence, review)
+        proposal = visit_copay.quote(evidence, review, clinic_visit_rule=True)
     if not proposal or proposal["amount_cents"] <= 0:
         return None
     return {"amount_cents": proposal["amount_cents"], "basis": "office_copay", "components": None,

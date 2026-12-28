@@ -173,3 +173,17 @@ def test_expired_secondary_does_not_suppress_primary_copay(monkeypatch):
         network_participation.NMCT_PRACTICE_ID, "EXAMPLE", benefits, match, price, services,
         {"source": "clinic_library_contract"}, False, place_of_service="11", service_date="2026-12-27")
     assert result["amount_cents"] == 1500
+
+
+@pytest.mark.parametrize("cap,expected", [(330000, 1300), (900, 700)])
+def test_visit_copay_precedes_additional_coinsurance(monkeypatch, cap, expected):
+    match, benefits, price, services = office_case()
+    benefits["plan_details"] = {"names": ["Commercial PPO"]}
+    price["lines"][0]["benefits"].update(coinsurance_percent="20", cost_share="payer_returned",
+                                        deductible_applies=False, oop_remaining_cents=cap)
+    monkeypatch.setattr(prebooking_collection, 'configured_policy', lambda *_: {})
+    result = prebooking_collection._prospective_collection(network_participation.NMCT_PRACTICE_ID,
+        'EXAMPLE', benefits, match, price, services, {'source': 'clinic_library_contract'}, False,
+        place_of_service='11', service_date='2026-12-27', review={"payments": {"amount_cents": 200, "reference": "paid"}})
+    assert result["amount_cents"] == expected
+    assert result["basis"] == "office_copay"

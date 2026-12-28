@@ -15,7 +15,7 @@ _PERIODS = {'VISIT', '27', 'DAY', '7'}
 _OFFICE_NOTE = re.compile(r'(?:office visit(?: copay)?(?: specialist| primary care)?|specialist(?: visit or evaluation| office visit)?|physician office visit|per visit|highest benefit)', re.I)
 
 
-def quote(result: dict, review: dict | None = None) -> dict | None:
+def quote(result: dict, review: dict | None = None, *, clinic_visit_rule: bool = False) -> dict | None:
     """Use one supported visit-level copay, independent of the proposed CPT prices."""
     benefits = result.get('benefits') or {}
     price = result.get('price_range') or {}
@@ -31,7 +31,7 @@ def quote(result: dict, review: dict | None = None) -> dict | None:
             or not day or (not prospective and (not result.get('appointment_id')
                 or result.get('eligibility_request_state') != 'complete'))
             or prospective and (result.get('service_selection_status') != 'confirmed'
-                or len(lines) != 1 or not (result.get('collection_policy') or {}).get('approved_at')
+                or len(lines) != 1 or not clinic_visit_rule and not (result.get('collection_policy') or {}).get('approved_at')
                 or benefits.get('service_date_matches') is not True)
             or (result.get('appointment_context') or {}).get('place_of_service') != '11'
             or result.get('billing_note') or result.get('eligibility_failure')

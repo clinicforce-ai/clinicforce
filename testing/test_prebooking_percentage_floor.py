@@ -124,3 +124,18 @@ def test_single_scope_percentage_floor_supports_modeled_range_without_household_
     scenarios = prebooking_scenarios.alternatives(price, RULES)
     assert len(scenarios) == 1 and scenarios[0]['minimum_cents'] == 1000
     assert scenarios[0]['maximum_cents'] == 10000 and scenarios[0]['basis'] == 'reference'
+
+
+@pytest.mark.parametrize('copay', [None, 0])
+def test_percentage_advance_does_not_invent_a_payer_copay(copay):
+    terms = {**_terms(), 'copay_cents': copay, 'service_date_matches': True,
+             'service_coverage_confirmed': True, 'coinsurance_percent': '20'}
+    if copay is None:
+        terms.pop('copay_id')
+    proof = prebooking_percentage_floor.percentage_line_floor(terms, _line(amount=7615), RULES, 7615)
+    assert proof['amount_cents'] == 1523
+    assert terms['copay_cents'] == copay
+    if copay is None:
+        assert 'diagnostic-zero' not in proof['benefit_evidence_ids']
+        assert prebooking_percentage_floor.percentage_line_floor(
+            {**terms, 'copay_conflict_ids': ['unmatched']}, _line(amount=7615), RULES, 7615) is None
