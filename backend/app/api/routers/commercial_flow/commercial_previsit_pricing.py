@@ -110,7 +110,7 @@ def _previsit_range(practice_id: str, inputs: dict, source: dict, payer_id: str,
         benefits, source, inputs, rules, network_evidence)
     if rules['provider_npi_conflict']:
         issues.append('The eCW rendering NPI conflicts with the selected visit provider; resolve it before pricing.')
-    medical_names = (['UnitedHealthcare Choice Plus'] if source.get('_verified_umr_choice_plus')
+    medical_names = (['UnitedHealthcare Choice Plus'] if source.get('_verified_umr_choice_plus') and not payer_fees.has_program_evidence(benefits.get('plan_details'))
                      else payer_fees.fee_schedule_products(payer_name, benefits.get('plan_details')))
     product_family = 'original_medicare' if benefits.get('original_medicare') else insurance_product.classify(medical_names, payer_id=payer_id)
     medicare_plan = product_family == 'original_medicare' or product_family.startswith('medicare_advantage_')
@@ -320,7 +320,7 @@ def _attach_previsit_pricing(result: dict, practice_id: str, inputs: dict, sourc
     connections = [row for row in route_connections if row.get('status') == 'staff_guidance_enabled']
     route_payer = route_connections[0] if len(route_connections) == 1 else None
     service_date, payer_name = str(inputs.get('service_date') or ''), str((route_payer or {}).get('display_name') or result.get('payer') or '')
-    umr_choice_plus = _verified_umr_choice_plus(result, benefits, practice_id, inputs, source, payload)
+    umr_choice_plus = not payer_fees.has_program_evidence(benefits.get('plan_details')) and _verified_umr_choice_plus(result, benefits, practice_id, inputs, source, payload)
     result['umr_choice_plus_pricing'] = umr_choice_plus
     if umr_choice_plus:
         payer_name = 'UnitedHealthcare'

@@ -568,3 +568,11 @@ def test_medicare_product_recognition(name, expected):
     from app.insurance import insurance_product
     assert insurance_product.is_medicare_advantage([name]) is expected
     assert not insurance_product.is_medicare_advantage([name, 'Another plan'])
+
+
+def test_current_medicare_evidence_overrides_cached_choice_plus(monkeypatch):
+    monkeypatch.setattr(payer_fees, 'active_schedule', lambda *_: True)
+    result = {'payer': 'UnitedHealthcare', 'umr_choice_plus_pricing': True,
+              'service_date': '2026-12-27', 'benefits': {'plan_details': {
+                  'names': ['Example Plus'], 'medicare_ppo_evidence': 'active-medical-row'}}}
+    assert payer_fees.schedule_for_result(result) is None

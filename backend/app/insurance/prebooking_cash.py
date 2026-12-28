@@ -275,8 +275,7 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
             result.get("collection_blocker") == prebooking_collection.PUBLIC_NONCOVERAGE_BLOCKER
             and prebooking_benefit_review.public_noncoverage(result))):
         try:
-            reference = (quote(practice_id, service_date, selected, include_items=True)
-                         or quote(practice_id, service_date, selected, include_items=True, reference=True))
+            reference = quote(practice_id, service_date, selected, include_items=True)
         except Exception:
             reference = None
         if reference:

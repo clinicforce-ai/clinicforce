@@ -49,6 +49,14 @@ def schedule_for(payer_name: str, plan_names: list[str] | None) -> tuple[str, st
     return (key, plan_category) if plan_category else None
 
 
+def has_program_evidence(plan: dict | None) -> bool:
+    from app.insurance import insurance_product
+    plan = plan or {}
+    return bool(plan.get("medicare_ppo_evidence") or plan.get("medicare_hmo_evidence")
+                or insurance_product.classify(plan.get("names")) in {"original_medicare", "medicaid"}
+                or insurance_product.is_medicare_advantage(plan.get("names")))
+
+
 def fee_schedule_products(payer_name: str, plan: dict | None) -> list[str]:
     """Use a member's exact UHC Choice Plus network when UMR omits a plan name."""
     plan = plan or {}
@@ -97,11 +105,11 @@ def schedule_for_service(payer_name: str, plan_names: list[str] | None,
 
 
 def schedule_for_result(result: dict) -> tuple[str, str] | None:
-    if result.get('umr_choice_plus_pricing') is True:
-        return schedule_for_service('UnitedHealthcare', ['UnitedHealthcare Choice Plus'],
-                                    str(result.get('service_date') or ''))
     plan = (result.get('plan_details') or {}).get('stedi') or {}
     evidence = (result.get('benefits') or {}).get('plan_details') or {}
+    if result.get('umr_choice_plus_pricing') is True and not (has_program_evidence(plan) or has_program_evidence(evidence)):
+        return schedule_for_service('UnitedHealthcare', ['UnitedHealthcare Choice Plus'],
+                                    str(result.get('service_date') or ''))
     for key in ('medicare_hmo_evidence', 'medicare_ppo_evidence'):
         if evidence.get(key):
             plan = {**plan, key: evidence[key]}

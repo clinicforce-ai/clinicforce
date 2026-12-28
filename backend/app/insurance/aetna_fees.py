@@ -20,6 +20,8 @@ def category(payer_name: str, plan_names: list[str] | None) -> str | None:
     if len(names) != 1:
         return None
     name = names.pop()
+    if re.search(r'\b(?:supplement(?:al)?|medigap|part [abd]|pdp|prescription|pharmacy|drug)\b', name):
+        return None
     if re.search(r'\b(?:medicare advantage|medicare .*(?:ppo|hmo)|d[ -]?snp)\b', name):
         return 'advantage'
     if re.search(r'\b(?:medicare|medicaid|chip|dental|vision|pharmacy)\b', name):

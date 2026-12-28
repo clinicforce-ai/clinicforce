@@ -96,6 +96,17 @@ def _procedure(reason: str, family: str, history: list[dict] | None) -> str | No
             return "95970"
         if re.search(r"\b(?:reprogram\w*|program\w*)\b", text, re.I) and re.search(r"\b15\s*(?:minutes?|min)\b", text, re.I):
             return "95983"
+    elif family == "eeg":
+        if re.search(r"\b(?:ambulatory|continuous|long[ -]?term|video|sleep|asleep|overnight|hours?|hrs?|days?)\b", text, re.I):
+            return None
+        minutes = re.findall(r"\b(\d{1,3})\s*(?:min(?:ute)?s?)\b", text, re.I)
+        if len(minutes) != 1:
+            return None
+        duration = int(minutes[0])
+        if 41 <= duration <= 60:
+            return "95812"
+        if 20 <= duration <= 40 and re.search(r"\bawake\b", text, re.I) and re.search(r"\bdrowsy\b", text, re.I):
+            return "95816"
     elif family == "skin_biopsy":
         return "11104" if re.search(r"\b(?:one|single|1)\s+(?:lesion|site)\b", text, re.I) else None
     return None
@@ -123,6 +134,8 @@ def propose(reason: str, policy: dict | None, history: list[dict] | None = None)
         "eeg": "Which EEG type and duration are planned?",
         "unspecified_injection": "What injection or treatment is planned, including site and medication?",
     }[family] if not selected else ""
+    if family == "eeg" and not selected and re.search(r"\b(?:min(?:ute)?s?)\b", reason, re.I):
+        question = "Is the recording awake and drowsy, asleep, or a longer monitoring study?"
     groups = [{"label": label, "description": "Choose the exact planned procedure; final coding follows care performed.",
                "selection_mode": "single", "codes": [_candidate(code, "Clinic procedure inventory; confirm the applicable planned service.") for code in options]}]
     if family == "botulinum_toxin":

@@ -158,3 +158,8 @@ def test_enabled_aetna_connection_still_uses_database_schedule():
     schedule.assert_called_once()
     assert schedule.call_args.kwargs['payer_name'] == 'Aetna'
     network_lookup.assert_called_once()
+
+
+def test_supplements_and_drug_only_policies_are_not_advantage():
+    for name in ['Aetna Medicare Supplement PPO', 'Aetna Medicare Part D PPO']:
+        assert aetna_fees.category('Aetna', [name]) is None
