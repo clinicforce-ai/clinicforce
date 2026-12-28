@@ -416,7 +416,7 @@ def test_diagnostic_reference_advance_uses_nonbinding_common_household_caps(monk
         assert final['collection']['estimated_patient_responsibility_cents'] is None
 
 
-@pytest.mark.parametrize('condition,expected', [('approved_general_policy', 2000), ('previous_payment', 1500),
+@pytest.mark.parametrize('condition,expected', [('approved_general_policy', 2000), ('previous_payment', 2000),
     ('payer_prohibition', 0), ('secondary', 0), ('qmb', 0), ('authorization', 0), ('uncertain_submission', 0)])
 def test_clinic_deposit_prefers_sourced_daily_copay_to_full_reference(monkeypatch, condition, expected):
     """The clinic's general deposit approval already permits a bounded advance."""

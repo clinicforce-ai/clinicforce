@@ -331,15 +331,15 @@ def test_saved_complete_insured_amount_must_reconcile_with_selected_cpt_and_paym
     assert summary['estimated_total_patient_min_cents'] is None
 
 
-def test_partial_copay_component_respects_collection_cap_and_prior_payment():
+def test_partial_copay_component_shows_full_copay_and_prior_payment_separately():
     result = {'identity': {'status': 'matched', 'binding': 'synthetic-current-binding', 'match_version': 2}, 'benefits': {'active': True, 'network_status': 'unknown'},
-              'collection_guidance': {'amount_cents': 1500, 'basis': 'office_copay'},
+              'collection_guidance': {'amount_cents': 3000, 'basis': 'office_copay'},
               'arrival_collection': {'payments_received_cents': 500},
               'price_range': {'complete': False, 'lines': [
                   {'code': '99204', 'benefits': {'copay_cents': 3000, 'oop_remaining_cents': 2000,
                                                'network_independent': True}, 'calculation': None}]}}
     summary = encounter_summary.build(result, {'payments': {'reference': 'receipt-1', 'amount_cents': 500}})
-    assert summary['components']['copay_cents'] == 2000
+    assert summary['components']['copay_cents'] == 3000
     assert summary['payments_verified_cents'] == 500
 
 
