@@ -89,14 +89,14 @@ def apply(result: dict, guidance: dict, review: dict | None, *, member_bound: bo
     except (KeyError, InvalidOperation, TypeError):
         return
     if (type(copay) is not int or not 0 < copay <= 100_000_000
-            or any(type(limit) is not int or limit < copay for limit in limits)):
+            or any(type(limit) is not int or limit <= 0 for limit in limits)):
         return
     payments = (review or {}).get('payments') or {}
     paid = (payments.get('amount_cents') if payments.get('reference') else
             (result.get('arrival_collection') or {}).get('payments_received_cents'))
     if paid is not None and (type(paid) is not int or paid < 0):
         return
-    amount = max(0, copay - (paid or 0))
+    amount = copay
     guidance.update(amount_cents=amount, status='estimate', basis='injection_copay_advance',
         scope='injection_only',
         reason=(f'Collect ${amount / 100:,.2f} as a refundable advance for the planned office injection. '

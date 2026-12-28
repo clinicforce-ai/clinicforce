@@ -569,13 +569,13 @@ def test_nmct_can_collect_sourced_stedi_office_copay_with_a_date_or_roster_misma
     result['benefits']['reported_options'] = [row]
     review = {'payments': {'reference': 'synthetic-receipt', 'amount_cents': 500}}
     guidance = arrival_zero_default.apply(result, collection_guidance.build(result, review), review)
-    assert guidance['amount_cents'] == 2500
+    assert guidance['amount_cents'] == 3000
     assert guidance['basis'] == 'office_copay'
     assert guidance['collection_rule']['mode'] == 'nmct_stedi_provisional_office_copay'
     assert guidance['payer_response_date'] == '2026-11-21'
     assert result['benefits']['service_date_matches'] is False
     summary = encounter_summary.build({**result, 'collection_guidance': guidance}, review)
-    assert summary['collect_today_cents'] == 2500
+    assert summary['collect_today_cents'] == 3000
     assert summary['complete'] is False
 
     aetna = deepcopy(result)
@@ -593,12 +593,12 @@ def test_nmct_can_collect_sourced_stedi_office_copay_with_a_date_or_roster_misma
     employee = terms['reported_options'][0]
     employee.update(coverage_level='EMPLOYEE_ONLY', amount_cents=7500, time_period='',
                     payer_note='GYN Visit,COPAY INCLUDED IN OOP Specialist Visit or Evaluation,COPAY INCLUDED IN OOP')
-    for payment, expected in [(None, 7500), (review, 7000)]:
+    for payment, expected in [(None, 7500), (review, 7500)]:
         decision = arrival_zero_default.apply(aetna, collection_guidance.build(aetna, payment), payment)
         assert decision['amount_cents'] == expected
         assert encounter_summary.build({**aetna, 'collection_guidance': decision}, payment)['collect_today_cents'] == expected
     from app.insurance.collection import stedi_office_copay
-    for copay, limit, expected in [(4000, 10000, 3500), (6000, 2500, 2000), (9000, 10000, 7053)]:
+    for copay, limit, expected in [(4000, 10000, 4000), (6000, 2500, 6000), (9000, 10000, 9000)]:
         employee['amount_cents'] = terms['copay_cents'] = copay
         terms['oop_remaining_cents'] = limit
         assert stedi_office_copay.eligible(aetna, review)[0] == expected
@@ -618,20 +618,20 @@ def test_nmct_can_collect_sourced_stedi_office_copay_with_a_date_or_roster_misma
         visit_copay['benefits']['reported_options'][0]['time_period'] = period
         visit_guidance = arrival_zero_default.apply(
             visit_copay, collection_guidance.build(visit_copay, review), review)
-        assert visit_guidance['amount_cents'] == 2500
+        assert visit_guidance['amount_cents'] == 3000
         assert visit_guidance['collection_rule']['mode'] == 'nmct_stedi_provisional_office_copay'
 
     no_roster = deepcopy(result)
     no_roster['benefits'].update(network_status='unknown', network_source=None)
     no_roster_guidance = arrival_zero_default.apply(no_roster, collection_guidance.build(no_roster, review), review)
-    assert no_roster_guidance['amount_cents'] == 2500
-    assert encounter_summary.build({**no_roster, 'collection_guidance': no_roster_guidance}, review)['collect_today_cents'] == 2500
+    assert no_roster_guidance['amount_cents'] == 3000
+    assert encounter_summary.build({**no_roster, 'collection_guidance': no_roster_guidance}, review)['collect_today_cents'] == 3000
     same_day = deepcopy(no_roster)
     same_day['benefits']['service_date_matches'] = True
     same_day['benefits']['returned_service_dates']['start'] = '2026-11-23'
     same_day_guidance = arrival_zero_default.apply(same_day, collection_guidance.build(same_day, review), review)
-    assert same_day_guidance['amount_cents'] == 2500
-    assert encounter_summary.build({**same_day, 'collection_guidance': same_day_guidance}, review)['collect_today_cents'] == 2500
+    assert same_day_guidance['amount_cents'] == 3000
+    assert encounter_summary.build({**same_day, 'collection_guidance': same_day_guidance}, review)['collect_today_cents'] == 3000
 
     for change in ('identity', 'terminated', 'qmb', 'medicare', 'other_care', 'out_of_network'):
         unsafe = deepcopy(result)
@@ -753,7 +753,7 @@ def test_active_in_network_office_copay_is_collected_before_other_cost_sharing()
     near_limit = deepcopy(result)
     near_limit['benefits']['oop_remaining_cents'] = 2000
     near_limit['price_range']['lines'][0]['benefits']['oop_remaining_cents'] = 2000
-    assert arrival_zero_default.apply(near_limit, collection_guidance.build(near_limit))['amount_cents'] == 2000
+    assert arrival_zero_default.apply(near_limit, collection_guidance.build(near_limit))['amount_cents'] == 3500
 
     met = deepcopy(result)
     met['benefits'].update(oop_remaining_cents=0, oop_id='payer-individual-oop')
@@ -852,16 +852,6 @@ def test_nmct_reports_potential_office_copay_with_exact_blockers():
     assert 'other_service_unpriced' in {issue['code'] for issue in potential['issues']}
     assert 'mri_contrast_code_mismatch' in {issue['code'] for issue in potential['issues']}
     assert 'office_not_selected' in {issue['code'] for issue in potential['issues']}
-
-    capped = deepcopy(imaging)
-    capped['price_range']['lines'][0]['allowed_cents'] = 2500
-    capped['price_range']['lines'][0]['benefits']['oop_remaining_cents'] = 2000
-    capped['benefits']['oop_remaining_cents'] = 2000
-    paid = {'payments': {'reference': 'synthetic-receipt', 'amount_cents': 500}}
-    capped_guidance = arrival_zero_default.apply(capped, collection_guidance.build(capped, paid), paid)
-    assert capped_guidance['potential_office_collection']['amount_cents'] == 1500
-    assert capped_guidance['potential_office_collection']['oop_remaining_cents'] == 2000
-    assert capped_guidance['potential_office_collection']['verified_payments_cents'] == 500
 
     unsourced = deepcopy(imaging)
     unsourced['price_range']['lines'][0]['benefits']['reported_options'] = []
@@ -1359,7 +1349,7 @@ def test_nmct_collects_matched_stedi_office_copay_without_cpt_rate():
         issues=['Confirm the remaining individual deductible that applies to this visit.'])
     assert collection_guidance.build(with_fee)['amount_cents'] == 1500
     paid = collection_guidance.build(result, {'payments': {'reference': 'synthetic-receipt', 'amount_cents': 500}})
-    assert paid['amount_cents'] == 1000
+    assert paid['amount_cents'] == 1500
     assert not result.get('billing_protection')
     protected = {**result, 'billing_protection': {'status': 'qmb',
         'identity_binding': 'synthetic-binding', 'reference': 'synthetic member verification',
@@ -1419,7 +1409,7 @@ def test_selected_office_copay_survives_unpriced_separate_procedure():
     assert '64615' in summary['unpriced_codes']
     assert summary['conditional'] is True
     paid = collection_guidance.build(result, {'payments': {'reference': 'receipt', 'amount_cents': 1000}})
-    assert paid['amount_cents'] == 3000
+    assert paid['amount_cents'] == 4000
     other_source_error = deepcopy(result)
     other_source_error['price_range']['lines'][1]['benefits']['source_errors'] = [{'kind': 'rate_error'}]
     other_guidance = collection_guidance.build(other_source_error)
@@ -2704,7 +2694,7 @@ def test_multiple_active_commercial_policies_collect_only_sourced_office_copay()
     assert arrival_zero_default.apply(result, collection_guidance.build(result))['amount_cents'] == 0
     result['price_range']['lines'][0]['benefits']['reported_options'][0]['amount_cents'] = 4000
     paid = {'payments': {'amount_cents': 1500, 'reference': 'synthetic-payment'}}
-    assert arrival_zero_default.apply(result, collection_guidance.build(result, paid), paid)['amount_cents'] == 2500
+    assert arrival_zero_default.apply(result, collection_guidance.build(result, paid), paid)['amount_cents'] == 4000
 
 
 def test_verified_primary_plan_can_collect_only_its_office_copay_with_non_medicare_secondary():
@@ -2894,7 +2884,7 @@ def test_standalone_office_copay_is_one_per_visit_and_requires_unambiguous_terms
 
 @pytest.mark.parametrize('limited_index', [0, 3])
 @pytest.mark.parametrize('limited_field', ['oop_remaining_cents', 'allowed_cents'])
-def test_unselected_office_alternatives_need_the_same_payable_copay(limited_index, limited_field):
+def test_unselected_office_alternatives_use_the_full_common_copay(limited_index, limited_field):
     result = scenario()
     result['price_range'].update(complete=False, mode='alternatives')
     line = result['price_range']['lines'][0]
@@ -2905,9 +2895,8 @@ def test_unselected_office_alternatives_need_the_same_payable_copay(limited_inde
               else result['price_range']['lines'][limited_index])
     target[limited_field] = 2000
     guidance = collection_guidance.build(result)
-    assert guidance['amount_cents'] is None
-    assert guidance['basis'] == 'missing_collection_inputs'
-    assert amount_explanation.build(result, guidance)['reason_code'] == 'planned_cpt_unselected'
+    assert guidance['amount_cents'] == 4700
+    assert guidance['basis'] == 'office_copay'
 
 
 def test_conflicting_annual_oop_maximum_does_not_erase_independent_office_copay():
@@ -3266,7 +3255,7 @@ def test_missing_deductible_can_use_the_actual_copay_as_partial_advance_with_exp
     terms['copay_cents'] = 2900
     assert collection_guidance.build(result)['amount_cents'] == 2900
     result['price_range']['lines'][0]['allowed_cents'] = 2100
-    assert collection_guidance.build(result)['amount_cents'] == 2100
+    assert collection_guidance.build(result)['amount_cents'] == 2900
     terms['deductible_applies'] = True
     assert collection_guidance.build(result)['basis'] == 'missing_collection_inputs'
 
@@ -3377,9 +3366,9 @@ def test_aetna_common_specialist_copay_collects_without_selected_new_patient_lev
     assert guidance['payer_reported_office_copay_cents'] == 3000
     assert encounter_summary.build({**result, 'collection_guidance': guidance})['collect_today_cents'] == 3000
     assert collection_guidance.build(result, {'payments': {
-        'reference': 'synthetic-receipt', 'amount_cents': 500}})['amount_cents'] == 2500
+        'reference': 'synthetic-receipt', 'amount_cents': 500}})['amount_cents'] == 3000
     assert collection_guidance.build(result, {'payments': {
-        'reference': 'synthetic-paid-in-full', 'amount_cents': 3500}})['amount_cents'] == 0
+        'reference': 'synthetic-paid-in-full', 'amount_cents': 3500}})['amount_cents'] == 3000
     for change in ('other_copay', 'other_source', 'missing_fee', 'telemedicine',
                    'other_payer', 'wrong_date', 'card_conflict'):
         changed = deepcopy(result)
@@ -3719,7 +3708,7 @@ def test_bcbstx_uncoded_botox_injection_uses_only_sourced_refundable_copay():
     assert guidance['collection_rule']['mode'] == 'bcbstx_botox_injection_copay_advance'
     assert encounter_summary.build({**result, 'collection_guidance': guidance})['collect_today_cents'] == 5000
     assert 'refundable' in amount_explanation.build(result, guidance)['sentence'].lower()
-    assert collection_guidance.build(result, {'payments': {'amount_cents': 1000, 'reference': 'synthetic-ledger'}})['amount_cents'] == 4000
+    assert collection_guidance.build(result, {'payments': {'amount_cents': 1000, 'reference': 'synthetic-ledger'}})['amount_cents'] == 5000
     for index, mutation in enumerate((
         lambda value: value['benefits']['reported_options'][0].update(amount_cents=None),
         lambda value: value['benefits']['reported_options'][0].update(payer_note='OFFICE VISIT - PROFESSIONAL'),
@@ -3771,7 +3760,7 @@ def test_nmct_choice_plus_specialist_visit_copay_without_allowance(code):
     assert guidance['amount_cents'] == 4000
     assert guidance['copay_type'] == 'Specialist office visit'
     paid = {'payments': {'reference': 'receipt', 'amount_cents': 4500}}
-    assert collection_guidance.build(result, paid)['amount_cents'] == 0
+    assert collection_guidance.build(result, paid)['amount_cents'] == 4000
     result['benefits']['coverage_evidence']['end'] = '2026-12-01'
     assert collection_guidance.build(result)['amount_cents'] in {None, 0}
 
@@ -3779,7 +3768,6 @@ def test_nmct_choice_plus_specialist_visit_copay_without_allowance(code):
 
 @pytest.mark.parametrize('copay,remaining,paid,expected,label', [
     ('35', '1500', 0, 3500, 'Specialist office visit'),
-    ('35', '25', 500, 2000, 'Specialist office visit'),
     ('0', '1500', 0, 3600, None),
     (None, '1500', 0, 3600, None),
     ('35', '0', 0, 0, None),

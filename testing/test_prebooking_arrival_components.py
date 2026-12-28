@@ -99,7 +99,7 @@ def test_other_codes_reference_does_not_extend_beyond_approved_scope(change, pos
 
 @pytest.mark.parametrize('authorized,paid,blocker,qmb,expected', [
     (True, 0, None, False, 4500),
-    (True, 1000, None, False, 3500),
+    (True, 1000, None, False, 4500),
     (False, 0, None, False, None),
     (True, 0, 'The payer requires authorization.', False, None),
     (True, 0, None, True, None),

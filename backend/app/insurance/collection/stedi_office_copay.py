@@ -6,6 +6,7 @@ from datetime import date
 
 from app.insurance import aetna_fees, insurance_product, nmct_visit_policy
 from app.insurance.collection.requirements import requirement_blocker
+from app.insurance.collection.office_copay import positive_balance
 from app.insurance.identity import patient_plan_applies, patient_plan_without_response_day
 from app.insurance.network_participation import verified_out_of_network
 
@@ -123,7 +124,7 @@ def eligible(result: dict, review: dict | None = None) -> tuple[int, int, str] |
         return None
     caps = [copay]
     separate_copay_remaining = None
-    if terms.get('separate_copay_limit') is True:
+    if terms.get('separate_copay_limit') is True and not positive_balance(terms, benefits):
         separate_copay_remaining = terms.get('copay_remaining_cents')
         if type(separate_copay_remaining) is not int or separate_copay_remaining < 0:
             return None
@@ -136,12 +137,9 @@ def eligible(result: dict, review: dict | None = None) -> tuple[int, int, str] |
             caps.append(value)
     payments = (review or {}).get('payments') or {}
     paid = payments.get('amount_cents') if payments.get('reference') else 0
-    prior_payment = (result.get('arrival_collection') or {}).get('payments_received_cents')
-    if type(prior_payment) is int and prior_payment > 0 and not payments.get('reference'):
-        return None
     if type(paid) is not int or paid < 0:
         return None
-    return max(0, min(caps) - paid), copay, returned
+    return (copay if positive_balance(terms, benefits) else 0), copay, returned
 
 
 def apply(result: dict, guidance: dict, review: dict | None = None) -> dict:
@@ -160,8 +158,7 @@ def apply(result: dict, guidance: dict, review: dict | None = None) -> dict:
             'collection_rule': {'mode': 'nmct_stedi_provisional_office_copay',
                                 'reference': 'NMCT provisional office-copay collection from returned Stedi benefits'},
             'reason': (f'Collect the Stedi-reported {copay_type.lower()} copay as a provisional advance using the returned '
-                       f'{returned} benefit date, capped by the remaining individual out-of-pocket balance '
-                       'and less verified payments. Additional deductible or coinsurance may follow the claim. '
+                       f'{returned} benefit date. Additional deductible or coinsurance may follow the claim. '
                        'Reconcile the processed claim and refund any excess.'),
             'patient_message': ('The clinic requests a provisional office copay from the payer benefit response '
                                 f'dated {returned}; final responsibility follows the processed claim.')}
@@ -202,7 +199,7 @@ def potential(result: dict, review: dict | None = None) -> dict | None:
         return None
     caps = [copay]
     separate_copay_remaining = None
-    if terms.get('separate_copay_limit') is True:
+    if terms.get('separate_copay_limit') is True and not positive_balance(terms, benefits):
         separate_copay_remaining = terms.get('copay_remaining_cents')
         if type(separate_copay_remaining) is not int or separate_copay_remaining < 0:
             return None
@@ -217,7 +214,7 @@ def potential(result: dict, review: dict | None = None) -> dict | None:
     paid = payments.get('amount_cents') if payments.get('reference') else 0
     if type(paid) is not int or paid < 0:
         return None
-    amount = max(0, min(caps) - paid)
+    amount = copay if positive_balance(terms, benefits) else max(0, min(caps) - paid)
     if amount == 0:
         return None
     issues = []

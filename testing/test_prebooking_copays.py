@@ -69,8 +69,8 @@ def test_label_follows_selected_row_only(note, code, scope):
     assert prebooking_collection._terms(terms, code).get("copay_scope") is None
 
 
-@pytest.mark.parametrize("balance,expected", [(330000, 1500), (500, 500), (0, None)])
-def test_active_commercial_policies_use_one_capped_copay(monkeypatch, balance, expected):
+@pytest.mark.parametrize("balance,expected", [(330000, 1500), (500, 1500), (0, None)])
+def test_active_commercial_policies_use_one_full_copay(monkeypatch, balance, expected):
     match, benefits, price, services = office_case()
     benefits.update(has_secondary=True, verified_commercial_secondary=True, oop_remaining_cents=balance)
     price["lines"][0]["benefits"]["oop_remaining_cents"] = balance
@@ -139,7 +139,7 @@ def test_cash_package_requires_explicit_four_area_booking(monkeypatch, reason, e
 
 
 @pytest.mark.parametrize("status,day,policy,expected", [
-    ("not_qmb", "2026-12-27", {}, 1300),
+    ("not_qmb", "2026-12-27", {}, 1500),
     ("qmb", "2026-12-27", {}, 0),
     ("not_qmb", "2026-12-26", {}, None),
     ("not_qmb", "2026-12-27", {**COPAY_POLICY, "mode": "defer_to_claim"}, 0),
@@ -175,7 +175,7 @@ def test_expired_secondary_does_not_suppress_primary_copay(monkeypatch):
     assert result["amount_cents"] == 1500
 
 
-@pytest.mark.parametrize("cap,expected", [(330000, 1300), (900, 700)])
+@pytest.mark.parametrize("cap,expected", [(330000, 1500), (900, 1500)])
 def test_visit_copay_precedes_additional_coinsurance(monkeypatch, cap, expected):
     match, benefits, price, services = office_case()
     benefits["plan_details"] = {"names": ["Commercial PPO"]}
@@ -189,7 +189,7 @@ def test_visit_copay_precedes_additional_coinsurance(monkeypatch, cap, expected)
     assert result["basis"] == "office_copay"
 
 
-@pytest.mark.parametrize("basis,expected", [("prior_contract_reference", 1500), ("clinic_contract", 900)])
+@pytest.mark.parametrize("basis,expected", [("prior_contract_reference", 1500), ("clinic_contract", 1500)])
 def test_planning_reference_does_not_override_stedi_copay(monkeypatch, basis, expected):
     match, benefits, price, services = office_case()
     benefits["plan_details"] = {"names": ["Commercial PPO"]}

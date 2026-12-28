@@ -38,18 +38,14 @@ export function cignaBtxOfficeScenario(
     Number(officeCoinsurance) !== 0 ||
     benefits.deductible_remaining_cents !== 0 ||
     benefits.oop_remaining_cents == null ||
-    benefits.oop_remaining_cents < officeCopay
+    benefits.oop_remaining_cents <= 0
   )
     return null
-  const balance = Math.max(
-    0,
-    officeCopay - (result.encounter_summary?.payments_verified_cents || 0),
-  )
   return {
     modeledAmountCents: officeCopay,
     label: 'Amount to collect at visit · refundable office advance',
-    value: money(balance),
-    detail: `Clinic-directed provisional advance: min(${money(officeCopay)} specialist office copay + $0.00 remaining deductible + 0% office coinsurance, ${money(benefits.oop_remaining_cents)} remaining out-of-pocket) = ${money(officeCopay)} before verified prior payments. This office-only advance excludes BTX injection, drug charges and separately performed E/M work. Check payer order, apply the advance to the processed claim and refund any excess.`,
+    value: money(officeCopay),
+    detail: `The payer reports ${money(benefits.oop_remaining_cents)} remaining out of pocket. Collect the full ${money(officeCopay)} specialist office copay. The office benefit has 0% coinsurance. This office-only advance excludes BTX injection, drug charges and separately performed E/M work. Check payer order, apply the advance to the processed claim and refund any excess.`,
     emphasis: true,
   }
 }

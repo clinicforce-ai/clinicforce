@@ -12,6 +12,13 @@ from app.insurance.payer_fees import payer_key
 from app.insurance.prebooking_evidence import ESTIMATION_REFERENCE_BASES
 
 
+def positive_balance(terms: dict, benefits: dict) -> bool:
+    """A positive remaining out-of-pocket maximum enables the full visit copay."""
+    balances = (terms.get('oop_remaining_cents'), benefits.get('oop_remaining_cents'))
+    known = [value for value in balances if value is not None]
+    return bool(known) and all(type(value) is int and value > 0 for value in known)
+
+
 def _prebooking_location_copay(result: dict, terms: dict, names: list[str], source: dict) -> bool:
     """An exact office POS benefit can support one independently collectible copay."""
     policy = result.get('collection_policy') or {}
@@ -100,7 +107,7 @@ def _nmct_fixed_office_copay(result: dict, benefits: dict, price: dict,
             or not (reference_only or line.get('allowed_cents') is None
                     and (line.get('rate_resolution') or {}).get('status') == 'RATE_UNAVAILABLE'
                     or type(line.get('allowed_cents')) is int
-                    and line['allowed_cents'] >= amount
+                    and line['allowed_cents'] >= 0
                     and line.get('allowed_basis') in {'payer_fee_schedule', 'clinic_contract'}
                     and (line.get('rate_resolution') or {}).get('status') == 'RESOLVED')
             or terms.get('active') is not True
@@ -112,7 +119,7 @@ def _nmct_fixed_office_copay(result: dict, benefits: dict, price: dict,
             or str(terms.get('coinsurance_percent')) not in {'0', '0.0', '0.00'}
                 and not (exact_variable and terms.get('coinsurance_percent') is None)
             or type(terms.get('oop_remaining_cents')) is not int
-            or terms['oop_remaining_cents'] < copay or terms.get('source_errors')
+            or terms['oop_remaining_cents'] <= 0 or terms.get('source_errors')
             or terms.get('oop_remaining_conflict_ids') or terms.get('unresolved_limit_ids') or terms.get('diagnosis_unverified_ids')
             or any(issue not in permitted_issues and not (result.get('prebooking') is True
                        and annual_oop_conflict_with_known_remaining(issue, terms)) for issue in line.get('issues') or [])):
@@ -253,11 +260,12 @@ def cigna_oap_televisit_office_copay(result: dict, benefits: dict, price: dict,
         return None
     amount = copays[0]['amount_cents']
     oop_remaining = benefits.get('oop_remaining_cents')
-    if type(oop_remaining) is int:
-        amount = min(amount, oop_remaining)
-    allowed = lines[0].get('allowed_cents')
-    if type(allowed) is int:
-        amount = min(amount, allowed)
+    if not positive_balance(lines[0].get('benefits') or {}, benefits):
+        if type(oop_remaining) is int:
+            amount = min(amount, oop_remaining)
+        allowed = lines[0].get('allowed_cents')
+        if type(allowed) is int:
+            amount = min(amount, allowed)
     guidance['payer_reported_office_copay_cents'] = copays[0]['amount_cents']
     assumptions.append('The current payer response reports one in-network specialist office copay, $0 office deductible and 0% office coinsurance. A separately listed contracted-vendor telehealth benefit does not apply to this regular-provider visit. Final responsibility follows the claim.')
     guidance.update(status='estimated', basis='office_copay',
@@ -289,7 +297,7 @@ def office_copay_amount(result: dict, benefits: dict, price: dict, lines: list[d
                     and (t.get('deductible_applies') is not True or t.get('deductible_remaining_cents') == 0)
                     and (benefits.get('network_status') != 'out_of_network' or
                          t.get('deductible_applies') is False or t.get('deductible_remaining_cents') == 0)
-                    and (not t.get('separate_copay_limit') or t.get('copay_remaining_cents') is not None)
+                    and (not t.get('separate_copay_limit') or t.get('copay_remaining_cents') is not None or positive_balance(t, benefits))
                     and t.get('coinsurance_percent') in {None, '0', '0.0', '0.00'}
                     and t.get('cost_share') not in {'coinsurance', 'cumulative'}
                     and not any(not annual_oop_conflict_with_known_remaining(r, t)
@@ -299,6 +307,9 @@ def office_copay_amount(result: dict, benefits: dict, price: dict, lines: list[d
             and len({t['copay_cents'] for t in terms}) == 1):
         payable = set()
         for line, terms_for_line in zip(office, terms):
+            if positive_balance(terms_for_line, benefits):
+                payable.add(terms_for_line['copay_cents'])
+                continue
             cap = (terms_for_line.get('copay_remaining_cents') if terms_for_line.get('separate_copay_limit')
                    else terms_for_line.get('oop_remaining_cents'))
             allowed = line.get('allowed_cents')
@@ -315,7 +326,7 @@ def office_copay_amount(result: dict, benefits: dict, price: dict, lines: list[d
                            for t in terms))
         if not oop_met and any(t.get('deductible_remaining_cents') != 0 and t.get('deductible_applies') is not False for t in terms):
             assumptions.append('The payer returned a fixed office copay but did not establish whether the deductible applies to it. This advance includes the copay only; additional deductible responsibility may follow the claim.')
-        if any(t.get('separate_copay_limit') for t in terms):
+        if any(t.get('separate_copay_limit') and not positive_balance(t, benefits) for t in terms):
             assumptions.append('The payer reports a separate remaining copay maximum. The office copay uses that balance, while the general out-of-pocket balance remains separate.')
         if any(not t.get('copay_period') for t in terms):
             assumptions.append('The payer did not specify a copay period. This advance applies one copay to the single office consultation.')
@@ -377,9 +388,9 @@ def cigna_refundable_office_copay(result: dict, benefits: dict, price: dict,
             or terms.get('copay_period') not in {'', 'VISIT', '27', 'DAY', '7'}
             or terms.get('deductible_applies') is True and terms.get('deductible_remaining_cents') != 0
             or terms.get('coinsurance_percent') not in {None, '0', '0.0', '0.00'}
-            or terms.get('oop_remaining_cents') is not None and terms['oop_remaining_cents'] < copay
-            or benefits.get('oop_remaining_cents') is not None and benefits['oop_remaining_cents'] < copay
-            or lines[0].get('allowed_cents') is not None and lines[0]['allowed_cents'] < copay
+            or terms.get('oop_remaining_cents') is not None and terms['oop_remaining_cents'] <= 0
+            or benefits.get('oop_remaining_cents') is not None and benefits['oop_remaining_cents'] <= 0
+            or not positive_balance(terms, benefits) and lines[0].get('allowed_cents') is not None and lines[0]['allowed_cents'] < copay
             or any(row.get('kind') == 'out_of_pocket' and row.get('amount_cents') == 0
                    and row.get('service_type_code') == '30' and row.get('time_period') in {'REMAINING', '29'}
                    and row.get('network') in {'IN_NETWORK', 'Y'}
@@ -491,8 +502,8 @@ def diagnostic_day_copay_amount(price: dict, lines: list[dict], guidance: dict,
     amount = min(next(iter(amounts)), encounter_upper)
     known_caps = proven_caps if prospective else [term['oop_remaining_cents'] for term in terms
                   if type(term.get('oop_remaining_cents')) is int]
-    if known_caps:
-        amount = min(amount, *known_caps)
+    if known_caps and min(known_caps) > 0:
+        amount = next(iter(amounts))
     assumptions.append('NMCT applies one diagnostic-medical copay to the visit. Deductible applicability and the final patient share remain unresolved; additional responsibility may follow the claim.' if nmct_visit else
                        'The payer reported one diagnostic-medical copay per day. Deductible applicability and the final patient share remain unresolved; additional responsibility may follow the claim.')
     guidance.update(status='estimated', basis='diagnostic_day_copay',

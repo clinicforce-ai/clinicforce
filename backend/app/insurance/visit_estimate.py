@@ -9,6 +9,7 @@ from datetime import date, datetime
 
 from app.insurance import commercial, cpt_rules, identity
 from app.insurance.network_participation import verified_in_network
+from app.insurance.collection.office_copay import positive_balance
 from app.insurance.pricing.visit import _workflow_condition, service_type, review_valid, resolve_requirements, price_lines
 
 
@@ -167,7 +168,7 @@ def arrival_collection(price: dict, benefits: dict, review: dict) -> dict:
                 and terms.get('cost_share') == 'copay' and terms.get('deductible_applies') is False
                 and terms.get('copay_period') in {'VISIT', '27', 'DAY', '7', 'EPISODE'}
                 and terms.get('copay_cents') is not None and terms.get('oop_remaining_cents') is not None):
-            result['verified_copay_cents'] = min(terms['copay_cents'], terms['oop_remaining_cents'])
+            result['verified_copay_cents'] = terms['copay_cents'] if positive_balance(terms, benefits) else 0
     if not price.get('complete') and result['verified_copay_cents'] is None:
         return result
     payments = review.get('payments') or {}
@@ -176,13 +177,14 @@ def arrival_collection(price: dict, benefits: dict, review: dict) -> dict:
               else result['estimated_cents'])
     if payments.get('reference'):
         result['payments_received_cents'] = payments['amount_cents']
-        amount = max(0, amount - payments['amount_cents'])
+        if not result['verified_copay_cents']:
+            amount = max(0, amount - payments['amount_cents'])
     result.update(amount_cents=amount, status='estimate', reason=(
         'Copay, applicable deductible and coinsurance for this visit, less verified payments. Prior balances and non-covered charges are not included unless separately verified.' if payments.get('reference') else
         'Copay, applicable deductible and coinsurance for this visit, before payments or credits. Check the clinic ledger for prior balances and amounts already collected; those values were not returned.'))
     if result['verified_copay_cents'] is not None:
         result.update(status='copay_only', basis='office_copay', reason='Only the verified office copay is included. Additional deductible and coinsurance remain for estimation or post-adjudication billing. ' +
-                      ('Verified payments have been subtracted.' if payments.get('reference') else 'Before payments or credits; check the clinic ledger.'))
+                      'Check the clinic ledger before charging.')
     return result
 
 

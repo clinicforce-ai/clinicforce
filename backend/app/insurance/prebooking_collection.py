@@ -145,7 +145,7 @@ def _prospective_collection(practice_id: str, payer_id: str, benefits: dict, com
         payment = (review or {}).get("payments") or {}
         paid = payment.get("amount_cents") if payment.get("reference") else 0
         if type(paid) is int and paid >= 0:
-            missing["_evidence_advance"] = {"amount_cents": max(0, diagnostic_amount - paid),
+            missing["_evidence_advance"] = {"amount_cents": diagnostic_amount,
                 "method": "diagnostic_day_copay", "evidence_ids": [(diagnostic_rows[0].get("benefits") or {}).get("copay_id")]}
     diagnostic_copay_candidate = diagnostic_copay_candidate and policy.get("mode") in {
         "collect_verified_copay", "collect_supported_advance"}
@@ -224,7 +224,8 @@ def _prospective_collection(practice_id: str, payer_id: str, benefits: dict, com
                         "_invariant_share_cents": 0,
                         "reason": "Every applicable office benefit reports zero copay, deductible and coinsurance."}
             if floor > 0:
-                return {"amount_cents": max(0, floor - paid), "basis": "office_copay", "components": None,
+                office_terms = price["lines"][0].get("benefits") or {}
+                return {"amount_cents": floor if type(office_terms.get("oop_remaining_cents")) is int and office_terms["oop_remaining_cents"] > 0 else max(0, floor - paid), "basis": "office_copay", "components": None,
                         "reason": "The smallest independently supported office copay is collected once. "
                                   "Reconcile any difference between the reported office and specialty terms after claim processing."}
     components = summary.get("components") or {}

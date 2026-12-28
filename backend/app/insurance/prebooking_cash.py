@@ -369,11 +369,11 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
                        "percentage_reference_floor": "Collect the conservative coinsurance estimate using the sourced amounts for the selected services"}
             from app.insurance import prebooking_knowledge
             blue_cross_member_share = prebooking_knowledge.nmct_blue_cross_member_share(payer, practice_id, result.get("network_status"))
-            if (type(advance) is int and 0 <= advance <= reference_total and method in reasons
+            if (type(advance) is int and 0 <= advance and (advance <= reference_total or method == "diagnostic_day_copay") and method in reasons
                     and (not blue_cross_member_share or method == "diagnostic_day_copay")):
                 basis = "diagnostic_day_copay" if blue_cross_member_share else "refundable_reference_advance"
-                reason = ("Collect one independently supported diagnostic copay, less verified prior payments. Reconcile the remaining share after claim processing."
-                          if blue_cross_member_share else f"{reasons[method]}, less verified prior payments, as a refundable advance. Apply it to the processed claim and refund any excess.")
+                reason = ("Collect one independently supported diagnostic copay, in full. Reconcile the remaining share after claim processing."
+                          if method == "diagnostic_day_copay" else f"{reasons[method]}, less verified prior payments, as a refundable advance. Apply it to the processed claim and refund any excess.")
                 collection.update(amount_cents=advance, basis=basis, components=None, reason=reason)
                 collection_event("prebooking_arrival_rule", stage="prebooking", source="clinic_policy", outcome="accepted",
                     reason_code=method, amount_cents=advance, evidence_paths=advance_proof.get("evidence_ids") or [])

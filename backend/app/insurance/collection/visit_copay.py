@@ -8,7 +8,6 @@ from app.insurance.benefit_review import selected_service_blocker
 from app.insurance.collection.requirements import requirement_blocker
 from app.insurance.identity import patient_benefits_bound
 from app.insurance.network_participation import verified_in_network
-from app.insurance.prebooking_evidence import ESTIMATION_REFERENCE_BASES
 
 
 BASIS = 'visit_copay_advance'
@@ -45,7 +44,7 @@ def quote(result: dict, review: dict | None = None, *, clinic_visit_rule: bool =
             or coverage.get('end') and coverage['end'] < day
             or any(benefits.get(key) for key in ('network_conflict', 'coverage_status_conflict',
                 'coverage_dates_invalid', 'historical_only', 'source_errors', 'has_secondary',
-                'original_medicare', 'oop_remaining_conflict_ids', 'separate_copay_limit'))
+                'original_medicare', 'oop_remaining_conflict_ids'))
             or benefits.get('qmb_status') == 'protected'
             or (result.get('billing_protection') or {}).get('status') == 'qmb'
             or insurance_product.classify(plan.get('names')) != 'commercial'
@@ -67,7 +66,7 @@ def quote(result: dict, review: dict | None = None, *, clinic_visit_rule: bool =
         value = terms.get('copay_cents')
         if (type(value) is int and value > 0 and terms.get('copay_period') in periods
                 and terms.get('copay_id') and not terms.get('diagnosis_unverified_ids')
-                and not terms.get('unresolved_limit_ids') and not terms.get('separate_copay_limit')
+                and not terms.get('unresolved_limit_ids')
                 and not line.get('conditions')):
             selected.extend(row for row in terms.get('reported_options') or []
                             if row.get('id') == terms['copay_id'] and row.get('amount_cents') == value)
@@ -93,32 +92,23 @@ def quote(result: dict, review: dict | None = None, *, clinic_visit_rule: bool =
     copay = amounts.pop()
     if type(copay) is not int or not 0 < copay <= 100_000:
         return None
-    # A known remaining limit is needed even if the proposed procedure fee is missing.
-    remaining = benefits.get('oop_remaining_cents')
-    if prospective and remaining is None:
-        remaining = lines[0]['benefits'].get('oop_remaining_cents')
-    if type(remaining) is not int or remaining < 0:
-        return None
-    caps = [copay, remaining]
-    if type(benefits.get('family_oop_remaining_cents')) is int:
-        caps.append(benefits['family_oop_remaining_cents'])
-    # A separately selected E/M charge can be capped by its verified allowance.
+    applicable_ids = {row.get('id') for row in applicable}
+    balances = [benefits.get('oop_remaining_cents')]
     for line in lines:
         terms = line.get('benefits') or {}
-        if terms.get('copay_id') in {row.get('id') for row in applicable}:
-            if type(terms.get('oop_remaining_cents')) is int:
-                caps.append(terms['oop_remaining_cents'])
-            if (type(line.get('allowed_cents')) is int
-                    and not (prospective and line.get('allowed_basis') in ESTIMATION_REFERENCE_BASES)):
-                caps.append(line['allowed_cents'])
+        if terms.get('copay_id') in applicable_ids:
+            balances.append(terms.get('oop_remaining_cents'))
+    known = [balance for balance in balances if balance is not None]
+    if not known or any(type(balance) is not int or balance < 0 for balance in known):
+        return None
     payments = (review or {}).get('payments') or {}
     paid = payments.get('amount_cents') if payments.get('reference') else (result.get('arrival_collection') or {}).get('payments_received_cents', 0)
     if paid is None:
         paid = 0
-    if type(paid) is not int or paid < 0 or min(caps) < 0:
+    if type(paid) is not int or paid < 0:
         return None
     labels = {nmct_visit_policy.copay_row_type(row) for row in applicable}
-    return {'amount_cents': max(0, min(caps) - paid), 'copay_cents': copay,
+    return {'amount_cents': 0 if 0 in known else copay, 'copay_cents': copay,
             'copay_type': labels.pop() if len(labels) == 1 else 'Visit',
             'evidence_ids': sorted({row['id'] for row in applicable if row.get('id')}),
             'payments_cents': paid, 'scope': 'selected_service' if selected else 'office_encounter'}
@@ -137,8 +127,7 @@ def apply(result: dict, guidance: dict, review: dict | None) -> dict:
                'basis': BASIS, 'visit_copay_evidence': decision, 'copay_type': decision['copay_type'],
                'payer_reported_office_copay_cents': decision['copay_cents'],
                'collection_rule': {'mode': BASIS, 'reference': 'NMCT positive visit copay collection policy'},
-               'reason': ('Collect the payer-reported visit copay once as a refundable advance, capped by '
-                          'applicable remaining limits and reduced by recorded payments. The proposed CPT '
+               'reason': ('Collect the full payer-reported visit copay once as a refundable advance. The proposed CPT '
                           'cost sharing is calculated separately. Apply the advance to the processed claim and refund any excess.'),
                'patient_message': 'The visit copay is a provisional advance. Final responsibility follows the services actually performed and the processed claim.'}
     for key in ('policy_setup_required', 'positive_advance_policy_missing', 'range_min_cents', 'range_max_cents',

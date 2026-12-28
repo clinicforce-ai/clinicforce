@@ -32,12 +32,12 @@ def common_aetna_office_copay(result: dict, benefits: dict, price: dict,
                 or line.get('conditions') or line.get('allowed_basis') != 'aetna_fee_schedule'
                 or (line.get('rate_resolution') or {}).get('status') != 'RESOLVED'
                 or type(line.get('allowed_cents')) is not int
-                or type(copay) is not int or copay <= 0 or line['allowed_cents'] < copay
+                or type(copay) is not int or copay <= 0
                 or terms.get('active') is not True or not terms.get('copay_id')
                 or terms.get('deductible_applies') is not False
                 or str(terms.get('coinsurance_percent')) not in {'0', '0.0', '0.00'}
                 or type(terms.get('oop_remaining_cents')) is not int
-                or terms['oop_remaining_cents'] < copay or len(source) != 1):
+                or terms['oop_remaining_cents'] <= 0 or len(source) != 1):
             return False
         row = source[0]
         if (row.get('amount_cents') != copay or row.get('service_type_code') != '98'
@@ -51,7 +51,7 @@ def common_aetna_office_copay(result: dict, benefits: dict, price: dict,
         copays.add(copay)
         source_ids.add(row['id'])
     return (len(copays) == len(source_ids) == 1
-            and price.get('patient_min_cents') == price.get('patient_max_cents') == next(iter(copays)))
+            and price.get('patient_min_cents') == price.get('patient_max_cents'))
 
 
 def stamp_common_aetna_office_copay(guidance: dict, lines: list[dict]) -> None:

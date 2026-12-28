@@ -49,12 +49,11 @@ export function pendingBluecardOfficeCopay(
     (terms.coinsurance_percent != null && Number(terms.coinsurance_percent) !== 0) ||
     !Number.isInteger(copay) ||
     copay! <= 0 ||
-    (terms.separate_copay_limit
-      ? terms.copay_remaining_cents == null || terms.copay_remaining_cents < copay!
-      : terms.oop_remaining_cents == null || terms.oop_remaining_cents < copay!)
+    terms.oop_remaining_cents == null ||
+    terms.oop_remaining_cents <= 0
   )
     return null
-  return Math.max(0, copay! - (result.encounter_summary?.payments_verified_cents || 0))
+  return copay!
 }
 
 export function pendingCignaOfficeCopay(
@@ -95,13 +94,9 @@ export function pendingCignaOfficeCopay(
       officeLine.benefits?.deductible_remaining_cents === 0) &&
     [undefined, null, '0', '0.0', '0.00'].includes(officeLine.benefits?.coinsurance_percent) &&
     (officeLine.benefits?.oop_remaining_cents == null ||
-      officeLine.benefits.oop_remaining_cents >= officeLine.benefits.copay_cents!) &&
+      officeLine.benefits.oop_remaining_cents > 0) &&
     Number.isInteger(officeLine.benefits?.copay_cents) &&
     officeLine.benefits!.copay_cents! > 0
-    ? Math.max(
-        0,
-        officeLine.benefits.copay_cents! -
-          Math.max(0, result.encounter_summary?.payments_verified_cents || 0),
-      )
+    ? officeLine.benefits.copay_cents!
     : null
 }
