@@ -379,3 +379,17 @@ def test_prebooking_reuses_scoped_office_receipt_only_for_the_same_visit(monkeyp
         check.assert_not_awaited()
     else:
         assert result['outcome'] == 'missing'
+
+
+@pytest.mark.parametrize('state,accepted', [('TX', True), ('NY', False)])
+def test_returned_address_change_requires_exact_member_and_same_city_and_state(state, accepted):
+    original = copy.deepcopy(BODY)
+    original['subscriber'].update(gender='F', address={'state': 'TX', 'city': 'Example', 'addressLine1': '1 Main'})
+    reply = copy.deepcopy(response('ec_office'))
+    reply['subscriber'].update(gender='F', address={'state': state, 'city': 'Example', 'addressLine1': '2 Main'})
+    reply['plans'] = [{'name': 'Example PPO', 'benefits': {'statuses': [
+        {'service': {'system': 'STC', 'value': '30'}, 'status': 'ACTIVE_COVERAGE'}]}}]
+    assert lookup._corroborated_office_receipt(original, reply, DAY) is accepted
+    assert bool(reply.get('_prebooking_registration_address_changed')) is accepted
+    reply['subscriber']['dateOfBirth'] = '1981-01-01'
+    assert not lookup._corroborated_office_receipt(original, reply, DAY)

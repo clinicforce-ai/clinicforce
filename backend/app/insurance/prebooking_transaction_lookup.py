@@ -168,10 +168,10 @@ async def retained_exact(client, body: dict, *, day: str, aliases: dict | None =
                 if ((payload.get('provider') or {}).get('npi') not in (None, provider)
                         or not prebooking_271.raw_provider_npis(payload) <= {provider}):
                     return None
-                if exact and planned_visit and planned_visit.get('office_only'):
-                    if not _corroborated_office_receipt(original_scope, payload, day):
-                        continue
                 bound = {**payload, 'id': receipt}
+                if exact and planned_visit and planned_visit.get('office_only'):
+                    if not _corroborated_office_receipt(original_scope, bound, day):
+                        continue
                 if exact:
                     matched.append(bound)
                 if general:
@@ -204,9 +204,19 @@ def _corroborated_office_receipt(original: dict, payload: dict, day: str) -> boo
     details = {'member_id': subscriber.get('memberId'), 'birth_date': identity.birth_date(subscriber.get('dateOfBirth')),
                'given_name': name.get('firstName'), 'family_name': name.get('lastName'), 'relationship': 'self'}
     if (not details['birth_date'] or payload.get('dependent') or not prebooking.matches_identity(payload, details)
-            or 'gender' in subscriber and subscriber['gender'] != returned.get('gender')
-            or 'address' in subscriber and not _matching_address(subscriber['address'], returned.get('address'))):
+            or 'gender' in subscriber and subscriber['gender'] != returned.get('gender')):
         return False
+    if 'address' in subscriber and not _matching_address(subscriber['address'], returned.get('address')):
+        # The payer can return a newer street address for the same subscriber.
+        # Preserve the difference, but do not cross states or infer plan scope.
+        address = subscriber['address']
+        current = returned.get('address')
+        if (not isinstance(address, dict) or not isinstance(current, dict)
+                or not address.get('state') or identity.normalized(address['state']) != identity.normalized(current.get('state'))
+                or not address.get('city') or identity.normalized(address['city']) != identity.normalized(current.get('city'))
+                or not subscriber.get('gender') or not address.get('addressLine1') or not current.get('addressLine1')):
+            return False
+        payload['_prebooking_registration_address_changed'] = True
     return prebooking.evaluate(payload, details, day)['status'] in {'active_today', 'inactive_today'}
 
 
