@@ -353,7 +353,7 @@ def _hets_suffix_scope(source: dict, scope: dict, primary: dict, npi: str, day: 
 
 async def verify_medicare_protection(client, payload: dict, details: dict, context: dict,
                                      day: str, inquiry_date: str | None, ids: list[str],
-                                     *, verified_member: str | None = None) -> dict | None:
+                                     *, verified_member: str | None = None, retained_only: bool = False) -> dict | None:
     """Use HETS entitlement and dated QMB enrollment as a protection check.
 
     A Medicare Advantage payer's member-bound MBI can establish the beneficiary
@@ -437,6 +437,8 @@ async def verify_medicare_protection(client, payload: dict, details: dict, conte
                          outcome="unconfirmed", count=len(proofs))
         return {"status": "unconfirmed"}
 
+    if retained_only:
+        return None
     provider, reply = await prebooking_recovery.general_check(client, scope, route, context.get("rendering_npi"),
         npi, settings.api_key, inquiry_date, ids, retained_lookup=False)
     if reply.get("outcome") != "complete" or provider.get("npi") != npi:

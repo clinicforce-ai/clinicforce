@@ -4,7 +4,6 @@ import type { CommercialEstimateModel } from './useCommercialEstimateModel'
 import InsuranceCards from '../insurance-card/InsuranceCards'
 import { ApplicableBenefits, AppointmentNotes } from './EstimatePanels'
 import { memberSource, visitDate } from './format'
-import BillingProtectionEntry from './BillingProtectionEntry'
 
 const identityFieldLabels: Record<string, string> = {
   first_name: 'patient first name',
@@ -32,9 +31,6 @@ export default function PatientPolicy({
     payerSubscriber,
     payerPatient,
     policyDates,
-    session,
-    busy,
-    saveReview,
   } = model
   const [cardNotice, setCardNotice] = useState('')
   const mismatchFields = [
@@ -280,12 +276,15 @@ export default function PatientPolicy({
           </p>
         )}
       </section>
-      {!readOnly &&
-        session?.role === 'admin' &&
-        result.plan_details?.stedi.names?.length === 1 &&
-        /\b(?:rppo|lppo|regional ppo|local ppo)\b/i.test(result.plan_details.stedi.names[0]) && (
-          <BillingProtectionEntry result={result} busy={!!busy} save={saveReview} />
-        )}
+      {result.billing_protection?.source && (
+        <p className="visit-muted">
+          {result.billing_protection.source} reported{' '}
+          {result.billing_protection.status === 'qmb'
+            ? 'QMB billing protection'
+            : 'no QMB protection'}{' '}
+          for this visit.
+        </p>
+      )}
       <ApplicableBenefits result={result} readOnly={readOnly} />
       <AppointmentNotes result={result} />
     </>

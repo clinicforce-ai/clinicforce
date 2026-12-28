@@ -65,6 +65,7 @@ export type CommercialCardCheck = {
 }
 
 export type BillingProtection = {
+  source?: 'CMS HETS' | 'Stedi'
   status?: 'qmb' | 'not_qmb'
   reference?: string
   verified_at?: string

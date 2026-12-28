@@ -320,6 +320,12 @@ def _recheck_saved_payer_allowance(result: dict, case: dict, practice_id: str) -
 def _previsit_result(case: dict, practice_id: str | None = None) -> dict:
     case = office_locations.apply_saved_office(case, practice_id or '')
     result = {**_api.deepcopy(case['previsit_context']['result']), 'eligibility_request_state': (case.get('previsit') or {}).get('request_state')}
+    if (result.get('billing_protection') or {}).get('source') in {'CMS HETS', 'Stedi'}:
+        from .commercial_previsit_protection import bound_protection
+        context = case['previsit_context']
+        plan = (result.get('plan_details') or {}).get('stedi') or {}
+        result['billing_protection'] = bound_protection(
+            result, result['billing_protection'], plan, context.get('payer_id'))
     restore_saved_cms_ip_rejection(result, case)
     refresh_saved_expired_inactive_coverage(result, case)
     upgrade_saved_post_botox_followup(result, case)
