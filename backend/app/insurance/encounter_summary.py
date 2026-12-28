@@ -284,7 +284,9 @@ def build(result: dict, review: dict | None = None) -> dict:
         components = dict.fromkeys(components)
         coinsurance_base = coinsurance_percent = None
     later = max(0, minimum - paid - collect) if complete and not price.get('conditional') and minimum == maximum and paid is not None and collect is not None else None
+    estimate = result.get('visit_fee_estimate') if not cash and not unsupported_insurance and not integrity_error else None
     return {'collect_today_cents': collect, 'estimated_total_patient_min_cents': minimum,
+            'conditional_balance_cents': estimate['remaining_cents'] if estimate else None,
             'estimated_total_patient_max_cents': maximum, 'estimated_later_balance_cents': later,
             'payments_verified_cents': paid, 'components': components,
             'coinsurance_base_cents': coinsurance_base, 'coinsurance_percent': coinsurance_percent,

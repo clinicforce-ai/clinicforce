@@ -93,11 +93,19 @@ planning.emg_fee_estimate = {
   ],
   fee_cents: 19429, coinsurance_cents: 3886, date_unconfirmed: true, oop_unconfirmed: true,
 }
+planning.visit_fee_estimate = { ...planning.emg_fee_estimate, patient_share_cents: 3886,
+  remaining_cents: 3886, payments_cents: 0, oop_reduction_cents: 0 }
 const planningHtml = renderToStaticMarkup(React.createElement(CommercialCostBreakdown, {
   result: planning, model: { ...model, supportedAmount: true, amountText: '$0.00', provisionalAmount: null },
 }))
 for (const expected of ['20% × $105.11 = $21.02', '20% × $89.18 = $17.84', '$38.86 before out-of-pocket limits',
-  'BCBSTX clinic reference', 'UHC clinic schedule', 'UHC did not confirm the visit date', '$0.00']) {
+  'BCBSTX clinic reference', 'UHC clinic schedule', 'UnitedHealthcare did not confirm the visit date', '$0.00']) {
   assert.ok(planningHtml.includes(expected), `Missing ${expected}`)
 }
 assert.doesNotMatch(planningHtml, /dollar amount pending|Allowed amount unavailable/)
+
+const { earlyArrival } = await load('../frontend/src/features/commercial-estimate/EarlyArrival.tsx')
+const headline = renderToStaticMarkup(earlyArrival(planning, { ...model, supportedAmount: true }))
+assert.match(headline, /Estimated patient share/)
+assert.match(headline, /<strong role="status">\$38.86<\/strong>/)
+assert.match(headline, /Due at check-in \$0.00/)

@@ -425,3 +425,23 @@ export type VisitServicePlan = {
   recommended_units?: Record<string, number>
   llm_replan_required?: boolean
 }
+
+export type VisitFeeEstimate = {
+  lines: {
+    id: string
+    code: string
+    units: number
+    source: string
+    fee_cents: number
+    percent: string
+    coinsurance_cents: number
+  }[]
+  fee_cents: number
+  coinsurance_cents: number
+  patient_share_cents: number
+  payments_cents: number
+  remaining_cents: number
+  oop_reduction_cents: number
+  date_unconfirmed: boolean
+  oop_unconfirmed: boolean
+}

@@ -17,6 +17,7 @@ import type {
   AetnaDiagnosticReference,
   AetnaOfficePlanning,
   VisitCode,
+  VisitFeeEstimate,
   VisitServicePlan,
   VisitPricedLine,
   UhcBiopsyCollectionTarget,
@@ -41,21 +42,8 @@ export type PrevisitEstimate = {
   requested_service_types?: string[]
   separate_em_planned?: boolean
   combined_emg_plan?: CombinedEmgPlan | null
-  emg_fee_estimate?: {
-    lines: {
-      id: string
-      code: string
-      units: number
-      source: string
-      fee_cents: number
-      percent: string
-      coinsurance_cents: number
-    }[]
-    fee_cents: number
-    coinsurance_cents: number
-    date_unconfirmed: boolean
-    oop_unconfirmed: boolean
-  }
+  emg_fee_estimate?: PrevisitEstimate['visit_fee_estimate']
+  visit_fee_estimate?: VisitFeeEstimate
   botox_review?: BotoxReview
   botox_preview?: BotoxPreview | null
   billing_protection?: BillingProtection
@@ -133,6 +121,7 @@ export type PrevisitEstimate = {
   collection_guidance?: CollectionGuidance
   encounter_summary?: {
     collect_today_cents: number | null
+    conditional_balance_cents?: number | null
     estimated_total_patient_min_cents: number | null
     estimated_total_patient_max_cents: number | null
     estimated_later_balance_cents: number | null
