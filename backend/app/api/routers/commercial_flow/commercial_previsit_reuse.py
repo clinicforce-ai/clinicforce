@@ -263,9 +263,9 @@ async def reuse_previsit_case(api: ModuleType, *, case: dict, result: dict,
             zone = api.ZoneInfo(api.os.getenv("COMMERCIAL_PRACTICE_TIMEZONE", "America/New_York"))
             today = api.datetime.now(zone).date().isoformat()
             checked = checked_at.astimezone(zone).date().isoformat()
-            if inputs['service_date'] <= today:
+            dates = benefits.get('returned_service_dates') or {}
+            if not dates.get('start') or inputs['service_date'] <= today:
                 fresh = False
-                dates = benefits.get('returned_service_dates') or {}
                 if (checked == today == inputs['service_date'] and same_services
                         and dates.get('start') and (dates.get('end') or dates['start']) < today
                         and case.get('previsit_context')):
