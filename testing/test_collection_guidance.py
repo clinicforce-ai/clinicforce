@@ -578,6 +578,39 @@ def test_nmct_can_collect_sourced_stedi_office_copay_with_a_date_or_roster_misma
     assert summary['collect_today_cents'] == 2500
     assert summary['complete'] is False
 
+    aetna = deepcopy(result)
+    aetna['identity'].update(status='matched', payer_self_subscriber=True)
+    aetna.update(service_selection_status='preview', service_plan={'recommended_ids': ['office']})
+    aetna['codes'][0]['code'] = '99213'
+    office = aetna['price_range']['lines'][0]
+    office.update(code='99213', allowed_cents=7553, allowed_basis='aetna_fee_schedule')
+    terms = office['benefits']
+    terms.update(copay_cents=7500, oop_remaining_cents=55375, copay_period='',
+                 service_date_matches=False, review_reasons=[
+                     'Payer evidence covers a different service date.',
+                     'Confirm whether authorization applies to this service and, if required, that it is approved.',
+                     "Confirm the plan's referral requirement and, if required, that a referral is on file."])
+    employee = terms['reported_options'][0]
+    employee.update(coverage_level='EMPLOYEE_ONLY', amount_cents=7500, time_period='',
+                    payer_note='GYN Visit,COPAY INCLUDED IN OOP Specialist Visit or Evaluation,COPAY INCLUDED IN OOP')
+    for payment, expected in [(None, 7500), (review, 7000)]:
+        decision = arrival_zero_default.apply(aetna, collection_guidance.build(aetna, payment), payment)
+        assert decision['amount_cents'] == expected
+        assert encounter_summary.build({**aetna, 'collection_guidance': decision}, payment)['collect_today_cents'] == expected
+    from app.insurance.collection import stedi_office_copay
+    for copay, limit, expected in [(4000, 10000, 3500), (6000, 2500, 2000), (9000, 10000, 7053)]:
+        employee['amount_cents'] = terms['copay_cents'] = copay
+        terms['oop_remaining_cents'] = limit
+        assert stedi_office_copay.eligible(aetna, review)[0] == expected
+    aetna['identity']['payer_self_subscriber'] = False
+    assert stedi_office_copay.eligible(aetna) is None
+    aetna['identity']['payer_self_subscriber'] = True
+    employee['places_of_service'] = []
+    assert stedi_office_copay.eligible(aetna) is None
+    employee['places_of_service'] = ['11']
+    terms['requirements']['authorization']['status'] = 'denied'
+    assert stedi_office_copay.eligible(aetna) is None
+
     for period in ('', 'SERVICE'):
         visit_copay = deepcopy(result)
         visit_copay['price_range']['lines'][0]['benefits']['copay_period'] = period
@@ -618,6 +651,28 @@ def test_nmct_can_collect_sourced_stedi_office_copay_with_a_date_or_roster_misma
         blocked = arrival_zero_default.apply(unsafe, collection_guidance.build(unsafe, review), review)
         assert blocked['amount_cents'] is None, change
         assert (blocked.get('collection_rule') or {}).get('mode') != 'nmct_stedi_provisional_office_copay', change
+
+
+def test_saved_employee_copay_requires_verified_subscriber_binding():
+    from app.api.routers.commercial_flow.commercial_previsit_saved_identity import restore_aetna_subscriber_scope
+
+    case = {'previsit_raw_object_key': 'saved', 'previsit_raw_sha256': 'digest',
+            'previsit_context': {'inputs': {}, 'source': {'coverage_id': 'policy'}}}
+    payload = {'subscriber': {'firstName': 'Sam', 'lastName': 'Example', 'memberId': 'ABC123'}}
+    terms = {'copay_id': 'specialist', 'reported_options': [
+        {'id': 'specialist', 'coverage_level': 'EMPLOYEE_ONLY'}]}
+    result = {'payer': 'Aetna', 'price_range': {'lines': [{'benefits': terms}]},
+              'identity': identity.stedi_response_identity(payload, {'coverage_id': 'policy'})}
+    result['identity'].pop('payer_self_subscriber')
+    with patch.object(api.object_store, 'verified_json', return_value=None) as read:
+        restore_aetna_subscriber_scope(result, case)
+        assert 'payer_self_subscriber' not in result['identity']
+        read.return_value = {**payload, 'dependent': {'firstName': 'Alex', 'lastName': 'Example'}}
+        restore_aetna_subscriber_scope(result, case)
+        assert 'payer_self_subscriber' not in result['identity']
+        read.return_value = payload
+        restore_aetna_subscriber_scope(result, case)
+        assert result['identity']['payer_self_subscriber'] is True
 
 
 def test_umr_choice_plus_specialist_row_supports_card_matched_advance():

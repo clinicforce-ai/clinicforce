@@ -4,6 +4,7 @@ import type { CostBreakdownRow } from '../insurance-estimate/CostBreakdownTable'
 import type { CommercialEstimateModel } from './useCommercialEstimateModel'
 import { visitDate } from './format'
 import { aetnaAssumedArrivalAmount } from './aetnaAssumedArrivalAmount'
+import { stediOfficeAdvance } from './arrivalEvidence'
 import { commercialVisitReason } from './commercialCptRows'
 import { suggestedDiagnosisRows } from './suggestedDiagnosisRows'
 
@@ -59,7 +60,7 @@ export function referenceCoverageRow(
       : result.collection_guidance?.collection_rule?.mode === 'aetna_office_individual_oop_deferral'
         ? `Aetna office benefits used for the $0 check-in calculation · Visit ${requestedDate}; payer response ${benefits?.returned_service_dates?.start ? visitDate(benefits.returned_service_dates.start) : 'date unavailable'} · final responsibility follows the claim`
         : benefits?.service_date_matches === false
-          ? `${model.policyStatus} · Visit ${requestedDate}; payer response ${benefits.returned_service_dates?.start ? visitDate(benefits.returned_service_dates.start) : 'date differs'} · reference estimate only`
+          ? `${model.policyStatus} · Visit ${requestedDate}; payer response ${benefits.returned_service_dates?.start ? visitDate(benefits.returned_service_dates.start) : 'date differs'} · ${stediOfficeAdvance(result) && model.supportedAmount ? 'confirm coverage on the visit date' : 'reference estimate only'}`
           : result.service_date
             ? `${model.policyStatus} · Visit ${requestedDate}`
             : model.policyStatus

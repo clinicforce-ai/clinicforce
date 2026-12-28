@@ -82,6 +82,12 @@ async def saved_previsit(case_id: str, request: _api.Request) -> dict:
     approved positive-advance policy returns diagnostic_copay_reference_cents
     for UI display while amount_cents stays null. An administrator-approved
     policy can set a $0 claim-first advance without waiving later liability.
+    For an eligible NMCT Aetna office visit, a selected in-network STC 98
+    employee-only specialist benefit at POS 11 can support a provisional
+    office copay when the Stedi subscriber is the patient. Older responses
+    require matching identity and a verified saved 271 to recover that scope.
+    The collection rule retains the payer response date and caps the advance
+    by applicable limits and fees before subtracting verified payments.
     Saved reads use current policy. Active, patient-bound Original Medicare EMG
     with unmodified NCS alternatives and no selected CPT leaves final coding,
     allowance and liability unresolved.

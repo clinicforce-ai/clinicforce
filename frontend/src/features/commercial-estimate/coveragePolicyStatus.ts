@@ -1,3 +1,4 @@
+import { stediOfficeAdvance } from './arrivalEvidence'
 import type { PrevisitEstimate } from '../../services/api/commercial-estimator'
 import { aetnaAssumedArrivalAmount } from './aetnaAssumedArrivalAmount'
 
@@ -69,6 +70,18 @@ export function coveragePolicyStatus({
   )
     return 'eCW Medicare Part B on file · member identifier rejected'
   const benefits = result?.benefits
+  if (
+    !tooEarly &&
+    patientBenefitsBound &&
+    benefits?.active === true &&
+    !benefits.coverage_status_conflict &&
+    !benefits.coverage_dates_invalid &&
+    !benefits.historical_only &&
+    !benefits.source_errors?.length &&
+    benefits.service_date_matches === false &&
+    stediOfficeAdvance(result)
+  )
+    return 'Active payer benefits · provisional office copay'
   const policyStatus = tooEarly
     ? 'Check closer to visit'
     : result?.reference_only && result.reference_benefits?.active === true
@@ -190,6 +203,7 @@ export function coveragePolicyTone({
 }) {
   if (
     referenceActive ||
+    policyStatus === 'Active payer benefits · provisional office copay' ||
     policyStatus === 'Aetna coverage active · clinic date assumption' ||
     policyStatus === 'Coverage active' ||
     policyStatus === 'Aetna office benefits · $0 check-in'

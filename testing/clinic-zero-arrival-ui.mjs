@@ -143,9 +143,10 @@ const returnedDate = { ...result,
   network_evidence: { source: 'clinic_product_roster', match_kind: 'shared_product_word',
     matched_words: ['gold'] },
   benefits: { ...result.benefits, network_status: 'in_network',
+    returned_service_dates: { start: '2026-12-13' },
     network_source: 'clinic_product_roster' },
   price_range: { ...result.price_range, lines: [{ ...result.price_range.lines[0],
-    benefits: { ...result.price_range.lines[0].benefits, copay_cents: 3000 } }] },
+    benefits: { ...result.price_range.lines[0].benefits, copay_cents: 3000, service_date_matches: false } }] },
   collection_guidance: { amount_cents: 2500, status: 'estimated', basis: 'office_copay',
     payer_response_date: '2026-12-13',
     collection_rule: { mode: 'nmct_stedi_provisional_office_copay' },
@@ -158,11 +159,16 @@ const returnedDateModel = deriveCommercialEstimateView({ result: returnedDate,
   recovering: false })
 assert.equal(returnedDateModel.supportedAmount, true)
 assert.equal(returnedDateModel.amount, '$25.00')
+assert.match(returnedDateModel.policyStatus, /provisional office copay/)
 assert.match(returnedDateModel.networkSource, /shared plan word: gold/)
 const returnedDateHeadline = renderToStaticMarkup(React.createElement(ArrivalAmountSummary,
   { result: returnedDate, model: returnedDateModel, partialCopay: null, visibleAmount: true }))
 assert.match(returnedDateHeadline, /Amount to collect at visit.*\$25\.00/s)
 assert.match(returnedDateHeadline, /2026-12-13/)
+const officeTable = renderToStaticMarkup(React.createElement(CommercialCostBreakdown,
+  { result: returnedDate, model: returnedDateModel }))
+assert.match(officeTable, /Amount to collect at visit.*\$25\.00/s)
+assert.doesNotMatch(officeTable, /reference estimate only|Payer benefits dated earlier than visit/)
 const unmatchedRoster = { ...returnedDate,
   network_evidence: { decision: 'lacking_applicable_network_evidence' },
   benefits: { ...returnedDate.benefits, network_status: 'unknown', network_source: null },
@@ -204,8 +210,11 @@ const entry = 'virtual:waiting-visit-render'
 const viewBundle = await rolldown({ input: entry, external: [/^react(?:$|\/)/, /^react-dom(?:$|\/)/], plugins: [{ name: 'waiting-view',
   resolveId(id) { if (id === entry) return entry },
   load(id) { if (id === entry) return `import React from 'react'; import { renderToStaticMarkup } from 'react-dom/server'; import View from '${viewPath}'; import StaffView from '${staffViewPath}'; import Prebooking from '${prebookingPath}'; export const render = model => renderToStaticMarkup(React.createElement(View, { model })); export const renderStaff = model => renderToStaticMarkup(React.createElement(StaffView, { model })); export const renderPrebooking = practiceId => renderToStaticMarkup(React.createElement(Prebooking, { practiceId, onBack() {} }));` },
-}, { name: 'ignore-css', load(id) { if (id.endsWith('.css')) return { code: 'export default {}', moduleType: 'js' } } }] })
-const viewModule = await viewBundle.generate({ format: 'esm' })
+}, { name: 'ignore-assets', load(id) {
+  if (id.endsWith('.css')) return { code: 'export default {}', moduleType: 'js' }
+  if (id.endsWith('?url')) return { code: 'export default ""', moduleType: 'js' }
+} }] })
+const viewModule = await viewBundle.generate({ format: 'esm', codeSplitting: false })
 const renderFile = new URL('../frontend/.clinic-zero-arrival-ssr.mjs', import.meta.url)
 await writeFile(renderFile, viewModule.output[0].code)
 let renderView, renderStaff, renderPrebooking
