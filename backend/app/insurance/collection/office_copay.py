@@ -278,6 +278,8 @@ def office_copay_amount(result: dict, benefits: dict, price: dict, lines: list[d
             and (benefits.get('network_status') in {'in_network', 'out_of_network'}
                  or all(t.get('network_independent') for t in terms))
             and all(t.get('active') is True and t.get('copay_cents') is not None
+                    and not (t.get('copay_cents') == 0 and t.get('coinsurance_percent') is not None
+                             and price.get('copay_application') == 'nmct_visit' and not result.get('prebooking'))
                     and (t.get('copay_period') in {'', 'VISIT', '27', 'DAY', '7', 'EPISODE', 'SERVICE', 'PROCEDURE'}
                          or t.get('copay_period') == 'CONTRACT' and any(
                              row.get('id') == t.get('copay_id') and re.search(
@@ -420,7 +422,6 @@ def diagnostic_copay_scope(rows: list[dict]) -> bool:
                 or source.get("procedure_code") and source["procedure_code"] != row.get("code")):
             return False
     return bool(rows)
-
 
 def diagnostic_day_copay_amount(price: dict, lines: list[dict], guidance: dict,
                                 assumptions: list[str], *, prospective: bool = False) -> int | None:

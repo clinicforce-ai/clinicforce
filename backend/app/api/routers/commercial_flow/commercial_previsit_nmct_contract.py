@@ -27,3 +27,20 @@ def apply_nmct_library_contract(result: dict, benefits: dict, document: dict | N
     return True
 
 
+def apply_inventory_tier(result: dict, benefits: dict, inventory: dict, exclusion: dict) -> None:
+    """Use a certified clinic inventory as an operational, never payer-confirmed, tier."""
+    if benefits.get('network_conflict'):
+        return
+    if benefits.get('network_status') == 'in_network' and benefits.get('network_source') in {'payer_participation_message', 'clinic_product_roster'}:
+        benefits['network_conflict'] = True
+        benefits['network_status'] = 'unknown'
+        result['network_evidence'] = {**inventory, 'decision': 'conflicting_network_evidence',
+            'reason': 'NMCT’s current product roster or a payer statement conflicts with its certified UHC agreement inventory. Verify the exact product before quoting an in-network amount.'}
+        return
+    benefits['network_status'] = 'out_of_network'
+    benefits['network_source'] = 'clinic_contract_inventory'
+    benefits['network_evidence_ids'] = [exclusion['document_id']]
+    result['network_evidence'] = {**inventory, 'agreement_exclusion': exclusion,
+        'document_id': exclusion['document_id'], 'page': exclusion.get('page'),
+        'locator': exclusion.get('locator'),
+        'reason': 'NMCT’s certified complete agreement inventory excludes this Regional or Local Medicare Advantage PPO product; out-of-network benefits are used for estimation, without claiming payer confirmation.'}

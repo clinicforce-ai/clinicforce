@@ -335,7 +335,7 @@ def test_cigna_missing_ecw_group_binds_exact_00_suffix_and_delegated_copay():
         'network': (unconfigured.get('benefits') or {}).get('network_source'),
         'benefit_source': unconfigured.get('benefit_source'),
         'price_issues': (unconfigured.get('price_range') or {}).get('service_issues')}
-    assert unconfigured['collection_guidance']['collection_rule']['mode'] == 'clinic_attested_cigna_delegated_copay'
+    assert unconfigured['collection_guidance']['collection_rule']['mode'] == 'nmct_stedi_visit_copay'
     assert any('primary diagnosis' in note for note in collection_guidance.build(unconfigured)['assumptions'])
     route_payload = deepcopy(payload)
     route_payload['plans'][0]['benefits']['limitations'] = []
@@ -564,7 +564,8 @@ def test_nmct_payer_confirmed_cigna_office_copay_is_collectible_without_route_po
     assert result['benefits']['network_source'] == 'payer_participation_message'
     assert result['benefits']['copay_cents'] == 5000
     assert result['collection_guidance']['amount_cents'] == 5000
-    assert result['collection_guidance']['basis'] == 'cigna_refundable_office_copay'
+    assert result['collection_guidance']['basis'] == 'office_copay'
+    assert result['collection_guidance']['copay_type'] == 'Specialist office visit'
     assert result['encounter_summary']['collect_today_cents'] == 5000
     assert collection_guidance.build({**result, 'checked_at': '2026-11-01T15:00:00Z'})['amount_cents'] == 5000
     paid = finish(payload, inputs, source, payer='Cigna', practice_id='primary',
@@ -962,7 +963,7 @@ def test_legacy_zz_place_of_service_selects_office_copay():
     assert finish(payload, inputs, source)['collection_guidance']['amount_cents'] == 5500
 
 
-def test_current_cigna_office_copay_is_refundable_when_provider_tier_is_unconfirmed():
+def test_current_cigna_office_copay_uses_nmct_insurer_policy():
     payload, inputs, source = example()
     inputs.update(service_date='2026-11-07', visit_type='new')
     payload['subscriber']['dates']['service']['start'] = inputs['service_date']
@@ -990,11 +991,12 @@ def test_current_cigna_office_copay_is_refundable_when_provider_tier_is_unconfir
     payload['benefitsInformation'] = rows
     result = finish(payload, inputs, source, payer='Cigna', practice_id='primary',
                     review={'selected_ids': ['99205:3']}, configured_connections=[])
-    assert result['benefits']['network_status'] == 'unknown'
+    assert result['benefits']['network_status'] == 'in_network'
     assert result['benefits']['copay_cents'] == 10000
     assert result['collection_guidance']['amount_cents'] == 10000
-    assert result['collection_guidance']['basis'] == 'cigna_refundable_office_copay'
-    assert result['collection_guidance']['network'] != 'In network'
+    assert result['collection_guidance']['basis'] == 'office_copay'
+    assert result['collection_guidance']['copay_type'] == 'Specialist office visit'
+    assert result['collection_guidance']['network'] == 'In network'
     assert result['encounter_summary']['collect_today_cents'] == 10000
     paid = finish(payload, inputs, source, payer='Cigna', practice_id='primary',
                   review={'selected_ids': ['99205:3'],
@@ -1020,7 +1022,8 @@ def test_current_cigna_office_copay_is_refundable_when_provider_tier_is_unconfir
             other['card_check'] = {'status': 'conflict', 'conflicts': ['synthetic']}
         else:
             other['benefits']['source_errors'] = [{'kind': 'invalid_financial_source'}]
-        assert collection_guidance.build(other)['amount_cents'] is None, change
+        expected = 0 if change == 'oop_exhausted' else None
+        assert collection_guidance.build(other)['amount_cents'] == expected, change
 
     # A saved check made before POS metadata was parsed must recover from its
     # protected 271 when reopened, without submitting another payer inquiry.

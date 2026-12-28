@@ -1503,7 +1503,8 @@ class RecoveryTest(IsolatedAsyncioTestCase):
         assert recovery['outcome'] == 'recovered'
         assert result['benefits']['copay_cents'] == 5000
         assert result['collection_guidance']['amount_cents'] == 5000
-        assert result['collection_guidance']['basis'] == 'cigna_refundable_office_copay'
+        assert result['collection_guidance']['basis'] == 'visit_copay_advance'
+        assert result['collection_guidance']['copay_type'] == 'Specialist office visit'
 
         from app.api.routers.commercial_flow.commercial_recovery_saved import saved_cigna_followup
         objects['response'] = json.dumps({**verified, 'payerId': 'WRONG'}).encode()

@@ -4,7 +4,7 @@ from __future__ import annotations
 from app.api.routers import commercial_estimator as _api
 from app.api.routers.commercial_flow.commercial_previsit_finish import _payer_plan_pricing_source
 from app.api.routers.commercial_flow.commercial_previsit_saved_identity import refresh_saved_aetna_identity
-from app.api.routers.commercial_flow.commercial_previsit_pricing import _verified_umr_choice_plus
+from app.api.routers.commercial_flow.commercial_previsit_pricing import _verified_umr_choice_plus, price_unlinked_visit
 from app.api.routers.commercial_flow.commercial_previsit_rate_reference import refresh_saved_temporary_rates
 from app.api.routers.commercial_flow import commercial_previsit_epo
 from app.api.routers.commercial_flow.commercial_previsit_benefits import refresh_expired_other_payer
@@ -366,7 +366,8 @@ def _reprice_saved_new_network(result: dict, case: dict, practice_id: str, payer
     payer_name = str((payer or {}).get('display_name') or result.get('payer') or '')
     is_schedule_payer = (benefits.get('original_medicare') is True or
         aetna_fees.is_aetna_payer(payer_name) or bool(payer_fees.schedule_for_result({**result, 'payer': payer_name})))
-    if (not payer and not is_schedule_payer) or not case.get('previsit_raw_object_key') or not case.get('previsit_raw_sha256'):
+    if ((not payer and not is_schedule_payer and benefits.get('network_source') != 'clinic_nmct_insurer_policy')
+            or not case.get('previsit_raw_object_key') or not case.get('previsit_raw_sha256')):
         return
     try:
         raw = _api.object_store.get_object_bytes(case['previsit_raw_object_key'])
@@ -395,6 +396,10 @@ def _reprice_saved_new_network(result: dict, case: dict, practice_id: str, payer
         if (exact['payer_plan_bound'] and plan.get('medicare_hmo_evidence')
                 and (benefits.get('plan_details') or {}).get('names') == plan.get('names')):
             benefits['plan_details']['medicare_hmo_evidence'] = plan['medicare_hmo_evidence']
+        if not payer and not is_schedule_payer:
+            result['price_range'] = price_unlinked_visit(
+                result, practice_id, inputs, exact, payer_name, benefits, payload, case.get('visit_review'))
+            return
         price, issues = _api._previsit_range(practice_id, inputs, exact,
                                        str((payer or {}).get('id') or context.get('payer_id') or ''),
                                        result.get('codes') or [], benefits, payload=payload,
@@ -433,7 +438,7 @@ def refresh_saved_network_pricing(result: dict, case: dict, practice_id: str,
     current_network = (benefits.get('network_status'), benefits.get('network_source'))
     network_changed = (prior_network != current_network and current_network[1] in {
         'clinic_library_contract', 'clinic_group_agreement', 'clinic_nonparticipation_rule',
-        'clinic_attested_phcs_roster'})
+        'clinic_attested_phcs_roster', 'clinic_nmct_insurer_policy'})
     payer_name = str((route_payer or {}).get('display_name') or result.get('payer') or '')
     is_schedule_payer = aetna_fees.is_aetna_payer(payer_name) or bool(payer_fees.schedule_for_result({**result, 'payer': payer_name}))
     service_date = str(((case.get('previsit_context') or {}).get('inputs') or {}).get('service_date') or '')
@@ -447,7 +452,12 @@ def refresh_saved_network_pricing(result: dict, case: dict, practice_id: str,
         for line in (result.get('price_range') or {}).get('lines') or [])
     legacy_emg_preview = cpt_emg_preview.project_saved(result, case, practice_id)
     legacy_ma_specialist = saved_ma_specialist_needs_reprice(result, (case.get('previsit_context') or {}).get('source') or {})
-    if network_changed or identity_refreshed or saved_fep_standard_office_needs_reprice(result) or is_schedule_payer or rate_needs_refresh or legacy_mri_scope or legacy_ma_specialist or legacy_emg_preview:
+    legacy_visit_policy = (_api.network_participation.is_nmct_practice(practice_id)
+        and benefits.get('active') is True and result.get('codes')
+        and (result.get('price_range') or {}).get('copay_application') == 'nmct_visit'
+        and not (result.get('price_range') or {}).get('nmct_visit_policy_version')
+        and case.get('previsit_raw_object_key') and case.get('previsit_raw_sha256'))
+    if legacy_visit_policy or network_changed or identity_refreshed or saved_fep_standard_office_needs_reprice(result) or is_schedule_payer or rate_needs_refresh or legacy_mri_scope or legacy_ma_specialist or legacy_emg_preview:
         payer_id = str((case.get('previsit_context') or {}).get('payer_id') or '')
         route = group_contract_support.eligibility_route(result, payer_id, route_payer)
         _reprice_saved_new_network(result, case, practice_id, route or route_payer)
