@@ -76,6 +76,20 @@ def returned_remote_category(result: dict | None) -> set[str]:
     return set()
 
 
+def reuse_office_category(response: dict, payload: dict, details: dict, payer: dict, provider: dict,
+                          day: str, lines: list[dict], context: dict | None) -> None:
+    """A verified retained office response already answered the scoped inquiry."""
+    from app.insurance import prebooking, prebooking_payer_selection
+
+    plan = response.get("retained_request_scope") or {}
+    if (not plan.get("office_only") or plan != prebooking_payer_selection.office_visit_scope(
+            lines, context, provisional=False) or not bound_service_reply(payload, payload, details, payer, provider["npi"])):
+        return
+    if prebooking.confirmed_service_category(payload, "98", day, lines, provider, context, explicit_date=True):
+        payload.setdefault("_service_payloads", {})["98"] = {key: value for key, value in payload.items()
+                                                               if key != "_service_payloads"}
+
+
 def diagnostic_payload(primary: dict, current: dict, code: str) -> dict | None:
     """Use neurological STC 98 only for explicit diagnostic procedure benefits."""
     from app.insurance import cpt_rules

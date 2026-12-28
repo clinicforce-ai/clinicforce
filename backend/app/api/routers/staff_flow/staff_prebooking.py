@@ -395,8 +395,8 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
     lines, planning_provisional = await prebooking_bootstrap.bound_order_scope(
         staff["practice_id"], details, service_date, lines, base, payload, ecw_policy, patient_self_service)
     lines, base["visit_classification"] = await prebooking_office_history.resolve(value.visit_type, details, staff["practice_id"], service_date, context, ecw_policy, lines)
+    from app.insurance import prebooking_evidence, prebooking_financial_tools, prebooking_service_route, prebooking_plan_identity, prebooking_variable_copay
     prebooking_progress.publish("checking_benefits")
-    from app.insurance import prebooking_variable_copay
     practitioner_recovery = ((context or {}).get("place_of_service") == "11" and any(visit_estimate.clinical_group(row["code"]) == "visit" for row in lines)
         and prebooking_variable_copay.needs_proof(payload) and not payload.get("_prebooking_variable_practitioner_copay"))
     specialty = await provider_specialty.lookup(provider["npi"], include_name=True) if practitioner_recovery else await provider_specialty.lookup(provider["npi"])
@@ -407,11 +407,11 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
     categories = list(dict.fromkeys(visit_estimate.service_type(row["code"], {}) for row in lines))
     issues = []
     unresolved_categories = set()
-    from app.insurance import prebooking_financial_tools, prebooking_service_route, prebooking_plan_identity
     if payload.get("x12") and any(category and category != "30" and not prebooking.explicit_service_benefits(
             payload, category, service_date, lines, provider, context) for category in categories):
         payload = await prebooking_runtime.required("inspect_raw_271", lambda:
             run_in_threadpool(prebooking_271.recover, payload, details, provider["npi"])) or payload
+    prebooking_evidence.reuse_office_category(response, payload, details, payer, provider, service_date, lines, context)
     uncertain_service = False
     for index, category in enumerate(categories):
         if not category:

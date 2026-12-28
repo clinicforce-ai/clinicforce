@@ -393,3 +393,20 @@ def test_returned_address_change_requires_exact_member_and_same_city_and_state(s
     assert bool(reply.get('_prebooking_registration_address_changed')) is accepted
     reply['subscriber']['dateOfBirth'] = '1981-01-01'
     assert not lookup._corroborated_office_receipt(original, reply, DAY)
+
+
+def test_bound_office_receipt_already_answers_the_service_inquiry():
+    from app.insurance import prebooking_evidence, prebooking_payer_selection
+
+    lines = [{'code': '99213', 'confirmed': True, 'units': 1}]
+    context = {'status': 'verified', 'place_of_service': '11'}
+    scope = prebooking_payer_selection.office_visit_scope(lines, context, provisional=False)
+    payload = copy.deepcopy(response('ec_office'))
+    payload['plans'] = [{'name': 'Example PPO', 'benefits': {'statuses': [
+        {'service': {'system': 'STC', 'value': service}, 'status': 'ACTIVE_COVERAGE',
+         'dates': {'service': {'start': DAY}}} for service in ('30', '98')]}}]
+    payload['subscriber']['dates'] = {'service': {'start': DAY}}
+    prebooking_evidence.reuse_office_category({'retained_request_scope': scope}, payload,
+        DETAILS, PAYER, PROVIDER, DAY, lines, context)
+    assert payload['_service_payloads']['98']['id'] == 'ec_office'
+    assert '_service_payloads' not in payload['_service_payloads']['98']
