@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from app.api.routers import commercial_estimator as _api
+from app.api.routers.commercial_flow.commercial_previsit_card_hints import select_visit_card
 
 
 async def load_previsit_appointment(session: dict, value, request, review_service_date: str | None):
@@ -56,3 +57,19 @@ async def load_previsit_appointment(session: dict, value, request, review_servic
     except _api.asyncio.TimeoutError:
         source['saved_eligibility'] = {'status': 'check_with_stedi', 'message': 'The saved eCW check took too long to load. Continue with Stedi verification and retry eCW later.'}
     return inputs, source, card_task, confirmed_patient_id
+
+
+async def load_visit_card(session, inputs, source, card_task, confirmed_patient_id):
+    """Use prefetched cards only for the confirmed visit patient."""
+    try:
+        if card_task and str(source.get('_patient_id')) == str(confirmed_patient_id):
+            card = await card_task
+        else:
+            if card_task:
+                card_task.cancel()
+            card = await _api.asyncio.wait_for(_api._read_card_hints(
+                session, source.get('_patient_id'), allow_pending_reference=True), timeout=45)
+        card = await _api.asyncio.wait_for(select_visit_card(card, inputs, source), timeout=35)
+    except _api.asyncio.TimeoutError:
+        card = {'status': 'unavailable', 'fields': {}, 'count': 0}
+    return card
