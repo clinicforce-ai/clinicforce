@@ -259,7 +259,7 @@ def _prospective_collection(practice_id: str, payer_id: str, benefits: dict, com
                     "reason": "Verify the contracted allowance before collecting the estimated member share under the clinic’s signed Blue Cross agreement."}
         basis = "refundable_reference_advance"
         reason = "Collect the calculated share as a refundable advance. An approved fee reference was used. Reconcile the advance after claim processing."
-    return {"amount_cents": amount, "basis": basis, "reason": reason,
+    return {**(missing if amount is None else {}), "amount_cents": amount, "basis": basis, "reason": reason,
             "components": components if complete_components else None}
 
 def operational_blocker(benefits: dict, price: dict, collection: dict | None = None) -> str | None:

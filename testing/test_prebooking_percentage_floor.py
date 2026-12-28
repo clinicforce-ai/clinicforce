@@ -139,3 +139,38 @@ def test_percentage_advance_does_not_invent_a_payer_copay(copay):
         assert 'diagnostic-zero' not in proof['benefit_evidence_ids']
         assert prebooking_percentage_floor.percentage_line_floor(
             {**terms, 'copay_conflict_ids': ['unmatched']}, _line(amount=7615), RULES, 7615) is None
+
+
+@pytest.mark.parametrize('copay', [None, 0])
+def test_office_coinsurance_reaches_arrival_when_full_estimate_is_unavailable(monkeypatch, copay):
+    from app.insurance import network_participation, prebooking_cash, prebooking_collection
+    match = {"status": "matched", "binding": "synthetic-binding", "match_version": 2}
+    benefits = {"active": True, "identity": match, "network_status": "in_network",
+                "network_source": "clinic_library_contract", "service_date_matches": True,
+                "plan_details": {"names": ["Commercial PPO"]}}
+    terms = {**_terms(), "copay_cents": copay, "service_date_matches": True,
+             "service_coverage_confirmed": True, "coinsurance_percent": "20"}
+    if copay is None:
+        terms.pop("copay_id")
+    line = _line(code="99204", amount=7615, basis="clinic_contract")
+    line.update(benefits=terms, arrival_percentage_floor=prebooking_percentage_floor.percentage_line_floor(
+        terms, line, RULES, 7615))
+    price = {"mode": "services", "lines": [line], "complete": False}
+    services = [{"id": "99204", "code": "99204", "units": 1}]
+    practice = network_participation.NMCT_PRACTICE_ID
+    monkeypatch.setattr(prebooking_collection, "configured_policy", lambda *_: {})
+    collection = prebooking_collection._prospective_collection(
+        practice, "EXAMPLE", benefits, match, price, services, {}, False,
+        place_of_service="11", service_date="2026-12-27")
+    assert collection["_evidence_advance"]["amount_cents"] == 1523
+    result = {"place_of_service": "11", "coverage": {"status": "active_today"}, "collection": collection,
+              "patient_registration": {"matched": True}, "network_status": "in_network",
+              "network_evidence": {"source": "clinic_library_contract"}, "patient_given_name": "Test",
+              "patient_family_name": "Example", "lines": [line], "financial_gaps": ["cost_sharing"],
+              "benefits": benefits}
+    monkeypatch.setattr("app.insurance.prebooking_reference_pricing.references",
+                        lambda *_: ([{"amount_cents": 7615, "code": "99204", "units": 1}], True))
+    final = prebooking_cash.finalize(result, practice, {"displayName": "Example commercial"},
+                                     "2026-12-27", services)
+    assert final["collection"]["amount_cents"] == 1523
+    assert final["collection"]["basis"] == "refundable_reference_advance"
