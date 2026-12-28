@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
 const cardPreviewCase = process.env.CARD_PREVIEW_CASE === '1'
 const insuranceRecheckCase = process.env.INSURANCE_RECHECK_CASE === '1'
+const priorBenefitsCase = process.env.PRIOR_BENEFITS_CASE === '1'
 const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME_PATH })
 const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } })
 const errors = []
@@ -178,6 +179,14 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
       result: { ...body.snapshots[0].result, revision: 1, collection_guidance: { ...body.snapshots[0].result.collection_guidance, amount_cents: 2500 } },
     })
     savedResult = body.snapshots[0].result
+    if (priorBenefitsCase) {
+      savedResult.eligibility_request_state = 'complete'
+      savedResult.checked_at = `${payerCalls ? today : past}T12:25:00Z`
+      savedResult.benefits = {
+        ...savedResult.benefits, service_date_matches: false,
+        coverage_evidence: { status: 'ACTIVE' }, returned_service_dates: { start: past },
+      }
+    }
   } else if (path === '/api/staff/intakes/synthetic-intake/checks/older-estimate') {
     body = { snapshots: [{ saved_at: `${past}T12:30:00Z`, stage: 'previsit-complete', patient: patients[5], result: { service_date: past, collection_guidance: { amount_cents: 2500, status: 'estimated' } } }] }
   } else if (path === '/api/doctor/insurance/commercial/cases/saved-estimate/previsit') {
@@ -186,6 +195,11 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
       collection_guidance: { ...savedResult.collection_guidance, amount_cents: projectedAmount },
       encounter_summary: { collect_today_cents: projectedAmount },
     }
+  } else if (priorBenefitsCase && path === '/api/doctor/insurance/commercial/appointments/previsit') {
+    assert.equal(route.request().postDataJSON().appointment_id, 'today-6')
+    assert.equal(route.request().postDataJSON().refresh_benefits, false)
+    payerCalls += 1
+    body = { ...savedResult, checked_at: `${today}T12:25:00Z` }
   } else if (insuranceRecheckCase && path === '/api/doctor/insurance/commercial/appointments/previsit') {
     const request = route.request().postDataJSON()
     assert.equal(request.appointment_id, 'today-6')
@@ -253,6 +267,14 @@ try {
     assert.match(await page.locator('.clinical-patient-open').innerText(), /Card not checked/)
     assert.deepEqual(errors, [])
     console.log('PASS: eCW card availability and unchecked status render and filter correctly')
+  } else if (priorBenefitsCase) {
+    await page.locator('#clinical-today-title + .clinical-visit-group .clinical-patient-open')
+      .filter({ hasText: 'Patient 06' }).click()
+    const summary = page.getByRole('region', { name: 'Latest saved collection estimate' })
+    await summary.getByRole('button', { name: 'Recheck payer for today’s visit' }).waitFor()
+    assert.equal(payerCalls, 1)
+    assert.deepEqual(errors, [])
+    console.log('PASS: earlier payer snapshot rechecked once, repeated date mismatch held for review')
   } else if (insuranceRecheckCase) {
     await page.locator('#clinical-today-title + .clinical-visit-group .clinical-patient-open')
       .filter({ hasText: 'Patient 06' }).click()

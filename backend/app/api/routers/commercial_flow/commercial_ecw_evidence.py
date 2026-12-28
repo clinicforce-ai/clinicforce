@@ -245,10 +245,11 @@ async def _post_stedi_eligibility(client: _api.httpx.AsyncClient, headers: dict[
         retried = True
     # AAA 73 rejects the name, not necessarily the supplied ID. The API permits
     # a member-ID + DOB lookup. Never substitute guessed names or dependents.
-    if isinstance(payload, dict) and '73' in _api.commercial.eligibility_failure(payload)['codes'] and not body.get('dependent'):
-        subscriber = body.get('subscriber') or {}
-        if subscriber.get('memberId') and subscriber.get('dateOfBirth'):
-            retry = _api.deepcopy(basic_body or body)
+    sent = basic_body if retried else body
+    if isinstance(payload, dict) and '73' in _api.commercial.eligibility_failure(payload)['codes'] and not sent.get('dependent'):
+        subscriber = sent.get('subscriber') or {}
+        if subscriber.get('name') and subscriber.get('memberId') and subscriber.get('dateOfBirth'):
+            retry = _api.deepcopy(sent)
             retry['subscriber'] = {key: subscriber[key] for key in ('memberId', 'dateOfBirth')}
             response = await client.post(_api.STEDI_URL, headers=headers, json=retry)
             payload = response.json() if response.content else {}
