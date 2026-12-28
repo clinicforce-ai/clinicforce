@@ -153,6 +153,9 @@ export function commercialCashRows(
   lines: VisitPricedLine[],
 ): CostBreakdownRow[] {
   return [
+    ...(result.cash_fallback?.kind === 'expired_policy'
+      ? [{ label: 'Coverage', value: result.cash_fallback.reason }]
+      : []),
     { label: 'Payment method', value: 'Self-pay' },
     {
       label: 'Planned services',

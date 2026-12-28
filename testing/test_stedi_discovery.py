@@ -48,6 +48,62 @@ def setup():
     return case, session, provider, item
 
 
+def test_expired_cigna_discovery_uses_only_the_clinic_cash_price():
+    from app.api.routers.commercial_flow.commercial_previsit_benefits import project_expired_cigna_discovery
+    from app.insurance import arrival_zero_default, collection_guidance, encounter_summary
+    case, _, _, item = setup()
+    context = case['previsit_context']
+    context['payer_id'] = 'HGJLR'
+    context['source']['payer'] = 'Cigna'
+    inputs = context['inputs']
+    inputs.update(service_date='2026-11-05', visit_type='established')
+    item.update(payerId='62308', payer={'name': 'CHLIC'}, planDateInformation={'eligibilityEnd': '20260831'},
+                benefitsInformation=[{'code': '6', 'serviceTypeCodes': ['30', '98']}])
+    item['subscriber']['groupNumber'] = 'GROUP'
+    other = deepcopy(item)
+    other.update(payerId='87726', payer={'name': 'UnitedHealthcare'}, planDateInformation={})
+    other['subscriber']['memberId'] = 'other'
+    other['benefitsInformation'] = [*other['benefitsInformation'], {
+        'code': 'R', 'name': 'Other or Additional Payor', 'benefitsRelatedEntities': [{
+            'entityIdentifier': 'Insured or Subscriber', 'entityType': 'Person',
+            'entityIdentification': 'MI', 'entityIdentificationValue': 'subscriber-reference'}]}]
+    data = {'status': 'COMPLETE', 'coveragesFound': 2, 'items': [item, other]}
+    saved = case['previsit_discovery']
+    saved.update(request_state='complete', exhausted=True, outcome='review_needed', active_policy_count=0,
+                 raw_candidate_count=2, raw_object_key='protected', checked_at='2026-11-04T12:00:00Z',
+                 identity_binding=api._recovery_binding(inputs, context['source']),
+                 candidates=discovery.candidates(data, inputs, context['source']))
+    original = context['result']
+    original.update(service_date=inputs['service_date'], payer='Cigna', payment_mode='insurance',
+                    benefits={}, insurance_details={}, plan_details={}, nmct_fixed_office_copay_advance_enabled=True,
+                    recovery=discovery.public_status(saved), codes=[{'code': '99214', 'id': 'office', 'units': 1}],
+                    price_range={'cash_complete': True, 'cash_min_cents': 12000, 'cash_max_cents': 12000,
+                                 'mode': 'services', 'lines': [{'id': 'office', 'code': '99214', 'units': 1,
+                                                                'cash_cents': 12000, 'benefits': {}}]})
+    result = deepcopy(original)
+    with patch.object(api.object_store, 'get_object_bytes', return_value=json.dumps(data).encode()):
+        project_expired_cigna_discovery(result, case)
+    assert result['coverage_status'] == 'EXPIRED'
+    assert result['insurance_details']['member_id'] == 'new-id'
+    assert 'eligibility_failure' not in result
+    review = {'payments': {'reference': 'synthetic', 'amount_cents': 2000}}
+    guidance = arrival_zero_default.apply_booked(result, collection_guidance.build(result, review), review)
+    assert result['payment_mode'] == 'cash'
+    assert guidance['basis'] == 'practice_cash_price'
+    assert guidance['amount_cents'] == 10000
+    summary = encounter_summary.build({**result, 'collection_guidance': guidance}, review)
+    assert summary['collect_today_cents'] == 10000
+    assert not summary.get('integrity_error')
+    for change in ({'benefitsInformation': [{'code': '1', 'serviceTypeCodes': ['30']}]},
+                   {'benefitsInformation': [*other['benefitsInformation'], {'code': 'R', 'relatedEntities': [{'type': 'SECONDARY_PAYER'}]}]},
+                   {'benefitsInformation': []}, {'subscriber': {**other['subscriber'], 'lastName': 'Different'}}):
+        changed = {**data, 'items': [item, {**other, **change}]}
+        result = deepcopy(original)
+        with patch.object(api.object_store, 'get_object_bytes', return_value=json.dumps(changed).encode()):
+            project_expired_cigna_discovery(result, case)
+        assert result == original
+
+
 def test_card_followup_requires_same_route_and_subscriber_identity():
     case, _, _, response = setup()
     inputs = case['previsit_context']['inputs']

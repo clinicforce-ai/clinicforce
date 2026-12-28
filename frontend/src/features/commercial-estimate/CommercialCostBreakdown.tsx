@@ -59,7 +59,7 @@ export default function CommercialCostBreakdown({
   const cptRows = commercialCptRows(result, lines, botoxPreview, model.supportedAmount)
   const healthselectRows = healthselectHelpers.healthselectEvidenceRows(result, healthselectZero)
   const familyOopApplied = familyOopLimitApplied(result)
-  const automaticCashFallback = model.cash && result.cash_fallback != null
+  const automaticCashFallback = costState.showInsuranceCashOption(model.cash, result)
   const summary = result.encounter_summary
   const proxyFormula = feeProxy && feeProxyFormula(feeProxy, summary?.payments_verified_cents || 0)
   const individualDeductible = limitSummary(reportedResult, 'deductible', 'INDIVIDUAL')

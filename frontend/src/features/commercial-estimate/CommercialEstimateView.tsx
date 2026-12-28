@@ -15,6 +15,7 @@ import {
 import type { CommercialEstimateModel } from './useCommercialEstimateModel'
 import { range, visitDate, visitTime } from './format'
 import { usePaidClaimFinancials } from './usePaidClaimFinancials'
+import { showInsuranceCashOption } from './commercialCostState'
 
 export default function CommercialEstimateView({
   model,
@@ -92,7 +93,7 @@ export default function CommercialEstimateView({
               <ArrowLeft size={17} /> Back to patient
             </button>
             <h1 id="visit-estimate-title">
-              {cash && result?.cash_fallback
+              {showInsuranceCashOption(cash, result)
                 ? 'Insurance review · cash option'
                 : cash
                   ? 'Self-pay collection'
@@ -106,7 +107,7 @@ export default function CommercialEstimateView({
         <header className="visit-page-header">
           <div>
             <h2 id="visit-estimate-title">
-              {cash && result?.cash_fallback
+              {showInsuranceCashOption(cash, result)
                 ? 'Saved insurance review · cash option'
                 : cash
                   ? 'Saved self-pay estimate'

@@ -26,10 +26,7 @@ import { aetnaAssumedArrivalAmount } from './aetnaAssumedArrivalAmount'
 import { cignaBtxOfficeScenario } from './cignaBtxOfficeScenario'
 import { uhcLppoOfficeScenario } from './uhcLppoOfficeScenario'
 import { uhcNmCardPlan, uhcNmOfficeReference } from './uhcNmOfficeReference'
-import {
-  pendingHumanaSpecialistCopay,
-  supportedHumanaSpecialistAdvance,
-} from './commercialCostState'
+import * as costState from './commercialCostState'
 export default function CommercialOverview({
   model,
   result,
@@ -81,8 +78,8 @@ export default function CommercialOverview({
     aetnaReferenceCopay ?? humanaReferenceCopay ?? copay.payerReportedPartialCopay(result, model)
   const pendingAetnaCopay = copay.aetnaPendingOfficeCopay(result, model)
   const pendingBluecardCopay = pendingBluecardOfficeCopay(result, model)
-  const humanaCopay = pendingHumanaSpecialistCopay(result, model)
-  const humanaAdvance = supportedHumanaSpecialistAdvance(result, model)
+  const humanaCopay = costState.pendingHumanaSpecialistCopay(result, model)
+  const humanaAdvance = costState.supportedHumanaSpecialistAdvance(result, model)
   const cardPlanningCents =
     payerReportedPartialCents == null ? copay.cardOfficePlanningCopay(result, model) : null
   const nmOfficeReference = uhcNmOfficeReference(result, model)
@@ -143,7 +140,7 @@ export default function CommercialOverview({
     session?.role === 'admin' &&
     result.payment_explanation?.reason_code === 'out_of_network_allowance_missing' &&
     !!result.selected_ids?.length
-  const automaticCashFallback = cash && result.cash_fallback != null
+  const automaticCashFallback = costState.showInsuranceCashOption(cash, result)
   const availity = isClinicZeroArrival(result, model) ? null : availityVisitPlanning(result, model)
   return (
     <section

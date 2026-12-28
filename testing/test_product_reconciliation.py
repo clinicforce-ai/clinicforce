@@ -192,6 +192,14 @@ def test_nmct_insurer_contract_covers_all_product_families(monkeypatch, payer, l
     assert result['price_range']['complete'] is False
 
 
+def test_nmct_cigna_contract_label_without_payer():
+    document = {'id': 'contract', 'kind': 'contract', 'payer': '', 'label': 'cigna contract'}
+    assert network_participation.nmct_library_contract([document], 'Cigna', DAY) == document
+    for change in ({'kind': 'fee_schedule'}, {'payer': 'Aetna'}, {'label': 'Cigna contract draft'},
+                   {'effective_to': '2025-12-31'}):
+        assert network_participation.nmct_library_contract([{**document, **change}], 'Cigna', DAY) is None
+
+
 def test_nmct_expired_contract_does_not_establish_network():
     document = {'id': 'old-contract', 'kind': 'contract', 'payer': 'Cigna',
                 'effective_to': '2026-10-20'}

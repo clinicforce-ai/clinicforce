@@ -298,7 +298,7 @@ try {
   const beforeRecovery = structuredClone(result)
   for (const [state, outcome, coverageStatus, label] of [
     ['complete', 'no_match', 'NOT_FOUND', 'Coverage not found electronically'],
-    ['complete', 'review_needed', 'REVIEW_REQUIRED', 'Policy review pending'],
+    ['complete', 'review_needed', 'REVIEW_REQUIRED', 'Coverage unverified'],
     ['complete', 'not_available', 'REVIEW_REQUIRED', 'Coverage check could not complete'],
     ['rejected', 'rejected', 'REVIEW_REQUIRED', 'Coverage check could not complete'],
     ['indeterminate', null, 'REVIEW_REQUIRED', 'Coverage check outcome unknown'],

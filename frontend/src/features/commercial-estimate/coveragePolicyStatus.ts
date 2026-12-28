@@ -19,6 +19,8 @@ export function coveragePolicyStatus({
   candidateStatus?: string
   patientBenefitsBound: boolean
 }) {
+  if (!tooEarly && result?.recovery?.reason_code === 'expired_policy')
+    return result.payment_mode === 'cash' ? 'Coverage expired · Self-pay' : 'Coverage expired'
   if (
     !tooEarly &&
     result?.payment_mode === 'cash' &&
@@ -168,7 +170,7 @@ export function coveragePolicyStatus({
                                           : result?.coverage_status === 'NOT_FOUND'
                                             ? 'Coverage not found electronically'
                                             : result?.coverage_status === 'REVIEW_REQUIRED'
-                                              ? 'Policy review pending'
+                                              ? 'Coverage unverified'
                                               : result?.ecw_coverage_active
                                                 ? 'eCW policy · payer check needed'
                                                 : result?.recovery?.reason_code ===
