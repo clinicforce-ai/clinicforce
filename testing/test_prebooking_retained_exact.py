@@ -455,3 +455,26 @@ def test_incomplete_general_check_uses_one_scoped_office_correction(monkeypatch,
     else:
         check.assert_not_awaited()
         assert result is None
+
+
+@pytest.mark.parametrize("change", [None, "subscriber", "dependent", "middle", "pos"])
+def test_category_receipt_with_dependent_preserves_both_people_and_request_scope(change):
+    details = {**DETAILS, "relationship": "dependent", "subscriber_given_name": "Alex",
+               "subscriber_family_name": "Example", "subscriber_birth_date": "1970-01-01"}
+    expected = prebooking.request_body(details, PAYER, PROVIDER, service_date=DAY)
+    original = copy.deepcopy(expected)
+    original['encounter']['services'] = [{'system': 'STC', 'value': '98'}]
+    for field in ('subscriber', 'dependent'):
+        original[field]['name']['person']['middleName'] = 'A'
+    plan = {'service_types': ['30', '98'], 'pos': '11', 'office_only': True}
+    if change == 'pos':
+        original['encounter']['placeOfService'] = {'code': '10'}
+    scoped = lookup._planned_request(original, expected, plan)
+    assert lookup.same_request(original, scoped) is (change != 'pos')
+    reply = {**copy.deepcopy(original), 'plans': [{'name': 'Example PPO', 'benefits': {'statuses': [
+        {'service': {'system': 'STC', 'value': '30'}, 'status': 'ACTIVE_COVERAGE'}]}}]}
+    if change in ('subscriber', 'dependent'):
+        reply[change]['name']['person']['firstName'] = 'Different'
+    if change == 'middle':
+        reply['dependent']['name']['person']['middleName'] = 'B'
+    assert lookup._corroborated_office_receipt(original, reply, DAY) is (change in (None, 'pos'))

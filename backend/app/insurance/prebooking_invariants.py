@@ -48,14 +48,10 @@ def _balance_options(terms, kind, ceiling):
     return [0, ceiling], True
 
 def collection_outcomes(terms: dict, line: dict, rules: dict, *, coinsurance_only: bool = False) -> dict | None:
-    """Evaluate one selected service's liability range without changing payer facts.
+    """Bound one service using monetary extrema for each monotone balance.
 
-    Cost sharing with one ordinary OOP cap is monotone in the deductible and
-    OOP balances for either calculation sequence. When a balance is entirely
-    absent, testing the two monetary extrema therefore bounds every possible
-    intermediate value. For separate copay caps require finite evidenced
-    balances instead. Collection policy, billing protection, identity, and
-    broader selected-service dependencies remain the caller's responsibility.
+    Separate copay limits require finite evidenced balances. The caller checks
+    patient identity, coverage, billing protections and collection policy.
     """
     rate, units = line.get('unit_allowed_cents'), line.get('units')
     from app.insurance.prebooking_evidence import ESTIMATION_REFERENCE_BASES
@@ -87,7 +83,6 @@ def collection_outcomes(terms: dict, line: dict, rules: dict, *, coinsurance_onl
     # A missing copay may be omitted only in the separate coinsurance advance.
     if coinsurance_only and copay is None:
         copay = 0
-    # A returned zero is evidence; a missing charge component isn't.
     if type(copay) is not int or copay < 0:
         return None
     period = str(terms.get('copay_period') or '').upper()

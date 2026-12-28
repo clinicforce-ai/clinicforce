@@ -121,8 +121,18 @@ def _planned_request(original: dict, expected: dict, planned: dict) -> dict | No
                 scoped['subscriber'][key] = subscriber[key]
         if not scoped['subscriber'].get('name') and subscriber.get('name'):
             scoped['subscriber']['name'] = subscriber['name']
+        # Preserve omitted middle names only if the response confirms them.
+        for field in ('subscriber', 'dependent'):
+            supplied = ((original.get(field) or {}).get('name') or {}).get('person') or {}
+            person = ((scoped.get(field) or {}).get('name') or {}).get('person') or {}
+            if supplied.get('middleName') and person and not person.get('middleName'):
+                person['middleName'] = supplied['middleName']
     scoped['encounter']['services'] = [{'system': 'STC', 'value': row['value']} for row in services]
-    scoped['encounter']['placeOfService'] = {'code': planned['pos']}
+    # A category-only office inquiry can omit POS. Preserve its original scope;
+    # the returned individual benefit rows still require the planned POS.
+    if (not planned.get('office_only') or codes != ['98']
+            or 'placeOfService' in original['encounter']):
+        scoped['encounter']['placeOfService'] = {'code': planned['pos']}
     return scoped
 
 
@@ -207,6 +217,11 @@ def _corroborated_office_receipt(original: dict, payload: dict, day: str) -> boo
     name = (subscriber.get('name') or {}).get('person') or {}
     details = {'member_id': subscriber.get('memberId'), 'birth_date': identity.birth_date(subscriber.get('dateOfBirth')),
                'given_name': name.get('firstName'), 'family_name': name.get('lastName'), 'relationship': 'self'}
+    for field in ('subscriber', 'dependent'):
+        prior = ((original.get(field) or {}).get('name') or {}).get('person') or {}
+        current = ((payload.get(field) or {}).get('name') or {}).get('person') or {}
+        if prior.get('middleName') and identity.normalized(prior['middleName']) != identity.normalized(current.get('middleName')):
+            return False
     group = (subscriber.get('additionalInformation') or {}).get('groupNumber')
     if group and identity.normalized(group) != identity.normalized(commercial.plan_details(payload).get('group_number')):
         return False
