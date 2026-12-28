@@ -68,6 +68,22 @@ class BenefitRows:
     diagnosis_rejected_ids: list[str]
 
 
+def _specialist_office_copays(rows: list[dict]) -> list[dict]:
+    """Prefer a named specialist copay over the same schedule's generic office copay."""
+    def scope(row):
+        return {key: value for key, value in row.items()
+                if key not in {'messages', 'amount', 'benefitAmount', 'evidence_path'}}
+
+    def labeled(row, pattern):
+        return (row.get('code') == 'B' and row.get('serviceTypeCodes') == ['98']
+                and not _procedure(row) and row.get('placesOfService') == [{'code': '11'}]
+                and len(notes := _benefit_notes([row.get('messages'), row.get('additionalInformation')])) == 1
+                and re.fullmatch(pattern, notes[0].strip(), re.I))
+
+    specialist = [scope(row) for row in rows if labeled(row, r'SPECIALIST OFFICE VISIT|PHYSICIAN OFFICE VISIT SPECIALIST')]
+    return [row for row in rows if not (labeled(row, r'(?:PHYSICIAN )?OFFICE VISIT') and scope(row) in specialist)]
+
+
 def select_benefit_rows(payload: dict[str, Any], service_type_code: str,
                         provider_network_verified: bool, *, provider_out_of_network_verified: bool = False,
                         procedure_code: str | None,
@@ -320,6 +336,8 @@ def select_benefit_rows(payload: dict[str, Any], service_type_code: str,
             # other office/virtual schedules under the same category. Prefer a
             # role-specific POS 11 row within its own benefit tier and code.
             role = office_role(provider_specialties or [])
+            if role == 'specialist' and re.fullmatch(r'992(?:0[2-5]|1[2-5])', procedure_code or ''):
+                entries = _specialist_office_copays(entries)
             role_pattern = (r'\bspecialist\b' if role == 'specialist'
                             else r'\b(?:PCP|primary care)\b')
             unrelated_pattern = (r'\b(?:telemedicine|telehealth|virtual|walk[ -]in|retail clinic)\b|'
