@@ -3,6 +3,8 @@
 import asyncio
 import re
 
+import httpx
+
 from app.insurance import stedi_payers
 
 
@@ -77,6 +79,77 @@ async def reconcile_patient_route(practice_id: str, details: dict, payer: dict |
         if chart:
             return chart
     return details, payer
+
+
+async def ordered_coverage(client, practice_id, details, payer, provider, reply, policy, context, day, inquiry_date, ids):
+    """If the caller entered policy two, investigate its linked primary before pricing."""
+    from app.insurance import (identity, prebooking, prebooking_ecw, prebooking_identity,
+                               prebooking_patient_route, prebooking_recovery, prebooking_requirements,
+                               prebooking_runtime)
+    from app.logs.collection_audit import collection_event
+
+    original = details, payer, provider, reply, policy
+    payload = prebooking_recovery.payload_of(reply)
+    bound = prebooking.fill_payer_name(payload, details)
+    if (not context or not prebooking.matches_identity(payload, bound)
+            or not prebooking_requirements.same_payer(payload, payer)
+            or prebooking.evaluate(payload, bound, day)["status"] != "active_today"):
+        return original
+    if not (policy or {}).get("member_id"):
+        async def read_policy():
+            linked = await prebooking_ecw.policy(practice_id, bound, day)
+            return linked or await prebooking_ecw.corroborate(practice_id, bound, payer, day)
+
+        policy = await prebooking_runtime.required("read_ecw_policy", read_policy)
+        if policy:
+            prebooking_ecw.update_policy_multiplicity(details, policy)
+        original = details, payer, provider, reply, policy
+    if not policy or policy.get("order") != 2 or policy.get("active_count") != 2:
+        return original
+    other = policy.get("other_policies") or []
+    source = policy.get("source") or {}
+    if (len(other) != 1 or other[0].get("order") != 1 or policy.get("service_date") != day
+            or not source.get("_patient_id") or not source.get("coverage_id")
+            or not prebooking_ecw.matches_payer(policy.get("insurer_text") or "", payer)
+            or identity.normalized(policy.get("member_id")) != identity.normalized(details.get("member_id"))):
+        return original
+    primary = other[0]
+    linked = primary.get("source") or {}
+    if (not linked.get("coverage_id") or linked["coverage_id"] == source["coverage_id"]
+            or linked.get("_patient_id") != source["_patient_id"] or not primary.get("member_id")
+            or any(not bound.get(key) or identity.normalized(primary.get(key)) != identity.normalized(bound[key])
+                   for key in ("given_name", "family_name"))):
+        return original
+    scope = {key: details[key] for key in ("birth_date", "reason", "visit_type", "remote_pos", "collection_blocker",
+             "telehealth_modality", "_prebooking_hets_visit_scope", "_prebooking_office_visit_scope",
+             "_planning_question", "appointment_id") if key in details}
+    scope.update(prebooking_identity._projection(primary), member_id=primary["member_id"])
+    api_key = client.settings.api_key
+    resolved = await prebooking_patient_route.verified_chart(primary, scope, payer, api_key)
+    if not resolved:
+        return original
+    scope, route = resolved
+    if (stedi_payers.original_medicare_route(route) or prebooking_recovery.unsupported(route)
+            or prebooking_requirements.same_route(route, payer) and
+            identity.normalized(scope["member_id"]) == identity.normalized(details["member_id"])):
+        return original
+    try:
+        selected, checked = await prebooking_runtime.required("stedi_eligibility", lambda:
+            prebooking_recovery.general_check(client, scope, route, context.get("rendering_npi"),
+                context.get("billing_npi"), api_key, inquiry_date, ids))
+    except (httpx.HTTPError, ValueError, TypeError):
+        return original
+    result = prebooking_recovery.payload_of(checked)
+    if (checked.get("outcome") != "complete" or selected.get("npi") != context.get("rendering_npi")
+            or (result.get("provider") or {}).get("npi") != selected.get("npi")
+            or not prebooking_requirements.same_payer(result, route) or not prebooking.matches_identity(result, scope)
+            or prebooking.evaluate(result, scope, day)["status"] != "active_today"):
+        return original
+    secondary = {key: value for key, value in policy.items() if key != "other_policies"}
+    ordered = {**primary, "service_date": day, "multiple": True, "active_count": 2, "other_policies": [secondary]}
+    prebooking_ecw.update_policy_multiplicity(scope, ordered)
+    collection_event("prebooking_recovery_attempt", stage="eligibility", source="primary_policy", outcome="matched")
+    return scope, route, selected, checked, ordered
 
 
 def receipt_scopes(lines: list[dict], context: dict | None, *, provisional: bool) -> dict:

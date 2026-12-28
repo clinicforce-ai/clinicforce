@@ -86,7 +86,8 @@ class Client:
         if not self.settings.api_key:
             return {"outcome": "unavailable", "message": "Stedi is not configured on the backend."}
         headers = {"Authorization": self.settings.api_key, "Content-Type": "application/json"}
-        if self.forwarded_for and original_medicare_route({"stediId": body.get("payerId")}):
+        if self.forwarded_for and (original_medicare_route({"stediId": body.get("payerId")})
+                                   or body.get("tradingPartnerServiceId") == "MBILUNOSSN"):
             headers["X-Forwarded-For"] = self.forwarded_for
         try:
             async with httpx.AsyncClient(timeout=httpx.Timeout(15, connect=5), transport=self.transport) as client:

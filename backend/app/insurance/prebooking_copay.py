@@ -38,6 +38,61 @@ def scope(terms: dict, code: str) -> str | None:
     return None
 
 
+def _medicare_specialist_advance(evidence: dict, review: dict | None) -> dict | None:
+    """NMCT's fixed specialist advance requires agreement between the 271 and the plan."""
+    from app.insurance import insurance_product
+    from app.insurance.collection.requirements import requirement_blocker
+
+    benefits = evidence["benefits"]
+    price = evidence["price_range"]
+    line = price["lines"][0]
+    terms = line["benefits"]
+    plan = benefits.get("plan_details") or {}
+    protection = evidence["billing_protection"]
+    day = evidence["service_date"]
+    rule = terms.get("published_plan_rule") or {}
+    source = selected_row(terms)
+    copay = terms.get("copay_cents")
+    # Scheduling questions are evaluated separately. Actual adverse requirements
+    # still block the advance through requirement_blocker and contract_blocker.
+    scheduling_questions = {
+        "Confirm whether authorization applies to this service and, if required, that it is approved.",
+        "Confirm the plan's referral requirement and, if required, that a referral is on file.",
+    }
+    if (not (insurance_product.is_medicare_advantage(plan.get("names")) or plan.get("medicare_ppo_evidence"))
+            or protection.get("status") != "not_qmb" or protection.get("service_date") != day
+            or protection.get("identity_binding") != evidence["identity"].get("binding")
+            or not protection.get("reference") or not protection.get("verified_at")
+            or evidence["place_of_service"] != "11" or requirement_blocker(evidence)
+            or evidence["collection_policy"].get("mode") in {"defer_to_claim", "disabled"}
+            or any(benefits.get(key) for key in ("has_secondary", "reported_secondary_payer", "historical_only",
+                "source_errors", "coverage_dates_invalid", "coverage_status_conflict", "network_conflict"))
+            or not rule.get("url") or not rule.get("effective_from", "") <= day <= rule.get("effective_to", "")
+            or rule.get("office_specialist_copay_cents") != copay
+            or type(copay) is not int or not 0 < copay <= 100_000
+            or not source or source.get("service_type_code") != "98"
+            or source.get("network") not in {"IN_NETWORK", "Y"}
+            or source.get("coverage_level") not in {"INDIVIDUAL", "IND"}
+            or source.get("time_period") not in {"", None, "VISIT", "27"}
+            or source.get("places_of_service") and "11" not in source["places_of_service"]
+            or scope(terms, line["code"]) != "specialist"
+            or re.search(r"\b(?:pcp|primary care|telehealth|telemedicine|virtual)\b", str(source.get("payer_note") or ""), re.I)
+            or terms.get("copay_period") != "VISIT" or terms.get("cost_share") != "copay"
+            or str(terms.get("coinsurance_percent")) not in {"0", "0.0", "0.00"}
+            or terms.get("deductible_applies") is not False
+            or terms.get("requires_review") and not terms.get("review_reasons")
+            or set(terms.get("review_reasons") or []) - scheduling_questions
+            or line.get("units") != 1 or line.get("issues") or price.get("complete") is not True
+            or price.get("patient_min_cents") != copay or price.get("patient_max_cents") != copay):
+        return None
+    paid = ((review or {}).get("payments") or {}).get("amount_cents", 0)
+    if type(paid) is not int or paid < 0:
+        return None
+    return {"amount_cents": max(0, min(copay, terms["oop_remaining_cents"]) - paid),
+            "basis": "office_copay", "components": None,
+            "reason": "Collect the verified specialist copay once, capped by the remaining out-of-pocket balance and reduced by prior payments. Reconcile after claim processing."}
+
+
 def office_advance(evidence: dict, review: dict | None) -> dict | None:
     """Use a separately supported copay when other cost sharing is still open."""
     from app.insurance.collection import multiple_policy_copay, visit_copay
@@ -50,11 +105,10 @@ def office_advance(evidence: dict, review: dict | None) -> dict | None:
     policy = evidence["collection_policy"]
     source = selected_row(terms)
     if (not benefits.get("service_date_matches") or not evidence.get("service_date")
-            or benefits.get("original_medicare") or benefits.get("resolved_secondary")
+            or benefits.get("original_medicare")
+            or benefits.get("resolved_secondary") not in {None, "inactive_secondary"}
             or benefits.get("network_conflict") or benefits.get("coverage_status_conflict")
             or benefits.get("qmb_status") == "protected" or evidence["billing_protection"].get("status") == "qmb"
-            or policy.get("mode") not in {"collect_verified_copay", "collect_supported_advance"}
-            or not all(policy.get(key) for key in ("approved_by", "approved_at", "reference"))
             or price.get("conditional") or price.get("service_issues") or rows[0].get("conditions")
             or selected_service_blocker("in_network", evidence["identity"], rows)
             or terms.get("service_coverage_confirmed") is not True
@@ -63,7 +117,6 @@ def office_advance(evidence: dict, review: dict | None) -> dict | None:
             or terms.get("coverage_dates_invalid") or terms.get("coverage_status_conflict")
             or terms.get("network_conflict")
             or terms.get("copay_cents") <= 0 or rows[0].get("modifiers")
-            or terms.get("copay_period") != source.get("time_period")
             or source.get("procedure_code") not in (None, "", rows[0]["code"])
             or source.get("diagnosis_scoped") or source.get("quantity")
             or source.get("plan_association") == "supplementary"
@@ -81,6 +134,12 @@ def office_advance(evidence: dict, review: dict | None) -> dict | None:
                     "copay_conflict_ids", "oop_remaining_conflict_ids", "service_noncovered_public",
                     "service_noncoverage_conflict", "excluded_service_evidence_ids", "historical_only"))
             or any(terms.get(key) == "required" for key in ("authorization_signal", "referral_signal"))):
+        return None
+    if advance := _medicare_specialist_advance(evidence, review):
+        return advance
+    if (policy.get("mode") not in {"collect_verified_copay", "collect_supported_advance"}
+            or not all(policy.get(key) for key in ("approved_by", "approved_at", "reference"))
+            or terms.get("copay_period") != source.get("time_period")):
         return None
     secondary = benefits.get("verified_commercial_secondary") is True
     evidence = {**evidence, "appointment_context": {"place_of_service": evidence["place_of_service"]}}

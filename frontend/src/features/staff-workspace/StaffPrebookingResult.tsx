@@ -123,6 +123,19 @@ export default function StaffPrebookingResult({
           : 'NMCT participation not confirmed'
   const coverageLabel = prebookingCoverageLabel(result)
   const serviceExcluded = result.collection.basis === 'out_of_network_service_excluded'
+  const protectionHold =
+    result.collection.decision === 'deferred' &&
+    result.financial_gaps?.includes('billing_protection')
+  const office =
+    result.lines.length === 1 && result.lines[0].role === 'visit' ? result.lines[0].benefits : null
+  const reportedCopay = office?.copay_cents ?? result.benefits?.copay_cents
+  const holdExplanation = protectionHold
+    ? `${
+        office && reportedCopay != null && reportedCopay > 0
+          ? `Payer-reported ${office.copay_scope === 'specialist' ? 'specialist' : 'office'} copay ${money(reportedCopay)}. `
+          : ''
+      }Hold collection until Medicare cost-sharing protection is resolved for this visit.`
+    : result.collection.reason
   const resultLabel = hold
     ? serviceExcluded
       ? 'Collection hold · Out-of-network service not covered'
@@ -184,13 +197,14 @@ export default function StaffPrebookingResult({
       ) : (
         <PrebookingAmount
           autoFocus={focusCollection}
-          staffDecisionLabel={resultLabel}
+          staffDecisionLabel={protectionHold ? 'QMB status unresolved' : resultLabel}
           amount={result.collection.amount_cents}
-          message={result.collection.reason}
+          message={holdExplanation}
           decision={result.collection.decision}
           scenario={result.collection.scenario}
           responsibility={result.collection.estimated_patient_responsibility_cents}
           collectionBasis={result.collection.basis}
+          protectionHold={protectionHold}
           unresolvedAmountLabel={unresolvedEligibilityLabel(result)}
         />
       )}

@@ -57,7 +57,7 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
     coordination = payload.get("_verified_coordination") or {}
     if coordination.get("mode") == "verified_qmb_protection" and coordination.get("evidence_ids"):
         benefits["qmb_status"] = "protected"
-    if coordination.get("ordered") and coordination.get("mode") in {"standard_medigap", "no_secondary_service_coverage", "verified_secondary_percentage"}:
+    if coordination.get("ordered") and coordination.get("mode") in {"standard_medigap", "no_secondary_service_coverage", "verified_secondary_percentage", "inactive_secondary"}:
         benefits.update(has_secondary=False, resolved_secondary=coordination["mode"])
         benefits.pop("reported_secondary_payer", None)
         benefits["review_reasons"] = [reason for reason in benefits.get("review_reasons") or []

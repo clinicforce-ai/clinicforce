@@ -392,6 +392,54 @@ def test_qmb_remittance_never_queries_an_unbound_chart(monkeypatch):
     read.assert_not_awaited()
 
 
+@pytest.mark.parametrize("mode,expected,posts", [
+    ("missing_enrollment", None, 0), ("history_unavailable", None, 0),
+    ("retained", "not_qmb", 0), ("protected", "qmb", 1),
+    ("complete", "not_qmb", 1), ("bad_identity", None, 1), ("conflict", None, 0),
+    ("missing_trace", None, 0), ("past_visit", None, 0),
+])
+def test_ma_no_ssn_lookup_only_supplies_current_protection(monkeypatch, mode, expected, posts):
+    from app.insurance import prebooking_bootstrap, stedi, stedi_payers
+
+    source = ma_payload(raw_mbi=None)
+    source["subscriber"]["address"] = {"state": "TX"}
+    client = stedi.Client(stedi.Settings("production", "synthetic"),
+                          forwarded_for=None if mode == "missing_trace" else "synthetic")
+    context = {"billing_npi": NPI, "organization_name": "Example Clinic"}
+    cms = {"stediId": "CMS", "primaryPayerId": "CMS"}
+    lookup = {"stediId": "APSMC", "primaryPayerId": "MBILUNOSSN"}
+    monkeypatch.setattr(prebooking_bootstrap, "today", lambda: "2026-12-23" if mode == "past_visit" else DAY)
+    monkeypatch.setattr(stedi_payers, "search_payer", AsyncMock(side_effect=[lookup, cms]))
+    monkeypatch.setattr(stedi_payers, "eligibility_enrollment", AsyncMock(
+        return_value={"status": "MISSING" if mode == "missing_enrollment" else "LIVE"}))
+    response = payload(["EB*1*IND*30*MB", "DTP*472*D8*20261222"], route=cms, member=MBI, raw_payer="CMS")
+    response["plans"][0]["name"] = "Medicare Part B"
+    response["plans"][0]["benefits"]["statuses"][0]["insuranceTypeCode"] = "MB"
+    response["subscriber"]["dates"] = {"service": {"start": DAY}}
+    if mode == "bad_identity":
+        response["subscriber"]["dateOfBirth"] = "1951-01-01"
+    if mode == "protected":
+        response["plans"][0]["benefits"]["otherOrAdditionalPayer"] = [{"insuranceTypeCode": "QM",
+            "dates": {"coordinationOfBenefits": {"start": DAY, "end": DAY}}}]
+    history = {"retained": [response], "history_unavailable": None,
+               "conflict": [response, {**response, "subscriber": {**response["subscriber"], "memberId": OTHER_MBI}}]}
+    monkeypatch.setattr(protection_identity, "lookup_receipts", AsyncMock(return_value=history.get(mode, [])))
+    post = AsyncMock(return_value={"outcome": "complete", "payload": response})
+    monkeypatch.setattr(client, "check", post)
+    diagnostics = {}
+    proof = asyncio.run(protection_recovery._lookup_protection(client, source, MA_PERSON, context, DAY, [], diagnostics))
+    assert (proof or {}).get("status") == expected
+    assert post.await_count == posts
+    assert source["subscriber"]["memberId"] == MA_PERSON["member_id"]
+    if posts:
+        request = post.await_args.args[0]
+        assert request["tradingPartnerServiceId"] == "MBILUNOSSN"
+        assert request["encounter"]["dateOfService"] == DAY.replace("-", "")
+        assert "memberId" not in request["subscriber"]
+    if mode == "missing_enrollment":
+        assert diagnostics["mbi_lookup"] == "lookup_enrollment_required"
+
+
 def test_medicare_protection_tool_is_available_even_without_a_returned_mbi():
     from app.insurance import prebooking_financial_tools
     source = ma_payload(raw_mbi=None)

@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 
 from app.insurance import (commercial, identity, insurance_product, prebooking, prebooking_ecw, prebooking_recovery,
                            prebooking_knowledge, prebooking_requirements, stedi_payers)
+from app.insurance.prebooking_hets import complete_hets_for_request_date
 from app.insurance.stedi_benefits.fields import _dates_apply, _procedure, _stedi_entries, coverage_kind
 from app.insurance.stedi_benefits.payer_order import reported_secondary_payer
 
@@ -115,7 +116,11 @@ async def verify(client, payer: dict, primary: dict, details: dict, provider: di
         return None
     api_key = settings.api_key
     route = await stedi_payers.search_payer(name, [], api_key, transport=client.transport)
-    if not route or not _same(name, route) or route.get("stediId") == payer.get("stediId"):
+    if not route or not _same(name, route):
+        return None
+    same_route = prebooking_requirements.same_route(payer, route)
+    if same_route and (not candidate.get("member_id") or
+            identity.normalized(candidate["member_id"]) == identity.normalized(details.get("member_id"))):
         return None
     if candidate:
         fields = ("member_id", "given_name", "family_name", "relationship", "subscriber_given_name",
@@ -168,7 +173,16 @@ async def verify(client, payer: dict, primary: dict, details: dict, provider: di
     result["payer_payload"] = evidence
     if re.fullmatch(r"ec_[A-Za-z0-9-]{1,80}", str(evidence.get("id") or "")):
         result["check_id"] = evidence["id"]
-    active = prebooking.evaluate(evidence, scope, day)["status"] == "active_today"
+    coverage = prebooking.evaluate(evidence, scope, day)["status"]
+    if (coverage == "inactive_today" and len(policies) == 1 and registered.get("active_count") == 2
+            and registered.get("order") == 1 and candidate.get("order") == 2 and result.get("check_id")
+            and registered.get("service_date") == day and order.get("status") not in {"primacy_conflict", "primacy_reported"}
+            and not reported and not public_primary and not state_route
+            and not public_program_reported(evidence, commercial.plan_details(evidence))):
+        result.update(mode="inactive_secondary", ordered=True, status="secondary_inactive",
+                      evidence_ids=[result["check_id"]])
+        return result
+    active = coverage == "active_today"
     # Some supplemental responses classify the active 271 rows as supplementary.
     medigap = _standard_medigap(evidence)
     if medigap and not active:
@@ -185,6 +199,9 @@ async def verify(client, payer: dict, primary: dict, details: dict, provider: di
         result.update(mode="verified_qmb_protection", status="secondary_qmb_verified",
                       evidence_ids=secondary_terms["qmb_evidence_ids"])
         return result
+    if same_route:
+        # A carrier name cannot distinguish two policies from the same insurer.
+        result["ordered"] = False
     if not result["ordered"]:
         return result
     if len(policies) > 1:
@@ -331,7 +348,7 @@ def _hets_suffix_scope(source: dict, scope: dict, primary: dict, npi: str, day: 
                         for item in (primary, source)), *(row[7] for row in raw if row[:3] == ["NM1", "IL", "1"] and len(row) > 7)]
     if {identity.normalized(value).upper() for value in explicit_values if value} - {requested_suffix or returned_suffix}:
         return None
-    return returned if _complete_hets_for_request_date(raw, repeat, day) else None
+    return returned if complete_hets_for_request_date(raw, repeat, day) else None
 
 
 async def verify_medicare_protection(client, payload: dict, details: dict, context: dict,
@@ -427,32 +444,6 @@ async def verify_medicare_protection(client, payload: dict, details: dict, conte
     return assess(prebooking_recovery.payload_of(reply))
 
 
-def _complete_hets_for_request_date(raw: list[list[str]], repeat: str, day: str) -> bool:
-    """An absent service echo is usable only in a complete, uncontradicted 271."""
-    from app.insurance.prebooking_hets import _period_applies
-
-    starts = [index for index, row in enumerate(raw) if row[0] == "ST"]
-    ends = [index for index, row in enumerate(raw) if row[0] == "SE"]
-    if len(starts) != 1 or len(ends) != 1:
-        return False
-    opening, closing = raw[starts[0]], raw[ends[0]]
-    if (opening[:2] != ["ST", "271"] or len(opening) < 3 or len(closing) < 3
-            or opening[2] != closing[2] or closing[1] != str(ends[0] - starts[0] + 1)):
-        return False
-    medical = False
-    for row in raw[starts[0]:ends[0] + 1]:
-        if row[:2] == ["EB", "1"] and len(row) > 4 and row[4] == "MB" and "30" in row[3].split(repeat):
-            medical = True
-        if row[:2] == ["DTP", "472"]:
-            if len(row) < 4 or row[2] not in {"D8", "RD8"}:
-                return False
-            form = r"\d{8}" if row[2] == "D8" else r"\d{8}-\d{8}"
-            window = {"start": row[3], "end": row[3]} if row[2] == "D8" else row[3]
-            if not re.fullmatch(form, row[3]) or not _period_applies(window, day):
-                return False
-    return medical
-
-
 def scoped_hets_protection(source: dict, scope: dict, npi: str, day: str, inquiry_date: str | None,
                            *, request_date_verified: bool = False) -> dict:
     """Assess QMB on an already bound HETS response without another payer check."""
@@ -483,7 +474,7 @@ def scoped_hets_protection(source: dict, scope: dict, npi: str, day: str, inquir
     # QMB even when it omits a redundant service-date echo. Do not use this
     # proof for pricing or to override a contradictory response date.
     request_date_clearance = bool(inquiry_date == day and request_date_verified
-        and terms.get("service_date_matches") is None and _complete_hets_for_request_date(raw, repeat, day))
+        and terms.get("service_date_matches") is None and complete_hets_for_request_date(raw, repeat, day))
     if (not raw_identity or prebooking_271.raw_provider_npis(source) != {npi}
             or any(identity.normalized(raw_identity.get(key)) != identity.normalized(scope.get(key))
                    for key in ("given_name", "family_name"))
