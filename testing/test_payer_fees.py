@@ -576,3 +576,50 @@ def test_current_medicare_evidence_overrides_cached_choice_plus(monkeypatch):
               'service_date': '2026-12-27', 'benefits': {'plan_details': {
                   'names': ['Example Plus'], 'medicare_ppo_evidence': 'active-medical-row'}}}
     assert payer_fees.schedule_for_result(result) is None
+
+
+def test_uhc_emg_reference_share_reprices_each_level_without_authorizing_collection(monkeypatch):
+    from app.api.routers.commercial_flow import commercial_previsit_rate_reference as ref
+    from app.insurance.network_participation import NMCT_PRACTICE_ID
+
+    identity = {'status': 'matched', 'match_version': 2, 'binding': 'synthetic'}
+    terms = {'active': True, 'coverage_level': 'individual', 'network_status': 'in_network',
+             'network_source': 'clinic_library_contract', 'service_coverage_confirmed': True,
+             'copay_cents': 0, 'copay_id': 'copay', 'coinsurance_id': 'percent',
+             'coinsurance_percent': '20', 'deductible_applies': False, 'deductible_waiver_ids': ['waiver']}
+    inputs = {'service_date': '2026-12-10', 'place_of_service': '11', 'rendering_provider': {'npi': 'synthetic'}}
+    source = {'active_coverages': 1}
+    result = {'payer': 'United Healthcare', 'identity': identity, 'service_date': inputs['service_date'],
+              'payment_mode': 'insurance', 'eligibility_request_state': 'complete', 'ecw_coverage_active': True,
+              'benefits': {**terms, 'identity': identity, 'plan_details': {'names': ['CHOICE EPO']}},
+              'collection_guidance': {'amount_cents': 0, 'basis': 'claim_after_service'}}
+    monkeypatch.setattr(payer_fees, 'active_schedule', lambda *_: True)
+    amounts = {'95886': 8000, '99213': 9000, '99214': 12000}
+    monkeypatch.setattr(payer_fees, 'matching_rates', lambda *args, **kwargs: [
+        {'line_id': row['id'], 'allowed_cents': amounts[row['code']]}
+        for row in args[3] if row['code'] in amounts])
+
+    def fallback(reference, *_):
+        reference['temporary_rate_reference'] = {'lines': [
+            {'id': line['id'], 'unit_reference_cents': 10511, 'source_reference': 'library:synthetic'}
+            for line in reference['codes']]}
+
+    monkeypatch.setattr(ref, '_attach_temporary_blue_cross_rates', fallback)
+    for codes, expected in [(('95908', '95885'), 4204), (('95910', '95886', '99213'), 5502),
+                            (('95910', '95886', '99214'), 6102)]:
+        result['separate_em_planned'] = len(codes) == 3
+        result['codes'] = [{'id': code, 'code': code, 'units': 1} for code in codes]
+        lines = [{**row, 'benefits': {**terms, 'resolved_service_type': '98' if row['code'].startswith('992') else '73'}}
+                 for row in result['codes']]
+        result['price_range'] = {'mode': 'services', 'lines': lines, 'complete': False}
+        ref.attach_emg_fee_estimate(result, NMCT_PRACTICE_ID, inputs, source)
+        assert result['emg_fee_estimate']['coinsurance_cents'] == expected
+        assert result['collection_guidance']['amount_cents'] == 0
+        assert not result['price_range']['complete']
+    lines[-1]['benefits']['resolved_service_type'] = '73'
+    ref.attach_emg_fee_estimate(result, NMCT_PRACTICE_ID, inputs, source)
+    assert 'emg_fee_estimate' not in result
+    lines[-1]['benefits']['resolved_service_type'] = '98'
+    result['benefits']['service_date_matches'] = False
+    ref.attach_emg_fee_estimate(result, NMCT_PRACTICE_ID, inputs, source)
+    assert 'emg_fee_estimate' not in result

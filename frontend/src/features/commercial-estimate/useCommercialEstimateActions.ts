@@ -242,7 +242,8 @@ export function useCommercialEstimateActions({
         setResult(updated)
         if (
           review.separate_em_planned === true &&
-          !result.requested_service_types?.includes('98')
+          !result.requested_service_types?.includes('98') &&
+          !updated.emg_fee_estimate?.lines.some((line) => /^9921[2-5]$/.test(line.code))
         ) {
           let refreshed: PrevisitEstimate
           try {

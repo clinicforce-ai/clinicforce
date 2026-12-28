@@ -1,6 +1,7 @@
 """Commercial previsit status workflow."""
 from __future__ import annotations
 from app.api.routers import commercial_estimator as _api
+from .commercial_previsit_rate_reference import attach_emg_fee_estimate
 from app.insurance.identity import patient_benefits_bound, patient_plan_applies, payer_identity_verified
 from app.insurance.network_participation import verified_in_network, verified_out_of_network
 from app.insurance import aetna_office_planning, payer_call_resolution, evidence_resolution, group_contract_support, payer_fees, published_plan_benefits, office_locations
@@ -492,6 +493,7 @@ def _previsit_result(case: dict, practice_id: str | None = None) -> dict:
         option.update(additional_min_cents=None, additional_max_cents=None,
                       total_min_cents=None, total_max_cents=None, scenario_count=0,
                       message='Recalculate the testing scenario with current payer and visit evidence.')
+    attach_emg_fee_estimate(result, practice_id or '', case['previsit_context'].get('inputs') or {}, source)
     result['encounter_summary'] = _api.encounter_summary.build(result, case.get('visit_review'))
     result['payment_explanation'] = _api.amount_explanation.build(
         result, result['collection_guidance'], case.get('visit_review'))

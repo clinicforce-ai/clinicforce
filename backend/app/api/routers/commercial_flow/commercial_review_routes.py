@@ -51,7 +51,10 @@ async def update_visit_review(case_id: str, value: _api.VisitReviewInput, reques
     Established-patient EMG/NCS visits offer a separate follow-up checkbox.
     Turning it on adds provisional CPT 99213 to existing planned testing;
     turning it off removes the office selection. The clinician confirms the
-    final E/M level, distinct work and modifier.
+    final E/M level, distinct work and modifier. Selecting another established
+    E/M level with testing replaces the prior level. For eligible UHC commercial
+    visits emg_fee_estimate shows conditional per-CPT coinsurance on clinic
+    fee references before out-of-pocket limits. Collection is determined separately.
     """
     session = await _api._session(request)
     case = await _api.run_in_threadpool(_api.store.get_case, case_id, session['patient_id'], session['share_manifest_id'], **_api._scope(session))
