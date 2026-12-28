@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 
-from app.insurance import insurance_product
+from app.insurance import insurance_product, nmct_visit_policy
 from app.insurance.benefit_review import selected_service_blocker
 from app.insurance.collection.requirements import requirement_blocker
 from app.insurance.identity import patient_benefits_bound
@@ -117,7 +117,9 @@ def quote(result: dict, review: dict | None = None, *, clinic_visit_rule: bool =
         paid = 0
     if type(paid) is not int or paid < 0 or min(caps) < 0:
         return None
+    labels = {nmct_visit_policy.copay_row_type(row) for row in applicable}
     return {'amount_cents': max(0, min(caps) - paid), 'copay_cents': copay,
+            'copay_type': labels.pop() if len(labels) == 1 else 'Visit',
             'evidence_ids': sorted({row['id'] for row in applicable if row.get('id')}),
             'payments_cents': paid, 'scope': 'selected_service' if selected else 'office_encounter'}
 
@@ -132,7 +134,7 @@ def apply(result: dict, guidance: dict, review: dict | None) -> dict:
     if not decision or not decision['evidence_ids']:
         return guidance
     updated = {**guidance, 'amount_cents': decision['amount_cents'], 'status': 'estimated',
-               'basis': BASIS, 'visit_copay_evidence': decision,
+               'basis': BASIS, 'visit_copay_evidence': decision, 'copay_type': decision['copay_type'],
                'payer_reported_office_copay_cents': decision['copay_cents'],
                'collection_rule': {'mode': BASIS, 'reference': 'NMCT positive visit copay collection policy'},
                'reason': ('Collect the payer-reported visit copay once as a refundable advance, capped by '

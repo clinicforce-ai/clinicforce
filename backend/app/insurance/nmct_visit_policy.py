@@ -13,7 +13,10 @@ def copay_type(terms: dict, benefits: dict) -> str | None:
             and row.get('amount_cents') == terms.get('copay_cents')]
     if len(rows) != 1:
         return None
-    row = rows[0]
+    return copay_row_type(rows[0])
+
+
+def copay_row_type(row: dict) -> str:
     note = str(row.get('payer_note') or '')
     if re.search(r'\b(?:telemedicine|telehealth|virtual)\b', note, re.I):
         return 'Telehealth'
@@ -21,13 +24,32 @@ def copay_type(terms: dict, benefits: dict) -> str | None:
         return 'Specialist office visit'
     if re.search(r'\b(?:primary care|pcp)\b', note, re.I):
         return 'Primary care office visit'
-    if row.get('service_type_code') == '98':
+    if row.get('service_type_code') in {'98', 'BY'}:
         return 'Office visit'
     if re.search(r'\b(?:diagnostic|EMG|NCS)\b', note, re.I):
         return 'Diagnostic'
     return {'1': 'Medical care', '30': 'Health plan', '47': 'Hospital',
             '50': 'Outpatient hospital', '86': 'Emergency', 'UC': 'Urgent care'}.get(
                 row.get('service_type_code'), 'Procedure' if row.get('procedure_code') else 'Medical')
+
+
+def label_selected_copay(result: dict, guidance: dict, lines: list[dict]) -> None:
+    if (result.get('prebooking') or guidance.get('amount_cents') is None
+            or guidance.get('basis') not in {'office_copay', 'cigna_refundable_office_copay', 'diagnostic_day_copay'}
+            or guidance.get('copay_type')):
+        return
+    benefits = result.get('benefits') or {}
+    labels = set()
+    for line in lines:
+        terms = line.get('benefits') or {}
+        if not terms.get('copay_cents'):
+            continue
+        label = copay_type(terms, benefits)
+        if not label:
+            return
+        labels.add(label)
+    if len(labels) == 1:
+        guidance['copay_type'] = labels.pop()
 
 
 def apply_cost_share(line: dict, rules: dict) -> None:

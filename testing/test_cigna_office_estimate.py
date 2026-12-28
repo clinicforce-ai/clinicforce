@@ -1047,6 +1047,7 @@ def test_current_cigna_office_copay_uses_nmct_insurer_policy():
         reopened = api._previsit_result(case, 'primary')
     assert reopened['benefits']['copay_cents'] == 10000
     assert reopened['collection_guidance']['amount_cents'] == 10000
+    assert reopened['collection_guidance']['copay_type'] == 'Specialist office visit'
     assert reopened['encounter_summary']['collect_today_cents'] == 10000
     case['previsit_raw_sha256'] = '0' * 64
     with patch.object(api.object_store, 'get_object_bytes', return_value=raw), \

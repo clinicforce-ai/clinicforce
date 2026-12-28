@@ -1,6 +1,6 @@
 """Finalize collection guidance after payer and policy decisions."""
 
-from app.insurance import encounter_summary
+from app.insurance import encounter_summary, nmct_visit_policy
 from app.insurance.collection import office_only, medicare_dbs_advance, bcbstx_specialist_floor, bluecard_family_deposit, visit_copay
 from app.insurance.collection.contract_advance import note_bcbstx_fallback
 
@@ -49,6 +49,7 @@ def finalize(result: dict, guidance: dict, review: dict | None, lines: list[dict
             and len(lines) == len([line for line in lines if str(line.get('code') or '').isdigit()
                  and (99202 <= int(line['code']) <= 99205 or 99212 <= int(line['code']) <= 99215)])):
         guidance['office_visit_copay_advance'] = {'amount_cents': guidance['amount_cents'], 'source': 'selected_office_benefit'}
+    nmct_visit_policy.label_selected_copay(result, guidance, lines)
     guidance = guidance if result.get('_office_only_eval') else office_only.apply(result, review, guidance, build_collection)
     if (type(guidance.get('amount_cents')) is int and guidance['amount_cents'] > 0
             and any((line.get('benefits') or {}).get(key) == 'family_fallback'
@@ -78,6 +79,7 @@ def finalize(result: dict, guidance: dict, review: dict | None, lines: list[dict
                         reason='The family balance supports a planning calculation, but the member-specific remaining limit is unknown. Confirm individual limits with the payer before a positive check-in collection.',
                         patient_message='The insured check-in amount is pending confirmation of individual benefit limits.')
         guidance.pop('office_visit_copay_advance', None)
+        guidance.pop('copay_type', None)
         for service in guidance.get('services') or []:
             service['patient_cents'] = None
     bcbstx_specialist_floor.apply(result, guidance, review)

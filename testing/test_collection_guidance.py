@@ -3767,7 +3767,9 @@ def test_nmct_choice_plus_specialist_visit_copay_without_allowance(code):
         reported_options=[{'id': 'specialist', 'kind': 'copay', 'service_type_code': '98',
             'amount_cents': 4000, 'network': 'IN_NETWORK', 'time_period': 'VISIT',
             'coverage_level': 'INDIVIDUAL', 'payer_note': 'PHY VISIT - SPECIALIST'}])
-    assert collection_guidance.build(result)['amount_cents'] == 4000
+    guidance = collection_guidance.build(result)
+    assert guidance['amount_cents'] == 4000
+    assert guidance['copay_type'] == 'Specialist office visit'
     paid = {'payments': {'reference': 'receipt', 'amount_cents': 4500}}
     assert collection_guidance.build(result, paid)['amount_cents'] == 0
     result['benefits']['coverage_evidence']['end'] = '2026-12-01'
@@ -3806,3 +3808,20 @@ def test_nmct_booked_stedi_cost_share_priority(copay, remaining, paid, expected,
     assert guidance.get('copay_type') == label
     assert encounter_summary.build({**result, 'collection_guidance': guidance}, review)['collect_today_cents'] == expected
     assert guidance['requirements'] == {'referral': 'Not required', 'authorization': 'Not required'}
+
+
+
+def test_booked_visit_copay_type_from_encounter_row_without_selected_office_cpt():
+    result = scenario()
+    result.update(payment_mode='insurance', appointment_id='booked', eligibility_request_state='complete',
+                  service_date='2026-12-10', appointment_context={'place_of_service': '11'},
+                  nmct_fixed_office_copay_advance_enabled=True, plan_details={'stedi': {'names': ['Example PPO']}})
+    result['price_range'] = {'mode': 'services', 'lines': []}
+    result['benefits'].update(oop_remaining_cents=80000, reported_options=[
+        {'id': 'office', 'kind': 'copay', 'service_type_code': '98', 'amount_cents': 3500,
+         'network': 'IN_NETWORK', 'time_period': 'VISIT', 'coverage_level': 'INDIVIDUAL',
+         'payer_note': 'Office visit primary care'}])
+    guidance = collection_guidance.build(result)
+    assert guidance['basis'] == 'visit_copay_advance'
+    assert guidance['amount_cents'] == 3500
+    assert guidance['copay_type'] == 'Primary care office visit'

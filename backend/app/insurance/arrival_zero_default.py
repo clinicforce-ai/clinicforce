@@ -266,7 +266,7 @@ def apply_booked(result: dict, guidance: dict, review: dict | None = None) -> di
                               'Collect $0 today and reconcile the balance after the claim.')
         deferred['estimated_balance_cents'] = estimate['remaining_cents']
     for key in ('policy_setup_required', 'positive_advance_policy_missing',
-                'published_copay_policy_missing', 'potential_office_collection',
+                'published_copay_policy_missing', 'potential_office_collection', 'copay_type',
                 'family_balance_confirmation_required'):
         deferred.pop(key, None)
     return deferred
