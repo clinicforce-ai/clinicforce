@@ -21,7 +21,7 @@ export function applyVisitCopayRow(
     row.label = 'Amount approved to collect at visit'
     row.value = money(result.collection_guidance!.amount_cents!)
     row.detail =
-      'Refundable advance from the matched Humana specialist office copay, less recorded payments. Final liability follows the processed claim and member billing protections.'
+      'Refundable advance from the matched Humana specialist office copay. Final liability follows the processed claim and member billing protections.'
   }
   if (result.collection_guidance?.basis === 'cigna_refundable_office_copay') {
     row.label = 'Refundable Cigna copay advance at visit'

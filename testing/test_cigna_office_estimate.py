@@ -104,7 +104,7 @@ def test_automatic_specialist_estimate_without_card_contract_or_ledger():
     assert result['benefits']['excluded_service_evidence_ids'] == ['plans[0].benefits.nonCovered[0]']
     assert 'ledger is unavailable' in ' '.join(result['collection_guidance']['assumptions'])
     result = finish(*example(), review={'payments': {'reference': 'synthetic-receipt', 'amount_cents': 1500}})
-    assert result['collection_guidance']['amount_cents'] == 4000
+    assert result['collection_guidance']['amount_cents'] == 5500
 
 
 def test_stedi_member_and_narrow_tmj_exclusion_stay_in_insurance_review():
@@ -177,7 +177,7 @@ def test_cigna_oap_specialist_televisit_collects_matched_card_copay_without_allo
     paid = finish(payload, inputs, source, payer='Cigna', card_check=card,
                   configured_connections=[], review={'payments': {'reference': 'synthetic-receipt',
                                                                   'amount_cents': 1500}})
-    assert paid['collection_guidance']['amount_cents'] == 4500
+    assert paid['collection_guidance']['amount_cents'] == 6000
     card_unavailable = finish(payload, inputs, source, payer='Cigna',
                               card_check={'status': 'unavailable', 'failure_reason': 'card_read_timeout'},
                               configured_connections=[])
@@ -532,7 +532,7 @@ def test_named_cigna_result_keeps_approved_fixed_copay_without_allowed_rate():
     result['payer'] = 'Cigna'
     assert collection_guidance.build(result)['amount_cents'] == 5500
     paid = collection_guidance.build(result, {'payments': {'reference': 'synthetic-receipt', 'amount_cents': 1500}})
-    assert paid['amount_cents'] == 4000
+    assert paid['amount_cents'] == 5500
     result.pop('collection_policy')
     assert collection_guidance.build(result)['amount_cents'] is None
 
@@ -572,7 +572,7 @@ def test_nmct_payer_confirmed_cigna_office_copay_is_collectible_without_route_po
                   review={'selected_ids': ['99203:1'],
                           'payments': {'reference': 'synthetic-receipt', 'amount_cents': 1500}},
                   configured_connections=[])
-    assert paid['collection_guidance']['amount_cents'] == 3500
+    assert paid['collection_guidance']['amount_cents'] == 5000
 
     legacy = deepcopy(payload)
     rows = commercial._stedi_entries(legacy)
@@ -596,7 +596,7 @@ def test_nmct_payer_confirmed_cigna_office_copay_is_collectible_without_route_po
 
     lower_allowance = deepcopy(result)
     lower_allowance['price_range']['lines'][0]['allowed_cents'] = 3000
-    assert collection_guidance.build(lower_allowance)['amount_cents'] is None
+    assert collection_guidance.build(lower_allowance)['amount_cents'] == 5000
 
     deferring = finish(payload, inputs, source, payer='Cigna', practice_id='primary',
                        review={'selected_ids': ['99203:1']}, configured_connections=[{
@@ -1002,8 +1002,8 @@ def test_current_cigna_office_copay_uses_nmct_insurer_policy():
                   review={'selected_ids': ['99205:3'],
                           'payments': {'reference': 'synthetic-receipt', 'amount_cents': 2500}},
                   configured_connections=[])
-    assert paid['collection_guidance']['amount_cents'] == 7500
-    assert paid['encounter_summary']['collect_today_cents'] == 7500
+    assert paid['collection_guidance']['amount_cents'] == 10000
+    assert paid['encounter_summary']['collect_today_cents'] == 10000
 
     for change in ('wrong_pos', 'primary_care', 'missing_payer_row', 'oop_exhausted',
                    'network_conflict', 'source_error', 'card_conflict'):

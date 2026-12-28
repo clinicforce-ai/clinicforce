@@ -383,7 +383,7 @@ def test_prebooking_uses_verified_office_copay_when_rate_is_missing():
 @pytest.mark.parametrize("basis,allowed,protection,remaining,expected", [
     ("bcbstx_rate_fallback", 7615, "not_qmb", 732810, 5500),
     ("bcbstx_rate_fallback", 4000, "not_qmb", 732810, 5500),
-    ("clinic_contract", 4000, "not_qmb", 732810, 4000),
+    ("clinic_contract", 4000, "not_qmb", 732810, 5500),
     ("clinic_contract", 7615, "not_qmb", 732810, 5500),
     ("bcbstx_rate_fallback", 7615, "unknown", 732810, None),
     ("bcbstx_rate_fallback", 7615, "qmb", 732810, None),

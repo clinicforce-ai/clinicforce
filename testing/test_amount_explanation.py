@@ -185,7 +185,7 @@ def test_expired_provider_nonparticipation_note_cannot_select_out_of_network():
     assert terms['coinsurance_percent'] == '20.00'
 
 
-def test_verified_office_copay_can_stand_beside_unpriced_testing_and_deduct_payment_once():
+def test_verified_office_copay_can_stand_beside_unpriced_testing():
     raw = payload()
     raw['benefitsInformation'][1]['benefitAmount'] = '0'
     raw['benefitsInformation'][3].update(code='B', benefitAmount='30', timeQualifierCode='27')
@@ -197,7 +197,7 @@ def test_verified_office_copay_can_stand_beside_unpriced_testing_and_deduct_paym
     result = {'benefits': terms, 'price_range': priced,
               'payment_mode': 'insurance', 'arrival_collection': {}, 'collection_policy': COPAY_POLICY}
     guidance = collection_guidance.build(result, {'payments': {'reference': 'synthetic receipt', 'amount_cents': 1000}})
-    assert guidance['amount_cents'] == 2000
+    assert guidance['amount_cents'] == 3000
     assert guidance['basis'] == 'office_copay'
     assert any(row['code'] == '93000' and row['patient_cents'] is None for row in guidance['services'])
 

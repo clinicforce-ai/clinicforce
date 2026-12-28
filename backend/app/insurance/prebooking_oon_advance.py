@@ -59,7 +59,7 @@ def _approved_oon_office_component(result: dict, component: dict, practice_id: s
     balances = (terms.get("accumulator_evidence") or {}).get("oop") or {}
     caps = [(balances.get(tier) or {}).get(level) or {}
             for tier in ("in_network", "out_of_network") for level in ("individual", "family")]
-    if any(type(cap.get("remaining_cents")) is not int or cap["remaining_cents"] < copay
+    if any(type(cap.get("remaining_cents")) is not int or cap["remaining_cents"] <= 0
            or cap.get("conflict") or cap.get("network_scope") != "tier" or not cap.get("evidence_ids") for cap in caps):
         return None
     fee = next((row for row in reference if row.get("code") == office[0]["code"]
@@ -69,7 +69,7 @@ def _approved_oon_office_component(result: dict, component: dict, practice_id: s
     projection = {**component, "coverage": result.get("coverage"), "patient_registration": result.get("patient_registration"),
                   "recovery_pending": result.get("recovery_pending"), "recovery_reason": result.get("recovery_reason"),
                   "financial_gaps": [gap for gap in component.get("financial_gaps") or [] if gap != "out_of_pocket"]}
-    cap = min(copay, fee["amount_cents"], line["allowed_cents"] if type(line.get("allowed_cents")) is int else copay)
+    cap = copay
     return _approved_oon_office_reference(projection, practice_id, payer, recovery, office, [{**fee, "amount_cents": cap}],
                                           prebooking_plan_identity.corroborated_specialist_card(payload, copay))
 def _approved_oon_office_reference(result: dict, practice_id: str, payer: dict, recovery: dict,

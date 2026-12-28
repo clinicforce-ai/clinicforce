@@ -66,7 +66,7 @@ assert.equal(pendingBluecardOfficeCopay({ ...result, price_range: { mode: 'servi
   { id: 'office', code: '99204', units: 1, benefits: terms },
   { id: 'test', code: '95910', units: 1, benefits: terms },
 ] } }, model), null)
-assert.equal(pendingBluecardOfficeCopay({ ...result, encounter_summary: { payments_verified_cents: 2000 } }, model), 4000)
+assert.equal(pendingBluecardOfficeCopay({ ...result, encounter_summary: { payments_verified_cents: 2000 } }, model), 6000)
 const unmatchedPlan = {
   ...result,
   price_range: { mode: 'services', lines: [{ id: 'office', code: '99203', units: 1,

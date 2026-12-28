@@ -55,7 +55,7 @@ def label_selected_copay(result: dict, guidance: dict, lines: list[dict]) -> Non
 def apply_cost_share(line: dict, rules: dict) -> None:
     terms = line['benefits']
     remaining = terms.get('oop_remaining_cents')
-    if (terms.get('separate_copay_limit') or type(remaining) is not int or remaining <= 0
+    if (type(remaining) is not int or remaining <= 0
             or terms.get('oop_balance_scope') == 'family_fallback'
             or terms.get('network_status') == 'out_of_network'):
         return
@@ -109,16 +109,14 @@ def visit_copay(result: dict, price: dict, benefits: dict, guidance: dict) -> in
     if min(caps) <= 0:
         return None
     if all(type(line.get('allowed_cents')) is int for line in copays):
-        allowance = sum(line['allowed_cents'] for line in copays)
         if any((line.get('calculation') and line['calculation'].get('allowed_cents') != line['allowed_cents'])
                or (line.get('rate_resolution') or {}).get('status') == 'RATE_UNAVAILABLE'
                for line in copays):
             return None
-        caps.append(allowance)
     label = ' / '.join(dict.fromkeys(line['nmct_copay_type'] for line in copays))
-    amount = min(amounts.pop(), *caps)
+    amount = amounts.pop()
     guidance.update(status='estimated', basis='office_copay' if 'office visit' in label.lower()
                     else 'diagnostic_day_copay', copay_type=label,
                     collection_rule={'mode': 'nmct_stedi_visit_copay', 'reference': 'NMCT Stedi visit copay policy'},
-                    reason=f'Collect the Stedi {label.lower()} copay once, subject to the remaining out-of-pocket balance and verified payments. Other cost sharing follows the processed claim.')
+                    reason=f'Collect the Stedi {label.lower()} copay once in full. Other cost sharing follows the processed claim.')
     return amount

@@ -83,14 +83,14 @@ def _medicare_specialist_advance(evidence: dict, review: dict | None) -> dict | 
             or terms.get("requires_review") and not terms.get("review_reasons")
             or set(terms.get("review_reasons") or []) - scheduling_questions
             or line.get("units") != 1 or line.get("issues") or price.get("complete") is not True
-            or price.get("patient_min_cents") != copay or price.get("patient_max_cents") != copay):
+            or terms.get("oop_remaining_cents") <= 0):
         return None
     paid = ((review or {}).get("payments") or {}).get("amount_cents", 0)
     if type(paid) is not int or paid < 0:
         return None
-    return {"amount_cents": max(0, min(copay, terms["oop_remaining_cents"]) - paid),
+    return {"amount_cents": copay,
             "basis": "office_copay", "components": None,
-            "reason": "Collect the verified specialist copay once, capped by the remaining out-of-pocket balance and reduced by prior payments. Reconcile after claim processing."}
+            "reason": "Collect the verified specialist copay once in full. Reconcile after claim processing."}
 
 
 def office_advance(evidence: dict, review: dict | None) -> dict | None:
@@ -123,11 +123,7 @@ def office_advance(evidence: dict, review: dict | None) -> dict | None:
             or type(terms.get("oop_remaining_cents")) is not int
             or terms["oop_remaining_cents"] <= 0
             or terms.get("copay_period") not in {"VISIT", "27", "DAY", "7", "", None}
-            or terms.get("cost_share") == "coinsurance"
-            or terms.get("deductible_applies") is True and terms.get("deductible_remaining_cents") != 0
-               and terms.get("cost_share_sequence") != "copay_first"
             or terms.get("qmb_status") == "protected"
-            or terms.get("separate_copay_limit")
             or terms.get("network_status") != "in_network"
             or terms.get("oop_balance_scope") in {"conflict", "family_fallback", "family_rule_unverified"}
             or any(terms.get(key) for key in ("unresolved_limit_ids", "diagnosis_unverified_ids",
@@ -164,7 +160,25 @@ def office_advance(evidence: dict, review: dict | None) -> dict | None:
     return {"amount_cents": proposal["amount_cents"], "basis": "office_copay", "components": None,
             "_commercial_copay": secondary,
             "_copay_only": True,
-            "reason": ("Collect the primary plan’s copay once, less verified payments. "
+            "reason": ("Collect the primary plan’s copay once in full. "
                        "The second plan may reduce the final balance. Refund any excess after both claims."
-                       if secondary else "Collect the copay once, less verified payments. "
+                       if secondary else "Collect the copay once in full. "
                        "Additional cost sharing follows the claim.")}
+
+
+def diagnostic_copay_scope(rows: list[dict]) -> bool:
+    for row in rows:
+        terms = row.get("benefits") or {}
+        if (terms.get("active") is not True or terms.get("network_status") != "in_network"
+                or terms.get("copay_period") not in {"DAY", "VISIT", "7", "27"}
+                or str(terms.get("coinsurance_percent")) not in {"0", "0.0", "0.00"}):
+            return False
+        selected = [item for item in terms.get("reported_options") or []
+                    if item.get("id") == terms.get("copay_id") and item.get("kind") == "copay"]
+        if len(selected) != 1:
+            return False
+        source = selected[0]
+        if (source.get("network") not in {"IN_NETWORK", "Y"} or source.get("diagnosis_scoped")
+                or source.get("procedure_code") and source["procedure_code"] != row.get("code")):
+            return False
+    return bool(rows)

@@ -15,6 +15,9 @@ const identityLabels: Record<string, string> = {
 }
 
 export function potentialOfficeFormula(value: Potential): string {
+  if (value.oop_remaining_cents != null && value.oop_remaining_cents > 0) {
+    return `The payer reports ${money(value.oop_remaining_cents)} remaining out of pocket. The full office copay is ${money(value.copay_cents)} for CPT ${value.office_code}.`
+  }
   const caps = [`${money(value.copay_cents)} office copay`]
   if (value.allowed_cents != null) caps.push(`${money(value.allowed_cents)} office allowed amount`)
   if (value.oop_remaining_cents != null)

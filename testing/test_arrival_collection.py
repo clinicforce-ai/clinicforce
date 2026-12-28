@@ -104,7 +104,7 @@ def test_verified_office_copay_is_separate_from_an_unavailable_total():
         'cost_share': 'copay', 'deductible_applies': False, 'oop_remaining_cents': 100000, 'requires_review': False}}
     price = {'complete': False, 'lines': [office]}
     value = visit_estimate.arrival_collection(price, benefits, {'payments': {'amount_cents': 1000, 'reference': 'receipt'}})
-    assert value['status'] == 'copay_only' and value['amount_cents'] == 4000
+    assert value['status'] == 'copay_only' and value['amount_cents'] == 5000
     assert value['verified_copay_cents'] == 5000 and value['estimated_cents'] is None
     for changes in [{'has_secondary': True}, {'network_status': 'unknown'}, {'review_reasons': ['Confirm patient identity']}]:
         assert visit_estimate.arrival_collection(price, {**benefits, **changes}, {})['amount_cents'] is None

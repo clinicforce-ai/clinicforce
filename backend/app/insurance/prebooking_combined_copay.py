@@ -130,7 +130,7 @@ def project(estimate, lines, office, calculate, details, unresolved, provider):
     if type(paid) is not int or paid < 0 or paid and not payment.get("reference"):
         return False
     amount = charge + (extra or 0)
-    arrival = max(0, amount - paid)
+    arrival = amount if all((row["benefits"].get("oop_remaining_cents") or 0) > 0 for row in test_rows.values()) else max(0, amount - paid)
     scope["combined_copay"] = {"diagnostic_cents": charge, "office_cents": None if missing_office else terms.get("copay_cents"),
         "office_rule": rule, "arrival_cents": arrival, "office_code": office["code"]}
     full = extra is not None

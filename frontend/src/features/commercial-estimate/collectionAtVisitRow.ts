@@ -143,15 +143,17 @@ export function collectionAtVisitRow(
   const aetnaBalance = aetnaPlanning
     ? Math.max(0, aetnaPlanning.patient_share_cents - aetnaPaid)
     : null
-  const officeBalance =
-    aetnaCopayPlanning == null ? null : Math.max(0, aetnaCopayPlanning - aetnaPaid)
-  const aetnaOfficeTerms =
-    result.price_range?.mode === 'services' && result.price_range.lines?.length === 1
-      ? result.price_range.lines[0].benefits
+  const aetnaOfficeTerms = result.price_range?.lines?.[0]?.benefits
+  const officeRemaining =
+    aetnaOfficeTerms?.oop_remaining_cents ?? result.benefits?.oop_remaining_cents
+  const aetnaSeparateCopayCap =
+    aetnaOfficeTerms?.separate_copay_limit && !(officeRemaining != null && officeRemaining > 0)
+      ? aetnaOfficeTerms.copay_remaining_cents
       : null
-  const aetnaSeparateCopayCap = aetnaOfficeTerms?.separate_copay_limit
-    ? aetnaOfficeTerms.copay_remaining_cents
-    : null
+  const officeBalance =
+    aetnaCopayPlanning != null && aetnaSeparateCopayCap != null
+      ? Math.max(0, aetnaCopayPlanning - aetnaPaid)
+      : aetnaCopayPlanning
   const aetnaPolicyPending =
     aetnaCopayPlanning != null &&
     result.collection_guidance?.positive_advance_policy_missing === true
@@ -167,8 +169,7 @@ export function collectionAtVisitRow(
   )
   const aetnaMedicareScenario = medicareSecondary || medicareReported
   const payerOrderVerified = result.benefits?.primary_secondary_order?.status === 'verified'
-  const priorDateAetnaBalance =
-    priorDateAetnaCopay == null ? null : Math.max(0, priorDateAetnaCopay - aetnaPaid)
+  const priorDateAetnaBalance = priorDateAetnaCopay
   const botoxPreview = !model.cash && !model.previousEstimate ? result.botox_preview : null
   const pendingCignaCopay = pendingCignaOfficeCopay(result, model)
   const pendingUhcHmoPosCopay =
@@ -307,7 +308,7 @@ export function collectionAtVisitRow(
     detail:
       result.collection_guidance?.collection_rule?.mode === 'bluecard_epo_neurology_office_copay' &&
       model.supportedAmount
-        ? `One ${money(result.price_range?.lines?.[0]?.benefits?.copay_cents || 0)} in-network neurologist office copay per date of service and provider${result.encounter_summary?.payments_verified_cents ? ` less ${money(result.encounter_summary.payments_verified_cents)} already paid` : ''} = ${money(result.collection_guidance.amount_cents!)} to collect. The payer allowed amount and any separately performed testing follow the claim.`
+        ? `One ${money(result.price_range?.lines?.[0]?.benefits?.copay_cents || 0)} in-network neurologist office copay per date of service and provider to collect. The payer allowed amount and any separately performed testing follow the claim.`
         : dsnpOffice
           ? `${proxyFormula?.total} ${feeProxy!.message}`
           : combinedPlan
@@ -347,25 +348,21 @@ export function collectionAtVisitRow(
                                   : aetnaCopayPlanning != null
                                     ? aetnaOtherCoverage
                                       ? `${money(aetnaCopayPlanning)} Aetna specialist office copay + ${money(0)} office deductible + 0% office coinsurance = ${money(aetnaCopayPlanning)} before secondary processing. ${medicareSecondary ? 'Medicare is reported as secondary; send the primary claim, then Medicare, and collect only any balance after its remittance.' : 'Collect after both plans’ payment responsibilities are established.'}`
-                                      : `${
-                                          aetnaSeparateCopayCap != null
-                                            ? `min(${money(aetnaOfficeTerms?.copay_cents || 0)} specialist office copay, ${money(aetnaSeparateCopayCap)} separate copay maximum remaining) = ${money(aetnaCopayPlanning)}. The general out-of-pocket balance does not reduce this separate copay.`
-                                            : `${money(aetnaCopayPlanning)} specialist office copay + ${money(0)} deductible + 0% coinsurance = ${money(aetnaCopayPlanning)}.`
-                                        }${aetnaPaid ? ` Less ${money(aetnaPaid)} already paid = ${money(officeBalance!)}.` : ' Confirm prior payments.'} ${aetnaPolicyPending ? 'Collection is pending clinic policy approval.' : 'Planning amount.'} Confirm the final allowed charge before collection.`
+                                      : `${money(aetnaCopayPlanning)} specialist office copay. ${aetnaSeparateCopayCap != null ? `Separate copay maximum remaining ${money(aetnaSeparateCopayCap)}. ` : ''}${aetnaPolicyPending ? 'Collection is pending clinic policy approval.' : 'Planning amount.'} Confirm the final allowed charge before collection.`
                                     : pendingBluecardCopay != null
-                                      ? 'Payer-reported BlueCard specialist copay for one CPT 99204 office visit, less recorded payments. Confirm member plan, provider participation, home-plan authorization, and collection policy before charging.'
+                                      ? 'Payer-reported BlueCard specialist copay for one CPT 99204 office visit. Confirm member plan, provider participation, home-plan authorization, and collection policy before charging.'
                                       : officeReferenceCopay != null
                                         ? 'Planning figure for one specialist office visit on the appointment date; not an authorized collection instruction. Other services, prior payments and Medicare cost-sharing protection are not included.'
                                         : humanaReferenceCopay != null
                                           ? 'Published in-network specialist copay only. Confirm the member card, provider network, Medicare billing protection, clinic collection policy, and prior payments before charging.'
                                           : partialOfficeCopay != null
                                             ? pendingUhcHmoPosCopay
-                                              ? 'Payer-reported specialist office copay after recorded payments. Confirm QMB protection, prior payments, and the current clinic CPT rate before charging; the UnitedHealthcare allowance and final claim share remain unknown.'
-                                              : 'Suggested office visit copay after recorded payments. Separately performed DBS device services may add cost.'
+                                              ? 'Payer-reported specialist office copay. Confirm QMB protection, prior payments, and the current clinic CPT rate before charging; the UnitedHealthcare allowance and final claim share remain unknown.'
+                                              : 'Suggested office visit copay. Separately performed DBS device services may add cost.'
                                             : pendingAetnaCopay != null
                                               ? 'Stedi reported one specialist office copay for CPT 99204. Confirm the remaining deductible, out-of-pocket balance, conditional benefit, prior payments, and clinic collection policy before charging. Full patient share remains unresolved.'
                                               : priorDateAetnaBalance != null
-                                                ? `Payer-reported in-network specialist office copay after recorded payments. The saved response covers another date; confirm visit-date coverage and the provider's network. ${aetnaMedicareScenario ? 'Aetna reports Medicare as secondary; verify entitlement and payer order. If confirmed, collect $0 at check-in, submit the primary and Medicare secondary claims, and collect only any balance after adjudication.' : 'Confirm other coverage and clinic collection policy before charging.'} This reference does not authorize a charge.`
+                                                ? `Payer-reported in-network specialist office copay. The saved response covers another date; confirm visit-date coverage and the provider's network. ${aetnaMedicareScenario ? 'Aetna reports Medicare as secondary; verify entitlement and payer order. If confirmed, collect $0 at check-in, submit the primary and Medicare secondary claims, and collect only any balance after adjudication.' : 'Confirm other coverage and clinic collection policy before charging.'} This reference does not authorize a charge.`
                                                 : cardPlanningCopay != null
                                                   ? 'Printed specialist copay for one office visit; verify before charging. Planned imaging and final payer share are unresolved.'
                                                   : pendingCignaCopay != null

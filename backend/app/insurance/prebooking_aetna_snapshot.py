@@ -198,5 +198,9 @@ def advance(practice_id: str, payer: dict, payload: dict, benefits: dict, compar
     if (type(paid) is not int or paid < 0 or payments.get("amount_cents", 0)
             and not all(payments.get(key) for key in ("reference", "actor_id", "verified_at"))):
         return None
-    return {"amount_cents": max(0, amount - paid), "basis": "refundable_reference_advance", "components": None,
+    if type(terms.get("oop_remaining_cents")) is int and terms["oop_remaining_cents"] > 0:
+        amount = copay
+    else:
+        amount = max(0, amount - paid)
+    return {"amount_cents": amount, "basis": "refundable_reference_advance", "components": None,
             "reason": f"Collect the payer-reported office copay as a refundable advance using Aetna's {returned} benefit snapshot and the applicable reported limit. Recheck the visit-date benefits and reconcile after claim processing."}

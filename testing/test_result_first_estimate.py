@@ -506,7 +506,7 @@ def test_named_specialist_exceptions_do_not_override_neurology_office_copay():
     assert current['amount_cents'] == 7000
     assert current['collection_rule']['mode'] == 'bluecard_epo_neurology_office_copay'
     assert collection_guidance.build(bluecard, {'payments': {
-        'reference': 'synthetic receipt', 'amount_cents': 2500}})['amount_cents'] == 4500
+        'reference': 'synthetic receipt', 'amount_cents': 2500}})['amount_cents'] == 7000
 
     wrong_role = deepcopy(bluecard)
     wrong_role['appointment_context']['rendering_provider']['roles'] = ['Dermatology']

@@ -140,4 +140,4 @@ def test_booked_ma_uses_retained_protection_and_reconciles_uhc_route(policy, mon
         assert not protection.bound_protection({**result, 'service_date': '2026-12-18'},
                                                result['billing_protection'], plan, 'KMQTZ')
         payment = {'payments': {'amount_cents': 300, 'reference': 'paid'}}
-        assert collection_guidance.build(result, payment)['amount_cents'] == 700
+        assert collection_guidance.build(result, payment)['amount_cents'] == 1000
