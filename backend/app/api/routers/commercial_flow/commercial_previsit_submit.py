@@ -204,6 +204,8 @@ async def submit_previsit_eligibility(api: ModuleType, *, payer: dict, provider:
         result['card_check']['payer_response_match'] = True
     result["checked_at"] = api._now()
     result["eligibility_request_state"] = inquiry_state
+    from .commercial_previsit_protection import resolve
+    await resolve(result, inputs, source, payer_id, payload, session['practice_id'], retained_only=False)
     api.collection_event('eligibility_received', practice_id=session['practice_id'], intake_id=(session.get('intake') or {}).get('id'),
                      case_id=case['id'], stage='eligibility', source='stedi', http_status=response.status_code)
     await api.run_in_threadpool(api._finish_previsit, result, case, inputs, source, payload, session, payer_id)

@@ -3,7 +3,7 @@ from app.api.routers import commercial_estimator as _api
 from app.insurance.identity import birth_date, generic_plan_label, normalized, patient_plan_applies
 
 # Stedi's Blue Cross Texas trading-partner ID and returned payer identifier.
-_PAYER_RESPONSE_IDS = {'QDTRP': {'84980'}}
+_PAYER_RESPONSE_IDS = {'QDTRP': {'84980'}, 'KMQTZ': {'87726'}}
 
 
 def confirm_booked_ecw_policy(result: dict, payload: dict, inputs: dict, source: dict,
@@ -51,6 +51,8 @@ def confirm_booked_ecw_policy(result: dict, payload: dict, inputs: dict, source:
     names = {normalized(name) for name in plan.get('names') or [] if not generic_plan_label(name)}
     if len(names) > 1 or (names and not generic_plan_label(coverage.get('plan'))
                          and normalized(coverage['plan']) not in names):
+        return False
+    if payer_id == 'KMQTZ' and not _api.commercial.is_united_healthcare_payer(result):
         return False
     check.update(status='payer_verified', verified_policy_source='ecw',
                  resolved_conflicts=check['conflicts'], conflicts=[])

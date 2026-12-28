@@ -16,15 +16,6 @@ def _clinic_today():
     return datetime.now(ZoneInfo('America/New_York')).date()
 
 
-def _booked_card_hold(result: dict, guidance: dict) -> bool:
-    card = result.get('card_check') or {}
-    amount = guidance.get('amount_cents')
-    return (result.get('payment_mode') == 'insurance' and bool(result.get('appointment_id'))
-            and not (type(amount) is int and amount >= 0)
-            and (card.get('status') in {'conflict', 'multiple_cards'}
-                 or card.get('verified_policy_source') == 'ecw'))
-
-
 def apply(result: dict, guidance: dict, review: dict | None = None) -> dict:
     guidance = stedi_office_copay.apply(result, guidance, review)
     guidance = medicare_identity_hold.apply(result, guidance)
@@ -33,17 +24,6 @@ def apply(result: dict, guidance: dict, review: dict | None = None) -> dict:
         return guidance
     if (guidance.get('collection_rule') or {}).get('reference') == medicare_identity_hold.REFERENCE:
         return guidance
-    if _booked_card_hold(result, guidance):
-        card = result['card_check']
-        pending = ('the visit benefits needed for collection are incomplete'
-                   if card.get('verified_policy_source') == 'ecw'
-                   else 'ClinicForce verifies the insurance policy')
-        return {**guidance, 'amount_cents': 0, 'status': 'zero_advance',
-                'basis': 'claim_after_service',
-                'collection_rule': {'mode': 'clinic_zero_arrival_default',
-                                    'reference': 'Booked insurance policy verification hold'},
-                'reason': f'Collect $0 at check-in while {pending}. The final patient balance remains open.',
-                'patient_message': 'No payment is requested at check-in. The final balance follows the claim.'}
     if result.get('eligibility_request_state') in {'pending', 'indeterminate'}:
         return {**guidance, 'amount_cents': None, 'status': 'action_required',
                 'basis': 'eligibility_pending',
@@ -268,6 +248,9 @@ def apply_booked(result: dict, guidance: dict, review: dict | None = None) -> di
         summary = encounter_summary.build({**result, 'collection_guidance': guidance}, review)
         if summary.get('collect_today_cents') == amount:
             return guidance
+    card = result.get('card_check') or {}
+    if card.get('status') in {'conflict', 'multiple_cards'} or card.get('verified_policy_source') == 'ecw':
+        return guidance
     # A missing or unsafe advance is a decision to charge nothing upfront.
     # Keep payer and pricing evidence in the full estimate for claim recovery.
     deferred = {**guidance, 'amount_cents': 0, 'status': 'zero_advance',

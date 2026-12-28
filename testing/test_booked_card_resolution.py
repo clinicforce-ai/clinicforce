@@ -56,7 +56,7 @@ def test_complete_saved_271_resolves_card_conflict_without_changing_the_ecw_poli
     lambda r, p, i, s: r['card_check'].update(alternative_supported=True),
     lambda r, p, i, s: r['benefits'].update(has_secondary=True),
 ])
-def test_unverified_booked_card_keeps_evidence_and_holds_check_in_at_zero(booked, change):
+def test_unverified_booked_card_keeps_pending_eligibility(booked, change):
     result, payload, inputs, source = booked
     change(result, payload, inputs, source)
     assert not confirm_booked_ecw_policy(result, payload, inputs, source, 'QDTRP')
@@ -65,8 +65,8 @@ def test_unverified_booked_card_keeps_evidence_and_holds_check_in_at_zero(booked
     guidance = {'amount_cents': None, 'status': 'action_required'}
     result['collection_guidance'] = arrival_zero_default.apply(result, guidance)
     summary = encounter_summary.build(result)
-    assert result['collection_guidance']['basis'] == 'claim_after_service'
-    assert summary['collect_today_cents'] == 0
+    assert result['collection_guidance']['basis'] == 'eligibility_pending'
+    assert summary['collect_today_cents'] is None
     assert summary['estimated_total_patient_max_cents'] is None
 
 

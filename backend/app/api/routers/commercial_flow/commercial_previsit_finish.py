@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from app.api.routers import commercial_estimator as _api
 from .commercial_previsit_rate_reference import attach_visit_fee_estimate
+from .commercial_previsit_protection import bound_protection
 from app.api.routers.commercial_flow.commercial_previsit_catalog import build_catalog
 from app.api.routers.commercial_flow.commercial_previsit_requirements import attach_requirements
 from app.api.routers.commercial_flow.commercial_previsit_rate_reference import _attach_uhc_dsnp_office_reference
@@ -142,12 +143,10 @@ def _finish_previsit(result: dict, case: dict, inputs: dict, source: dict, paylo
     published_plan_benefits.apply_plan_terms(result['benefits'], payer_plan,
                                              inputs['service_date'], payer_plan_bound)
     protection = review.get('billing_protection') or {}
-    product_binding = _api.payer_allowance.product_binding(payer_plan)
-    result['billing_protection'] = protection if (payer_plan_bound
-        and protection.get('identity_binding') == comparison.get('binding')
-        and protection.get('product_binding') == product_binding
-        and protection.get('payer_id') == payer_id
-        and protection.get('service_date') == inputs.get('service_date')) else {}
+    automatic = result.get('billing_protection') or {}
+    if automatic.get('source') in {'CMS HETS', 'Stedi'} and protection.get('status') != 'qmb':
+        protection = automatic
+    result['billing_protection'] = bound_protection(result, protection, payer_plan, payer_id)
     product_names = ([payer_plan['identified_product']] if payer_plan_bound and payer_plan.get('identified_product')
                      else payer_plan['names'])
     exact_source = {**_payer_plan_pricing_source(pricing_source or source, payer_plan, result['benefits'],
