@@ -15,7 +15,7 @@ from app.api.routers.commercial_flow.commercial_previsit_requirements import ref
 from app.api.routers.commercial_flow.commercial_previsit_enrollment import _enrollment_failure
 from app.api.routers.commercial_flow.commercial_previsit_medicare import restore_saved_cms_ip_rejection, apply_assumed_met_deductible_plan
 from app.insurance.collection import medicare_assumed_office, medicare_verified_office
-from app.api.routers.commercial_flow.commercial_previsit_service_scope import retain_incomplete_service_evidence as _retain_incomplete_service_evidence, upgrade_saved_post_botox_followup
+from app.api.routers.commercial_flow.commercial_previsit_service_scope import check_saved_emg_option, retain_incomplete_service_evidence as _retain_incomplete_service_evidence, upgrade_saved_post_botox_followup
 from app.api.routers.commercial_flow.commercial_previsit_benefits import case_benefits as _case_benefits, refresh_saved_bluecard_office_benefits, refresh_saved_expired_inactive_coverage
 @_api.router.get("/configuration")
 async def configuration(request: _api.Request) -> dict:
@@ -482,17 +482,7 @@ def _previsit_result(case: dict, practice_id: str | None = None) -> dict:
     result['established_for_planning'] = _api.cpt_suggester.established_visit_for_planning(
         {**(case['previsit_context'].get('inputs') or {}), 'separate_em_planned': result.get('separate_em_planned')}, source)
     result['combined_emg_plan'] = _api.visit_estimate.combined_emg_plan(result, case.get('visit_review'))
-    option = result.get('emg_option')
-    if isinstance(option, dict) and (
-            option.get('calculation_version') != 2
-            or result['collection_guidance'].get('basis') not in {'patient_obligations', 'anticipated_services', 'out_of_pocket_limit'}
-            or (result.get('identity') or {}).get('status') == 'review'
-            or (result.get('benefits') or {}).get('has_secondary')
-            or recovery.get('reason_code') == 'multiple_active_policies'):
-        # Older saved scenarios used the check-in advance as patient cost; newer evidence can invalidate one.
-        option.update(additional_min_cents=None, additional_max_cents=None,
-                      total_min_cents=None, total_max_cents=None, scenario_count=0,
-                      message='Recalculate the testing scenario with current payer and visit evidence.')
+    check_saved_emg_option(result, recovery)
     attach_emg_fee_estimate(result, practice_id or '', case['previsit_context'].get('inputs') or {}, source)
     result['encounter_summary'] = _api.encounter_summary.build(result, case.get('visit_review'))
     result['payment_explanation'] = _api.amount_explanation.build(
