@@ -315,7 +315,7 @@ export function collectionAtVisitRow(
             : healthselectZero(result)
               ? healthselectOfficeBiopsy(result)
                 ? '$0.00 at check-in from UHC’s $0 office and surgical copays, ERS no-deductible rule and 0% coinsurance. Biopsy authorization, payer order and final claim liability remain open.'
-                : '$0.00 at check-in from the payer’s $0 virtual-visit copay, ERS no-deductible rule and 0% coinsurance. Final billed code, payer order and claim liability remain open.'
+                : '$0.00 at check-in for one covered telehealth visit. Confirm that the specialist benefit applies to this provider and visit setting.'
               : result.collection_guidance?.basis === 'published_geha_pshb_zero_office'
                 ? result.collection_guidance.reason
                 : result.collection_guidance?.basis === 'qmb_protection'

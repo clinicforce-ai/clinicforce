@@ -390,6 +390,9 @@ export default function CommercialCostTables({
         }
         open={
           (model.supportedAmount ||
+            (result.collection_guidance?.basis === 'healthselect_ma_zero_televisit' &&
+              !model.previousEstimate &&
+              !model.calculating) ||
             !!lppo ||
             !!nmOffice ||
             !!planning ||

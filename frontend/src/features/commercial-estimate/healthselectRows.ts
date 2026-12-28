@@ -2,6 +2,7 @@ import type { PrevisitEstimate } from '../../services/api/commercial-estimator'
 import type { CostBreakdownRow } from '../insurance-estimate/CostBreakdownTable'
 import { commercialRequirementRows } from './commercialRequirementStatus'
 import { money } from './format'
+import type { CommercialEstimateModel } from './useCommercialEstimateModel'
 
 export function healthselectOfficeBiopsy(result: PrevisitEstimate): boolean {
   return (
@@ -24,8 +25,27 @@ export function healthselectCopayDetail(result: PrevisitEstimate): string {
       ? 'UHC reports $0 office and surgical copays. The saved card differs from the selected eCW policy and was not used for this payer check.'
       : 'UHC reports $0 office and surgical copays for the proposed covered visit.'
   return result.card_check?.independent_ecw_check
-    ? 'Fresh UHC virtual and specialist benefit: $0 copay. The saved card differs from the selected eCW policy and was not used for this payer check.'
-    : 'Fresh UHC virtual and specialist benefit: $0 copay. The card also prints $0 for a specialist.'
+    ? 'UHC returned a $0 specialist copay. The saved card differs from the selected eCW policy and was not used for this payer check.'
+    : 'UHC returned a $0 specialist copay. Confirm that it applies to this provider’s telehealth visit.'
+}
+
+function healthselectVisitQuestion(result: PrevisitEstimate): CostBreakdownRow {
+  const setting = result.telehealth
+  const pos = setting?.place_of_service ?? result.appointment_context?.place_of_service
+  const location = pos === '10' ? ' at home' : pos === '02' ? ' outside the home' : ''
+  const service =
+    setting?.modality === 'audio_video'
+      ? 'live video follow-up'
+      : setting?.modality === 'audio_only'
+        ? 'audio-only follow-up'
+        : 'telehealth follow-up'
+  const possessive = result.patient_details?.gender?.toLowerCase() === 'female' ? 'her' : 'their'
+  return {
+    label: 'Ask UnitedHealthcare',
+    value: `What does this member owe for one ${service}${location} with ${possessive} treating neurologist, billed under this provider’s NPI?`,
+    detail:
+      'Confirm the provider, visit setting and any additional services in eCW. In Availity Essentials, check specialist telehealth benefits for the visit date. If only office benefits appear, ask UHC for the copay, deductible and coinsurance and record the reference number.',
+  }
 }
 
 export function healthselectShareDetail(
@@ -37,13 +57,54 @@ export function healthselectShareDetail(
     : '$0.00 copay + $0.00 deductible + 0% × UHC allowed amount = $0.00 for one covered virtual E/M visit. Final code, payer order and claim are unresolved.'
 }
 
-export function healthselectEvidenceRows(
+export function healthselectAllowedRow(
   result: PrevisitEstimate,
-  healthselectZero: boolean,
-): { card: CostBreakdownRow[]; coding: CostBreakdownRow[] } {
+  lineAllowedTotal: number | null,
+): CostBreakdownRow {
+  const price = result.price_range
+  if (result.collection_guidance?.basis === 'healthselect_ma_zero_televisit')
+    return {
+      label: 'UHC allowed amount',
+      value: 'Unconfirmed',
+      detail:
+        'The clinic Medicare fee is a reference for the provisional CPT. UHC determines the allowance when it processes the claim.',
+    }
   return {
+    label: 'Total payer allowed',
+    value:
+      lineAllowedTotal != null &&
+      price?.lines?.every((line) => line.allowed_basis === 'medicare_fee_schedule')
+        ? `Not confirmed by UHC · ${money(lineAllowedTotal)} clinic Medicare fee reference`
+        : 'Not confirmed by UHC · clinic fee reference unavailable',
+  }
+}
+
+export function healthselectEvidenceRows(result: PrevisitEstimate, model: CommercialEstimateModel) {
+  const zero = healthselectZero(result)
+  const biopsy = healthselectOfficeBiopsy(result)
+  const televisit = zero && !biopsy && !model.previousEstimate && !model.calculating && !model.cash
+  const visit: CostBreakdownRow[] = []
+  const setting = result.telehealth
+  const lines = result.price_range?.lines
+  if (televisit && setting && lines?.length === 1) {
+    const modality = setting.modality === 'audio_video' ? 'Video' : 'Audio-only'
+    const location = setting.place_of_service === '10' ? 'at home' : 'outside the home'
+    visit.push({
+      label: 'Planned service',
+      value: `${modality} visit ${location} · provisional CPT ${lines[0].code}`,
+    })
+  }
+  if (televisit) visit.push(healthselectVisitQuestion(result))
+  return {
+    healthselectZero: zero,
+    healthselectOfficeBiopsy: biopsy,
+    copayLabel: televisit ? 'Specialist copay' : 'Copay',
+    visit,
+    balance: televisit
+      ? [{ label: 'Final balance', value: 'Pending final coding and claim processing' }]
+      : [],
     card:
-      healthselectZero && result.card_check?.independent_ecw_check
+      zero && result.card_check?.independent_ecw_check
         ? [
             {
               label: 'Insurance card',
@@ -52,7 +113,10 @@ export function healthselectEvidenceRows(
                 'The payer check used the selected first eCW policy and its member ID. Review the card discrepancy; the $0 arrival amount comes from the matching payer response and published plan rule.',
             },
           ]
-        : healthselectZero && result.card_check?.status === 'matched'
+        : zero &&
+            (result.card_check?.status === 'matched' ||
+              (result.card_check?.status === 'filled_missing' &&
+                result.card_check.payer_response_match))
           ? [
               {
                 label: 'Insurance card',
@@ -63,7 +127,7 @@ export function healthselectEvidenceRows(
             ]
           : [],
     coding:
-      healthselectZero && result.price_range?.lines?.[0]?.code === '98006'
+      zero && result.price_range?.lines?.[0]?.code === '98006'
         ? [
             {
               label: 'Medicare billing code',

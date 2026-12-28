@@ -5,6 +5,64 @@ import hashlib
 from datetime import datetime
 
 from app.insurance.ecw.ecw_card_packets import inspect_card_in_worker
+from app.insurance.ecw.ecw_fields import _period_contains
+
+
+async def select_visit_card(card: dict, inputs: dict, source: dict) -> dict:
+    """Keep each upload separate and use the newest match to the selected visit policy."""
+    from app.api.routers import commercial_estimator as api
+    from app.api.routers.staff import inspect_file
+    from app.insurance import v1_sources
+
+    uploads = card.pop('_uploads', [])
+    if not uploads or not source.get('_patient_id') or not source.get('coverage_id'):
+        return card
+    active = [row for row in source.get('coverage_records') or []
+              if row.get('status') == 'active' and _period_contains(row, inputs['service_date'])]
+    selected = [row for row in active if row.get('id') == source['coverage_id']]
+    if len(selected) != 1 or len(active) != source.get('active_coverages'):
+        return card
+    norm = api.stedi_discovery.normalized
+    member = norm(selected[0].get('member_id'))
+    payer = norm(source.get('payer'))
+    if not member or not payer or member != norm(inputs.get('member_id')):
+        return card
+    policies = [row for row in active if norm(row.get('member_id')) == member
+                and any(norm(name) == payer for name in row.get('payer') or [])]
+    if policies != selected:
+        return card
+    matches = []
+    for created, contents in uploads:
+        try:
+            pages = []
+            for content in contents:
+                await inspect_card_in_worker(inspect_file, content)
+                extracted = await inspect_card_in_worker(v1_sources.read_pages, content, 2,
+                                                        local_ocr_mode='6', high_resolution_card=True)
+                pages.extend((len(pages) + 1, text) for _, text in extracted)
+            fields, evidence = v1_sources.card_fields(pages)
+        except (ValueError, api.HTTPException, api.golden.OCRServiceError, api.golden.GoldenCaseError):
+            return card
+        if norm(fields.get('payer')) != payer or norm(fields.get('member_id')) != member:
+            continue
+        if inputs.get('group_number') and norm(fields.get('group_number')) != norm(inputs['group_number']):
+            continue
+        candidate = api.stedi_discovery.card_candidate(fields, inputs, source)
+        if not candidate or not api.stedi_discovery.card_name_matches(
+                fields.get('member_name'), candidate['subscriber']['firstName'], candidate['subscriber']['lastName']):
+            continue
+        if candidate.get('dependent') and not (source.get('subscriber_evidence') or {}).get('patient_linked'):
+            continue
+        matches.append((created, {'status': 'read', 'source': 'clinicforce_card', 'count': len(contents),
+                                  'selected_visit_policy': True,
+                                  'fields': fields, 'evidence': evidence, 'reference_only': False}))
+    if len(matches) == 1:
+        return matches[0][1]
+    if matches and all(created for created, _ in matches):
+        matches.sort(key=lambda match: match[0], reverse=True)
+        if matches[0][0] != matches[1][0]:
+            return matches[0][1]
+    return card
 
 
 def _latest_ecw_card_set(cards: list[dict]) -> list[dict]:
@@ -40,10 +98,11 @@ async def _read_card_hints(session: dict, patient_id: str | None, *, allow_pendi
         intakes = await _api.run_in_threadpool(_api.staff_store.patient_card_intakes, session['practice_id'], session['patient_id'])
         card_intakes = [intake for intake in intakes if intake.get('documents')]
         if len(card_intakes) > 1:
-            if len(card_intakes) > 2:
+            if len(card_intakes) > (4 if allow_pending_reference else 2):
                 return {'status': 'multiple_cards', 'fields': {}, 'count': 0}
             fingerprints = set()
             members = set()
+            uploads = []
             for intake in card_intakes:
                 docs = intake['documents']
                 if len(docs) > 2 or any(not doc.get('object_key') or doc.get('size_bytes', 0) > 10_000_000 for doc in docs):
@@ -51,10 +110,13 @@ async def _read_card_hints(session: dict, patient_id: str | None, *, allow_pendi
                 members.add(_api.stedi_discovery.normalized((intake.get('fields') or {}).get('member_id')))
                 data = [await _api.run_in_threadpool(_api.object_store.get_object_bytes, doc['object_key']) for doc in docs]
                 fingerprints.add(tuple(sorted(hashlib.sha256(content).digest() for content in data)))
-                if len(fingerprints) > 1 or len(members) > 1:
+                if len(members) > 1 or (len(fingerprints) > 1 and not allow_pending_reference):
                     return {'status': 'multiple_cards', 'fields': {}, 'count': 0}
+                uploads.append((intake.get('created_at'), data))
                 if not contents:
                     contents = data
+            if len(fingerprints) > 1:
+                return {'status': 'multiple_cards', 'fields': {}, 'count': 0, '_uploads': uploads}
             card_intakes = card_intakes[:1]
         pending = [] if card_intakes or not allow_pending_reference else await _api.run_in_threadpool(
             _api.staff_store.patient_pending_card_references, session['practice_id'], session['patient_id'])

@@ -931,6 +931,41 @@ class RecoveryTest(IsolatedAsyncioTestCase):
         ocr.assert_not_called()
         assert case['previsit_discovery']['card_status'] == 'multiple_cards'
 
+    async def test_visit_selects_newest_matching_card_without_combining_uploads(self):
+        from app.api.routers import staff
+        from app.api.routers.commercial_flow.commercial_previsit_card_hints import select_visit_card
+        from app.insurance import v1_sources
+        case, session, _, _ = setup()
+        context = case['previsit_context']
+        inputs, source = context['inputs'], context['source']
+        source.update(_patient_id='synthetic-patient', active_coverages=2, payer='United Healthcare',
+                      coverage_records=[
+                          {'id': 'coverage', 'status': 'active', 'order': 1,
+                           'member_id': 'old-id', 'payer': ['United Healthcare']},
+                          {'id': 'other', 'status': 'active', 'order': 2,
+                           'member_id': 'other-id', 'payer': ['Other Insurer']}])
+        uploads = [{'created_at': f'2026-01-0{index}', 'documents': [{'object_key': key}],
+                    'fields': {'member_id': 'old-id00'}}
+                   for index, key in enumerate(('older', 'selected', 'other'), 1)]
+        primary = {'payer': 'UnitedHealthcare', 'member_name': 'Pat Example', 'member_id': 'old-id'}
+        parsed = {'older': {**primary, 'group_number': 'old-group'},
+                  'selected': {**primary, 'group_number': 'current-group'},
+                  'other': {'payer': 'Other Insurer', 'member_id': 'other-id'}}
+        with patch.object(api.staff_store, 'patient_card_intakes', return_value=uploads), \
+             patch.object(api.object_store, 'get_object_bytes', side_effect=lambda key: key.encode()), \
+             patch.object(staff, 'inspect_file'), \
+             patch.object(v1_sources, 'read_pages', side_effect=lambda data, *a, **kw: [(1, data.decode())]), \
+             patch.object(v1_sources, 'card_fields', side_effect=lambda pages: (parsed[pages[0][1]], {})):
+            pending = await api._read_card_hints(session, 'synthetic-patient', allow_pending_reference=True)
+            card = await select_visit_card(deepcopy(pending), inputs, source)
+            assert card['fields'] == parsed['selected']
+            check = api._compare_card_hints(card, inputs, source)
+            assert check['status'] == 'filled_missing'
+            assert check['patient_name_matches'] is True
+            assert inputs['group_number'] == 'current-group'
+            source['coverage_records'][0]['period'] = {'end': '2000-01-01'}
+            assert (await select_visit_card(pending, inputs, source))['status'] == 'multiple_cards'
+
     async def test_identical_uploaded_card_intakes_use_one_card_for_precheck(self):
         from app.insurance import v1_sources
         from app.api.routers import staff

@@ -5,6 +5,7 @@ import { serviceRowLabel } from '../insurance-estimate/serviceRowLabel'
 import { aetnaSignatureOfficeNoDeductible } from './payerReportedPartialCopay'
 import type { bluecardOfficeDeductibleScenario } from './bluecardOfficeDeductibleScenario'
 import { money, range } from './format'
+import { healthselectAllowedRow } from './healthselectRows'
 import { ticTreatmentRows } from './ticTreatmentRows'
 import { uhcNmCardPlan } from './uhcNmOfficeReference'
 import type { CommercialEstimateModel } from './useCommercialEstimateModel'
@@ -82,15 +83,7 @@ export function commercialAllowedTotalRow(
     }
   const clinicQuote =
     result.fee_proxy_estimate?.basis === 'cigna_clinic_fee_quote' ? result.fee_proxy_estimate : null
-  if (result.collection_guidance?.basis === 'healthselect_ma_zero_office_biopsy')
-    return {
-      label: 'Total payer allowed',
-      value:
-        lineAllowedTotal != null &&
-        price?.lines?.every((line) => line.allowed_basis === 'medicare_fee_schedule')
-          ? `Not confirmed by UHC · ${money(lineAllowedTotal)} clinic Medicare fee reference`
-          : 'Not confirmed by UHC · clinic fee reference unavailable',
-    }
+  if (healthselectZero) return healthselectAllowedRow(result, lineAllowedTotal)
   if (clinicQuote && lineAllowedTotal == null) {
     const allCigna = clinicQuote.lines?.every((line) => line.source === 'Cigna clinic contract')
     return {
@@ -465,13 +458,16 @@ export function commercialPricedCptRows({
       value: clinicQuoteLine
         ? `${money(clinicQuoteLine.reference_cents)} ${clinicQuoteLine.source === 'Cigna clinic contract' ? 'Cigna contract allowance' : 'BCBS Texas reference'}`
         : resolved && line.allowed_cents != null
-          ? trsDeposit
-            ? `${money(result.collection_guidance!.reference_total_cents!)} clinic fee reference`
-            : aetnaVideoDeferral
-              ? `${money(line.allowed_cents)} clinic Aetna fee reference`
-              : line.allowed_basis === 'bcbstx_rate_fallback'
-                ? `${money(line.allowed_cents)} BCBSTX fallback`
-                : money(line.allowed_cents)
+          ? line.allowed_basis === 'medicare_fee_schedule' &&
+            result.collection_guidance?.basis === 'healthselect_ma_zero_televisit'
+            ? `${money(line.allowed_cents)} clinic Medicare fee reference`
+            : trsDeposit
+              ? `${money(result.collection_guidance!.reference_total_cents!)} clinic fee reference`
+              : aetnaVideoDeferral
+                ? `${money(line.allowed_cents)} clinic Aetna fee reference`
+                : line.allowed_basis === 'bcbstx_rate_fallback'
+                  ? `${money(line.allowed_cents)} BCBSTX fallback`
+                  : money(line.allowed_cents)
           : proxyRate
             ? `${money(proxyRate.unit_reference_cents * (Number(line.units) || 1))} ${bluecardDeductible ? 'Blue Choice PPO fee reference' : aetnaRateReference ? 'Aetna fee reference' : 'BCBS Texas reference'}`
             : 'Allowed amount unavailable',
