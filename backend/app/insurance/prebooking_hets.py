@@ -170,3 +170,27 @@ def enrollment(payload: dict, details: dict, payer: dict, npi: str, day: str,
                 and len(references) <= 1):
             confirmed.update(dated_employer_group=True, policy_number=next(iter(references), None))
     return answer
+
+
+def complete_hets_for_request_date(raw: list[list[str]], repeat: str, day: str) -> bool:
+    """An absent service echo is usable only in a complete, uncontradicted 271."""
+    starts = [index for index, row in enumerate(raw) if row[0] == "ST"]
+    ends = [index for index, row in enumerate(raw) if row[0] == "SE"]
+    if len(starts) != 1 or len(ends) != 1:
+        return False
+    opening, closing = raw[starts[0]], raw[ends[0]]
+    if (opening[:2] != ["ST", "271"] or len(opening) < 3 or len(closing) < 3
+            or opening[2] != closing[2] or closing[1] != str(ends[0] - starts[0] + 1)):
+        return False
+    medical = False
+    for row in raw[starts[0]:ends[0] + 1]:
+        if row[:2] == ["EB", "1"] and len(row) > 4 and row[4] == "MB" and "30" in row[3].split(repeat):
+            medical = True
+        if row[:2] == ["DTP", "472"]:
+            if len(row) < 4 or row[2] not in {"D8", "RD8"}:
+                return False
+            form = r"\d{8}" if row[2] == "D8" else r"\d{8}-\d{8}"
+            window = {"start": row[3], "end": row[3]} if row[2] == "D8" else row[3]
+            if not re.fullmatch(form, row[3]) or not _period_applies(window, day):
+                return False
+    return medical

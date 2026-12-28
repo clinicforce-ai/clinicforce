@@ -738,3 +738,64 @@ def test_multiple_active_plans_require_verified_order_and_each_policy(monkeypatc
         assert result["evidence_ids"] == ["ec_secondary"]
     else:
         assert not result["ordered"]
+
+
+@pytest.mark.parametrize("active,expected", [(True, None), (False, "inactive_secondary")])
+def test_distinct_same_carrier_policies_only_clear_verified_inactive_secondary(monkeypatch, active, expected):
+    primary = payer_response("30")
+    other = payer_response("30")
+    other["id"] = "ec_other"
+    other["subscriber"]["memberId"] = "SYNTHETIC-ALT"
+    if not active:
+        other["plans"][0]["benefits"]["statuses"][0]["status"] = "INACTIVE_COVERAGE"
+    policy = {**PERSON, "order": 1, "active_count": 2, "service_date": DAY,
+              "other_policies": [{**PERSON, "member_id": "SYNTHETIC-ALT", "insurer_text": "Aetna",
+                                  "relationship": "self", "order": 2}]}
+    monkeypatch.setattr(prebooking_secondary.stedi_payers, "search_payer", AsyncMock(return_value=PAYER))
+    inquiry = AsyncMock(return_value=({"npi": NPI}, {"outcome": "complete", "payload": other}))
+    monkeypatch.setattr(prebooking_secondary.prebooking_recovery, "general_check", inquiry)
+    client = SimpleNamespace(settings=SimpleNamespace(api_key="synthetic"), transport=None)
+    result = asyncio.run(prebooking_secondary.verify(client, PAYER, primary, PERSON, {"npi": NPI},
+        policy, {}, DAY, None, OFFICE, [{"id": "office", "code": "99204", "units": 1}], []))
+    assert result.get("mode") == expected
+    assert inquiry.await_args.args[1]["member_id"] == "SYNTHETIC-ALT"
+    if not active:
+        assert result["evidence_ids"] == ["ec_other"]
+    policy["other_policies"][0]["member_id"] = PERSON["member_id"]
+    assert asyncio.run(prebooking_secondary.verify(client, PAYER, primary, PERSON, {"npi": NPI},
+        policy, {}, DAY, None, OFFICE, [], [])) is None
+    assert inquiry.await_count == 1
+
+
+@pytest.mark.parametrize("conflict", [None, "chart", "identity", "order", "inactive"])
+def test_secondary_input_checks_the_chart_primary_before_pricing(monkeypatch, conflict):
+    from app.insurance import prebooking_payer_selection, prebooking_patient_route
+    primary = payer_response("30")
+    primary["subscriber"]["memberId"] = "SYNTHETIC-ALT"
+    primary.update(id="ec_primary", payerId="12345", payer={"identification": "12345"})
+    route = {"stediId": "12345", "displayName": "Primary Health", "transactionSupport": {"eligibilityCheck": "SUPPORTED"}}
+    policy = {**PERSON, "insurer_text": "Aetna", "order": 2, "active_count": 2, "service_date": DAY,
+              "source": {"_patient_id": "chart", "coverage_id": "second"}}
+    first = {**PERSON, "relationship": "self", "member_id": "SYNTHETIC-ALT", "insurer_text": "Primary Health",
+             "order": 1, "source": {"_patient_id": "chart", "coverage_id": "first"}}
+    policy["other_policies"] = [first]
+    if conflict == "chart":
+        first["source"]["_patient_id"] = "other"
+    if conflict == "identity":
+        first["given_name"] = "Other"
+    if conflict == "order":
+        first["order"] = 2
+    if conflict == "inactive":
+        primary["plans"][0]["benefits"]["statuses"][0]["status"] = "INACTIVE_COVERAGE"
+    monkeypatch.setattr(prebooking_patient_route, "verified_chart", AsyncMock(return_value=({**first, "birth_date": PERSON["birth_date"]}, route)))
+    check = AsyncMock(return_value=({"npi": NPI}, {"outcome": "complete", "payload": primary}))
+    monkeypatch.setattr(prebooking_secondary.prebooking_recovery, "general_check", check)
+    client = SimpleNamespace(settings=SimpleNamespace(api_key="synthetic"), transport=None)
+    entered = {"outcome": "complete", "payload": payer_response("30")}
+    result = asyncio.run(prebooking_payer_selection.ordered_coverage(client, "practice", PERSON.copy(), PAYER,
+        {"npi": NPI}, entered, policy, OFFICE, DAY, DAY, []))
+    assert result[1] == (PAYER if conflict else route)
+    if not conflict:
+        assert result[4]["other_policies"][0]["member_id"] == PERSON["member_id"]
+        assert result[0]["ecw_multiple_policies"]
+    assert check.await_count == (1 if conflict in (None, "inactive") else 0)

@@ -281,12 +281,10 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
     if not provider.get("npi"):
         return await unavailable(response.get("message") or "ClinicForce could not route this eligibility inquiry.",
                                  payer, reason="provider_access")
-    if member_first and response.get("outcome") == "complete" and not ecw_policy:
-        current_details = prebooking.fill_payer_name(prebooking_recovery.payload_of(response), details)
-        if prebooking.matches_identity(prebooking_recovery.payload_of(response), current_details):
-            ecw_policy = await prebooking_runtime.required("read_ecw_policy", lambda:
-                prebooking_ecw.policy(staff["practice_id"], current_details, service_date))
-            details["ecw_multiple_policies"] = details["deposit_protected"] = bool((ecw_policy or {}).get("multiple"))
+    if not patient_self_service and response.get("outcome") == "complete":
+        details, payer, provider, response, ecw_policy = await prebooking_payer_selection.ordered_coverage(
+            client, staff["practice_id"], details, payer, provider, response, ecw_policy, context,
+            service_date, inquiry_date, check_ids)
     response = await prebooking_medicare.recover_dated(client, details, payer, provider, response,
         service_date, inquiry_date, lines, context, check_ids)
     details, payer, provider, response, medicare, ecw_policy = await prebooking_medicare.research(

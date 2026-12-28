@@ -25,6 +25,7 @@ export default function PrebookingAmount({
   scenario,
   collectionBasis,
   unresolvedAmountLabel,
+  protectionHold,
   staffDecisionLabel,
   autoFocus = true,
 }: {
@@ -38,6 +39,7 @@ export default function PrebookingAmount({
   scenario?: PrebookingEstimate['collection']['scenario']
   collectionBasis?: string
   unresolvedAmountLabel?: string
+  protectionHold?: boolean
   staffDecisionLabel?: string
   autoFocus?: boolean
 }) {
@@ -84,11 +86,13 @@ export default function PrebookingAmount({
     >
       <span>{label}</span>
       <strong>
-        {collectionBasis === 'eligibility_unresolved'
-          ? unresolvedAmountLabel || 'Coverage unverified'
-          : amount != null && Number.isFinite(amount)
-            ? currency.format(amount / 100)
-            : 'Check did not return a collection decision'}
+        {protectionHold
+          ? 'Hold collection'
+          : collectionBasis === 'eligibility_unresolved'
+            ? unresolvedAmountLabel || 'Coverage unverified'
+            : amount != null && Number.isFinite(amount)
+              ? currency.format(amount / 100)
+              : 'Check did not return a collection decision'}
       </strong>
       {staffDecisionLabel ? (
         <span

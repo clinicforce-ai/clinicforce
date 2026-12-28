@@ -119,6 +119,57 @@ def _verified_payload(row: dict) -> dict | None:
     return payload
 
 
+async def lookup_receipts(client, body: dict, route: dict, day: str) -> list[dict] | None:
+    """Read the original no-SSN requests, which have no subscriber member ID to search on."""
+    from app.insurance.prebooking_transaction_lookup import ROOT, _dated_scope
+    from app.insurance.stedi_request_scope import same_request
+
+    request = body["subscriber"]
+    npi = body["provider"]["npi"]
+    expected = {"payerId": route["stediId"],
+                "provider": {"npi": npi, "name": {"organization": body["provider"]["organizationName"]}},
+                "subscriber": {"dateOfBirth": request["dateOfBirth"], "address": request["address"],
+                    "name": {"person": {key: request[key] for key in ("firstName", "lastName")}}},
+                "encounter": {"dates": {"service": {"start": day}},
+                              "services": [{"system": "STC", "value": "30"}]}}
+    aliases = {key: route["stediId"] for key in prebooking_requirements.route_ids(route)}
+    params, matches, seen = {"pageSize": 100}, [], set()
+    async with httpx.AsyncClient(timeout=httpx.Timeout(4, connect=2), transport=client.transport,
+                                 headers={"Authorization": client.settings.api_key}) as reader:
+        for _ in range(20):
+            page = await reader.get(ROOT, params=params)
+            page.raise_for_status()
+            data = page.json()
+            if not isinstance(data.get("items"), list):
+                return None
+            for row in data["items"]:
+                receipt = row.get("id") or ""
+                if (row.get("isTest") or receipt in seen or not re.fullmatch(r"ec_[A-Za-z0-9-]{1,80}", receipt)
+                        or (row.get("provider") or {}).get("npi") != npi
+                        or not prebooking_requirements.route_contains(route, row.get("payerId"))
+                        or identity.birth_date(row.get("subscriberDateOfBirth")) != identity.birth_date(request["dateOfBirth"])):
+                    continue
+                seen.add(receipt)
+                original = await reader.get(f"{ROOT}/{receipt}/v4/request")
+                original.raise_for_status()
+                scoped = _dated_scope(original.json()["document"], day, submitted_at=row.get("submittedAt"))
+                if not scoped or not same_request(scoped, expected, aliases):
+                    continue
+                response = await reader.get(f"{ROOT}/{receipt}/v4/response")
+                response.raise_for_status()
+                payload = response.json()["document"]
+                if payload.get("id") not in (receipt, None):
+                    return None
+                matches.append({**payload, "id": receipt})
+            token = data.get("nextPageToken")
+            if not token:
+                return matches
+            if token == params.get("pageToken"):
+                return None
+            params["pageToken"] = token
+    return None
+
+
 async def manager_mbis(client, details: dict, payer: dict, context: dict) -> set[str] | None:
     """Search original same-policy Manager receipts for identifiers, not old benefits."""
     from app.insurance.prebooking_secondary import medicare_member_identifiers

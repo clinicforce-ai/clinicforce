@@ -22,10 +22,16 @@ def mbi_request_body(inputs: dict, source: dict, provider: dict) -> dict | None:
     if re.search(r'\b(?:united\s*health(?:care)?|uhc)\b|medicare\s+advantage',
                  f'{payer_name} {plan_name}', re.I):
         return None
-    state = str((patient.get('address') or {}).get('state') or '').upper()
     if (source.get('plan') != 'MB' or source.get('active_coverages', 0) > 1
-            or inputs.get('relationship') not in {None, '', 'unknown', '18', 'self'}
-            or not re.fullmatch(r'[A-Z]{2}', state)
+            or inputs.get('relationship') not in {None, '', 'unknown', '18', 'self'}):
+        return None
+    return mbi_lookup_body(patient, provider, inputs['service_date'])
+
+
+def mbi_lookup_body(patient: dict, provider: dict, day: str) -> dict | None:
+    """Build the no-SSN request after the caller has established its permitted purpose."""
+    state = str((patient.get('address') or {}).get('state') or '').upper()
+    if (not re.fullmatch(r'[A-Z]{2}', state)
             or not re.fullmatch(r'\d{10}', str(provider.get('billing_npi') or ''))
             or not provider.get('organization_name')
             or not all(patient.get(key) for key in ('patient_first_name', 'patient_last_name', 'patient_birth_date'))):
@@ -35,7 +41,7 @@ def mbi_request_body(inputs: dict, source: dict, provider: dict) -> dict | None:
             'subscriber': {'firstName': patient['patient_first_name'], 'lastName': patient['patient_last_name'],
                            'dateOfBirth': birth_date(patient['patient_birth_date']).replace('-', ''),
                            'address': {'state': state}},
-            'encounter': {'dateOfService': inputs['service_date'].replace('-', ''), 'serviceTypeCodes': ['30']}}
+            'encounter': {'dateOfService': day.replace('-', ''), 'serviceTypeCodes': ['30']}}
 
 
 def discovery_address(address: dict) -> dict:

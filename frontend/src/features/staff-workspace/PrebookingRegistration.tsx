@@ -69,9 +69,11 @@ export default function PrebookingRegistration({
           </>
         ) : (
           <p>
-            {identityAwaitingInquiry(result)
-              ? 'ClinicForce could not find identity details in the available records. Eligibility has not been requested.'
-              : 'The insurer did not return one patient matching this member ID and birth date. Registration details are unavailable.'}
+            {result.collection.decision === 'self_pay'
+              ? 'No insurer check was needed for this self-pay quote.'
+              : identityAwaitingInquiry(result)
+                ? 'ClinicForce could not find identity details in the available records. Eligibility has not been requested.'
+                : 'The insurer did not return one patient matching this member ID and birth date. Registration details are unavailable.'}
           </p>
         )}
       </section>
