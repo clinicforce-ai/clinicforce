@@ -5,6 +5,7 @@ import { serviceRowLabel } from '../insurance-estimate/serviceRowLabel'
 import { aetnaSignatureOfficeNoDeductible } from './payerReportedPartialCopay'
 import type { bluecardOfficeDeductibleScenario } from './bluecardOfficeDeductibleScenario'
 import { money, range } from './format'
+import { healthselectAllowedRow } from './healthselectRows'
 import { ticTreatmentRows } from './ticTreatmentRows'
 import { uhcNmCardPlan } from './uhcNmOfficeReference'
 import type { CommercialEstimateModel } from './useCommercialEstimateModel'
@@ -82,22 +83,7 @@ export function commercialAllowedTotalRow(
     }
   const clinicQuote =
     result.fee_proxy_estimate?.basis === 'cigna_clinic_fee_quote' ? result.fee_proxy_estimate : null
-  if (result.collection_guidance?.basis === 'healthselect_ma_zero_televisit')
-    return {
-      label: 'UHC allowed amount',
-      value: 'Unconfirmed',
-      detail:
-        'The clinic Medicare fee is a reference for the provisional CPT. UHC determines the allowance when it processes the claim.',
-    }
-  if (result.collection_guidance?.basis === 'healthselect_ma_zero_office_biopsy')
-    return {
-      label: 'Total payer allowed',
-      value:
-        lineAllowedTotal != null &&
-        price?.lines?.every((line) => line.allowed_basis === 'medicare_fee_schedule')
-          ? `Not confirmed by UHC · ${money(lineAllowedTotal)} clinic Medicare fee reference`
-          : 'Not confirmed by UHC · clinic fee reference unavailable',
-    }
+  if (healthselectZero) return healthselectAllowedRow(result, lineAllowedTotal)
   if (clinicQuote && lineAllowedTotal == null) {
     const allCigna = clinicQuote.lines?.every((line) => line.source === 'Cigna clinic contract')
     return {

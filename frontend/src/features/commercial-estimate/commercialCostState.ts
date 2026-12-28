@@ -170,6 +170,10 @@ export function visibleRateReference(result: PrevisitEstimate) {
   }
 }
 
+export function verifiedPaymentRows(cents: number | null | undefined): CostBreakdownRow[] {
+  return cents != null && cents > 0 ? [{ label: 'Already paid', value: `−${money(cents)}` }] : []
+}
+
 export function applyCostRowCopy(
   rows: CostBreakdownRow[],
   result: PrevisitEstimate,

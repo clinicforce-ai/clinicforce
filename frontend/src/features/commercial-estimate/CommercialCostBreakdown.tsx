@@ -42,14 +42,8 @@ export default function CommercialCostBreakdown({
   const reportedResult = result.reference_benefits ? { ...result, benefits } : result
   const { price_range: price, fee_proxy_estimate: feeProxy } = result
   const gehaZero = costState.publishedGehaZero(result)
-  const healthselectZero = healthselectHelpers.healthselectZero(result)
-  const healthselectOfficeBiopsy = healthselectHelpers.healthselectOfficeBiopsy(result)
-  const healthselectTelevisit =
-    healthselectZero &&
-    !healthselectOfficeBiopsy &&
-    !model.previousEstimate &&
-    !model.calculating &&
-    !model.cash
+  const healthselectRows = healthselectHelpers.healthselectEvidenceRows(result, model)
+  const { healthselectZero, healthselectOfficeBiopsy } = healthselectRows
   const planEnabled = !model.cash && !model.previousEstimate
   const botoxPreview = planEnabled ? result.botox_preview : null
   const combinedPlan = planEnabled ? result.combined_emg_plan : null
@@ -63,7 +57,6 @@ export default function CommercialCostBreakdown({
   const lines = validVisitLines(result, price?.mode === 'services' ? price.lines || [] : [])
   const medicareShare = medicarePrimaryShare(result)
   const cptRows = commercialCptRows(result, lines, botoxPreview, model.supportedAmount)
-  const healthselectRows = healthselectHelpers.healthselectEvidenceRows(result, healthselectZero)
   const familyOopApplied = familyOopLimitApplied(result)
   const automaticCashFallback = costState.showInsuranceCashOption(model.cash, result)
   const summary = result.encounter_summary
@@ -101,15 +94,7 @@ export default function CommercialCostBreakdown({
   const aetnaCopayPlanning = copay.aetnaOfficePlanningCopay(result, model, lines)
   const insuredRows: CostBreakdownRow[] = [
     ...reference.visitContextRows(result, model, benefits, dsnpOffice, healthselectRows.card),
-    ...(healthselectTelevisit && result.telehealth && lines.length === 1
-      ? [
-          {
-            label: 'Planned service',
-            value: `${result.telehealth.modality === 'audio_video' ? 'Video' : 'Audio-only'} visit ${result.telehealth.place_of_service === '10' ? 'at home' : 'outside the home'} · provisional CPT ${lines[0].code}`,
-          },
-        ]
-      : []),
-    ...(healthselectTelevisit ? [healthselectHelpers.healthselectVisitQuestion(result)] : []),
+    ...healthselectRows.visit,
     cptRows.cpt,
     ...cptRows.candidates,
     ...healthselectRows.coding,
@@ -142,7 +127,7 @@ export default function CommercialCostBreakdown({
     ),
     ...medicareDbsCptRows(result),
     {
-      label: healthselectTelevisit ? 'Specialist copay' : 'Copay',
+      label: healthselectRows.copayLabel,
       value:
         medicareShare != null
           ? 'No fixed office copay · 20% Part B coinsurance applies'
@@ -485,12 +470,8 @@ export default function CommercialCostBreakdown({
                                                 ? 'Card-printed office copay only. Diagnostic CPT share remains unknown; Cigna allowed amounts and visit-date benefits are needed.'
                                                 : costState.unresolvedShareDetail(result),
           },
-          ...(summary?.payments_verified_cents != null && summary.payments_verified_cents > 0
-            ? [{ label: 'Already paid', value: `−${money(summary.payments_verified_cents)}` }]
-            : []),
-          ...(healthselectTelevisit
-            ? [{ label: 'Final balance', value: 'Pending final coding and claim processing' }]
-            : []),
+          ...costState.verifiedPaymentRows(summary?.payments_verified_cents),
+          ...healthselectRows.balance,
         ]
   costState.applyCostRowCopy(rows, result, model)
   if (planEnabled) emgFeeRows(rows, result, model, cptRows.cpt)
