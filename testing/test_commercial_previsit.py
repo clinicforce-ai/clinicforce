@@ -11,12 +11,39 @@ import httpx
 from app.api.routers.commercial_estimator import PrevisitInput, VisitReviewInput, _compare_card_hints, _previsit_benefits, _previsit_result, previsit_estimate, update_visit_review
 from app.api.routers.commercial_flow.commercial_previsit_pricing import _previsit_service_types, _payer_previsit_service_types, _reviewed_service_types
 from app.api.routers.commercial_flow.commercial_previsit_submit import same_member_and_medical_plan
-from app.api.routers.commercial_flow.commercial_previsit_reuse import retain_saved_group_binding, support_saved_card_conflict, telehealth_setting
+from app.api.routers.commercial_flow.commercial_previsit_reuse import retain_saved_group_binding, reuse_previsit_case, support_saved_card_conflict, telehealth_setting
 from app.api.routers.commercial_flow.commercial_recovery_cards import card_candidate_for_recovery
 from app.insurance import network_participation
 
 
 class PrevisitFlowTest(unittest.IsolatedAsyncioTestCase):
+    async def test_earlier_benefit_refresh_only_once_on_local_visit_day(self):
+        from app.api.routers import commercial_estimator as api
+
+        day = '2026-11-30'
+        checked = {'request_state': 'complete', 'checked_at': '2026-11-30T02:00:00+00:00',
+                   'benefits': {'active': True, 'service_date_matches': False}}
+
+        async def reuse(saved):
+            return await reuse_previsit_case(api, case={'id': 'test', 'previsit': saved}, result={'issues': []},
+                inputs={'service_date': day}, source={}, session={'practice_id': 'test'},
+                coverage={}, provider={}, background_tasks=None, requested_stc=['98'],
+                payer_id='test', refresh_benefits=False)
+
+        with patch.dict(api.os.environ, {'COMMERCIAL_PRACTICE_TIMEZONE': 'America/New_York'}), \
+             patch.object(api, 'datetime', wraps=datetime) as clock, \
+             patch.object(api, '_finish_previsit'), patch.object(api, '_save', side_effect=lambda case, *_: case), \
+             patch.object(api, '_previsit_result', return_value={'reused': True}), \
+             patch.object(api.visit_estimate, 'reconcile_eligibility', return_value={'requires_review': False}):
+            clock.now.side_effect = lambda zone: datetime(2026, 11, 30, 3, tzinfo=timezone.utc).astimezone(zone)
+            self.assertEqual(await reuse(checked), {'reused': True})
+            clock.now.side_effect = lambda zone: datetime(2026, 11, 30, 14, tzinfo=timezone.utc).astimezone(zone)
+            self.assertIsNone(await reuse(checked))
+            repeated = {**checked, 'checked_at': '2026-11-30T13:00:00+00:00'}
+            self.assertEqual(await reuse(repeated), {'reused': True})
+            for state in ('pending', 'indeterminate'):
+                self.assertIsNotNone(await reuse({**checked, 'request_state': state}))
+
     def test_saved_optum_uhc_dual_policy_keeps_insurance_review_after_empty_discovery(self):
         source = {'active_coverages': 2, 'coverage_records': [
             {'status': 'active', 'payer': ['Optum Care'], 'member_id': 'M123', 'group_number': 'G9'},

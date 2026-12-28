@@ -15,6 +15,7 @@ import { visitDate, visitTime } from '../commercial-estimate/format'
 import {
   blockedMedicareCheckCanResume,
   legacyMatchedBenefitsCanResume,
+  priorDateBenefitsCanResume,
   priorDateBenefitsRecheckAvailable,
   savedEmgPlanCanResume,
 } from './savedVisitRecheck'
@@ -59,7 +60,8 @@ export default function LatestSavedEstimate({
     try {
       let checked = await commercialPrevisit(
         appointmentId,
-        !savedEmgPlanCanResume(featured.snapshot.result),
+        !savedEmgPlanCanResume(featured.snapshot.result) &&
+          !priorDateBenefitsCanResume(featured.snapshot.result),
         intakeId,
       )
       if (checked.payment_mode === 'cash') {
@@ -85,6 +87,7 @@ export default function LatestSavedEstimate({
       !(
         blockedMedicareCheckCanResume(result) ||
         legacyMatchedBenefitsCanResume(result) ||
+        priorDateBenefitsCanResume(result) ||
         savedEmgPlanCanResume(result)
       )
     )
@@ -178,7 +181,12 @@ export default function LatestSavedEstimate({
             Recheck the current visit before collecting today; final responsibility follows the
             processed claim.
           </p>
-          {blockedMedicareCheckCanResume(featured.snapshot.result) ? (
+          {priorDateBenefitsCanResume(featured.snapshot.result) ? (
+            <p role="status" className="staff-small">
+              {checking ? 'Checking benefits for today’s visit…' :
+                checkError || 'The payer returned earlier benefits. ClinicForce is rechecking today’s visit.'}
+            </p>
+          ) : blockedMedicareCheckCanResume(featured.snapshot.result) ? (
             <p role="status" className="staff-small">
               {checking
                 ? 'ClinicForce is rechecking Medicare eligibility automatically…'

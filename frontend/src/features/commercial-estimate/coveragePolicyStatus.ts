@@ -129,7 +129,14 @@ export function coveragePolicyStatus({
                             'aetna_office_individual_oop_deferral'
                           ? 'Aetna office benefits · $0 check-in'
                           : benefits?.service_date_matches === false
-                            ? 'Payer benefits dated earlier than visit'
+                            ? benefits.coverage_evidence?.status === 'EXPIRED'
+                              ? 'Returned policy expired'
+                              : benefits.coverage_evidence?.status === 'FUTURE'
+                                ? 'Returned coverage starts after this visit'
+                                : benefits.returned_service_dates?.start &&
+                                    benefits.returned_service_dates.start > (result?.service_date || '')
+                                  ? 'Payer benefits dated after visit'
+                                  : 'Payer benefits dated earlier than visit'
                             : benefits?.active === true
                               ? 'Coverage active'
                               : benefits?.coverage_evidence?.status === 'EXPIRED'

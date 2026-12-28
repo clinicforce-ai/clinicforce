@@ -246,15 +246,23 @@ async def reuse_previsit_case(api: ModuleType, *, case: dict, result: dict,
             return await api._start_previsit_recovery(case, session, provider, background_tasks)
     if not refresh_benefits and saved.get("request_state") == "complete":
         try:
-            fresh = api.datetime.fromisoformat(saved["checked_at"]) + api.timedelta(hours=24) > api.datetime.now(api.timezone.utc)
+            checked_at = api.datetime.fromisoformat(saved["checked_at"])
+            fresh = checked_at + api.timedelta(hours=24) > api.datetime.now(api.timezone.utc)
         except (TypeError, ValueError, KeyError):
+            checked_at = None
             fresh = False
         if api.visit_estimate.reconcile_eligibility(source.get('saved_eligibility') or {},
                 saved.get('benefits') or {}, saved.get('checked_at'))['requires_review']:
             fresh = False
-        # A payer may answer a future-date request with today's benefits; recheck on the visit day.
-        if (saved.get('benefits') or {}).get('service_date_matches') is False and inputs['service_date'] <= api.date.today().isoformat():
-            fresh = False
+        # A future-date inquiry may return a snapshot from the day it was sent.
+        # Allow one visit-day refresh, including across UTC midnight. A repeated
+        # mismatch on that day stays available for review without another POST.
+        if checked_at and (saved.get('benefits') or {}).get('service_date_matches') is False:
+            zone = api.ZoneInfo(api.os.getenv("COMMERCIAL_PRACTICE_TIMEZONE", "America/New_York"))
+            today = api.datetime.now(zone).date().isoformat()
+            checked = checked_at.astimezone(zone).date().isoformat()
+            if inputs['service_date'] == today and checked <= today:
+                fresh = checked == today
         if fresh and (saved.get("requested_service_types", [saved.get("requested_service_type", "98")]) == requested_stc):
             result["checked_at"] = saved.get("checked_at")
             result["benefits"] = dict(saved.get("benefits") or {})

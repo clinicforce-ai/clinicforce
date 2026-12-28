@@ -48,7 +48,7 @@ const { default: ArrivalAmountSummary } = await load('../frontend/src/features/c
 const { commercialRequirementRows } = await load('../frontend/src/features/commercial-estimate/commercialRequirementStatus.ts')
 const { deriveCommercialEstimateView } = await load('../frontend/src/features/commercial-estimate/deriveCommercialEstimateView.ts')
 const { isDbsZeroArrivalDecision } = await load('../frontend/src/features/commercial-estimate/isClinicZeroArrival.ts')
-const { priorDateBenefitsRecheckAvailable } = await load('../frontend/src/features/staff-workspace/savedVisitRecheck.ts')
+const { priorDateBenefitsRecheckAvailable, priorDateBenefitsCanResume } = await load('../frontend/src/features/staff-workspace/savedVisitRecheck.ts')
 const saved = { ...result, service_date: '2026-11-30', reason: '1st programming',
   benefits: { ...result.benefits, deductible_annual_cents: 75000,
     oop_annual_cents: 675000, coinsurance_percent: '0' },
@@ -69,6 +69,24 @@ assert.doesNotMatch(cpt.cpt.value + cpt.cpt.detail, /95971|rejected|not a DBS pr
 assert.equal(cpt.unpriced.value, 'DBS programming code and price pending')
 assert.equal(priorDateBenefitsRecheckAvailable(saved, new Date('2026-11-30T14:00:00Z')), true)
 assert.equal(priorDateBenefitsRecheckAvailable(saved, new Date('2026-11-29T14:00:00Z')), false)
+const visit = {
+  ...saved, payment_mode: 'insurance', appointment_id: 'visit', check_id: 'check',
+  checked_at: '2026-11-30T02:00:00Z', eligibility_request_state: 'complete',
+  appointment_context: { timezone: 'America/New_York' },
+  benefits: { ...saved.benefits, coverage_evidence: { status: 'ACTIVE' },
+    returned_service_dates: { start: '2026-11-29' } },
+}
+const today = new Date('2026-11-30T14:00:00Z')
+assert.equal(priorDateBenefitsCanResume(visit, today), true)
+assert.equal(priorDateBenefitsCanResume(visit, new Date('2026-11-30T03:00:00Z')), false)
+assert.equal(priorDateBenefitsCanResume(visit, new Date('2026-12-01T14:00:00Z')), false)
+for (const changes of [
+  { checked_at: '2026-11-30T13:00:00Z' }, { identity: null }, { payment_mode: 'cash' },
+  { eligibility_request_state: 'pending' }, { recovery: { state: 'indeterminate' } },
+  { benefits: { ...visit.benefits, coverage_evidence: { status: 'EXPIRED' } } },
+  { benefits: { ...visit.benefits, returned_service_dates: { start: '2026-12-01' } } },
+  { benefits: { ...visit.benefits, service_date_matches: true } },
+]) assert.equal(priorDateBenefitsCanResume({ ...visit, ...changes }, today), false)
 const table = renderToStaticMarkup(React.createElement(CommercialCostBreakdown, {
   result: saved, model: { cash: false, calculating: false, previousEstimate: false,
     supportedAmount: false, anticipatedService: 'DBS Initial Programming' },

@@ -17,6 +17,32 @@ export function priorDateBenefitsRecheckAvailable(
   }
 }
 
+export function priorDateBenefitsCanResume(result: PrevisitEstimate, now = new Date()): boolean {
+  const benefits = result.benefits
+  const returned = benefits?.returned_service_dates
+  const coverage = benefits?.coverage_evidence
+  if (
+    !result.appointment_id || !result.check_id || !result.checked_at ||
+    result.payment_mode !== 'insurance' || result.eligibility_request_state !== 'complete' ||
+    ['pending', 'indeterminate'].includes(result.recovery?.state || '') ||
+    !patientBenefitsBound(result.identity) || benefits?.active !== true ||
+    benefits.service_date_matches !== false || benefits.coverage_dates_invalid ||
+    benefits.coverage_status_conflict || coverage?.status !== 'ACTIVE' ||
+    (coverage.end && coverage.end < result.service_date) ||
+    (coverage.start && coverage.start > result.service_date) ||
+    !returned?.start || (returned.end || returned.start) >= result.service_date
+  ) return false
+  try {
+    const options = { timeZone: result.appointment_context?.timezone || 'America/New_York' }
+    const checked = new Date(result.checked_at)
+    return Number.isFinite(checked.getTime()) &&
+      now.toLocaleDateString('sv-SE', options) === result.service_date &&
+      checked.toLocaleDateString('sv-SE', options) < result.service_date
+  } catch {
+    return false
+  }
+}
+
 export function blockedMedicareCheckCanResume(result: PrevisitEstimate): boolean {
   const originalMedicare =
     result.benefits?.original_medicare === true ||
