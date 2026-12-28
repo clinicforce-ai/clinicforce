@@ -4,13 +4,17 @@ from __future__ import annotations
 import re
 from datetime import date
 
-from app.insurance import insurance_product
+from app.insurance import aetna_fees, insurance_product
 from app.insurance.collection.requirements import requirement_blocker
 from app.insurance.identity import patient_plan_applies, patient_plan_without_response_day
 from app.insurance.network_participation import verified_out_of_network
 
 
 _OFFICE_CODES = {str(code) for code in (*range(99202, 99206), *range(99212, 99216))}
+_REQUIREMENT_REMINDERS = {
+    'Confirm whether authorization applies to this service and, if required, that it is approved.',
+    "Confirm the plan's referral requirement and, if required, that a referral is on file.",
+}
 
 
 def eligible(result: dict, review: dict | None = None) -> tuple[int, int, str] | None:
@@ -79,10 +83,7 @@ def eligible(result: dict, review: dict | None = None) -> tuple[int, int, str] |
             or type(copay) is not int or not 0 < copay <= 100_000
             or terms.get('copay_period') not in {'', 'VISIT', '27', 'DAY', '7', 'SERVICE', 'PROCEDURE'}
             or type(terms.get('oop_remaining_cents')) is not int
-            or terms.get('oop_remaining_cents') <= 0
-            or any(not any(word in str(reason).lower()
-                           for word in ('date', 'deductible', 'coinsurance'))
-                   for reason in terms.get('review_reasons') or [])):
+            or terms.get('oop_remaining_cents') <= 0):
         return None
     rows = [row for row in terms.get('reported_options') or benefits.get('reported_options') or []
             if row.get('id') == terms.get('copay_id') and row.get('kind') == 'copay']
@@ -90,16 +91,33 @@ def eligible(result: dict, review: dict | None = None) -> tuple[int, int, str] |
         return None
     row = rows[0]
     note = str(row.get('payer_note') or '')
+    # Aetna groups specialist and GYN visits on one POS 11 row. The separate
+    # telemedicine row can carry the same amount and must stay out of scope.
+    prospective = result.get('prebooking') is True
+    aetna_specialist = (
+        not prospective and aetna_fees.is_aetna_payer(str(result.get('payer') or ''))
+        and identity.get('payer_self_subscriber') is True
+        and row.get('coverage_level') == 'EMPLOYEE_ONLY'
+        and row.get('places_of_service') == ['11']
+        and not row.get('diagnosis_scoped') and not row.get('procedure_code')
+        and re.search(r'\bSpecialist Visit or Evaluation\b', note, re.I)
+        and not re.search(r'\b(?:telemedicine|telehealth|virtual|remote|primary care|pcp)\b', note, re.I))
+    for reason in terms.get('review_reasons') or []:
+        if aetna_specialist and reason in _REQUIREMENT_REMINDERS:
+            continue
+        if not any(word in str(reason).lower() for word in ('date', 'deductible', 'coinsurance')):
+            return None
     umr_specialist_card = (result.get('umr_choice_plus_pricing') is True
         and (result.get('card_check') or {}).get('status') == 'payer_verified'
         and (result.get('card_check') or {}).get('card_specialist_copay_cents') == copay
         and re.fullmatch(r'\s*specialist\s*', note, re.I))
     if (row.get('amount_cents') != copay or row.get('service_type_code') != '98'
             or row.get('network') not in {'IN_NETWORK', 'Y'}
-            or str(row.get('coverage_level') or '').upper() not in {'INDIVIDUAL', 'IND'}
+            or (str(row.get('coverage_level') or '').upper() not in {'INDIVIDUAL', 'IND'}
+                and not aetna_specialist)
             or row.get('time_period') not in {'', 'VISIT', '27', 'DAY', '7', 'SERVICE', 'PROCEDURE'}
             or row.get('places_of_service') and '11' not in row['places_of_service']
-            or not (re.search(r'\boffice\b', note, re.I) or umr_specialist_card)
+            or not (re.search(r'\boffice\b', note, re.I) or umr_specialist_card or aetna_specialist)
             or not re.search(r'\b(?:specialist|primary care|pcp)\b', note, re.I)
                 and not (prospective and re.fullmatch(r'(?:physician )?office visit(?: - professional)?', note, re.I))):
         return None

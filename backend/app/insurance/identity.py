@@ -135,6 +135,7 @@ def stedi_response_identity(payload: dict, coverage: dict) -> dict:
                                    or (payload.get('dependent') or {}).get('relationToSubscriber') or 'self'),
     }, sort_keys=True).encode()).hexdigest()
     return {'status': 'review' if missing else 'matched', 'match_version': 2,
+            'payer_self_subscriber': not missing and not payload.get('dependent') and not payload.get('dependents'),
             'binding': binding, 'differences': [], 'policy_differences': [],
             'missing_fields': missing, 'message': '',
             'reconciliation_rule': 'stedi_payer_response', 'can_confirm': False, 'evidence': None}

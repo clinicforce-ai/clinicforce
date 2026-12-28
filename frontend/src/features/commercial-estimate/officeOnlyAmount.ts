@@ -1,3 +1,4 @@
+import { stediOfficeAdvance } from './arrivalEvidence'
 import { visitCopayRow } from './visitCopayRows'
 import type { PrevisitEstimate } from '../../services/api/commercial-estimator'
 import type { CostBreakdownRow } from '../insurance-estimate/CostBreakdownTable'
@@ -40,6 +41,14 @@ export function officeOnlyCollectionRow(
   result: PrevisitEstimate,
   supported: boolean,
 ): CostBreakdownRow | null {
+  if (supported && stediOfficeAdvance(result) && result.collection_guidance?.amount_cents != null) {
+    return {
+      label: 'Amount to collect at visit',
+      value: money(result.collection_guidance.amount_cents),
+      detail: result.collection_guidance.reason,
+      emphasis: true,
+    }
+  }
   const visit = visitCopayRow(result, supported)
   if (visit) return visit
   const guidance = result.collection_guidance
