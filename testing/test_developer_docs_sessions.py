@@ -31,6 +31,8 @@ class SwaggerSessions(unittest.IsolatedAsyncioTestCase):
         schema = (await self.client.get('/api/openapi.json')).json()
         self.assertEqual(schema['paths']['/api/patient/profile']['get']['x-clinicforce-session'], 'patient')
         self.assertEqual(schema['paths']['/api/staff/session']['get']['x-clinicforce-session'], 'clinician')
+        visits = schema['paths']['/api/doctor/insurance/commercial/cases/{case_id}/previsit']
+        self.assertIn('collection_guidance.copay_type', visits['get']['description'])
 
     async def test_session_status_is_boolean_only_and_not_cached(self):
         self.client.cookies.set(PATIENT_SESSION_COOKIE, 'patient-valid')

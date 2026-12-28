@@ -10,7 +10,9 @@ export function visitCopayRow(
   if (!supported || guidance?.basis !== 'visit_copay_advance' || guidance.amount_cents == null)
     return null
   return {
-    label: 'Amount to collect at visit',
+    label: guidance.copay_type
+      ? `Amount to collect at visit · ${guidance.copay_type} copay`
+      : 'Amount to collect at visit',
     value: money(guidance.amount_cents),
     detail: guidance.reason,
     emphasis: true,

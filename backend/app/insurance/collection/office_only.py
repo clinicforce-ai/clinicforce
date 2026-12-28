@@ -81,6 +81,8 @@ def apply(result: dict, review: dict | None, guidance: dict, build) -> dict:
           if approval in {'DENIED', 'EXPIRED'}),
         *(f'CPT {item.get("code")} remains outside this office-only advance' for item in other),
     ]))
+    if scoped.get('copay_type'):
+        guidance['copay_type'] = scoped['copay_type']
     guidance.update(amount_cents=scoped['amount_cents'], status=scoped['status'],
                     basis='office_copay', scope='office_only', office_only_line_id=line['id'],
                     collection_rule=scoped['collection_rule'],

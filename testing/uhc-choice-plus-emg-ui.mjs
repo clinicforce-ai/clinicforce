@@ -62,6 +62,7 @@ booked.price_range = { mode: 'services', complete: true, patient_min_cents: 0, p
     benefits: { active: true, network_status: 'in_network', copay_cents: 0,
       deductible_applies: false, coinsurance_percent: '0', oop_remaining_cents: 10000 } })) }
 booked.collection_guidance = { amount_cents: 3500, basis: 'visit_copay_advance', status: 'estimated',
+  copay_type: 'Specialist office visit',
   collection_rule: { mode: 'visit_copay_advance' }, reason: 'One refundable visit copay.',
   visit_copay_evidence: { amount_cents: 3500, copay_cents: 3500, evidence_ids: ['synthetic'],
     payments_cents: 0, scope: 'office_encounter' } }
@@ -73,7 +74,7 @@ const bookedHtml = renderToStaticMarkup(React.createElement(CommercialCostBreakd
     patientPrice: '$0.00', provisionalAmount: null },
 }))
 for (const expected of ['$35.00 once for the visit', 'Estimated selected CPT patient share',
-  'Amount to collect at visit', 'One refundable visit copay.']) {
+  'Amount to collect at visit · Specialist office visit copay', 'One refundable visit copay.']) {
   assert.ok(bookedHtml.includes(expected), `Missing ${expected}`)
 }
 console.log('Booked EMG renders the positive visit copay separately from zero diagnostic cost sharing')
