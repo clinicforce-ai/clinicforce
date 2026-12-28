@@ -707,3 +707,34 @@ def test_normalize_carries_family_blanket_applicability_without_inventing_govern
     assert terms['deductible_applies'] is True
     assert terms['deductible_remaining_cents'] is None
     assert terms['family_deductible_remaining_cents'] == 120000
+
+
+@pytest.mark.parametrize("count,ordered,expected", [(2, True, "commercial_secondary_pending"),
+                                                     (2, False, None), (3, True, None)])
+def test_multiple_active_plans_require_verified_order_and_each_policy(monkeypatch, count, ordered, expected):
+    primary = payer_response("30")
+    secondary = payer_response("30")
+    secondary.update(id="ec_secondary", payerId="12345", payer={"identification": "12345"})
+    secondary["subscriber"]["memberId"] = "SYNTHETIC-ALT"
+    secondary["plans"][0]["name"] = "Commercial Secondary PPO"
+    route = {"stediId": "12345", "displayName": "Second Health"}
+    policy = {"order": 1, "other_policies": [{**PERSON, "member_id": "SYNTHETIC-ALT",
+              "insurer_text": "Second Health", "relationship": "self", "order": 2}]}
+    if count == 3:
+        policy["other_policies"].append({**PERSON, "member_id": "THIRD", "insurer_text": "Third Health", "order": 3})
+    roles = {"primacy_determined": ordered, "payer_roles": [
+        {"role": "Primary Payer", "payer_name": PAYER["displayName"]},
+        {"role": "Secondary Payer", "payer_name": "Second Health"}]}
+    monkeypatch.setattr(prebooking_secondary.stedi_payers, "search_payer", AsyncMock(return_value=route))
+    monkeypatch.setattr(prebooking_secondary.prebooking_recovery, "general_check",
+                        AsyncMock(return_value=({"npi": NPI}, {"outcome": "complete", "payload": secondary})))
+    check = AsyncMock(return_value={"outcome": "unavailable"})
+    monkeypatch.setattr(prebooking_secondary.prebooking_recovery, "check", check)
+    client = SimpleNamespace(settings=SimpleNamespace(api_key="synthetic"), transport=None)
+    result = asyncio.run(prebooking_secondary.verify(client, PAYER, primary, PERSON, {"npi": NPI},
+        policy, roles, DAY, None, OFFICE, [{"id": "office", "code": "99204", "units": 1}], []))
+    assert result.get("mode") == expected
+    if expected:
+        assert result["evidence_ids"] == ["ec_secondary"]
+    else:
+        assert not result["ordered"]
