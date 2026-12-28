@@ -8,6 +8,16 @@ import ClinicZeroArrival from './ClinicZeroArrival'
 import { isClinicZeroArrival } from './isClinicZeroArrival'
 
 export function earlyArrival(result: PrevisitEstimate, model: CommercialEstimateModel) {
+  const guidance = result.collection_guidance
+  if (model.supportedAmount && guidance?.basis === 'visit_copay_advance' && !model.calculating) {
+    return (
+      <>
+        <span>Amount to collect at visit</span>
+        <strong role="status">{money(guidance.amount_cents!)}</strong>
+        <p>{guidance.reason}</p>
+      </>
+    )
+  }
   if (!model.previousEstimate && !model.calculating && aetnaAssumedArrivalAmount(result) != null)
     return <AetnaAssumedArrival result={result} />
   if (result.collection_guidance?.check_in_decision)
