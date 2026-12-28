@@ -3813,3 +3813,30 @@ def test_booked_visit_copay_type_from_encounter_row_without_selected_office_cpt(
     assert guidance['basis'] == 'visit_copay_advance'
     assert guidance['amount_cents'] == 3500
     assert guidance['copay_type'] == 'Primary care office visit'
+
+
+@pytest.mark.parametrize('balance, prior_day, expected', [(0, True, 0), (0, False, 0), (8000, False, 3500)])
+def test_booked_aetna_specialist_benefit_and_member_limit(balance, prior_day, expected):
+    result = scenario()
+    result.update(payer='Aetna', payment_mode='insurance', appointment_id='booked',
+        eligibility_request_state='complete', service_date='2026-12-10',
+        appointment_context={'place_of_service': '11'}, nmct_fixed_office_copay_advance_enabled=True,
+        plan_details={'stedi': {'names': ['Aetna Choice POS II']}})
+    result['benefits'].update(oop_remaining_cents=balance, oop_id='individual', family_oop_remaining_cents=7500,
+        service_date_matches=not prior_day, returned_service_dates={'start': '2026-12-09' if prior_day else '2026-12-10'},
+        reported_options=[{'id': 'specialist', 'kind': 'copay', 'service_type_code': '98', 'amount_cents': 3500,
+            'network': 'IN_NETWORK', 'coverage_level': 'FAMILY', 'places_of_service': ['11'], 'time_period': '',
+            'payer_note': 'GYN Visit,COPAY INCLUDED IN OOP Specialist Visit or Evaluation,COPAY INCLUDED IN OOP'},
+            {'id': 'lab', 'kind': 'copay', 'service_type_code': '73', 'amount_cents': 0,
+             'network': 'IN_NETWORK', 'coverage_level': 'FAMILY', 'payer_note': 'Outpatient Xray'}])
+    result['price_range'] = {'mode': 'services', 'lines': [
+        {'code': code, 'id': code, 'units': 1, 'benefits': {'active': True, 'service_date_matches': not prior_day,
+            'oop_remaining_cents': balance}} for code in ('95908', '95885')]}
+    guidance = collection_guidance.build(result)
+    assert guidance['amount_cents'] == expected
+    assert guidance['payer_reported_office_copay_cents'] == 3500
+    assert encounter_summary.build({**result, 'collection_guidance': guidance})['collect_today_cents'] == expected
+    if expected:
+        assert guidance['visit_copay_evidence']['evidence_ids'] == ['specialist']
+    else:
+        assert guidance['collection_rule']['mode'] == 'individual_oop_zero_deferral'

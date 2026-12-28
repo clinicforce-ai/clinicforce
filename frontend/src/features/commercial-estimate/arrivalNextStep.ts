@@ -14,7 +14,8 @@ export function nextStep(model: CommercialEstimateModel, result: PrevisitEstimat
   )
     return { title: `Self-pay · ${money(guidance.amount_cents)}`, hint: guidance.reason }
   if (
-    guidance?.collection_rule?.reference === 'NMCT booked visit claim-first default' &&
+    (guidance?.collection_rule?.reference === 'NMCT booked visit claim-first default' ||
+      guidance?.collection_rule?.mode === 'individual_oop_zero_deferral') &&
     guidance.amount_cents === 0
   )
     return { title: 'Collect $0 at check-in', hint: guidance.reason }

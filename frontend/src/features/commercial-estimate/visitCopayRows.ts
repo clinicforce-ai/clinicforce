@@ -25,6 +25,20 @@ export function applyVisitCopayRows(
   supported: boolean,
 ) {
   const guidance = result.collection_guidance
+  if (supported && guidance?.collection_rule?.mode === 'individual_oop_zero_deferral') {
+    const copay = rows.find((row) => row.label === 'Copay')
+    if (copay && guidance.payer_reported_office_copay_cents != null) {
+      copay.label = 'Specialist office copay'
+      copay.value = money(guidance.payer_reported_office_copay_cents)
+      copay.detail = 'The individual out-of-pocket maximum has been met.'
+    } else if (
+      copay &&
+      !result.price_range?.lines?.some((line) => line.benefits?.copay_cents != null)
+    ) {
+      rows.splice(rows.indexOf(copay), 1)
+    }
+    return
+  }
   const advance = guidance?.visit_copay_evidence
   if (!supported || guidance?.basis !== 'visit_copay_advance' || !advance) return
   const copay = rows.find((row) => row.label === 'Copay')

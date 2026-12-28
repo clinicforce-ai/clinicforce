@@ -8,7 +8,7 @@ import re
 from app.insurance.collection import aetna_hsa_office, medicare_identity_hold, multiple_policy_copay, stedi_office_copay
 from app.insurance.collection.requirements import requirement_blocker
 from app.insurance.network_participation import verified_in_network
-from app.insurance import aetna_fees, cpt_rules
+from app.insurance import aetna_fees, cpt_rules, insurance_product
 from app.insurance.identity import patient_benefits_bound
 
 
@@ -265,6 +265,18 @@ def apply_booked(result: dict, guidance: dict, review: dict | None = None) -> di
         deferred['reason'] = ('The estimated share uses the selected services and their reported coinsurance. '
                               'Collect $0 today and reconcile the balance after the claim.')
         deferred['estimated_balance_cents'] = estimate['remaining_cents']
+    # Keep a sourced copay visible even when Medicare protections defer collection.
+    plan = ((result.get('plan_details') or {}).get('stedi') or {})
+    if (plan.get('medicare_hmo_evidence') or plan.get('medicare_ppo_evidence')
+            or insurance_product.is_medicare_advantage(plan.get('names'))):
+        terms = [(line.get('benefits') or {}) for line in (result.get('price_range') or {}).get('lines') or []]
+        amounts = {term.get('copay_cents') for term in terms if term.get('copay_id')}
+        if len(amounts) == 1 and all(term.get('copay_id') for term in terms):
+            copay = amounts.pop()
+            if type(copay) is int and copay > 0 and not guidance.get('source_errors'):
+                deferred['reason'] = (f'The payer reports a ${copay / 100:.2f} copay. Collect $0 at check-in. '
+                                      'Medicare billing protection or visit coverage remains unresolved. '
+                                      'Any patient balance follows the processed claim.')
     for key in ('policy_setup_required', 'positive_advance_policy_missing',
                 'published_copay_policy_missing', 'potential_office_collection', 'copay_type',
                 'family_balance_confirmation_required'):

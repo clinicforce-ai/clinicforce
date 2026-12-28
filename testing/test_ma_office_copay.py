@@ -82,3 +82,27 @@ def test_unverified_qmb_rule_requires_eligible_booked_visit(change):
     guidance = collection_guidance.build(result)
     assert (guidance.get('collection_rule') or {}).get('reference') != (
         'NMCT UHC Medicare Advantage office check-in hold for unverified QMB status')
+
+
+def test_booked_medical_hmo_limit_with_vision_and_automatic_protection():
+    raw = receipt()
+    rows = raw['plans'][0]['benefits']
+    hmo = 'HEALTH_MAINTENANCE_ORGANIZATION_HMO_MEDICARE_RISK'
+    rows['statuses'][0].update(insuranceType=hmo, planCoverageDescription='Medicare Advantage HMO')
+    rows['statuses'].append({**rows['statuses'][0], 'insuranceType': None, 'planCoverageDescription': 'Vision'})
+    rows['outOfPocket'][0].update(insuranceType=hmo, amount='20')
+    terms = normalize(raw)
+    assert terms['oop_remaining_cents'] == 2000
+    result = booked(terms)
+    result['plan_details']['stedi'] = terms['plan_details']
+    result['billing_protection'] = {'status': 'not_qmb', 'service_date': DAY, 'verified_at': DAY,
+                                    'identity_binding': IDENTITY['binding'], 'reference': 'synthetic'}
+    guidance = collection_guidance.build(result)
+    assert guidance['amount_cents'] == 2000
+    assert guidance['visit_copay_evidence']['copay_cents'] == 4500
+    assert encounter_summary.build({**result, 'collection_guidance': guidance})['collect_today_cents'] == 2000
+    for status in ('qmb', 'unknown'):
+        result['billing_protection']['status'] = status
+        assert collection_guidance.build(result)['amount_cents'] in (None, 0)
+    rows['outOfPocket'][0]['insuranceType'] = None
+    assert normalize(raw)['oop_remaining_cents'] is None

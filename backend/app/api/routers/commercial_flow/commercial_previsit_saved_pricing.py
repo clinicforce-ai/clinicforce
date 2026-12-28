@@ -7,7 +7,7 @@ from app.api.routers.commercial_flow.commercial_previsit_saved_identity import r
 from app.api.routers.commercial_flow.commercial_previsit_pricing import _verified_umr_choice_plus, price_unlinked_visit
 from app.api.routers.commercial_flow.commercial_previsit_rate_reference import refresh_saved_temporary_rates
 from app.api.routers.commercial_flow import commercial_previsit_epo
-from app.api.routers.commercial_flow.commercial_previsit_benefits import refresh_expired_other_payer
+from app.api.routers.commercial_flow.commercial_previsit_benefits import refresh_expired_other_payer, verified_hmo_limit
 from app.insurance import aetna_fees, blue_cross_proxy, bluecard_mri_planning, choice_plus_emg_proxy, cigna_clinic_quote, cpt_emg_preview, group_contract_support, identity as insurance_identity, payer_fees, published_plan_benefits, uhc_dsnp_office_proxy
 from app.insurance.identity import patient_plan_applies
 from app.insurance.stedi_benefits.normalize import ambiguous_combined_zero_oop
@@ -274,13 +274,15 @@ def refresh_saved_uhc_registration_benefits(result: dict, case: dict) -> bool:
     old = result.get('benefits') or {}
     identity_review = (result.get('identity') or {}).get('status') == 'review'
     oop_conflict = bool(old.get('oop_remaining_conflict_ids'))
+    hmo_limit = (old.get('oop_remaining_cents') is None and old.get('oop_quarantined_ids')
+                 and ((result.get('plan_details') or {}).get('stedi') or {}).get('medicare_hmo_evidence'))
     pos = inputs.get('place_of_service')
     if (str(result.get('payer') or '').casefold().replace(' ', '') != 'unitedhealthcare'
-            or not (identity_review or oop_conflict)
+            or not (identity_review or oop_conflict or hmo_limit)
             or old.get('active') is not True or old.get('has_secondary')
             or old.get('coverage_status_conflict') or old.get('source_errors')
             or case.get('previsit', {}).get('request_state') != 'complete'
-            or (pos != '10' and not (pos == '11' and identity_review))
+            or (pos != '10' and not (pos == '11' and (identity_review or hmo_limit)))
             or not case.get('previsit_raw_object_key') or not case.get('previsit_raw_sha256')):
         return False
     try:
@@ -292,6 +294,11 @@ def refresh_saved_uhc_registration_benefits(result: dict, case: dict) -> bool:
         fresh = _api._case_benefits(payload, inputs, source, case)
         matched = fresh.get('identity') or {}
         expected_rule = 'uhc_middle_name_variant' if pos == '11' else 'payer_registration_variant'
+        if hmo_limit and not identity_review:
+            if not verified_hmo_limit(result, fresh, inputs):
+                return False
+            result['benefits'] = fresh
+            return True
         if (identity_review and matched.get('reconciliation_rule') != expected_rule
                 or oop_conflict and fresh.get('oop_remaining_conflict_ids')
                 or not patient_plan_applies(fresh, matched, str(inputs.get('service_date') or ''))
