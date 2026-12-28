@@ -10,7 +10,7 @@ from app.api.routers.commercial_flow.commercial_previsit_reuse import (
 async def saved_previsit(case_id: str, request: _api.Request) -> dict:
     """Read saved recovery without submitting or retrying a paid transaction.
 
-    recovery.coverage_status is VERIFIED, REVIEW_REQUIRED, or NOT_FOUND.
+    recovery.coverage_status is VERIFIED, REVIEW_REQUIRED, NOT_FOUND, or EXPIRED. After Cigna AAA 72, matched expired coverage and only inactive alternatives can return EXPIRED and practice_cash_price less verified payments unless Insurance was selected.
     NOT_FOUND means a completed search returned no policies and no earlier
     active payer response was retained. A retained active response with an
     empty follow-up search is REVIEW_REQUIRED, never an uninsured conclusion.

@@ -94,6 +94,104 @@ def refresh_saved_bluecard_office_benefits(result: dict, case: dict) -> bool:
     return True
 
 
+def _subscriber_reference_only(row: dict) -> bool:
+    """An inactive plan's subscriber identifier alone supplies no other payer or coverage."""
+    entities = row.get('benefitsRelatedEntities') or []
+    return (len(entities) == 1 and entities[0].get('entityIdentifier') == 'Insured or Subscriber'
+            and entities[0].get('entityType') == 'Person' and entities[0].get('entityIdentification') == 'MI'
+            and bool(entities[0].get('entityIdentificationValue'))
+            and not set(entities[0]) - {'entityIdentifier', 'entityType', 'entityIdentification', 'entityIdentificationValue'}
+            and not set(row) - {'code', 'name', 'benefitsRelatedEntities', 'evidence_path'})
+
+
+def project_expired_cigna_discovery(result: dict, case: dict, practice_id: str | None = None) -> None:
+    """Use a completed inactive search for the booked visit, never for insured benefits."""
+    context = case['previsit_context']
+    inputs, source = context.get('inputs') or {}, context.get('source') or {}
+    recovery = result.get('recovery') or {}
+    saved = case.get('previsit_discovery') or {}
+    day = result.get('service_date')
+    if (result.get('nmct_fixed_office_copay_advance_enabled') is not True
+            or result.get('payment_mode') != 'insurance' or result.get('eligibility_timing')
+            or not day or day != inputs.get('service_date')
+            or context.get('payer_id') not in {'HGJLR', '62308'}
+            or str(source.get('payer') or '').casefold() != 'cigna'
+            or source.get('active_coverages') != 1 or not source.get('coverage_id')
+            or inputs.get('relationship') not in {'self', '18'}
+            or case.get('previsit', {}).get('request_state') != 'rejected'
+            or (result.get('eligibility_failure') or {}).get('codes') != ['72']
+            or (result.get('benefits') or {}).get('active') is not None
+            or (result.get('reference_benefits') or {}).get('active') is True
+            or (result.get('card_check') or {}).get('status') in {'conflict', 'multiple_cards', 'mismatch'}
+            or recovery.get('state') != 'complete' or recovery.get('exhausted') is not True
+            or recovery.get('outcome') != 'review_needed' or recovery.get('active_policy_count') != 0
+            or saved.get('context_token') != context.get('context_token')
+            or saved.get('identity_binding') != _api._recovery_binding(inputs, source)
+            or not saved.get('raw_object_key') or not saved.get('checked_at')):
+        return
+    try:
+        payload = _api.json.loads(_api.object_store.get_object_bytes(saved['raw_object_key']))
+        items = payload.get('items') or []
+        if (payload.get('status') != 'COMPLETE' or payload.get('errors') or not items
+                or payload.get('discoveryId') != saved.get('discovery_id')
+                or len(items) != recovery.get('raw_candidate_count')
+                or len(items) != recovery.get('retained_candidate_count')
+                or payload.get('coveragesFound') != len(items)):
+            return
+        matched = []
+        for item in items:
+            identity = _api.stedi_discovery.candidate_identity(item, inputs)
+            if not identity or identity['surname_typo'] or identity['relationship'] != 'self':
+                return
+            coverage = _api.commercial.coverage_evidence(item, day)
+            if (coverage['reported_status'] != 'INACTIVE' or coverage['status'] not in {'INACTIVE', 'EXPIRED'}
+                    or any(row.get('code') in {'1', '2', '3', '4', '5', 'V'}
+                           or row.get('code') == 'R' and not _subscriber_reference_only(row)
+                           for row in _stedi_entries(item))
+                    or _api.stedi_discovery.active_medical(item, inputs, '98')):
+                return
+            if item.get('payerId') in {'HGJLR', '62308'}:
+                matched.append(item)
+        if len(matched) != 1:
+            return
+        item = matched[0]
+        policy = _api._discovered_coverage(inputs, source, item)
+        if (not policy.get('group_number') or inputs.get('group_number')
+                and inputs['group_number'] != policy['group_number']):
+            return
+        benefits = _api._previsit_benefits(item, policy, day, ['98', '30'], inputs=inputs, source=source)
+    except (KeyError, ValueError, TypeError, AttributeError, OSError, _api.HTTPException):
+        return
+    evidence = benefits.get('coverage_evidence') or {}
+    if (benefits.get('active') is not False or evidence.get('status') != 'EXPIRED'
+            or evidence.get('reported_status') != 'INACTIVE' or not evidence.get('end')
+            or evidence['end'] >= day or benefits.get('coverage_status_conflict')
+            or benefits.get('coverage_dates_invalid') or benefits.get('source_errors')
+            or benefits.get('has_secondary') or not patient_benefits_bound(benefits.get('identity'))):
+        return
+    result.update(benefits=benefits, identity=benefits['identity'], checked_at=saved['checked_at'],
+                  benefit_source='Stedi discovery', coverage_status='EXPIRED')
+    result.setdefault('insurance_details', {}).update(
+        member_id=policy['member_id'], ecw_member_id=inputs.get('member_id'), group_number=policy['group_number'],
+        member_source='Stedi discovery', group_source='Stedi discovery')
+    result.setdefault('plan_details', {})['stedi'] = _api.commercial.plan_details(item)
+    result['plan'] = (result['plan_details']['stedi'].get('names') or [None])[0]
+    recovery.update(coverage_status='EXPIRED', outcome='inactive', reason_code='expired_policy',
+                    message=f'Cigna coverage ended {evidence["end"]}. No active replacement was found.')
+    failure = result['eligibility_failure']
+    result['issues'] = [issue for issue in result.get('issues') or []
+                        if issue != f"{failure.get('title')}. {failure.get('action')}"
+                        and not issue.startswith('Clinic pricing:')]
+    for key in ('eligibility_failure', 'eligibility_error', 'temporary_rate_reference'):
+        result.pop(key, None)
+    if practice_id:
+        schedule = _api.practice_prices.current(practice_id, day)
+        if schedule and result.get('available_codes'):
+            _api.practice_prices.apply(result, schedule, case.get('visit_review'))
+        else:
+            result['price_range']['cash_complete'] = False
+
+
 def refresh_saved_expired_inactive_coverage(result: dict, case: dict) -> None:
     """Reclassify a legacy date/status conflict from its verified saved 271."""
     old = result.get('benefits') or {}

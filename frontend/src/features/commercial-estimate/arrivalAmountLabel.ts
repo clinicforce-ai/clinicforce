@@ -23,6 +23,14 @@ export function arrivalAmountLabel({
   cash: boolean
   amount: string | null
 }) {
+  if (
+    !previousEstimate &&
+    !readOnly &&
+    !error &&
+    supportedAmount &&
+    result?.cash_fallback?.kind === 'expired_policy'
+  )
+    return 'Self-pay amount at visit'
   return previousEstimate
     ? 'Previous estimate · needs recheck'
     : result?.aetna_office_planning && provisionalAmount != null && !supportedAmount

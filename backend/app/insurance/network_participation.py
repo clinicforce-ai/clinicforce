@@ -33,9 +33,13 @@ def nmct_library_contract(documents: list[dict], payer: str, service_date: str) 
                 or row.get('effective_from') and row['effective_from'] > service_date
                 or row.get('effective_to') and row['effective_to'] < service_date):
             continue
-        document_payer = row.get('payer') or (
-            'UnitedHealthcare' if re.fullmatch(r'United\s*Health(?:care)?\s+contract',
-                                               str(row.get('label') or ''), re.I) else '')
+        document_payer = str(row.get('payer') or '').strip()
+        if not document_payer:
+            label = str(row.get('label') or '').strip()
+            if re.fullmatch(r'Cigna\s+contract', label, re.I):
+                document_payer = 'Cigna'
+            elif re.fullmatch(r'United\s*Health(?:care)?\s+contract', label, re.I):
+                document_payer = 'UnitedHealthcare'
         if document_payer and payer_key(document_payer) == key:
             return row
     return None

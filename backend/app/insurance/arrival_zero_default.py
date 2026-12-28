@@ -73,7 +73,8 @@ def apply(result: dict, guidance: dict, review: dict | None = None) -> dict:
     recovery = result.get('recovery') or {}
     visit_date = result.get('service_date')
     if (result.get('payment_mode') != 'cash' and amount is None and result.get('checked_at')
-            and benefits.get('active') is False and coverage.get('status') == 'INACTIVE'
+            and benefits.get('active') is False and (coverage.get('status') == 'INACTIVE'
+                or coverage.get('status') == 'EXPIRED' and recovery.get('reason_code') == 'expired_policy')
             and coverage.get('end') and visit_date and coverage['end'] < visit_date
             and patient_benefits_bound(identity) and not benefits.get('coverage_status_conflict')
             and not benefits.get('has_secondary')
@@ -96,7 +97,7 @@ def apply(result: dict, guidance: dict, review: dict | None = None) -> dict:
             pending['reason'] += f' The clinic cash quote is ${cash_amount / 100:.2f} for the planned services; select Cash if no replacement coverage applies.'
             if ((review or {}).get('payment_mode') is None
                     and recovery.get('state') == 'complete' and recovery.get('exhausted') is True
-                    and recovery.get('outcome') in {'no_match', 'review_needed'}
+                    and recovery.get('outcome') in {'no_match', 'review_needed', 'inactive'}
                     and recovery.get('active_policy_count') == 0
                     and type(recovery.get('raw_candidate_count')) is int
                     and not benefits.get('source_errors')
@@ -105,6 +106,9 @@ def apply(result: dict, guidance: dict, review: dict | None = None) -> dict:
                 from app.insurance import collection_guidance
                 result['payment_mode'] = 'cash'
                 result['cash_fallback'] = {'reason': 'the matched policy is inactive for this visit and no active replacement was found; confirm other coverage before charging'}
+                if recovery.get('reason_code') == 'expired_policy':
+                    result['cash_fallback'] = {'kind': 'expired_policy', 'reason': recovery['message'] +
+                        ' Confirm current coverage and the performed service before charging.'}
                 return collection_guidance.build(result, review)
         return pending
     failure = result.get('eligibility_failure') or {}
@@ -251,6 +255,8 @@ def apply(result: dict, guidance: dict, review: dict | None = None) -> dict:
 def apply_booked(result: dict, guidance: dict, review: dict | None = None) -> dict:
     """Make the terminal insured check-in decision numeric without inventing liability."""
     guidance = apply(result, guidance, review)
+    if (result.get('recovery') or {}).get('reason_code') == 'expired_policy':
+        return guidance
     if (result.get('payment_mode') != 'insurance' or not result.get('appointment_id')
             or result.get('nmct_fixed_office_copay_advance_enabled') is not True
             or result.get('eligibility_request_state') == 'pending'

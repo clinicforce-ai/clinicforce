@@ -143,7 +143,7 @@ export default function CommercialOverview({
     session?.role === 'admin' &&
     result.payment_explanation?.reason_code === 'out_of_network_allowance_missing' &&
     !!result.selected_ids?.length
-  const automaticCashFallback = cash && result.cash_fallback != null
+  const { automaticCashFallback } = model
   const availity = isClinicZeroArrival(result, model) ? null : availityVisitPlanning(result, model)
   return (
     <section

@@ -325,7 +325,7 @@ export type PrevisitEstimate = {
       issues?: Array<{ status: string; reason: string; locator?: string }>
     }
   }>
-  coverage_status?: 'VERIFIED' | 'REVIEW_REQUIRED' | 'NOT_FOUND'
+  coverage_status?: 'VERIFIED' | 'REVIEW_REQUIRED' | 'NOT_FOUND' | 'EXPIRED'
   recovery?: {
     state: string
     outcome?: string
@@ -338,7 +338,7 @@ export type PrevisitEstimate = {
     reason_code?: string
     exhausted?: boolean
     steps?: Record<string, string>
-    coverage_status?: 'VERIFIED' | 'REVIEW_REQUIRED' | 'NOT_FOUND'
+    coverage_status?: 'VERIFIED' | 'REVIEW_REQUIRED' | 'NOT_FOUND' | 'EXPIRED'
     card_status?: string
     attempt_count?: number
     payer_routes?: Array<{

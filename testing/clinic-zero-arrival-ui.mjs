@@ -63,6 +63,25 @@ const table = renderToStaticMarkup(React.createElement(CommercialCostBreakdown,
   { result, model }))
 assert.match(table, /Amount to collect at visit.*\$0\.00/s)
 
+const expired = {
+  ...result, payer: 'Cigna', payment_mode: 'cash', aetna_office_planning: undefined,
+  coverage_status: 'EXPIRED', recovery: { state: 'complete', outcome: 'inactive', reason_code: 'expired_policy' },
+  benefits: { active: false, coverage_evidence: { status: 'EXPIRED', end: '2026-08-31' } },
+  cash_fallback: { kind: 'expired_policy', reason: 'Cigna coverage ended 2026-08-31.' },
+  price_range: { ...result.price_range, cash_complete: true, cash_min_cents: 16000, cash_max_cents: 16000 },
+  collection_guidance: { amount_cents: 16000, status: 'cash_estimate', basis: 'practice_cash_price',
+    services: [], patient_actions: [], assumptions: [] },
+  encounter_summary: { collect_today_cents: 16000, complete: true },
+}
+const expiredModel = deriveCommercialEstimateView({ result: expired, appointments: [], selectedVisit: '',
+  busy: null, error: null, readOnly: false, recovering: false })
+assert.equal(expiredModel.policyStatus, 'Coverage expired · Self-pay')
+assert.equal(expiredModel.amount, '$160.00')
+const expiredCashTable = renderToStaticMarkup(React.createElement(CommercialCostBreakdown,
+  { result: expired, model: expiredModel }))
+assert.match(expiredCashTable, /Cigna coverage ended.*Clinic cash price.*Amount to collect at visit.*\$160\.00/s)
+assert.doesNotMatch(expiredCashTable, /Provider network tier missing|Not returned for this visit/)
+
 const dateWindow = {
   ...result,
   payer: 'Blue Cross Blue Shield Tx',

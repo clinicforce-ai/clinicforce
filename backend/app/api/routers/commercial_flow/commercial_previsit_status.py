@@ -16,7 +16,7 @@ from app.api.routers.commercial_flow.commercial_previsit_enrollment import _enro
 from app.api.routers.commercial_flow.commercial_previsit_medicare import restore_saved_cms_ip_rejection, apply_assumed_met_deductible_plan
 from app.insurance.collection import medicare_assumed_office, medicare_verified_office
 from app.api.routers.commercial_flow.commercial_previsit_service_scope import check_saved_emg_option, retain_incomplete_service_evidence as _retain_incomplete_service_evidence, upgrade_saved_post_botox_followup
-from app.api.routers.commercial_flow.commercial_previsit_benefits import case_benefits as _case_benefits, refresh_saved_bluecard_office_benefits, refresh_saved_expired_inactive_coverage
+from app.api.routers.commercial_flow.commercial_previsit_benefits import case_benefits as _case_benefits, refresh_saved_bluecard_office_benefits, refresh_saved_expired_inactive_coverage, project_expired_cigna_discovery
 @_api.router.get("/configuration")
 async def configuration(request: _api.Request) -> dict:
     session = await _api._session(request)
@@ -180,7 +180,8 @@ def _insurance_diagnosis(case: dict, result: dict, guidance: dict) -> dict:
             'activePolicyCount': active_policy_count if type(active_policy_count) is int else None,
             'identityStatus': 'VERIFIED' if identity_verified else
                 'REVIEW_REQUIRED' if payer_identity_available else 'PAYER_RESPONSE_MISSING',
-            'eligibilityStatus': 'BENEFITS_VERIFIED' if verified and benefits.get('active') is True else
+            'eligibilityStatus': 'EXPIRED' if recovery.get('reason_code') == 'expired_policy' else
+                'BENEFITS_VERIFIED' if verified and benefits.get('active') is True else
                 'PAYER_BENEFITS_RETURNED' if payer_benefits_returned else
                 eligibility_state if eligibility_state in {'INACTIVE', 'EXPIRED', 'FUTURE', 'CONFLICT'} else 'NOT_VERIFIED',
             'pricingStatus': 'PARTIAL_AMOUNT' if partial else 'ESTIMATE_READY' if available else 'NOT_CALCULATED',
@@ -474,11 +475,15 @@ def _previsit_result(case: dict, practice_id: str | None = None) -> dict:
         result['payment_mode'] = 'cash'
         result['cash_fallback'] = {}
     finalize_cash_fallback(result, case.get('visit_review'), coverage_conflict)
+    if not coverage_conflict and not unresolved_telehealth:
+        project_expired_cigna_discovery(result, case, practice_id)
     restore_aetna_subscriber_scope(result, case)
     attach_visit_fee_estimate(result, practice_id or '', case['previsit_context'].get('inputs') or {}, source, case.get('visit_review'))
     result['collection_guidance'] = _api.collection_guidance.build(result, case.get('visit_review'))
     guard_telehealth_guidance(result, unresolved_telehealth)
     result['collection_guidance'] = _api.arrival_zero_default.apply_booked(result, result['collection_guidance'], case.get('visit_review'))
+    if recovery.get('reason_code') == 'expired_policy':
+        result['insurance_diagnosis'] = _insurance_diagnosis(case, result, result['collection_guidance'])
     medicare_assumed_office.apply(result, result['collection_guidance'], case.get('visit_review'))
     medicare_verified_office.apply(result, result['collection_guidance'], case.get('visit_review'))
     result['established_for_planning'] = _api.cpt_suggester.established_visit_for_planning(

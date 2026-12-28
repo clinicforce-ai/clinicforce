@@ -92,7 +92,7 @@ export default function CommercialEstimateView({
               <ArrowLeft size={17} /> Back to patient
             </button>
             <h1 id="visit-estimate-title">
-              {cash && result?.cash_fallback
+              {model.automaticCashFallback
                 ? 'Insurance review · cash option'
                 : cash
                   ? 'Self-pay collection'
@@ -106,7 +106,7 @@ export default function CommercialEstimateView({
         <header className="visit-page-header">
           <div>
             <h2 id="visit-estimate-title">
-              {cash && result?.cash_fallback
+              {model.automaticCashFallback
                 ? 'Saved insurance review · cash option'
                 : cash
                   ? 'Saved self-pay estimate'
