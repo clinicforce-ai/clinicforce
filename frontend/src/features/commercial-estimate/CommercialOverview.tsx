@@ -423,7 +423,9 @@ export default function CommercialOverview({
                       ? `Checked via ${result.benefit_source}`
                       : result?.benefits?.active
                         ? 'Payer source not recorded'
-                        : 'Payer check needed'}
+                        : result?.eligibility_failure?.kind === 'multiple_cards'
+                          ? 'The saved cards could not be matched to one policy before the payer check.'
+                          : 'Payer check needed'}
             </small>
           </span>
         </div>

@@ -81,6 +81,19 @@ def test_saved_visit_with_secondary_line_and_conditional_price_still_collects_ze
     assert summary['estimated_total_patient_min_cents'] is None
 
 
+def test_saved_televisit_with_confirmed_card_and_nested_place_of_service():
+    result = _visit()
+    result.update(reason='Follow-up', appointment_context={'place_of_service': '10'},
+                  card_check={'status': 'filled_missing', 'cms_plan_id': 'H2001-817',
+                              'patient_name_matches': False, 'payer_response_match': True})
+    published_plan_benefits.apply_saved_group_ma_plan_terms(result)
+    guidance = collection_guidance.build(result)
+    assert guidance['basis'] == 'healthselect_ma_zero_televisit'
+    assert guidance['amount_cents'] == 0
+    result['card_check']['payer_response_match'] = False
+    assert collection_guidance.build(result)['basis'] != 'healthselect_ma_zero_televisit'
+
+
 def test_zero_arrival_requires_matching_card_and_zero_payer_terms():
     result = _visit()
     published_plan_benefits.apply_plan_terms(result['benefits'], result['plan_details']['stedi'],

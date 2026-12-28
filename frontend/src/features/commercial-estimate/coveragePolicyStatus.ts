@@ -21,6 +21,9 @@ export function coveragePolicyStatus({
 }) {
   if (!tooEarly && result?.recovery?.reason_code === 'expired_policy')
     return result.payment_mode === 'cash' ? 'Coverage expired · Self-pay' : 'Coverage expired'
+  if (!tooEarly && result?.ecw_coverage_active && result.eligibility_failure?.kind === 'multiple_cards' &&
+      result.benefits?.active == null && !result.benefit_source)
+    return `${result.payer || 'eCW policy'} on file · card review needed`
   if (
     !tooEarly &&
     result?.payment_mode === 'cash' &&

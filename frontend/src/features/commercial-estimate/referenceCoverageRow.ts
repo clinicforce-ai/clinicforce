@@ -243,6 +243,14 @@ export function payerOrderRow(
       detail:
         'eCW lists one active policy; the payer reports other coverage. Reconcile the additional policy for claim billing.',
     }
+  if (benefits?.has_secondary && result.recovery?.reason_code !== 'multiple_active_policies' &&
+      ordered.length === 2 && ordered[0].order === 1 && ordered[1].order === 2 &&
+      ordered.every((row) => row.payer?.length))
+    return {
+      label: 'Payer order',
+      value: `eCW lists ${ordered[0].payer?.join(' / ')} first · ${ordered[1].payer?.join(' / ')} second`,
+      detail: 'The chart lists two policies. Confirm secondary coverage and claim order with the payers.',
+    }
   return benefits?.has_secondary || result.recovery?.reason_code === 'multiple_active_policies'
     ? { label: 'Payer order', value: 'Multiple active policies · order not verified' }
     : null

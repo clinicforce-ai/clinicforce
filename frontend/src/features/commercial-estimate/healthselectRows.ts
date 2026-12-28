@@ -52,7 +52,9 @@ export function healthselectEvidenceRows(
                 'The payer check used the selected first eCW policy and its member ID. Review the card discrepancy; the $0 arrival amount comes from the matching payer response and published plan rule.',
             },
           ]
-        : healthselectZero && result.card_check?.status === 'matched'
+        : healthselectZero &&
+            (result.card_check?.status === 'matched' ||
+              (result.card_check?.status === 'filled_missing' && result.card_check.payer_response_match))
           ? [
               {
                 label: 'Insurance card',

@@ -216,7 +216,8 @@ def _compare_card_hints(card: dict, inputs: dict, source: dict) -> dict:
         (not card_dob or dob_matches) and not result['conflicts'] and
         _api.re.match(r'^\s*(?:PHCS|MultiPlan)\b', str(source.get('payer') or ''), _api.re.I) and
         fields.get('payer') == 'Health Plans Incorporated')
-    result['patient_name_matches'] = bool(patient_bound and name_matches and (not card_dob or dob_matches))
+    result['patient_name_matches'] = bool((patient_bound or card.get('selected_visit_policy'))
+                                          and name_matches and (not card_dob or dob_matches))
     if _nm_0006_card_reference(card, fields, source, str(inputs.get('service_date') or ''),
                               name_matches, dob_matches, card_dob):
         rule = published_plan_benefits.UHC_NM_0006_2026
