@@ -136,3 +136,28 @@ def test_cash_package_requires_explicit_four_area_booking(monkeypatch, reason, e
     if expected:
         assert result["collection"]["decision"] == "self_pay"
         assert sum(item["amount_cents"] for item in result["self_pay_items"]) == expected
+
+
+@pytest.mark.parametrize("status,day,policy,expected", [
+    ("not_qmb", "2026-12-27", {}, 1300),
+    ("qmb", "2026-12-27", {}, 0),
+    ("not_qmb", "2026-12-26", {}, None),
+    ("not_qmb", "2026-12-27", {**COPAY_POLICY, "mode": "defer_to_claim"}, 0),
+])
+def test_medicare_specialist_advance_requires_bound_clearance(monkeypatch, status, day, policy, expected):
+    match, benefits, price, services = office_case()
+    benefits["plan_details"] = {"names": ["Medicare Advantage PPO"], "medicare_ppo_evidence": True}
+    price.update(complete=True, patient_min_cents=1500, patient_max_cents=1500)
+    terms = price["lines"][0]["benefits"]
+    terms.update(cost_share="copay", deductible_applies=False,
+                 published_plan_rule={"office_specialist_copay_cents": 1500, "url": "https://example.test",
+                                      "effective_from": "2026-01-01", "effective_to": "2026-12-31"})
+    terms["reported_options"][0]["time_period"] = ""
+    monkeypatch.setattr(prebooking_collection, "configured_policy", lambda *_: policy)
+    result = prebooking_collection._prospective_collection(
+        network_participation.NMCT_PRACTICE_ID, "EXAMPLE", benefits, match, price, services,
+        {"source": "clinic_library_contract"}, True, place_of_service="11", service_date="2026-12-27",
+        billing_protection={"status": status, "identity_binding": match["binding"], "service_date": day,
+                            "reference": "test", "verified_at": "2026-12-27T00:00:00Z"},
+        review={"payments": {"amount_cents": 200, "reference": "payment"}})
+    assert result["amount_cents"] == expected
