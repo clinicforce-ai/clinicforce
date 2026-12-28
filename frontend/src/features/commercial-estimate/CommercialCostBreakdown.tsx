@@ -475,7 +475,7 @@ export default function CommercialCostBreakdown({
             : []),
         ]
   costState.applyCostRowCopy(rows, result, model)
-  if (planEnabled && result.emg_fee_estimate) emgFeeRows(rows, result, model, cptRows.cpt)
+  if (planEnabled) emgFeeRows(rows, result, model, cptRows.cpt)
   rows.push(
     collectionAtVisitRow(result, model, {
       combinedPlan,

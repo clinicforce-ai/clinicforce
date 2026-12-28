@@ -148,6 +148,7 @@ export type RequirementEvidence = {
 export type CollectionGuidance = {
   billing_note?: BillingNote
   amount_cents: number | null
+  estimated_balance_cents?: number
   check_in_collection_cents?: number
   check_in_decision?: 'inactive_policy_hold' | 'inactive_policy_self_pay_recommended'
   self_pay_recommendation?: { amount_cents: number; source: 'practice_cash_schedule' }

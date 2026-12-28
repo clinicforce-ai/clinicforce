@@ -271,6 +271,11 @@ def apply_booked(result: dict, guidance: dict, review: dict | None = None) -> di
                 'reason': 'Collect $0 at check-in. The available visit evidence does not establish a supported advance; the final balance follows the processed claim.',
                 'patient_message': 'No payment is requested at check-in. Any final balance follows the claim.',
                 'unresolved_collection_reason': guidance.get('reason')}
+    estimate = result.get('visit_fee_estimate')
+    if estimate and not guidance.get('integrity_error'):
+        deferred['reason'] = ('The estimated share uses the selected services and their reported coinsurance. '
+                              'Collect $0 today and reconcile the balance after the claim.')
+        deferred['estimated_balance_cents'] = estimate['remaining_cents']
     for key in ('policy_setup_required', 'positive_advance_policy_missing',
                 'published_copay_policy_missing', 'potential_office_collection',
                 'family_balance_confirmation_required'):

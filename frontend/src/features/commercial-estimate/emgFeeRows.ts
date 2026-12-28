@@ -12,7 +12,8 @@ export function emgFeeRows(
   model: CommercialEstimateModel,
   cpt: CostBreakdownRow,
 ): void {
-  const estimate = result.emg_fee_estimate!
+  const estimate = result.visit_fee_estimate ?? result.emg_fee_estimate
+  if (!estimate || result.encounter_summary?.integrity_error) return
   const price = result.price_range
   const cashLines = (price?.lines || []).filter(
     (line) => line.cash_cents != null && !line.cash_included,
@@ -35,10 +36,16 @@ export function emgFeeRows(
       value: money(estimate.coinsurance_cents),
       detail: 'Rounded separately for each CPT.',
     },
+    ...(estimate.oop_reduction_cents > 0
+      ? [{ label: 'Out-of-pocket reduction', value: `−${money(estimate.oop_reduction_cents)}` }]
+      : []),
+    ...(estimate.payments_cents > 0
+      ? [{ label: 'Already paid', value: `−${money(estimate.payments_cents)}` }]
+      : []),
     {
       label: 'Conditional patient share',
-      value: `${money(estimate.coinsurance_cents)} before out-of-pocket limits`,
-      detail: `UHC will determine the allowed amounts when it processes the claim. ${estimate.date_unconfirmed ? 'UHC did not confirm the visit date. ' : ''}${estimate.oop_unconfirmed ? 'The medical out-of-pocket balance is unconfirmed.' : ''}`,
+      value: `${money(estimate.remaining_cents ?? estimate.coinsurance_cents)}${estimate.oop_unconfirmed ? ' before out-of-pocket limits' : ''}`,
+      detail: `${result.payer} will determine the allowed amounts when it processes the claim. ${estimate.date_unconfirmed ? `${result.payer} did not confirm the visit date. ` : ''}${estimate.oop_unconfirmed ? 'The medical out-of-pocket balance is unconfirmed.' : ''}`,
     },
     ...commercialOopRows(
       result,

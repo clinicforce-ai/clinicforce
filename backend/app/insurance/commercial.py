@@ -244,6 +244,11 @@ def _benefit_cents(evidence: dict[str, Any], key: str) -> int | None:
     return cents
 
 
+def coinsurance_amount(base_cents: int, percent: Decimal) -> int:
+    """Round each service's coinsurance to the nearest cent."""
+    return int((Decimal(base_cents) * percent / 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
+
 def estimate(lines: list[dict[str, Any]], benefits: dict[str, Any], rules: dict[str, Any]) -> dict[str, Any]:
     """Calculate a primary-plan share only from an allowance for the verified tier."""
     if not lines:
@@ -334,7 +339,7 @@ def estimate(lines: list[dict[str, Any]], benefits: dict[str, Any], rules: dict[
     copay_base = min(copay, allowed) if sequence == "copay_first" else 0
     deductible = min(allowed - copay_base, deductible_remaining)
     remainder = allowed - copay_base - deductible
-    coinsurance_cents = int((Decimal(remainder) * coinsurance / 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+    coinsurance_cents = coinsurance_amount(remainder, coinsurance)
     raw_patient = deductible + coinsurance_cents + copay
     allowed_share = min(allowed, raw_patient)
     def components(share):

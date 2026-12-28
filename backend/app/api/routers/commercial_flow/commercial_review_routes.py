@@ -49,7 +49,7 @@ async def update_visit_review(case_id: str, value: _api.VisitReviewInput, reques
     coverage, provider, location and date context remains identical. The
     refreshed CPT plan requires a new clinician selection before collection.
     For EMG/NCS, a separate established follow-up starts at provisional CPT 99213. Staff can replace the level or remove the office service.
-    The clinician confirms distinct work, level and modifier. Eligible UHC commercial visits return emg_fee_estimate for pre-cap coinsurance on clinic fees, separate from collection.
+    The clinician confirms distinct work, level and modifier. Eligible booked visits return visit_fee_estimate for the conditional share after any supported cap and verified payments. Collection guidance reports the amount due separately.
     """
     session = await _api._session(request)
     case = await _api.run_in_threadpool(_api.store.get_case, case_id, session['patient_id'], session['share_manifest_id'], **_api._scope(session))

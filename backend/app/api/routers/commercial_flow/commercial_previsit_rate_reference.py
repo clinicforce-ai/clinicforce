@@ -1,10 +1,12 @@
 """Temporary clinic fee reference for other payers' planning."""
 from __future__ import annotations
 
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation
 
 from app.api.routers import commercial_estimator as _api
-from app.insurance import cpt_rules, payer_allowance, payer_fees
+from app.insurance import commercial, cpt_rules, payer_allowance, payer_fees
+from app.insurance.benefit_review import selected_service_blocker
+from app.insurance.collection.requirements import requirement_blocker
 from app.insurance.identity import patient_benefits_bound
 from app.insurance.network_participation import is_nmct_practice, verified_in_network
 from app.logs.logger import log_warning
@@ -330,9 +332,11 @@ def scoped_contract_rates(practice_id, inputs, source, network, profile, selecte
     return rates
 
 
-def attach_emg_fee_estimate(result: dict, practice_id: str, inputs: dict, source: dict) -> None:
-    """Show pre-cap cost sharing separately from the allowance and collection decision."""
+def attach_visit_fee_estimate(result: dict, practice_id: str, inputs: dict, source: dict,
+                              review: dict | None = None) -> None:
+    """Estimate the selected services before collection policy is applied."""
     result.pop('emg_fee_estimate', None)
+    result.pop('visit_fee_estimate', None)
     price = result.get('price_range') or {}
     benefits = result.get('benefits') or {}
     lines = price.get('lines') or []
@@ -344,11 +348,16 @@ def attach_emg_fee_estimate(result: dict, practice_id: str, inputs: dict, source
             or price.get('complete') or price.get('service_issues') or result.get('fee_proxy_estimate')
             or result.get('refresh_requires_selection') or result.get('reference_only')
             or result.get('agreement_exclusion') or result.get('eligibility_failure')
-            or result.get('collection_guidance', {}).get('basis') in {'qmb_protection', 'out_of_pocket_limit'}
+            or benefits.get('qmb_status') == 'protected' or (result.get('billing_protection') or {}).get('status') == 'qmb'
+            or (result.get('card_check') or {}).get('status') in {'conflict', 'multiple_cards', 'mismatch'}
+            or (result.get('card_check') or {}).get('independent_ecw_check')
+            or result.get('billing_note') or requirement_blocker(result)
+            or selected_service_blocker('in_network', identity, lines)
             or benefits.get('oop_remaining_cents') == 0 or benefits.get('family_oop_zero_applies')
+            or benefits.get('oop_remaining_conflict_ids') or benefits.get('separate_copay_limit')
             or result.get('eligibility_request_state') != 'complete'
             or result.get('service_date') != day or inputs.get('place_of_service') != '11'
-            or payer_fees.payer_key(payer) != 'uhc' or not is_nmct_practice(practice_id)
+            or not lines or not payer
             or not patient_benefits_bound(identity) or not identity.get('binding')
             or identity.get('binding') != (benefits.get('identity') or {}).get('binding')
             or not verified_in_network(benefits) or benefits.get('active') is not True
@@ -356,47 +365,64 @@ def attach_emg_fee_estimate(result: dict, practice_id: str, inputs: dict, source
             or benefits.get('service_date_matches') is False or benefits.get('coverage_dates_invalid')
             or benefits.get('coverage_status_conflict') or benefits.get('source_errors')
             or benefits.get('has_secondary') or benefits.get('historical_only')
-            or (result.get('recovery') or {}).get('reason_code') == 'multiple_active_policies'
-            or source.get('active_coverages') != 1 or not result.get('ecw_coverage_active')
-            or payer_fees.schedule_for_service(payer, payer_fees.fee_schedule_products(payer, plan), day) != ('uhc', 'commercial')):
+            or (result.get('recovery') or {}).get('reason_code') in {'multiple_active_policies', 'same_policy_evidence_conflict'}
+            or source.get('active_coverages') != 1 or not result.get('ecw_coverage_active')):
         return
     codes = [line['code'] for line in lines]
     selected = set(codes)
     office = {'99212', '99213', '99214', '99215'}
-    if (not selected & cpt_rules.NCS_CODES or cpt_rules.service_selection_issues(codes)
-            or selected - cpt_rules.NCS_CODES - cpt_rules.EMG_ADD_ONS - office
+    emg = bool(selected & cpt_rules.NCS_CODES)
+    if (cpt_rules.service_selection_issues(codes)
             or len(selected & office) > 1 or len(codes) != len(selected)
-            or selected & office and (not result.get('separate_em_planned') or inputs.get('visit_type') == 'new')
+            or emg and selected & office and (not result.get('separate_em_planned') or inputs.get('visit_type') == 'new')
             or [(line['id'], line['code'], line.get('units')) for line in lines] !=
                [(row['id'], row['code'], row.get('units')) for row in result.get('codes') or []]
             or any(line.get('modifiers') or line.get('needs_confirmation')
                    or type(line.get('units')) is not int or not 1 <= line['units'] <= 4
-                   or line['units'] != 1 and line['code'] not in cpt_rules.EMG_ADD_ONS
+                   or emg and line['units'] != 1 and line['code'] not in cpt_rules.EMG_ADD_ONS
                    or (line.get('rate_resolution') or {}).get('status') == 'RATE_CONFLICT'
                    for line in lines)):
         return
     provider = (inputs.get('rendering_provider') or {}).get('npi')
     if not provider or (source.get('rendering_provider') or {}).get('npi') not in {None, provider}:
         return
-    rates = payer_fees.matching_rates('uhc', 'commercial', day, lines, place_of_service='11',
-        provider_npi=provider, patient_binding=identity['binding'], product_binding=payer_allowance.product_binding(plan))
-    fees = {row['line_id']: (row['allowed_cents'], 'UHC clinic schedule') for row in rates}
+    labels = {
+        'clinic_contract': 'Clinic contract', 'payer_fee_schedule': 'Clinic payer schedule',
+        'aetna_fee_schedule': 'Aetna clinic schedule', 'bcbstx_rate_fallback': 'BCBSTX clinic reference',
+    }
+    fees = {line['id']: (line['unit_allowed_cents'], labels[line['allowed_basis']]) for line in lines
+        if (line.get('rate_resolution') or {}).get('status') == 'RESOLVED'
+        and line.get('allowed_basis') in labels
+        and line.get('unit_allowed_cents') is not None}
     missing = [line for line in lines if line['id'] not in fees]
     if missing:
-        reference = {'codes': missing}
-        _attach_temporary_blue_cross_rates(reference, practice_id, inputs, source, payer)
-        for row in (reference.get('temporary_rate_reference') or {}).get('lines') or []:
-            if row['source_reference'].startswith('library:'):
-                fees[row['id']] = (row['unit_reference_cents'], 'BCBSTX clinic reference')
+        # The clinic's cross-payer reference is limited to the approved UHC diagnostic scenario.
+        if (not emg or not is_nmct_practice(practice_id)
+                or selected - cpt_rules.NCS_CODES - cpt_rules.EMG_ADD_ONS - office
+                or payer_fees.schedule_for_service(payer, payer_fees.fee_schedule_products(payer, plan), day)
+                != ('uhc', 'commercial')):
+            return
+        rates = payer_fees.matching_rates('uhc', 'commercial', day, missing, place_of_service='11',
+            provider_npi=provider, patient_binding=identity['binding'], product_binding=payer_allowance.product_binding(plan))
+        fees.update({row['line_id']: (row['allowed_cents'], 'UHC clinic schedule') for row in rates})
+        reference = {'codes': [line for line in missing if line['id'] not in fees]}
+        if reference['codes']:
+            _attach_temporary_blue_cross_rates(reference, practice_id, inputs, source, payer)
+            for row in (reference.get('temporary_rate_reference') or {}).get('lines') or []:
+                if row['source_reference'].startswith('library:'):
+                    fees[row['id']] = (row['unit_reference_cents'], 'BCBSTX clinic reference')
     shares = []
     for line in lines:
         terms = line.get('benefits') or {}
-        if (terms.get('resolved_service_type') != ('98' if line['code'] in office else '73')
+        category = cpt_rules.service_definition(line['code']).get('service_type')
+        if (not category or terms.get('resolved_service_type') != category
                 or terms.get('active') is not True or terms.get('service_coverage_confirmed') is not True
                 or terms.get('coverage_level') != 'individual' or terms.get('network_status') != 'in_network'
                 or terms.get('service_date_matches') is False or terms.get('network_conflict')
                 or terms.get('coverage_status_conflict') or terms.get('coverage_dates_invalid')
                 or terms.get('source_errors') or terms.get('has_secondary') or terms.get('oop_remaining_cents') == 0
+                or terms.get('separate_copay_limit') or terms.get('oop_remaining_conflict_ids')
+                or terms.get('historical_only') or line.get('conditions')
                 or terms.get('diagnosis_unverified_ids')
                 or terms.get('cost_share_sequence_conflict') or terms.get('diagnosis_rejected_ids')
                 or terms.get('excluded_service_evidence_ids')
@@ -412,12 +438,30 @@ def attach_emg_fee_estimate(result: dict, practice_id: str, inputs: dict, source
         if not percent.is_finite() or not 0 <= percent <= 100 or type(unit) is not int or unit <= 0:
             return
         fee = unit * line['units']
-        share = int((fee * percent / 100).quantize(Decimal('1'), rounding=ROUND_HALF_UP))
+        share = commercial.coinsurance_amount(fee, percent)
         shares.append({'id': line['id'], 'code': line['code'], 'units': line['units'],
                        'source': label, 'fee_cents': fee, 'percent': str(percent), 'coinsurance_cents': share})
-    result['emg_fee_estimate'] = {
+    gross = sum(row['coinsurance_cents'] for row in shares)
+    if not gross or gross > 100_000_000:
+        return
+    caps = {terms['oop_remaining_cents'] for terms in [benefits, *(line['benefits'] for line in lines)]
+            if type(terms.get('oop_remaining_cents')) is int}
+    if len(caps) > 1 or any(cap <= 0 for cap in caps):
+        return
+    cap = next(iter(caps), None)
+    share = min(gross, cap) if cap is not None else gross
+    payments = (review or {}).get('payments') or {}
+    paid = (payments.get('amount_cents') if payments.get('reference')
+            else (result.get('arrival_collection') or {}).get('payments_received_cents')) or 0
+    if type(paid) is not int or paid < 0:
+        return
+    estimate = {
         'lines': shares, 'fee_cents': sum(row['fee_cents'] for row in shares),
-        'coinsurance_cents': sum(row['coinsurance_cents'] for row in shares),
+        'coinsurance_cents': gross, 'patient_share_cents': share,
+        'oop_reduction_cents': gross - share, 'payments_cents': paid, 'remaining_cents': max(0, share - paid),
         'date_unconfirmed': benefits.get('service_date_matches') is None,
-        'oop_unconfirmed': benefits.get('oop_remaining_cents') is None,
+        'oop_unconfirmed': cap is None,
     }
+    result['visit_fee_estimate'] = estimate
+    if emg:
+        result['emg_fee_estimate'] = estimate
