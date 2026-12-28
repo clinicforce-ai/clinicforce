@@ -5,6 +5,10 @@ import type { CommercialEstimateModel } from './useCommercialEstimateModel'
 import { cignaBtxOfficeScenario } from './cignaBtxOfficeScenario'
 import { money } from './format'
 
+export function showInsuranceCashOption(cash: boolean, result: PrevisitEstimate | null) {
+  return cash && result?.cash_fallback != null && result.cash_fallback.kind !== 'expired_policy'
+}
+
 export function publishedGehaZero(result: PrevisitEstimate) {
   return (
     result.collection_guidance?.basis === 'published_geha_pshb_zero_office' &&

@@ -432,8 +432,6 @@ export function deriveCommercialEstimateView({
   const provider = result?.appointment_context?.rendering_provider?.name
   const anticipatedService = visitServiceLabel(result)
   return {
-    automaticCashFallback:
-      cash && result?.cash_fallback != null && result.cash_fallback.kind !== 'expired_policy',
     selected,
     benefits,
     price,
