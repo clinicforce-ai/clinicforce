@@ -134,7 +134,8 @@ export function coveragePolicyStatus({
                               : benefits.coverage_evidence?.status === 'FUTURE'
                                 ? 'Returned coverage starts after this visit'
                                 : benefits.returned_service_dates?.start &&
-                                    benefits.returned_service_dates.start > (result?.service_date || '')
+                                    benefits.returned_service_dates.start >
+                                      (result?.service_date || '')
                                   ? 'Payer benefits dated after visit'
                                   : 'Payer benefits dated earlier than visit'
                             : benefits?.active === true

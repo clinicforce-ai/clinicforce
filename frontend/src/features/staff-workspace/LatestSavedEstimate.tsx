@@ -183,8 +183,10 @@ export default function LatestSavedEstimate({
           </p>
           {priorDateBenefitsCanResume(featured.snapshot.result) ? (
             <p role="status" className="staff-small">
-              {checking ? 'Checking benefits for today’s visit…' :
-                checkError || 'The payer returned earlier benefits. ClinicForce is rechecking today’s visit.'}
+              {checking
+                ? 'Checking benefits for today’s visit…'
+                : checkError ||
+                  'The payer returned earlier benefits. ClinicForce is rechecking today’s visit.'}
             </p>
           ) : blockedMedicareCheckCanResume(featured.snapshot.result) ? (
             <p role="status" className="staff-small">
