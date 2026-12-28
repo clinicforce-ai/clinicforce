@@ -72,7 +72,7 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
         benefits["network_status"] = "unknown"
         benefits["network_source"] = None
     product = benefits.get("plan_details") or {}
-    names = payer_fees.fee_schedule_products(payer["displayName"], product)
+    names = product.get("names") or payer_fees.fee_schedule_products(payer["displayName"], product)
     plan = names[0] if len(names) == 1 else ""
     source = {"prebooking": True, "_prebooking_rate_product": details.get("_prebooking_rate_product"), "_prebooking_historical_rate_references": details.get("_prebooking_historical_rate_references"),
               "billing_provider": {"npi": (context or {}).get("billing_npi"),

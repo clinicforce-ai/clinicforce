@@ -44,6 +44,7 @@ TOOLS = {
     "check_payer_coordination": "Read Stedi coordination of benefits for a bound policy whenever the gateway supports this payer and date.",
     "insurance_discovery": "Locate a unique replacement policy or dependent relationship using validated demographics.",
     "inspect_raw_271": "Check attached raw X12 for omitted financial rows. Prefer this before more payer traffic.",
+    "read_retained_service_benefits": "Read existing date-matched payer responses for the proposed services without submitting an inquiry.",
     "targeted_category_inquiry": "Request a supported missing service category and verify payer, patient, plan, provider, and visit date.",
     "targeted_service_inquiry": "Request exact planned CPT and place-of-service benefits from Stedi.",
     "propose_financial_scenario": "Recommend one calculator-backed financial scenario for independent review. Continue recovering facts that can materially change collection.",

@@ -434,8 +434,11 @@ async def current_chart_candidate(practice: str, bound: dict, payer: dict, api_k
     if not prebooking_identity.network_participation.is_nmct_practice(practice) or not prebooking_ecw.ecw_backend.configured():
         return None
     try:
-        policy = await asyncio.wait_for(prebooking_ecw._demographic_policy({**bound, 'member_id': ''}, None, day), 10)
-        if not policy or policy.get('multiple') or not policy.get('source') or not policy.get('member_id') or not policy.get('insurer_text'):
+        policy = await asyncio.wait_for(prebooking_ecw._demographic_policy({**bound, 'member_id': '', '_replace_inactive_policy': True}, None, day), 10)
+        if not policy or not policy.get('source') or not policy.get('member_id') or not policy.get('insurer_text'):
+            return None
+        if policy.get('multiple') and (policy.get('order') != 1 or not policy.get('other_policies')
+                or len(policy['other_policies']) + 1 != policy.get('active_count')):
             return None
         if any(identity.normalized(policy.get(key)) != identity.normalized(bound.get(key)) for key in ('given_name', 'family_name')):
             return None

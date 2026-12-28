@@ -337,3 +337,45 @@ def test_exact_definitive_identity_rejection_drives_recovery_without_duplicate_p
         assert asyncio.run(lookup.retained_general(CLIENT, body, entered, PAYER, DAY, timeout=2)) is None
     finally:
         prebooking_runtime.current.reset(token)
+
+
+@pytest.mark.parametrize("change", ["none", "different_person", "wrong_provider", "different_pos",
+                                    "unrelated_service", "different_date", "unknown_qualifier"])
+def test_prebooking_reuses_scoped_office_receipt_only_for_the_same_visit(monkeypatch, change):
+    from app.insurance import prebooking_payer_selection, prebooking_recovery, prebooking_runtime
+
+    scope = prebooking_payer_selection.office_visit_scope(
+        [{'code': '99213', 'confirmed': True, 'units': 1}], {'status': 'verified', 'place_of_service': '11'},
+        provisional=False)
+    details = {**DETAILS, '_prebooking_office_visit_scope': scope}
+    original = copy.deepcopy(BODY)
+    original['encounter'].update(services=[{'system': 'STC', 'value': '98'}], placeOfService={'code': '11'})
+    returned = copy.deepcopy(response('ec_office'))
+    returned['plans'] = [{'name': 'Example PPO', 'benefits': {'statuses': [
+        {'service': {'system': 'STC', 'value': '30'}, 'status': 'ACTIVE_COVERAGE'}]}}]
+    if change == 'different_person':
+        returned['subscriber']['name']['person']['firstName'] = 'Other'
+    if change == 'wrong_provider':
+        returned['provider'] = {'npi': '9999999999'}
+    if change == 'different_pos':
+        original['encounter']['placeOfService']['code'] = '10'
+    if change == 'unrelated_service':
+        original['encounter']['services'][0]['value'] = '73'
+    if change == 'different_date':
+        original['encounter']['dates']['service']['start'] = '2026-12-20'
+    if change == 'unknown_qualifier':
+        original['subscriber']['additionalInformation'] = {'groupNumber': 'unverified'}
+    install_manager(monkeypatch, {'ec_office': original}, {'ec_office': returned})
+    check = AsyncMock(return_value={'outcome': 'missing'})
+    monkeypatch.setattr(prebooking_recovery, 'check', check)
+    token = prebooking_runtime.current.set(prebooking_runtime.Execution({}, practice_id='practice', budget_seconds=60))
+    try:
+        _, result = asyncio.run(prebooking_recovery.general_check(
+            CLIENT, details, PAYER, PROVIDER['npi'], None, 'synthetic-key', DAY, []))
+    finally:
+        prebooking_runtime.current.reset(token)
+    if change == 'none':
+        assert result['outcome'] == 'complete' and result['payload']['id'] == 'ec_office'
+        check.assert_not_awaited()
+    else:
+        assert result['outcome'] == 'missing'

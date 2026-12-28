@@ -24,7 +24,9 @@ def classify(names: list[str] | None, *, payer_id: str = '',
     if len(set(medical)) != 1:
         return 'unknown'
     label = medical[0]
-    ma = bool(re.search(r'\bmedicare\s+advantage\b|\b(?:d\s*snp|dual\s+special\s+needs)\b', label)
+    explicit_medical_plan = (re.search(r'\bmedicare\b.*\b(?:ppo|hmo|rppo|lppo)\b', label)
+                             and not re.search(r'\b(?:supplement(?:al)?|medigap|original|traditional|part [abd]|pdp)\b', label))
+    ma = bool(explicit_medical_plan or re.search(r'\bmedicare\s+advantage\b|\b(?:d\s*snp|dual\s+special\s+needs)\b', label)
               or re.search(r'\b(?:rppo|lppo)\b', label) and 'complete care' in label)
     if ma:
         if re.search(r'\b(?:d\s*snp|dual\s+special\s+needs)\b', label):

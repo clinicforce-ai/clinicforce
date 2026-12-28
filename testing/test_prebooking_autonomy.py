@@ -921,3 +921,25 @@ def test_aaa71_returns_specific_birth_date_correction_with_no_identity_disclosur
     assert not result.get('offer_patient_card') and not result.get('card_recovery')
     assert result['collection']['basis'] == 'eligibility_unresolved' and result['patient_min_cents'] is None
     check.assert_awaited_once()
+
+
+@pytest.mark.parametrize("orders,can_select", [((1, 2), True), ((2, 1), True), ((1, 1), False),
+                                               ((None, 2), False), ((2, 3), False)])
+def test_inactive_replacement_uses_only_an_explicit_chart_primary(monkeypatch, orders, can_select):
+    from app.insurance import prebooking_ecw
+
+    rows = [{"id": str(i), "status": "active", "beneficiary": {"reference": "Patient/example"},
+             "order": order} for i, order in enumerate(orders)]
+    monkeypatch.setattr(prebooking_ecw.ecw_backend, "_search", AsyncMock(return_value=rows))
+    async def read(*args):
+        row = args[-1]
+        return {"order": row["order"], "member_id": row["id"], "insurer_text": "Example",
+                "source": {"coverage_id": row["id"]}}
+    monkeypatch.setattr(prebooking_ecw, "_coverage_record", read)
+    result = asyncio.run(prebooking_ecw._coverage(None, "", "", {"id": "example"},
+        {"_replace_inactive_policy": True, "member_id": ""}, "2026-12-27"))
+    if can_select:
+        assert result["order"] == 1 and result["multiple"] is True
+        assert result["other_policies"][0]["order"] == 2
+    else:
+        assert result == {"multiple": True}

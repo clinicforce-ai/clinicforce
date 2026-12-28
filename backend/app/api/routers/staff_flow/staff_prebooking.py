@@ -135,7 +135,7 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
     if context is None and (remote_pos or value.network_context_id):
         return await unavailable("The selected clinic provider and office cannot be verified for this visit date and setting.",
                                  reason="provider_configuration")
-    details["_prebooking_hets_visit_scope"] = prebooking_payer_selection.hets_visit_scope(lines, context, provisional=planning_provisional)
+    details.update(prebooking_payer_selection.receipt_scopes(lines, context, provisional=planning_provisional))
     rendering_npi = (context or {}).get("rendering_npi") or clinic.get("npi")
     billing_npi = (context or {}).get("billing_npi") or clinic.get("npi")
     if (os.getenv("STEDI_EXECUTION_MODE", "off") != "commercial_pilot"

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone
 
 from app.insurance import prebooking_benefit_review, prebooking_booking, prebooking_cash, prebooking_medicare, prebooking_requirements, stedi_payers
@@ -76,4 +77,6 @@ def result(practice_id: str, details: dict, payer: dict, service_date: str,
                                 "reason": "Hold collection at $0. Patient responsibility is unknown. " + message}
         answer["booking_readiness"] = prebooking_booking.assess(answer, {}, "insurance", selected, {}, service_date)
         return answer
+    if details.get("payment_preference") == "self_pay":
+        answer["_four_area_self_pay"] = bool(re.fullmatch(r"EMG\s*4\s*Areas", details.get("reason", "").strip(), re.I))
     return prebooking_cash.finalize(answer, practice_id, payer, service_date, selected)

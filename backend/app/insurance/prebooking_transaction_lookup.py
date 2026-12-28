@@ -101,10 +101,22 @@ def _planned_request(original: dict, expected: dict, planned: dict) -> dict | No
     import copy
 
     services = (original.get('encounter') or {}).get('services') or []
-    if (not isinstance(services, list) or not all(isinstance(row, dict) and row.get('system') == 'STC' for row in services)
-            or sorted(row.get('value') or '' for row in services) != planned['service_types']):
+    if not isinstance(services, list) or not all(isinstance(row, dict) and row.get('system') == 'STC' for row in services):
+        return None
+    codes = sorted(row.get('value') or '' for row in services)
+    if codes != planned['service_types'] and not (planned.get('office_only') and codes == ['98']):
         return None
     scoped = copy.deepcopy(expected)
+    if planned.get('office_only'):
+        # Preserve the submitted demographics and require independent corroboration below.
+        subscriber = original.get('subscriber') or {}
+        if original.get('dependent') or set(subscriber) - {'memberId', 'dateOfBirth', 'name', 'address', 'gender'}:
+            return None
+        for key in ('address', 'gender'):
+            if key in subscriber:
+                scoped['subscriber'][key] = subscriber[key]
+        if not scoped['subscriber'].get('name') and subscriber.get('name'):
+            scoped['subscriber']['name'] = subscriber['name']
     scoped['encounter']['services'] = [{'system': 'STC', 'value': row['value']} for row in services]
     scoped['encounter']['placeOfService'] = {'code': planned['pos']}
     return scoped
@@ -156,6 +168,9 @@ async def retained_exact(client, body: dict, *, day: str, aliases: dict | None =
                 if ((payload.get('provider') or {}).get('npi') not in (None, provider)
                         or not prebooking_271.raw_provider_npis(payload) <= {provider}):
                     return None
+                if exact and planned_visit and planned_visit.get('office_only'):
+                    if not _corroborated_office_receipt(original_scope, payload, day):
+                        continue
                 bound = {**payload, 'id': receipt}
                 if exact:
                     matched.append(bound)
@@ -164,6 +179,35 @@ async def retained_exact(client, body: dict, *, day: str, aliases: dict | None =
             return matched
     except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError):
         return None
+
+
+def _matching_address(submitted: dict, returned: dict) -> bool:
+    if not isinstance(submitted, dict) or not isinstance(returned, dict):
+        return False
+    for field, value in submitted.items():
+        left, right = identity.normalized(value), identity.normalized(returned.get(field))
+        if (field == 'postalCode' and left.isdigit() and right.isdigit()
+                and {len(left), len(right)} == {5, 9}):
+            left, right = left[:5], right[:5]
+        if left != right:
+            return False
+    return True
+
+
+def _corroborated_office_receipt(original: dict, payload: dict, day: str) -> bool:
+    """A scoped 98 reply must itself establish general medical eligibility."""
+    from app.insurance import prebooking
+
+    subscriber = original['subscriber']
+    returned = payload.get('subscriber') or {}
+    name = (subscriber.get('name') or {}).get('person') or {}
+    details = {'member_id': subscriber.get('memberId'), 'birth_date': identity.birth_date(subscriber.get('dateOfBirth')),
+               'given_name': name.get('firstName'), 'family_name': name.get('lastName'), 'relationship': 'self'}
+    if (not details['birth_date'] or payload.get('dependent') or not prebooking.matches_identity(payload, details)
+            or 'gender' in subscriber and subscriber['gender'] != returned.get('gender')
+            or 'address' in subscriber and not _matching_address(subscriber['address'], returned.get('address'))):
+        return False
+    return prebooking.evaluate(payload, details, day)['status'] in {'active_today', 'inactive_today'}
 
 
 async def _retained_requests(reader, member: str, provider: str, day: str):
@@ -322,7 +366,7 @@ def _bound_reply(matches, body, details, payer, *, planned_visit: dict | None = 
 
 
 async def retained_hets_visit(client, details: dict, payer: dict, provider: dict, inquiry_date: str | None):
-    """Read actual date- and visit-bound HETS evidence without another submission.
+    """Read actual date- and visit-bound evidence without another submission.
 
     CMS supports medically relevant multiple STCs. The saved request must
     match exactly the independently selected categories and verified POS.
@@ -331,9 +375,12 @@ async def retained_hets_visit(client, details: dict, payer: dict, provider: dict
     import asyncio
     from app.insurance import prebooking, prebooking_bootstrap, prebooking_requirements, prebooking_runtime, stedi_payers
 
-    planned = details.get('_prebooking_hets_visit_scope')
+    medicare = stedi_payers.original_medicare_route(payer)
+    planned = details.get('_prebooking_hets_visit_scope' if medicare else '_prebooking_office_visit_scope')
     execution = prebooking_runtime.current.get()
-    if (not planned or not stedi_payers.original_medicare_route(payer) or prebooking_requirements.missing(details, payer)
+    if (not planned or prebooking_requirements.missing(details, payer)
+            or not medicare and (not planned.get('office_only') or details.get('relationship') == 'dependent'
+                                or details.get('remote_pos'))
             or not execution or not execution.practice_id or execution.seconds_left() <= 15):
         return None
     body = prebooking.request_body(details, payer, provider, service_date=inquiry_date)

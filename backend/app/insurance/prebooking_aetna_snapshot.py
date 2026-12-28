@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from datetime import date
 
-from app.insurance import aetna_fees, commercial, identity, network_participation
+from app.insurance import aetna_fees, payer_fees, commercial, identity, network_participation
 from psycopg import Error as DatabaseError
 
 
@@ -77,7 +77,7 @@ def valid(payload: dict, terms: dict, day: str) -> bool:
             and snapshot.year == visit.year and coverage.get("status") == "ACTIVE"
             and bool(coverage.get("start")) and coverage["start"] <= snapshot.isoformat()
             and (not coverage.get("end") or day <= coverage["end"])
-            and terms.get("active") is True and aetna_fees.category("Aetna", product.get("names")) == "commercial"
+            and terms.get("active") is True and aetna_fees.category("Aetna", payer_fees.fee_schedule_products("Aetna", product)) == "commercial"
             and not prebooking_cash.public_program_reported(payload, product)
             and not any(terms.get(key) for key in ("source_errors", "coverage_dates_invalid",
                 "coverage_status_conflict", "historical_only", "has_secondary", "reported_secondary_payer"))

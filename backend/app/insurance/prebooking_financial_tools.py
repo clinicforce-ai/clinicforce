@@ -138,6 +138,43 @@ def available_inquiries(gaps, context, protected, evidence, payer, details, regi
 
 
 
+def service_category_evidence(reply, category, evidence, details, payer, provider, day, lines, context, explicit_date):
+    from app.insurance import prebooking
+
+    source = prebooking_recovery.payload_of(reply)
+    if (reply.get("outcome") != "complete"
+            or not prebooking_evidence.bound_service_reply(evidence, source, details, payer, provider["npi"])
+            or not prebooking.confirmed_service_category(source, category, day, lines, provider, context, explicit_date=explicit_date)):
+        return None
+    services = evidence.get("_service_payloads") or {}
+    procedures = dict(evidence.get("_procedure_payloads") or {})
+    pos = (context or {}).get("place_of_service")
+    for line in lines:
+        if category in prebooking_evidence.inquiry_categories(line, pos):
+            if bound := prebooking_evidence.bind_cpt(reply, evidence, details, payer, provider["npi"], day, line, pos):
+                procedures[line["id"]] = bound
+    return {**evidence, "_service_payloads": {**services, category: source}, "_procedure_payloads": procedures}
+
+
+async def retained_category(client, details, payer, provider, day, categories):
+    """Read only complete, date-matched category replies. Never submit a provisional order."""
+    from app.insurance import prebooking, prebooking_transaction_lookup, prebooking_runtime
+
+    execution = prebooking_runtime.current.get()
+    if not execution or not execution.practice_id:
+        return []
+    results = []
+    for category in categories:
+        if execution.seconds_left() <= 15:
+            break
+        body = prebooking.request_body(details, payer, provider, service_type=category, service_date=day)
+        reply = await prebooking_transaction_lookup.retained_general(
+            client, body, details, payer, day, timeout=min(5, execution.seconds_left() - 10))
+        if reply:
+            results.append((category, reply))
+    return results
+
+
 def provisional_menu(gaps, context, current, evidence, payer, details, portal, coordination_checked,
                      tools, verify_medicare, read_policy, verify_coordination):
     """Research protections for provisional plans with no independent office component."""

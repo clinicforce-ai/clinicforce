@@ -545,3 +545,26 @@ def test_choice_plus_emg_with_unresolved_other_coverage_shows_fees_without_a_cha
     summary = encounter_summary.build({**result, 'collection_guidance': guidance})
     assert guidance['amount_cents'] is None and summary['collect_today_cents'] is None
     assert summary['integrity_error'] is None
+
+
+@pytest.mark.parametrize('payer,expected', [('Cigna', None), ('UnitedHealthcare', None),
+                                             ('Humana', ('humana', 'medicare')), ('Aetna', None)])
+@pytest.mark.parametrize('evidence', ['medicare_ppo_evidence', 'medicare_hmo_evidence'])
+def test_program_evidence_cannot_price_a_commercial_schedule(payer, expected, evidence):
+    from app.insurance import aetna_fees
+
+    plan = {'names': ['Example Plus'], evidence: 'active-medical-row'}
+    names = payer_fees.fee_schedule_products(payer, plan)
+    assert payer_fees.schedule_for(payer, names) == expected
+    if payer == 'Aetna':
+        assert aetna_fees.category(payer, names) == 'advantage'
+
+
+@pytest.mark.parametrize('name,expected', [
+    ('Aetna Medicare Signature (PPO)', True), ('Aetna Medicare Value Plus (PPO)', True),
+    ('Medicare Supplement PPO', False), ('Original Medicare', False), ('Medicare Part D', False),
+    ('Commercial PPO', False)])
+def test_medicare_product_recognition(name, expected):
+    from app.insurance import insurance_product
+    assert insurance_product.is_medicare_advantage([name]) is expected
+    assert not insurance_product.is_medicare_advantage([name, 'Another plan'])

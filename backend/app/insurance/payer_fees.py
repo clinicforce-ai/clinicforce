@@ -53,12 +53,17 @@ def fee_schedule_products(payer_name: str, plan: dict | None) -> list[str]:
     """Use a member's exact UHC Choice Plus network when UMR omits a plan name."""
     plan = plan or {}
     names = plan.get('names') or []
-    if (payer_key(payer_name) == 'humana' and len(names) == 1
-            and plan.get('medicare_ppo_evidence')):
-        return ['Humana Medicare Advantage PPO']
-    if (payer_key(payer_name) == 'humana' and len(names) == 1
-            and plan.get('medicare_hmo_evidence')):
-        return ['Humana Medicare Advantage HMO']
+    # This label selects a fee family only. The actual product name stays
+    # in the payer plan and remains the input to network matching.
+    ppo, hmo = plan.get('medicare_ppo_evidence'), plan.get('medicare_hmo_evidence')
+    if ppo or hmo:
+        if len(names) != 1 or (ppo and hmo):
+            return []
+        from app.insurance import insurance_product
+        if insurance_product.is_medicare_advantage(names):
+            return names
+        prefix = 'Humana ' if payer_key(payer_name) == 'humana' else ''
+        return [prefix + ('Medicare Advantage PPO' if ppo else 'Medicare Advantage HMO')]
     if names:
         return names
     networks = plan.get('network_names') or []
@@ -96,7 +101,13 @@ def schedule_for_result(result: dict) -> tuple[str, str] | None:
         return schedule_for_service('UnitedHealthcare', ['UnitedHealthcare Choice Plus'],
                                     str(result.get('service_date') or ''))
     plan = (result.get('plan_details') or {}).get('stedi') or {}
-    names = [plan['identified_product']] if plan.get('identified_product') else fee_schedule_products(str(result.get('payer') or ''), plan)
+    evidence = (result.get('benefits') or {}).get('plan_details') or {}
+    for key in ('medicare_hmo_evidence', 'medicare_ppo_evidence'):
+        if evidence.get(key):
+            plan = {**plan, key: evidence[key]}
+    names = ([plan['identified_product']] if plan.get('identified_product') and not
+             (plan.get('medicare_ppo_evidence') or plan.get('medicare_hmo_evidence'))
+             else fee_schedule_products(str(result.get('payer') or ''), plan))
     if not names:
         names = fee_schedule_products(str(result.get('payer') or ''), (result.get('benefits') or {}).get('plan_details'))
     return schedule_for_service(str(result.get('payer') or ''), names,

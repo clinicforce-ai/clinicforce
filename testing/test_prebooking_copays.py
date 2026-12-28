@@ -92,3 +92,21 @@ def test_fixed_copay_is_the_arrival_amount_even_with_additional_coinsurance(monk
         place_of_service='11', service_date='2026-12-27')
     assert result["amount_cents"] == 1500
     assert result["basis"] == "office_copay"
+
+
+@pytest.mark.parametrize("reason,expected", [("EMG 4 Areas", 130000), ("EMG", 0), ("EMG 4 Areas and Botox", 0)])
+def test_cash_package_requires_explicit_four_area_booking(monkeypatch, reason, expected):
+    from app.insurance import prebooking_unavailable, prebooking_cash
+    config = {"id": "test", "filename": "Cash", "effective_from": "2026-01-01",
+              "rows": [{"code": "PACKAGE", "label": "Comprehensive Full Study - Arms & Legs",
+                        "price_kind": "named_package", "cash_cents": 130000}]}
+    monkeypatch.setattr(prebooking_cash.practice_prices, "current", lambda *_: config)
+    details = {"given_name": "", "family_name": "", "member_id": "", "birth_date": "1980-01-01",
+               "reason": reason, "payment_preference": "self_pay"}
+    selected = [{"code": "95907", "units": 1, "id": "study"}, {"code": "95886", "units": 1, "id": "needle"}]
+    result = prebooking_unavailable.result(network_participation.NMCT_PRACTICE_ID, details,
+        {"displayName": "Self pay", "stediId": ""}, "2026-12-27", selected, planning_provisional=True)
+    assert result["collection"]["amount_cents"] == expected
+    if expected:
+        assert result["collection"]["decision"] == "self_pay"
+        assert sum(item["amount_cents"] for item in result["self_pay_items"]) == expected
