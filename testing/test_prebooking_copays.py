@@ -203,3 +203,19 @@ def test_planning_reference_does_not_override_stedi_copay(monkeypatch, basis, ex
         'EXAMPLE', benefits, match, price, services, {'source': 'clinic_library_contract'}, False,
         place_of_service='11', service_date='2026-12-27')
     assert result["amount_cents"] == expected
+
+
+@pytest.mark.parametrize('family_cap,expected', [(5000, 1500), (None, None)])
+def test_fixed_copay_when_either_household_cap_covers_it(monkeypatch, family_cap, expected):
+    match, benefits, price, services = office_case()
+    benefits["plan_details"] = {"names": ["Commercial PPO"]}
+    terms = price["lines"][0]["benefits"]
+    terms.update(cost_share="copay", deductible_applies=False, oop_balance_scope="family_rule_unverified",
+                 oop_remaining_cents=None, accumulator_evidence={"oop": {"in_network": {
+                     "individual": {"remaining_cents": 2500}, "family": {"remaining_cents": family_cap}}}})
+    monkeypatch.setattr(prebooking_collection, 'configured_policy', lambda *_: {})
+    result = prebooking_collection._prospective_collection(network_participation.NMCT_PRACTICE_ID,
+        'EXAMPLE', benefits, match, price, services, {'source': 'clinic_library_contract'}, False,
+        place_of_service='11', service_date='2026-12-27')
+    assert result["amount_cents"] == expected
+    assert terms["oop_remaining_cents"] is None

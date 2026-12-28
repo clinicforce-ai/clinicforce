@@ -102,7 +102,7 @@ def _prospective_collection(practice_id: str, payer_id: str, benefits: dict, com
         copay = terms.get("copay_cents")
         if type(copay) is int and copay > 0 and (bound := nonbinding_family_bound(terms, "oop", copay)) is not None:
             # Either household cap permits the copay; use the bound only in this projection.
-            row = {**row, "benefits": {**terms, "oop_remaining_cents": bound},
+            row = {**row, "benefits": {**terms, "oop_remaining_cents": bound, "oop_balance_scope": "verified_nonbinding_visit_bound"},
                    "issues": [issue for issue in row.get("issues") or [] if issue not in {
                        "Confirm whether the family or individual out of pocket controls this service.",
                        "Confirm whether the family or individual out-of-pocket maximum controls this service.",
