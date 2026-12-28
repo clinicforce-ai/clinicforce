@@ -79,6 +79,18 @@ async def resolve(result, inputs, source, payer_id, payload, practice_id, *, ret
         'product_binding': payer_allowance.product_binding(plan), 'payer_id': payer_id, 'service_date': day}
 
 
+def validate_saved(result, context):
+    proof = result.get('billing_protection') or {}
+    if proof.get('source') in {'CMS HETS', 'Stedi'}:
+        plan = (result.get('plan_details') or {}).get('stedi') or {}
+        result['billing_protection'] = bound_protection(result, proof, plan, context.get('payer_id'))
+
+
+async def saved_projection(case, practice_id):
+    await restore(case, practice_id)
+    return api._previsit_result(case, practice_id)
+
+
 async def restore(case, practice_id):
     """Read a retained receipt on a saved visit without submitting an eligibility request."""
     context = case['previsit_context']

@@ -1,3 +1,4 @@
+import asyncio
 from copy import deepcopy
 
 import pytest
@@ -85,9 +86,8 @@ def test_uhc_policy_requires_a_matching_payer_and_provider(policy, readable_card
     assert collection_guidance.build(result)['amount_cents'] is None
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize('status, expected', [('not_qmb', 1000), ('qmb', 0), ('unconfirmed', 0)])
-async def test_booked_ma_uses_retained_protection_and_reconciles_uhc_route(policy, monkeypatch, status, expected):
+def test_booked_ma_uses_retained_protection_and_reconciles_uhc_route(policy, monkeypatch, status, expected):
     from app.api.routers.commercial_flow import commercial_previsit_protection as protection
     from app.api.routers.commercial_flow.commercial_previsit_card_resolution import confirm_booked_ecw_policy
 
@@ -131,7 +131,7 @@ async def test_booked_ma_uses_retained_protection_and_reconciles_uhc_route(polic
     case = {'previsit': {'request_state': 'complete'}, 'previsit_raw_object_key': 'key',
             'previsit_raw_sha256': 'digest', 'previsit_context': {
                 'result': result, 'inputs': inputs, 'source': source, 'payer_id': 'KMQTZ'}}
-    await protection.restore(case, 'practice')
+    asyncio.run(protection.restore(case, 'practice'))
     guidance = collection_guidance.build(result)
     assert guidance['amount_cents'] == expected
     assert encounter_summary.build({**result, 'collection_guidance': guidance})['collect_today_cents'] == expected
