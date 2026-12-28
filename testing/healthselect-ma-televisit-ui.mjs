@@ -67,12 +67,26 @@ const view = deriveCommercialEstimateView({ result, appointments: [], selectedVi
 assert.equal(view.amountText, '$0.00')
 assert.equal(view.amountLabel, 'Amount to collect now')
 const saved = structuredClone(result)
+saved.telehealth = { place_of_service: '10', modality: 'audio_video' }
+saved.appointment_context = { place_of_service: '10' }
+saved.patient_details = { gender: 'female' }
+saved.card_check = { status: 'filled_missing', cms_plan_id: 'H2001-817', payer_response_match: true }
+Object.assign(saved.price_range.lines[0], { allowed_cents: 10555,
+  allowed_basis: 'medicare_fee_schedule', rate_resolution: { status: 'RESOLVED' } })
 saved.price_range.conditional = true
 saved.price_range.lines[0].benefits.has_secondary = true
 const savedTable = renderToStaticMarkup(React.createElement(CommercialCostBreakdown,
   { result: saved, model }))
 assert.ok(savedTable.includes('Conditional patient share'))
 assert.ok(savedTable.includes('$0.00 at check-in'))
+assert.match(savedTable, /<details[^>]*aria-label="Visit cost and collection"[^>]*open=""/)
+assert.ok(savedTable.includes('What does this member owe for one live video follow-up at home with her treating neurologist, billed under this provider’s NPI?'))
+for (const fragment of ['Availity Essentials', 'Video visit at home · provisional CPT 98006',
+  'Specialist copay', '$105.55 clinic Medicare fee reference',
+  'UHC allowed amount', 'Unconfirmed', 'Final balance', 'Pending final coding and claim processing']) {
+  assert.ok(savedTable.includes(fragment), `Missing saved visit text: ${fragment}`)
+}
+assert.ok(!savedTable.includes('UHC returned a $0 virtual'))
 const savedView = deriveCommercialEstimateView({ result: saved, appointments: [], selectedVisit: null,
   busy: null, error: null, readOnly: true, recovering: false })
 assert.equal(savedView.amountText, '$0.00')
@@ -178,6 +192,7 @@ for (const fragment of [
   );
 }
 assert.ok(!biopsyTable.includes("one covered virtual E/M visit"));
+assert.ok(!biopsyTable.includes('Ask UnitedHealthcare'))
 const biopsyArrival = renderToStaticMarkup(
   React.createElement(ArrivalAmountSummary, {
     result: biopsy,

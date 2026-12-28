@@ -82,6 +82,13 @@ export function commercialAllowedTotalRow(
     }
   const clinicQuote =
     result.fee_proxy_estimate?.basis === 'cigna_clinic_fee_quote' ? result.fee_proxy_estimate : null
+  if (result.collection_guidance?.basis === 'healthselect_ma_zero_televisit')
+    return {
+      label: 'UHC allowed amount',
+      value: 'Unconfirmed',
+      detail:
+        'The clinic Medicare fee is a reference for the provisional CPT. UHC determines the allowance when it processes the claim.',
+    }
   if (result.collection_guidance?.basis === 'healthselect_ma_zero_office_biopsy')
     return {
       label: 'Total payer allowed',
@@ -465,13 +472,16 @@ export function commercialPricedCptRows({
       value: clinicQuoteLine
         ? `${money(clinicQuoteLine.reference_cents)} ${clinicQuoteLine.source === 'Cigna clinic contract' ? 'Cigna contract allowance' : 'BCBS Texas reference'}`
         : resolved && line.allowed_cents != null
-          ? trsDeposit
-            ? `${money(result.collection_guidance!.reference_total_cents!)} clinic fee reference`
-            : aetnaVideoDeferral
-              ? `${money(line.allowed_cents)} clinic Aetna fee reference`
-              : line.allowed_basis === 'bcbstx_rate_fallback'
-                ? `${money(line.allowed_cents)} BCBSTX fallback`
-                : money(line.allowed_cents)
+          ? line.allowed_basis === 'medicare_fee_schedule' &&
+            result.collection_guidance?.basis === 'healthselect_ma_zero_televisit'
+            ? `${money(line.allowed_cents)} clinic Medicare fee reference`
+            : trsDeposit
+              ? `${money(result.collection_guidance!.reference_total_cents!)} clinic fee reference`
+              : aetnaVideoDeferral
+                ? `${money(line.allowed_cents)} clinic Aetna fee reference`
+                : line.allowed_basis === 'bcbstx_rate_fallback'
+                  ? `${money(line.allowed_cents)} BCBSTX fallback`
+                  : money(line.allowed_cents)
           : proxyRate
             ? `${money(proxyRate.unit_reference_cents * (Number(line.units) || 1))} ${bluecardDeductible ? 'Blue Choice PPO fee reference' : aetnaRateReference ? 'Aetna fee reference' : 'BCBS Texas reference'}`
             : 'Allowed amount unavailable',

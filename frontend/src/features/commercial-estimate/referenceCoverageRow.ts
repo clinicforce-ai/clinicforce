@@ -147,15 +147,18 @@ export function networkRow(
           ? 'Office benefit in/out of network · provider participation unknown'
           : model.networkLabel,
     detail:
-      aetnaAssumedArrivalAmount(result) != null
-        ? 'The clinic treats this Aetna visit as in network for the advance; the payer did not return a provider tier.'
-        : texasEpo &&
-            result.network_evidence?.product_network_source === 'signed_bluecard_agreement' &&
-            model.networkLabel.startsWith('In network')
-          ? 'Signed Texas BlueCard agreement and the scoped clinic provider record support this in-network EPO visit.'
-          : texasEpo && model.networkLabel === 'Patient plan not matched'
-            ? 'BCBSTX EPO uses the Blue Choice PPO network. Reconcile the subscriber identity, then confirm the clinic agreement and this provider’s participation for the member plan and visit.'
-            : undefined,
+      result.collection_guidance?.basis === 'healthselect_ma_zero_televisit' &&
+      result.benefits?.network_source === 'clinic_library_contract'
+        ? 'Network participation is based on the clinic’s UnitedHealthcare contract.'
+        : aetnaAssumedArrivalAmount(result) != null
+          ? 'The clinic treats this Aetna visit as in network for the advance; the payer did not return a provider tier.'
+          : texasEpo &&
+              result.network_evidence?.product_network_source === 'signed_bluecard_agreement' &&
+              model.networkLabel.startsWith('In network')
+            ? 'Signed Texas BlueCard agreement and the scoped clinic provider record support this in-network EPO visit.'
+            : texasEpo && model.networkLabel === 'Patient plan not matched'
+              ? 'BCBSTX EPO uses the Blue Choice PPO network. Reconcile the subscriber identity, then confirm the clinic agreement and this provider’s participation for the member plan and visit.'
+              : undefined,
   }
 }
 
@@ -243,13 +246,19 @@ export function payerOrderRow(
       detail:
         'eCW lists one active policy; the payer reports other coverage. Reconcile the additional policy for claim billing.',
     }
-  if (benefits?.has_secondary && result.recovery?.reason_code !== 'multiple_active_policies' &&
-      ordered.length === 2 && ordered[0].order === 1 && ordered[1].order === 2 &&
-      ordered.every((row) => row.payer?.length))
+  if (
+    benefits?.has_secondary &&
+    result.recovery?.reason_code !== 'multiple_active_policies' &&
+    ordered.length === 2 &&
+    ordered[0].order === 1 &&
+    ordered[1].order === 2 &&
+    ordered.every((row) => row.payer?.length)
+  )
     return {
       label: 'Payer order',
       value: `eCW lists ${ordered[0].payer?.join(' / ')} first · ${ordered[1].payer?.join(' / ')} second`,
-      detail: 'The chart lists two policies. Confirm secondary coverage and claim order with the payers.',
+      detail:
+        'The chart lists two policies. Confirm secondary coverage and claim order with the payers.',
     }
   return benefits?.has_secondary || result.recovery?.reason_code === 'multiple_active_policies'
     ? { label: 'Payer order', value: 'Multiple active policies · order not verified' }

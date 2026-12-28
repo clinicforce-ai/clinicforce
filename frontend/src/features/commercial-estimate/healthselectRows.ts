@@ -24,8 +24,27 @@ export function healthselectCopayDetail(result: PrevisitEstimate): string {
       ? 'UHC reports $0 office and surgical copays. The saved card differs from the selected eCW policy and was not used for this payer check.'
       : 'UHC reports $0 office and surgical copays for the proposed covered visit.'
   return result.card_check?.independent_ecw_check
-    ? 'Fresh UHC virtual and specialist benefit: $0 copay. The saved card differs from the selected eCW policy and was not used for this payer check.'
-    : 'Fresh UHC virtual and specialist benefit: $0 copay. The card also prints $0 for a specialist.'
+    ? 'UHC returned a $0 specialist copay. The saved card differs from the selected eCW policy and was not used for this payer check.'
+    : 'UHC returned a $0 specialist copay. Confirm that it applies to this provider’s telehealth visit.'
+}
+
+export function healthselectVisitQuestion(result: PrevisitEstimate): CostBreakdownRow {
+  const setting = result.telehealth
+  const pos = setting?.place_of_service ?? result.appointment_context?.place_of_service
+  const location = pos === '10' ? ' at home' : pos === '02' ? ' outside the home' : ''
+  const service =
+    setting?.modality === 'audio_video'
+      ? 'live video follow-up'
+      : setting?.modality === 'audio_only'
+        ? 'audio-only follow-up'
+        : 'telehealth follow-up'
+  const possessive = result.patient_details?.gender?.toLowerCase() === 'female' ? 'her' : 'their'
+  return {
+    label: 'Ask UnitedHealthcare',
+    value: `What does this member owe for one ${service}${location} with ${possessive} treating neurologist, billed under this provider’s NPI?`,
+    detail:
+      'Confirm the provider, visit setting and any additional services in eCW. In Availity Essentials, check specialist telehealth benefits for the visit date. If only office benefits appear, ask UHC for the copay, deductible and coinsurance and record the reference number.',
+  }
 }
 
 export function healthselectShareDetail(
@@ -54,7 +73,8 @@ export function healthselectEvidenceRows(
           ]
         : healthselectZero &&
             (result.card_check?.status === 'matched' ||
-              (result.card_check?.status === 'filled_missing' && result.card_check.payer_response_match))
+              (result.card_check?.status === 'filled_missing' &&
+                result.card_check.payer_response_match))
           ? [
               {
                 label: 'Insurance card',

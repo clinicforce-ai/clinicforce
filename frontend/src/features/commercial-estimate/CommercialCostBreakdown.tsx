@@ -44,6 +44,12 @@ export default function CommercialCostBreakdown({
   const gehaZero = costState.publishedGehaZero(result)
   const healthselectZero = healthselectHelpers.healthselectZero(result)
   const healthselectOfficeBiopsy = healthselectHelpers.healthselectOfficeBiopsy(result)
+  const healthselectTelevisit =
+    healthselectZero &&
+    !healthselectOfficeBiopsy &&
+    !model.previousEstimate &&
+    !model.calculating &&
+    !model.cash
   const planEnabled = !model.cash && !model.previousEstimate
   const botoxPreview = planEnabled ? result.botox_preview : null
   const combinedPlan = planEnabled ? result.combined_emg_plan : null
@@ -95,6 +101,15 @@ export default function CommercialCostBreakdown({
   const aetnaCopayPlanning = copay.aetnaOfficePlanningCopay(result, model, lines)
   const insuredRows: CostBreakdownRow[] = [
     ...reference.visitContextRows(result, model, benefits, dsnpOffice, healthselectRows.card),
+    ...(healthselectTelevisit && result.telehealth && lines.length === 1
+      ? [
+          {
+            label: 'Planned service',
+            value: `${result.telehealth.modality === 'audio_video' ? 'Video' : 'Audio-only'} visit ${result.telehealth.place_of_service === '10' ? 'at home' : 'outside the home'} · provisional CPT ${lines[0].code}`,
+          },
+        ]
+      : []),
+    ...(healthselectTelevisit ? [healthselectHelpers.healthselectVisitQuestion(result)] : []),
     cptRows.cpt,
     ...cptRows.candidates,
     ...healthselectRows.coding,
@@ -127,7 +142,7 @@ export default function CommercialCostBreakdown({
     ),
     ...medicareDbsCptRows(result),
     {
-      label: 'Copay',
+      label: healthselectTelevisit ? 'Specialist copay' : 'Copay',
       value:
         medicareShare != null
           ? 'No fixed office copay · 20% Part B coinsurance applies'
@@ -302,7 +317,7 @@ export default function CommercialCostBreakdown({
             : bluecardDeductible
               ? `20% reported · ${money(bluecardDeductible.coinsurance)} in this estimate`
               : gehaZero || healthselectZero
-                ? `0% reported · $0.00 for this covered ${healthselectOfficeBiopsy ? 'office visit and biopsy' : 'office visit'}`
+                ? `0% reported · $0.00 for this covered ${healthselectOfficeBiopsy ? 'office visit and biopsy' : healthselectZero ? 'telehealth visit' : 'office visit'}`
                 : combinedPlan
                   ? `${combinedPlan.coinsurance_percent}% · ${money(combinedPlan.diagnostic_coinsurance_cents)}`
                   : botoxPreview
@@ -472,6 +487,9 @@ export default function CommercialCostBreakdown({
           },
           ...(summary?.payments_verified_cents != null && summary.payments_verified_cents > 0
             ? [{ label: 'Already paid', value: `−${money(summary.payments_verified_cents)}` }]
+            : []),
+          ...(healthselectTelevisit
+            ? [{ label: 'Final balance', value: 'Pending final coding and claim processing' }]
             : []),
         ]
   costState.applyCostRowCopy(rows, result, model)
