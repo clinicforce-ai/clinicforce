@@ -171,32 +171,29 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
         pending = pending_categories()
         if not pending:
             return None
-        requested = argument("category")
-        category = requested if requested in pending else pending[0]
-        reply = await prebooking_recovery.check(client, details, payer, provider,
-            inquiry_date, check_ids, category, retry=True)
-        category_attempts.add(category)
-        if prebooking_recovery.failure_kind(reply) == "uncertain_submission":
-            uncertain = True
-            return None
-        source = prebooking_recovery.payload_of(reply)
-        observe_reply(reply, "targeted_category_inquiry", category)
-        if (reply.get("outcome") != "complete" or not prebooking_evidence.bound_service_reply(evidence, source, details, payer, provider["npi"])
-                or not prebooking.confirmed_service_category(source, category, service_date, lines, provider, context, explicit_date=bool(inquiry_date))):
-            return None
-        services = evidence.get("_service_payloads") or {}
-        procedures = dict(evidence.get("_procedure_payloads") or {})
-        for line in lines:
-            if category in prebooking_evidence.inquiry_categories(line, (context or {}).get("place_of_service")) and (bound := prebooking_evidence.bind_cpt(reply, evidence, details, payer, provider["npi"], service_date, line, (context or {}).get("place_of_service"))):
-                procedures[line["id"]] = bound
-        candidate = {**evidence, "_service_payloads": {**services, category: source}, "_procedure_payloads": procedures}
-        revised = await price(candidate)
-        if revised is not None:
-            current, evidence = revised, candidate
-            recovered_categories.add(category)
-            if all(line["id"] in procedures for line in lines if visit_estimate.service_type(line["code"], {}) is None):
-                recovered_categories.add(None)
-            return complete()
+        if provisional:
+            replies = await prebooking_financial_tools.retained_category(client, details, payer, provider, service_date, pending)
+        else:
+            category = argument("category") if argument("category") in pending else pending[0]
+            reply = await prebooking_recovery.check(client, details, payer, provider, inquiry_date, check_ids, category, retry=True)
+            category_attempts.add(category)
+            if prebooking_recovery.failure_kind(reply) == "uncertain_submission":
+                uncertain = True
+                return None
+            replies = [(category, reply)]
+        for category, reply in replies:
+            if provisional:
+                prebooking_recovery.track_check(check_ids, reply)
+            observe_reply(reply, "read_retained_service_benefits" if provisional else "targeted_category_inquiry", category)
+            candidate = prebooking_financial_tools.service_category_evidence(
+                reply, category, evidence, details, payer, provider, service_date, lines, context, bool(inquiry_date))
+            if candidate and (revised := await price(candidate)) is not None:
+                current, evidence = revised, candidate
+                recovered_categories.add(category)
+                if all(line["id"] in candidate["_procedure_payloads"] for line in lines if visit_estimate.service_type(line["code"], {}) is None):
+                    recovered_categories.add(None)
+                if result := complete():
+                    return result
         return None
     async def retry_calculation():
         nonlocal current
@@ -382,6 +379,9 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
             source = "research_plan_documents" if plan_identity.get("cms_plan_id") else "discover_plan_identity"
             if (source, revision(source)) not in recovery.scopes and (source != "discover_plan_identity" or not portal):
                 return {**tools, source: research_plan if source == "research_plan_documents" else discover_plan}
+        if (provisional and context and gaps & _PAYER_GAPS and pending_categories() and client is not None
+                and not (current or {}).get("qmb_protected") and not (current or {}).get("cost_share_protected")):
+            tools["read_retained_service_benefits"] = targeted_category
         if provisional and not cpt_rules.combined_diagnostic_scenario(lines):
             return prebooking_financial_tools.provisional_menu(gaps, context, current, evidence, payer, details,
                 portal, coordination_checked, tools, verify_medicare_protection, read_financial_policy, check_coordination)

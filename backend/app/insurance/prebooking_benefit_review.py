@@ -77,6 +77,8 @@ def prospective_pricing_issues(issues: list[str], payload: dict, payer: dict, be
     if (benefits.get("active") is True and benefits.get("service_date_matches") is not False
             and identity.patient_benefits_bound(comparison) and same_payer(payload, payer)
             and (network_participation.verified_in_network(benefits) or network_participation.verified_out_of_network(benefits))):
+        if payload.get("_prebooking_registration_address_changed"):
+            issues = [*issues, "The payer returned an updated address for the matched member."]
         obsolete = {"This practice has no approved Stedi payer mapping for this appointment's eCW coverage."}
         if benefits.get("network_source") == "clinic_library_contract" and network_participation.verified_in_network(benefits):
             obsolete.add("This practice has no single verified provider-network record for this eCW provider and location.")

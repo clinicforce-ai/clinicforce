@@ -221,12 +221,12 @@ async def verify(client, payer: dict, primary: dict, details: dict, provider: di
         if proof and len(proof) == len(lines) and all(proof) and not stedi_payers.original_medicare_route(route):
             result.update(mode="no_secondary_service_coverage", status="secondary_terms_verified",
                           evidence_ids=[row["evidence_path"] for row in proof])
-    # A verified second plan can leave the residual unknown.
     if (not result.get("mode") and result.get("check_id") and not state_route and not medigap
             and not public_primary and not public_program_reported(evidence, commercial.plan_details(evidence))
             and not stedi_payers.original_medicare_route(route)
             and not any(secondary_terms.get(key) for key in ("source_errors", "coverage_dates_invalid",
-                "coverage_status_conflict", "has_secondary", "qmb_status", "reported_secondary_payer"))):
+                "coverage_status_conflict", "has_secondary", "reported_secondary_payer"))
+            and secondary_terms.get("qmb_status") != "protected"):
         if all(insurance_product.classify(commercial.plan_details(payload).get("names"),
                 payer_id=info["stediId"]) == "commercial" for payload, info in ((primary, payer), (evidence, route))):
             result.update(mode="commercial_secondary_pending", evidence_ids=[result["check_id"]])

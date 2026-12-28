@@ -216,6 +216,14 @@ async def _coverage(client, issuer, token, patient, details, service_date, payer
                              outcome="duplicate_registration_reconciled", count=len(duplicates))
     if payer:
         exact = [item for item in exact if matches_payer(item[1].get("insurer_text") or "", payer)]
+    # Only the inactive-policy recovery path may select the clearly ordered
+    # primary from a fully matched chart. Keep every other policy for COB.
+    if (len(exact) > 1 and not member and not payer and details.get("_replace_inactive_policy")
+            and len(exact) == len(active)):
+        orders = [answer.get("order") for _, answer in exact]
+        if (all(type(order) is int and order > 0 for order in orders)
+                and len(set(orders)) == len(orders) and min(orders) == 1):
+            exact = [item for item in exact if item[1]["order"] == 1]
     if len(exact) != 1:
         return {"multiple": True} if len(active) > 1 else None
     coverage, answer = exact[0]

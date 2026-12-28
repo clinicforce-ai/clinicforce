@@ -93,10 +93,15 @@ def reported_secondary_payer(payload: dict, day: str) -> dict | None:
     reported = []
     for row in _stedi_entries(payload):
         if (row.get('code') != 'R' or not other_payer_applies(row, day) or row.get('insuranceType') == 'MEDICARE_PART_A'
-                or coverage_kind(row, payload) != 'medical'
-                or not {'30', '98'} & set(row.get('serviceTypeCodes') or [])):
+                or coverage_kind(row, payload) != 'medical'):
             continue
         dates = (row.get('dates') or {}).get('eligibility') or {}
+        services = row.get('serviceTypeCodes') or []
+        if services and not {'30', '98'} & set(services):
+            continue
+        if not services and (len(payload.get('plans') or []) > 1 or not dates.get('start')
+                             or not _dates_apply(row.get('dates') or {}, day)):
+            continue
         if dates.get('start') and str(dates['start'])[:10] > day or dates.get('end') and str(dates['end'])[:10] < day:
             continue
         for entity in row.get('relatedEntities') or row.get('benefitsRelatedEntities') or []:
@@ -120,10 +125,15 @@ def reported_medicare_part_b_secondary(payload: dict, day: str) -> dict | None:
     paths = []
     for row in _stedi_entries(payload):
         if (row.get('code') != 'R' or not other_payer_applies(row, day) or row.get('insuranceType') == 'MEDICARE_PART_A'
-                or coverage_kind(row, payload) != 'medical'
-                or not {'30', '98'} & set(row.get('serviceTypeCodes') or [])):
+                or coverage_kind(row, payload) != 'medical'):
             continue
         dates = (row.get('dates') or {}).get('eligibility') or {}
+        services = row.get('serviceTypeCodes') or []
+        if services and not {'30', '98'} & set(services):
+            continue
+        if not services and (len(payload.get('plans') or []) > 1 or not dates.get('start')
+                             or not _dates_apply(row.get('dates') or {}, day)):
+            continue
         if dates.get('start') and str(dates['start'])[:10] > day or dates.get('end') and str(dates['end'])[:10] < day:
             continue
         for entity in row.get('relatedEntities') or row.get('benefitsRelatedEntities') or []:

@@ -761,7 +761,8 @@ class RecoveryTest(IsolatedAsyncioTestCase):
                 await api.select_payer_route('case', api.PayerRouteInput(**value), None, BackgroundTasks())
             assert caught.exception.status_code == 409
 
-    async def test_missing_policy_recovers_to_contracted_price(self):
+    @patch('app.insurance.cpt_suggester.boto3.client', side_effect=RuntimeError('offline synthetic test'))
+    async def test_missing_policy_recovers_to_contracted_price(self, _offline_planner):
         case, session, provider, item = setup()
         inputs, source = case['previsit_context']['inputs'], case['previsit_context']['source']
         inputs['member_id'] = None

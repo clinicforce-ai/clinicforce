@@ -117,10 +117,11 @@ def replay(bundle: dict) -> dict:
     benefits['identity'] = identity
     benefits['benefit_source'] = 'saved Stedi 271'
     named = payer_fees.fee_schedule_products(str(payer.get('display_name') or ''), product)
-    bound = len(named) == 1 and patient_benefits_bound(identity) and benefits.get('active') is True
-    exact_source = {**source, 'payer_plan_names': named, 'payer_plan_bound': bound}
+    network_names = product.get('names') or named
+    bound = len(network_names) == 1 and patient_benefits_bound(identity) and benefits.get('active') is True
+    exact_source = {**source, 'payer_plan_names': network_names, 'payer_plan_bound': bound}
     exclusion = library_network_exclusions.applicable_exclusion(practice_id,
-        str(payer.get('display_name') or ''), named, service_date, documents=documents)
+        str(payer.get('display_name') or ''), network_names, service_date, documents=documents)
     saved_approval = ((payer.get('rules') or {}).get('agreement_inventory') or {})
     approval = bundle.get('simulated_inventory') if simulated and bundle.get('simulated_inventory') else saved_approval
     if not bundle.get('simulated_inventory'):

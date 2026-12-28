@@ -79,6 +79,26 @@ async def reconcile_patient_route(practice_id: str, details: dict, payer: dict |
     return details, payer
 
 
+def receipt_scopes(lines: list[dict], context: dict | None, *, provisional: bool) -> dict:
+    return {'_prebooking_hets_visit_scope': hets_visit_scope(lines, context, provisional=provisional),
+            '_prebooking_office_visit_scope': office_visit_scope(lines, context, provisional=provisional)}
+
+
+def office_visit_scope(lines: list[dict], context: dict | None, *, provisional: bool) -> dict | None:
+    """A booked office STC is evidence for this encounter only."""
+    from app.insurance import visit_estimate
+
+    if (provisional or len(lines) != 1 or (context or {}).get('status') != 'verified'
+            or context.get('place_of_service') != '11'):
+        return None
+    line = lines[0]
+    if (not line.get('confirmed') or line.get('units') != 1 or line.get('modifiers')
+            or visit_estimate.clinical_group(line['code']) != 'visit'
+            or visit_estimate.service_type(line['code'], {}) != '98'):
+        return None
+    return {'pos': '11', 'service_types': ['30', '98'], 'office_only': True}
+
+
 def hets_visit_scope(lines: list[dict], context: dict | None, *, provisional: bool) -> dict | None:
     """Build the booked HETS category set from confirmed services and verified POS."""
     from app.insurance import visit_estimate

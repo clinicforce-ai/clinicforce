@@ -172,3 +172,14 @@ def test_part_b_report_supports_zero_advance_with_three_policies_and_dependent()
     assert reported_medicare_part_b_secondary(raw, '2016-01-01') is None
     rows[1]['relatedEntities'][0]['name']['organization'] = 'Other Plan'
     assert reported_medicare_part_b_secondary(raw, DAY) is None
+
+
+def test_unscoped_dated_secondary_payer_is_a_lead_only():
+    raw = response()
+    row = raw['plans'][0]['benefits']['otherOrAdditionalPayer'][0]
+    row.pop('service')
+    assert reported_secondary_payer(raw, DAY)['payer'] == 'MEDICARE'
+    assert reported_medicare_part_b_secondary(raw, DAY) is None
+    assert primary_secondary_order(raw, {'coverage_id': 'blue', 'active_coverages': 2}, {}, DAY) is None
+    row.pop('dates')
+    assert reported_secondary_payer(raw, DAY) is None

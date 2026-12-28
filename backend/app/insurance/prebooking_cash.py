@@ -25,7 +25,7 @@ def public_program_reported(payload: dict, product: dict) -> bool:
 
 
 def quote(practice_id: str, service_date: str, selected: list[dict], *,
-          include_items: bool = False, reference: bool = False) -> dict | None:
+          include_items: bool = False, reference: bool = False, four_areas: bool = False) -> dict | None:
     """Use only an active, complete, unambiguous clinic cash schedule."""
     if not selected:
         return None
@@ -43,7 +43,13 @@ def quote(practice_id: str, service_date: str, selected: list[dict], *,
     result = {"available_codes": [], "price_range": {"mode": "services", "service_issues": [],
         "lines": [{"id": line["id"], "code": line["code"], "units": line["units"],
                    "modifiers": line.get("modifiers") or []} for line in selected]}}
-    practice_prices.apply(result, config)
+    review = None
+    if four_areas:
+        package = practice_prices.unique_named_package(config, "Comprehensive Full Study - Arms & Legs")
+        if not package or reference or not include_items:
+            return None
+        review = {"cash_selection": package["code"], "_cash_package_scope": "four_limbs"}
+    practice_prices.apply(result, config, review)
     cash = result.get("cash_quote") or {}
     if not reference and include_items and cash.get("complete") is not True and active_schedule:
         document = prebooking_library.cash_document(practice_id, service_date)
@@ -200,6 +206,19 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
     if met_oop and office_only and no_conflict:
         collection.update(amount_cents=None, basis="needs_review", components=None,
             reason="Stedi reports no remaining in-network out-of-pocket balance. ClinicForce needs applicable service evidence before determining what to collect.")
+    four_areas = result.pop("_four_area_self_pay", False)
+    if (four_areas and payment_preference == "self_pay" and not protected and not result.get("collection_blocker")
+            and selected and all(row.get("units") == 1 and not row.get("modifiers") for row in selected)):
+        try:
+            package = quote(practice_id, service_date, selected, include_items=True, four_areas=True)
+        except Exception:
+            package = None
+        if package:
+            result["self_pay_items"] = package.pop("items")
+            result.update(cash_reference=package, planning_question=None, patient_question=None)
+            collection.update(amount_cents=package["amount_cents"], basis="clinic_self_pay", components=None,
+                reason="The clinic’s Comprehensive Full Study – Arms & Legs package covers the four-area EMG and focused visit.")
+            return finish()
     if result.get('planning_provisional'):
         scope = result.get("_pricing_scope") or {}
         if (not protected and payment_preference == "insurance" and not result.get("collection_blocker")
@@ -256,8 +275,7 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
             result.get("collection_blocker") == prebooking_collection.PUBLIC_NONCOVERAGE_BLOCKER
             and prebooking_benefit_review.public_noncoverage(result))):
         try:
-            reference = (quote(practice_id, service_date, selected, include_items=True)
-                         or quote(practice_id, service_date, selected, include_items=True, reference=True))
+            reference = quote(practice_id, service_date, selected, include_items=True)
         except Exception:
             reference = None
         if reference:

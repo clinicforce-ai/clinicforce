@@ -4,6 +4,32 @@ import pytest
 from app.insurance import network_participation, prebooking_collection
 from test_collection_guidance import scenario
 from testing.synthetic_policy import COPAY_POLICY
+from app.insurance.stedi_benefits.normalize import normalize_stedi_271
+
+
+@pytest.mark.parametrize("payer_id", ["60054", "84980", "87726", "61101", "62308"])
+def test_specialist_office_copay_outranks_generic_same_schedule(payer_id):
+    base = {"service": {"system": "STC", "value": "98"}, "coverageLevel": "IND",
+            "network": {"indicator": "Y"}, "placesOfService": [{"code": "11"}]}
+    generic = dict(base, amount="30", messages=["Office Visit"])
+    specialist = dict(base, amount="60", messages=["Specialist Office Visit"])
+
+    def normalize(rows, specialties):
+        payload = {"payerId": payer_id, "plans": [{"name": "Commercial PPO", "benefits": {
+            "statuses": [dict(base, status="ACTIVE_COVERAGE")], "coPayment": rows}}]}
+        return normalize_stedi_271(payload, "98", True, procedure_code="99204", office_visit=True,
+            service_date="2026-12-15", place_of_service="11", provider_specialties=specialties)
+
+    for rows in ([generic, specialist], [specialist, generic]):
+        terms = normalize(rows, ["Neurology"])
+        assert terms["copay_cents"] == 6000
+        assert prebooking_collection._terms(terms, "99204")["copay_scope"] == "specialist"
+        assert len(terms["reported_options"]) == 2
+        assert normalize(rows, [])["copay_cents"] is None
+    assert normalize([generic, specialist, dict(specialist, amount="70")], ["Neurology"])["copay_cents"] is None
+    assert normalize([generic, dict(specialist, network={"indicator": "N"})], ["Neurology"])["copay_cents"] == 3000
+    assert normalize([generic, dict(specialist, messages=["Specialist Office Visit, after deductible"])],
+                     ["Neurology"])["copay_cents"] is None
 
 
 def office_case():
@@ -92,3 +118,21 @@ def test_fixed_copay_is_the_arrival_amount_even_with_additional_coinsurance(monk
         place_of_service='11', service_date='2026-12-27')
     assert result["amount_cents"] == 1500
     assert result["basis"] == "office_copay"
+
+
+@pytest.mark.parametrize("reason,expected", [("EMG 4 Areas", 130000), ("EMG", 0), ("EMG 4 Areas and Botox", 0)])
+def test_cash_package_requires_explicit_four_area_booking(monkeypatch, reason, expected):
+    from app.insurance import prebooking_unavailable, prebooking_cash
+    config = {"id": "test", "filename": "Cash", "effective_from": "2026-01-01",
+              "rows": [{"code": "PACKAGE", "label": "Comprehensive Full Study - Arms & Legs",
+                        "price_kind": "named_package", "cash_cents": 130000}]}
+    monkeypatch.setattr(prebooking_cash.practice_prices, "current", lambda *_: config)
+    details = {"given_name": "", "family_name": "", "member_id": "", "birth_date": "1980-01-01",
+               "reason": reason, "payment_preference": "self_pay"}
+    selected = [{"code": "95907", "units": 1, "id": "study"}, {"code": "95886", "units": 1, "id": "needle"}]
+    result = prebooking_unavailable.result(network_participation.NMCT_PRACTICE_ID, details,
+        {"displayName": "Self pay", "stediId": ""}, "2026-12-27", selected, planning_provisional=True)
+    assert result["collection"]["amount_cents"] == expected
+    if expected:
+        assert result["collection"]["decision"] == "self_pay"
+        assert sum(item["amount_cents"] for item in result["self_pay_items"]) == expected
