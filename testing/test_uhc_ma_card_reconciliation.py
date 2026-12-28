@@ -1,3 +1,4 @@
+import asyncio
 from copy import deepcopy
 
 import pytest
@@ -83,3 +84,60 @@ def test_uhc_policy_requires_a_matching_payer_and_provider(policy, readable_card
     assert summary['integrity_error'] is None
     result['benefits']['service_date_matches'] = False
     assert collection_guidance.build(result)['amount_cents'] is None
+
+
+@pytest.mark.parametrize('status, expected', [('not_qmb', 1000), ('qmb', 0), ('unconfirmed', 0)])
+def test_booked_ma_uses_retained_protection_and_reconciles_uhc_route(policy, monkeypatch, status, expected):
+    from app.api.routers.commercial_flow import commercial_previsit_protection as protection
+    from app.api.routers.commercial_flow.commercial_previsit_card_resolution import confirm_booked_ecw_policy
+
+    inputs, source, card = policy
+    source.update(appointment_id='booked', billing_provider={'npi': '1234567893'})
+    day = inputs['service_date']
+    payload = {'payerId': '87726', 'provider': {'npi': '1234567890'},
+               'subscriber': {'memberId': '123456789', 'firstName': 'Pat', 'lastName': 'Example',
+                              'dateOfBirth': '1950-01-01'},
+               'plans': [{'name': 'LPPO-UNITEDHEALTHCARE GROUP MEDICARE ADVANTAGE (PP'}]}
+    plan = api.commercial.plan_details(payload)
+    comparison = identity.stedi_response_identity(payload, _coverage_snapshot(inputs, source))
+    terms = {'active': True, 'copay_cents': 1000, 'copay_id': 'office-row', 'copay_period': 'DAY',
+             'deductible_remaining_cents': 0, 'coinsurance_percent': '0', 'oop_remaining_cents': 200000,
+             'reported_options': [{'id': 'office-row', 'kind': 'copay', 'amount_cents': 1000,
+                                   'service_type_code': 'BY', 'payer_note': 'OFFICE VISIT SPECIALIST',
+                                   'time_period': 'DAY', 'coverage_level': 'INDIVIDUAL',
+                                   'network': 'IN_AND_OUT_OF_NETWORK'}]}
+    benefits = {**terms, 'identity': comparison, 'plan_details': plan, 'service_date_matches': True,
+                'network_status': 'in_network', 'network_source': 'clinic_library_contract'}
+    result = {'id': 'case', 'appointment_id': 'booked', 'service_date': day, 'payer': 'United Healthcare',
+              'payment_mode': 'insurance', 'eligibility_request_state': 'complete',
+              'nmct_fixed_office_copay_advance_enabled': True, 'identity': comparison, 'benefits': benefits,
+              'plan_details': {'stedi': plan}, 'appointment_context': {'place_of_service': '11'},
+              'selected_ids': ['office'], 'card_check': {'status': 'conflict', 'conflicts': ['member_id']},
+              'price_range': {'mode': 'services', 'copay_application': 'nmct_visit', 'lines': [
+                  {'id': 'office', 'code': '99213', 'units': 1, 'benefits': terms, 'allowed_cents': 9633,
+                   'nmct_copay_type': 'Specialist office visit', 'issues': []}]}}
+    assert confirm_booked_ecw_policy(result, payload, inputs, source, 'KMQTZ')
+    assert result['card_check']['status'] == 'payer_verified'
+    monkeypatch.setattr(api.network_participation, 'is_nmct_practice', lambda _: True)
+    monkeypatch.setattr(protection.stedi_financial, 'credentials', lambda _: 'test')
+    monkeypatch.setattr(api.object_store, 'verified_json', lambda *_: payload)
+
+    async def check(*args, retained_only):
+        assert retained_only
+        assert args[4:6] == (day, day)
+        return {'status': status, 'reference': 'synthetic', 'service_date': day}
+
+    monkeypatch.setattr(protection.prebooking_secondary, 'verify_medicare_protection', check)
+    case = {'previsit': {'request_state': 'complete'}, 'previsit_raw_object_key': 'key',
+            'previsit_raw_sha256': 'digest', 'previsit_context': {
+                'result': result, 'inputs': inputs, 'source': source, 'payer_id': 'KMQTZ'}}
+    asyncio.run(protection.restore(case, 'practice'))
+    guidance = collection_guidance.build(result)
+    assert guidance['amount_cents'] == expected
+    assert encounter_summary.build({**result, 'collection_guidance': guidance})['collect_today_cents'] == expected
+    if status == 'not_qmb':
+        assert result['billing_protection']['source'] == 'CMS HETS'
+        assert not protection.bound_protection({**result, 'service_date': '2026-12-18'},
+                                               result['billing_protection'], plan, 'KMQTZ')
+        payment = {'payments': {'amount_cents': 300, 'reference': 'paid'}}
+        assert collection_guidance.build(result, payment)['amount_cents'] == 700

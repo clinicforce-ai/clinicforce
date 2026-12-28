@@ -2,6 +2,7 @@
 from __future__ import annotations
 from app.api.routers import commercial_estimator as _api
 from .commercial_previsit_rate_reference import attach_visit_fee_estimate
+from .commercial_previsit_protection import validate_saved
 from app.insurance.identity import patient_benefits_bound, patient_plan_applies, payer_identity_verified
 from app.insurance.network_participation import verified_in_network, verified_out_of_network
 from app.insurance import aetna_office_planning, payer_call_resolution, evidence_resolution, group_contract_support, payer_fees, published_plan_benefits, office_locations
@@ -320,6 +321,7 @@ def _recheck_saved_payer_allowance(result: dict, case: dict, practice_id: str) -
 def _previsit_result(case: dict, practice_id: str | None = None) -> dict:
     case = office_locations.apply_saved_office(case, practice_id or '')
     result = {**_api.deepcopy(case['previsit_context']['result']), 'eligibility_request_state': (case.get('previsit') or {}).get('request_state')}
+    validate_saved(result, case['previsit_context'])
     restore_saved_cms_ip_rejection(result, case)
     refresh_saved_expired_inactive_coverage(result, case)
     upgrade_saved_post_botox_followup(result, case)

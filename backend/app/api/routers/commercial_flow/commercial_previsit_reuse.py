@@ -313,6 +313,12 @@ async def reuse_previsit_case(api: ModuleType, *, case: dict, result: dict,
             if payload is None:
                 result['benefits'] = saved_benefits_for_review(result['benefits']) or api._previsit_benefits({}, coverage, inputs['service_date'])
                 result['issues'].append(SAVED_RESPONSE_UNAVAILABLE)
+            if (payload and case['previsit']['request_state'] == 'complete'
+                    and api.hashlib.sha256(raw).hexdigest() == case.get('previsit_raw_sha256')):
+                from .commercial_previsit_protection import resolve
+                result['eligibility_request_state'] = 'complete'
+                result['billing_protection'] = (case.get('previsit_context') or {}).get('result', {}).get('billing_protection')
+                await resolve(result, inputs, source, payer_id, payload, session['practice_id'], retained_only=True)
             await api.run_in_threadpool(api._finish_previsit, result, case, inputs, source, payload, session, payer_id)
             if administrator_state is not None:
                 case['previsit']['benefits'] = result['benefits']
