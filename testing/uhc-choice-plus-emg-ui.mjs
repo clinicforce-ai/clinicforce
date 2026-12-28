@@ -77,3 +77,27 @@ for (const expected of ['$35.00 once for the visit', 'Estimated selected CPT pat
   assert.ok(bookedHtml.includes(expected), `Missing ${expected}`)
 }
 console.log('Booked EMG renders the positive visit copay separately from zero diagnostic cost sharing')
+
+const planning = structuredClone(booked)
+planning.collection_guidance = { amount_cents: 0, basis: 'claim_after_service', status: 'zero_advance' }
+planning.encounter_summary = { collect_today_cents: 0, complete: false }
+planning.price_range.complete = false
+planning.benefits = { ...planning.benefits, copay_cents: 0, deductible_applies: false, deductible_remaining_cents: null }
+planning.price_range.lines = planning.price_range.lines.map(line => ({
+  ...line, allowed_cents: null, unit_allowed_cents: null, benefits: planning.benefits,
+}))
+planning.emg_fee_estimate = {
+  lines: [
+    { id: 'ncs', code: '95908', units: 1, fee_cents: 10511, source: 'BCBSTX clinic reference', percent: '20.0', coinsurance_cents: 2102 },
+    { id: 'emg', code: '95886', units: 1, fee_cents: 8918, source: 'UHC clinic schedule', percent: '20.0', coinsurance_cents: 1784 },
+  ],
+  fee_cents: 19429, coinsurance_cents: 3886, date_unconfirmed: true, oop_unconfirmed: true,
+}
+const planningHtml = renderToStaticMarkup(React.createElement(CommercialCostBreakdown, {
+  result: planning, model: { ...model, supportedAmount: true, amountText: '$0.00', provisionalAmount: null },
+}))
+for (const expected of ['20% × $105.11 = $21.02', '20% × $89.18 = $17.84', '$38.86 before out-of-pocket limits',
+  'BCBSTX clinic reference', 'UHC clinic schedule', 'UHC did not confirm the visit date', '$0.00']) {
+  assert.ok(planningHtml.includes(expected), `Missing ${expected}`)
+}
+assert.doesNotMatch(planningHtml, /dollar amount pending|Allowed amount unavailable/)

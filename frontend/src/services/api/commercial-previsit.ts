@@ -41,6 +41,21 @@ export type PrevisitEstimate = {
   requested_service_types?: string[]
   separate_em_planned?: boolean
   combined_emg_plan?: CombinedEmgPlan | null
+  emg_fee_estimate?: {
+    lines: {
+      id: string
+      code: string
+      units: number
+      source: string
+      fee_cents: number
+      percent: string
+      coinsurance_cents: number
+    }[]
+    fee_cents: number
+    coinsurance_cents: number
+    date_unconfirmed: boolean
+    oop_unconfirmed: boolean
+  }
   botox_review?: BotoxReview
   botox_preview?: BotoxPreview | null
   billing_protection?: BillingProtection

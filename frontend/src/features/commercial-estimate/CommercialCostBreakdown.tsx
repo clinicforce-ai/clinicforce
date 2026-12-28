@@ -17,6 +17,7 @@ import {
   commercialCashAlternativeRow,
   commercialCashRows,
   commercialCptRows,
+  emgFeeRows,
   commercialFeeReferenceRows,
   commercialPricedCptRows,
 } from './commercialCptRows'
@@ -89,8 +90,7 @@ export default function CommercialCostBreakdown({
   const { temporaryRateReference, aetnaRateReference } = model.cash
     ? { temporaryRateReference: null, aetnaRateReference: false }
     : costState.visibleRateReference(result)
-  const bluecardDeductible =
-    model.cash || model.previousEstimate ? null : bluecardOfficeDeductibleScenario(result)
+  const bluecardDeductible = planEnabled ? bluecardOfficeDeductibleScenario(result) : null
   const aetnaPlanning = copay.visibleAetnaDiagnosticPlanning(result, model)
   const aetnaCopayPlanning = copay.aetnaOfficePlanningCopay(result, model, lines)
   const insuredRows: CostBreakdownRow[] = [
@@ -475,6 +475,7 @@ export default function CommercialCostBreakdown({
             : []),
         ]
   costState.applyCostRowCopy(rows, result, model)
+  if (planEnabled && result.emg_fee_estimate) emgFeeRows(rows, result, model, cptRows.cpt)
   rows.push(
     collectionAtVisitRow(result, model, {
       combinedPlan,

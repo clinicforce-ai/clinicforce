@@ -48,10 +48,8 @@ async def update_visit_review(case_id: str, value: _api.VisitReviewInput, reques
     Changed clinical details may be refreshed explicitly when all patient,
     coverage, provider, location and date context remains identical. The
     refreshed CPT plan requires a new clinician selection before collection.
-    Established-patient EMG/NCS visits offer a separate follow-up checkbox.
-    Turning it on adds provisional CPT 99213 to existing planned testing;
-    turning it off removes the office selection. The clinician confirms the
-    final E/M level, distinct work and modifier.
+    For EMG/NCS, a separate established follow-up starts at provisional CPT 99213. Staff can replace the level or remove the office service.
+    The clinician confirms distinct work, level and modifier. Eligible UHC commercial visits return emg_fee_estimate for pre-cap coinsurance on clinic fees, separate from collection.
     """
     session = await _api._session(request)
     case = await _api.run_in_threadpool(_api.store.get_case, case_id, session['patient_id'], session['share_manifest_id'], **_api._scope(session))

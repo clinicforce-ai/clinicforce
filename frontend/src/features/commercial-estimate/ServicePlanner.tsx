@@ -89,7 +89,7 @@ export function ServicePlanner({
         groupOf(row) === 'visit' &&
         (result.visit_type === 'new'
           ? Number(row.code) < 99210
-          : result.visit_type === 'established'
+          : result.visit_type === 'established' || emgVisit
             ? Number(row.code) > 99210
             : true),
     )
@@ -168,6 +168,9 @@ export function ServicePlanner({
       const saved = await save({
         selected_ids: selected,
         emg_required: selectedTesting,
+        ...(emgVisit && result.visit_type !== 'new' && selectedTesting
+          ? { separate_em_planned: chosen.some((row) => groupOf(row) === 'visit') }
+          : {}),
         confirmed_units: Object.fromEntries(selected.map((id) => [id, quantities[id]])),
         ...(botoxVisit ? { botox } : {}),
         ...(result.cash_schedule ? { cash_selection: cashSelection } : {}),
@@ -229,9 +232,20 @@ export function ServicePlanner({
         <label className="visit-muted">
           <input
             type="checkbox"
-            checked={!!result.separate_em_planned}
+            checked={chosen.some((row) => groupOf(row) === 'visit')}
             disabled={busy}
-            onChange={(event) => void save({ separate_em_planned: event.target.checked })}
+            onChange={(event) => {
+              const followUp = office.find((row) => row.code === '99213')
+              if (!event.target.checked) {
+                pickOne(office, '')
+                return
+              }
+              if (!followUp?.id) {
+                setEditError('Choose an available follow-up level under Office visit.')
+                return
+              }
+              pickOne(office, followUp.id)
+            }}
           />{' '}
           Include a separate established-patient follow-up office visit in addition to EMG/NCS
         </label>

@@ -484,3 +484,5 @@ export function commercialPricedCptRows({
     }
   })
 }
+
+export { emgFeeRows } from './emgFeeRows'

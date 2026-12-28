@@ -129,3 +129,17 @@ def upgrade_saved_post_botox_followup(result: dict, case: dict) -> None:
                 'requirement_sources', 'candidate_requirements', 'public_source_rules',
                 'public_source_checked_day', 'published_requirements_version'):
         result.pop(key, None)
+
+
+def check_saved_emg_option(result: dict, recovery: dict) -> None:
+    option = result.get('emg_option')
+    if isinstance(option, dict) and (
+            option.get('calculation_version') != 2
+            or result['collection_guidance'].get('basis') not in {'patient_obligations', 'anticipated_services', 'out_of_pocket_limit'}
+            or (result.get('identity') or {}).get('status') == 'review'
+            or (result.get('benefits') or {}).get('has_secondary')
+            or recovery.get('reason_code') == 'multiple_active_policies'):
+        # Older saved scenarios used the check-in advance as patient cost; newer evidence can invalidate one.
+        option.update(additional_min_cents=None, additional_max_cents=None,
+                      total_min_cents=None, total_max_cents=None, scenario_count=0,
+                      message='Recalculate the testing scenario with current payer and visit evidence.')
