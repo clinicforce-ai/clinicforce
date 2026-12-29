@@ -9,7 +9,8 @@ from app.insurance.stedi_benefits.diagnosis import code
 from app.logs.collection_audit import collection_event
 
 
-async def order_diagnoses(policy, details, lines, day):
+async def _visit_orders(policy, details, lines, day, *, referrals):
+    """A matched referral order is a lead, not proof of payer approval."""
     chart_ids = details.get('_retained_chart_ids') or []
     patient_id = (policy.get('source') or {}).get('_patient_id') or (chart_ids[0] if len(chart_ids) == 1 else None)
     if not patient_id or not ecw_backend.configured():
@@ -41,6 +42,11 @@ async def order_diagnoses(policy, details, lines, day):
                     or str(row.get('occurrenceDateTime') or '')[:10] != day):
                 continue
             services = selected & set(_coding(row.get('code'), 'procedure'))
+            if referrals:
+                if any("referral" in str(label).casefold() for label in row.get("category") or []):
+                    for service in services:
+                        matches[service] = True
+                continue
             diagnoses = {value for item in _coding(row, 'diagnosis') if (value := code(item))}
             for condition in row.get('reasonReference') or []:
                 ref = _reference(condition)
@@ -52,8 +58,18 @@ async def order_diagnoses(policy, details, lines, day):
             if diagnoses:
                 for service in services:
                     matches.setdefault(service, set()).add(tuple(sorted(diagnoses)))
+        if referrals:
+            return matches
         # Competing order diagnoses require further clinical binding.
         verified = {service: list(next(iter(values))) for service, values in matches.items() if len(values) == 1}
         collection_event('prebooking_clinical_order_lookup', stage='financial_evidence', source='read_clinical_orders',
             outcome='matched' if verified else 'no_applicable_order_diagnosis', count=len(verified))
         return verified
+
+
+async def order_diagnoses(policy, details, lines, day):
+    return await _visit_orders(policy, details, lines, day, referrals=False)
+
+
+async def visit_referrals(policy, details, lines, day):
+    return await _visit_orders(policy, details, lines, day, referrals=True)

@@ -193,12 +193,9 @@ async def recover(client, details: dict, trial_details: dict, payer: dict, provi
                   trial_coverage: str, discovery_used: bool, can_read_clinic_identity: bool,
                   staff_check: bool, on_start: Callable[[], None],
                   provider_context: dict | None = None, prior_identity=None, owner_id: str | None = None):
-    payload = payload_of(response)
-    failure = failure_kind(response)
+    payload, failure = payload_of(response), failure_kind(response)
     attempted = [prebooking.request_body(details, payer, provider or {"npi": ""}, service_date=inquiry_date)]
-    known_payer = payer
-    chart_demographics = {}
-    identity_resolution = prior_identity
+    known_payer, chart_demographics, identity_resolution = payer, {}, prior_identity
     if prior_identity:
         details.update(_prebooking_identity_recovery_outcome=prior_identity.outcome, identity_dependencies=list(prior_identity.dependencies))
     async def confirm_candidate(candidate_details, candidate_payer, *, chart_replacement=False, provider_fields=None):
@@ -435,8 +432,7 @@ async def recover(client, details: dict, trial_details: dict, payer: dict, provi
             diagnostics.update(found)
         return None
 
-    can_correct = correctable(payload)
-    aaa = error_facts(payload)
+    can_correct, aaa = correctable(payload), error_facts(payload)
     actions = {}
     if (provider.get("npi") and can_correct and stedi_payers.original_medicare_route(payer)
             and codes(payload) == {"73"}
@@ -487,7 +483,7 @@ async def recover(client, details: dict, trial_details: dict, payer: dict, provi
         return {key.removeprefix("_prebooking_"): value for key, value in details.items()
                 if key.startswith("_prebooking_") and key.endswith("_recovery_outcome")}
 
-    return await recovery.run(available, lambda: {
+    result = await recovery.run(available, lambda: {
         **prebooking_knowledge.facts(failure, original_medicare=stedi_payers.original_medicare_route(payer)),
         "cause": failure, "aaa": aaa, "transaction_diagnostics": diagnostics,
         "coverage_status": trial_coverage, "routing_hypotheses": prebooking_patient_route.routing_hypotheses(details, payer),
@@ -496,3 +492,8 @@ async def recover(client, details: dict, trial_details: dict, payer: dict, provi
         "source_results": outcomes(),
     }, report=lambda name, result: {"outcome": "retained_receipt_conflict" if result and result[3].get("outcome") == "retained_receipt_conflict"
         else "matched" if result else "no_usable_result", "source_results": outcomes()})
+    from app.insurance import prebooking_stall
+    return result or await prebooking_stall.eligibility(
+        client, trial_details, payer, provider, response, service_date, inquiry_date, practice_id,
+        recovery.attempts, confirm_candidate, can_read_chart=can_read_clinic_identity,
+        context=provider_context, check_ids=check_ids, trial_coverage=trial_coverage, stopped=recovery.stop_reason)
