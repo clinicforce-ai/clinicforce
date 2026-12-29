@@ -24,6 +24,33 @@ async def resolve(payer_id: str, insurer_text: str, support: str | None,
     return payer
 
 
+def apply_registration(details: dict, policy: dict | None, payer: dict | None) -> None:
+    """Fill omitted fields from the chart and preserve independently submitted policy details."""
+    from app.insurance import identity, prebooking_ecw
+
+    if not policy or not policy.get('member_id') or not payer:
+        return
+    if not prebooking_ecw.matches_payer(policy.get('insurer_text') or '', payer):
+        details['_fresh_payer_identity'] = True
+        return
+    details['_recovered_ecw_policy'] = policy
+    if (policy.get('relationship') == 'dependent' and not details.get('subscriber_given_name')
+            and not details.get('subscriber_family_name')):
+        details['relationship'] = 'dependent'
+    keys = ['given_name', 'family_name', 'member_id', 'relationship']
+    if details.get('relationship') == 'dependent':
+        keys.extend(['subscriber_given_name', 'subscriber_family_name', 'subscriber_birth_date'])
+    for key in keys:
+        if not policy.get(key):
+            continue
+        if not details.get(key):
+            details[key] = policy[key]
+        else:
+            normalize = identity.birth_date if key.endswith('birth_date') else identity.normalized
+            if normalize(details[key]) != normalize(policy[key]):
+                details['_fresh_payer_identity'] = True
+
+
 async def reconcile_patient_route(practice_id: str, details: dict, payer: dict | None, api_key: str,
                                   service_date: str | None = None, *, allowed_npis: set[str] | None = None,
                                   rendering_npi: str | None = None, billing_npi: str | None = None) -> tuple[dict, dict | None]:

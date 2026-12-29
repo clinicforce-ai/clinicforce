@@ -69,18 +69,20 @@ def _coverage_snapshot(inputs: dict, source: dict) -> dict:
 
 def _ecw_conflicts(case: dict, session: dict, inputs: dict, source: dict, *,
                    allow_cob_inquiry: bool = False) -> list[str]:
+    from .commercial_previsit_correction import intake_coverage
+
     data, fields = case["commercial"], session["intake"]["fields"]
+    coverage = intake_coverage(_api._coverage_snapshot(inputs, source), session, source)
     network = _api._network(session["practice_id"], data["provider_network_id"])
     checks = (("service date", inputs.get("service_date"), data["service_date"]),
               ("payer", inputs.get("payer_id"), data["payer_connection_id"]),
               ("billing provider NPI", source.get("billing_provider", {}).get("npi"), network["billing_npi"]),
               ("rendering provider NPI", inputs.get("rendering_provider", {}).get("npi"), network["rendering_npi"]),
               ("place of service", inputs.get("place_of_service"), network["place_of_service"]),
-              ("member ID", inputs.get("member_id"), fields.get("member_id")))
+              ("member ID", coverage.get("member_id"), fields.get("member_id")))
     conflicts = [f"eClinicalWorks {label} does not match the confirmed intake." for label, observed, expected
                  in checks if (label != "member ID" or expected not in {None, "", "unknown"})
                  and (not observed or not expected or str(observed).strip().casefold() != str(expected).strip().casefold())]
-    coverage = _api._coverage_snapshot(inputs, source)
     if not coverage["coverage_id"] or not coverage["member_id"] or not coverage["relationship"]:
         conflicts.append("eClinicalWorks did not return one identifiable coverage with member and relationship details.")
     if coverage["active_coverages"] != 1 and not (allow_cob_inquiry and coverage["active_coverages"] > 1
@@ -88,7 +90,7 @@ def _ecw_conflicts(case: dict, session: dict, inputs: dict, source: dict, *,
         conflicts.append("Multiple or no active eClinicalWorks coverages require coordination-of-benefits review.")
     if not all(coverage.get(key) for key in ("subscriber_first", "subscriber_last")):
         conflicts.append("eClinicalWorks did not return the policyholder identity needed for Stedi.")
-    if fields.get("subscriber_birth_date") and str(fields["subscriber_birth_date"]) != str(coverage["subscriber_birth_date"]):
+    if fields.get("subscriber_birth_date") and _api.insurance_identity.birth_date(fields["subscriber_birth_date"]) != _api.insurance_identity.birth_date(coverage["subscriber_birth_date"]):
         conflicts.append("The card policyholder birth date differs from eClinicalWorks coverage.")
     if fields.get("subscriber_name") and _api.re.sub(r"\W", "", fields["subscriber_name"]).casefold() != _api.re.sub(r"\W", "", f"{coverage['subscriber_first']} {coverage['subscriber_last']}").casefold():
         conflicts.append("The card policyholder name differs from eClinicalWorks coverage.")

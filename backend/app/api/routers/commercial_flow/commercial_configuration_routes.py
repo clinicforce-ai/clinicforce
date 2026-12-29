@@ -277,11 +277,11 @@ async def record_evidence(case_id: str, value: _api.EvidenceInput, request: _api
 
 
 @_api.router.post("/cases/{case_id}/eligibility", description=(
-    "Check the selected eCW policy with Stedi. A patient-bound correction to the submitted identity or plan "
+    "Check the selected eCW policy with Stedi. Use confirmed intake values for the same patient and payer. A patient-bound correction to the submitted identity or plan "
     "triggers one fresh inquiry. Only the matching follow-up supplies benefits."))
 async def stedi_eligibility(case_id: str, request: _api.Request) -> _api.Any:
     from app.insurance import stedi_correction
-    from .commercial_previsit_correction import corrected_post
+    from .commercial_previsit_correction import corrected_post, intake_coverage
 
     session = await _api._session(request); case = await _api.run_in_threadpool(_api._load, case_id, session); data = case["commercial"]
     if data.get("request_state") != "not_requested":
@@ -316,9 +316,10 @@ async def stedi_eligibility(case_id: str, request: _api.Request) -> _api.Any:
         rendering = current_source.get("rendering_provider") or {}
         stedi_network = {**network, "rendering_first": rendering.get("first_name"),
                          "rendering_last": rendering.get("last_name")}
-        body = _api.stedi_request_body(payer, stedi_network, case["ecw_coverage"], data["service_date"], stc,
+        inquiry = intake_coverage(case["ecw_coverage"], session, current_source)
+        body = _api.stedi_request_body(payer, stedi_network, inquiry, data["service_date"], stc,
                                        place_of_service=network.get('place_of_service'))
-        basic_body = _api.stedi_request_body(payer, stedi_network, case["ecw_coverage"], data["service_date"], stc,
+        basic_body = _api.stedi_request_body(payer, stedi_network, inquiry, data["service_date"], stc,
                                         include_identity_hints=False, place_of_service=network.get('place_of_service'))
     except _api.commercial.CommercialError as exc:
         raise _api.HTTPException(409, str(exc)) from exc
@@ -330,8 +331,9 @@ async def stedi_eligibility(case_id: str, request: _api.Request) -> _api.Any:
             headers = {"Authorization": api_key, "Content-Type": "application/json"}
             response, payload, _ = await _api._post_stedi_eligibility(client, headers, body, basic_body)
             coverage = case["ecw_coverage"]
-            if not response.is_error and coverage.get('active_coverages') == 1 and not coverage.get('other_active_coverage'):
-                change = stedi_correction.correction(body, payload, payer)
+            if not response.is_error and stedi_correction.selected_policy(coverage):
+                change = stedi_correction.correction(body, payload, payer,
+                    allow_member_change=stedi_correction.single_policy(coverage))
                 if change:
                     response, payload = await corrected_post(_api, client, headers, change, payer,
                         case, session, None, payload, journal='commercial')

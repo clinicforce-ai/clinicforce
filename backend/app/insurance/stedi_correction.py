@@ -73,6 +73,16 @@ def _set(target: dict, key: str, value: object, field: str, changes: list[str]) 
         changes.append(field)
 
 
+def selected_policy(coverage: dict) -> bool:
+    """A selected policy can be checked independently of the other policies on file."""
+    return bool(coverage.get('member_id') and coverage.get('active_coverages')
+                and (coverage.get('coverage_id') or coverage['active_coverages'] == 1))
+
+
+def single_policy(coverage: dict) -> bool:
+    return coverage.get('active_coverages') == 1 and not coverage.get('other_active_coverage')
+
+
 def _plan_identifiers(payload: dict) -> dict:
     plan = commercial.plan_details(payload)
     hints = payload['subscriber'].get('additionalInformation') or {}
@@ -80,7 +90,41 @@ def _plan_identifiers(payload: dict) -> dict:
             for key, hint in [('group_number', 'groupNumber'), ('plan_number', 'planNumber')]}
 
 
-def correction(body: dict, payload: dict, payer: dict) -> Correction | None:
+def _relationship_change(body: dict, payload: dict, payer: dict) -> Correction | None:
+    """Use a different subscriber slot only when the same patient is explicitly returned."""
+    patient = body.get('dependent') or body['subscriber']
+    insured = payload.get('dependent') or payload['subscriber']
+    expected, actual = commercial.payer_person(patient), commercial.payer_person(insured)
+    if not all(identity.normalized(expected[key]) and identity.normalized(expected[key]) == identity.normalized(actual[key])
+               for key in ('firstName', 'lastName')):
+        return None
+    if (not _person_matches(patient, insured, True)
+            or identity.birth_date(expected['dateOfBirth']) != identity.birth_date(actual['dateOfBirth'])):
+        return None
+    corrected = deepcopy(body)
+    subscriber = corrected['subscriber']
+    if payload.get('dependent'):
+        holder = commercial.payer_person(payload['subscriber'])
+        if not all(holder.get(key) for key in ('firstName', 'lastName', 'dateOfBirth')):
+            return None
+        try:
+            birth = date.fromisoformat(identity.birth_date(holder['dateOfBirth']))
+        except ValueError:
+            return None
+        if birth > date.today():
+            return None
+        corrected['dependent'] = {key: subscriber.pop(key) for key in ('name', 'dateOfBirth', 'address', 'gender') if key in subscriber}
+        subscriber['name'] = {'person': {key: holder[key] for key in ('firstName', 'lastName')}}
+        subscriber['dateOfBirth'] = birth.isoformat()
+    else:
+        subscriber.update(corrected.pop('dependent'))
+    additional = correction(corrected, payload, payer)
+    if additional:
+        return Correction(additional.body, ('relationship', *additional.fields))
+    return Correction(corrected, ('relationship',))
+
+
+def correction(body: dict, payload: dict, payer: dict, *, allow_member_change: bool = True) -> Correction | None:
     """Return only material changes to submitted fields. Never change the encounter or provider."""
     if (not isinstance(payload, dict) or payload.get('_ecw_response') or payload.get('dependents')
             or not _route_matches(body, payload, payer) or commercial.eligibility_errors(payload)):
@@ -93,13 +137,17 @@ def correction(body: dict, payload: dict, payer: dict) -> Correction | None:
     returned = payload.get('subscriber') or {}
     member = identity.normalized(returned.get('memberId'))
     same_member = bool(member and member == identity.normalized(sent.get('memberId')))
-    if not isinstance(returned.get('memberId'), str) or not member or not sent.get('memberId') or bool(body.get('dependent')) != bool(payload.get('dependent')):
+    if not isinstance(returned.get('memberId'), str) or not member or not sent.get('memberId'):
+        return None
+    if bool(body.get('dependent')) != bool(payload.get('dependent')):
+        if same_member and not stedi_payers.original_medicare_route({'stediId': body['payerId']}):
+            return _relationship_change(body, payload, payer)
         return None
     if not _person_matches(sent, returned, same_member):
         return None
     if body.get('dependent') and not _person_matches(body['dependent'], payload['dependent'], same_member):
         return None
-    if not same_member and stedi_payers.original_medicare_route({'stediId': body['payerId']}):
+    if not same_member and (not allow_member_change or stedi_payers.original_medicare_route({'stediId': body['payerId']})):
         return None
 
     corrected = deepcopy(body)
@@ -111,7 +159,7 @@ def correction(body: dict, payload: dict, payer: dict) -> Correction | None:
         target = corrected[role]
         person = commercial.payer_person(payload[role])
         name = (target.get('name') or {}).get('person') or {}
-        for key in ('firstName', 'lastName'):
+        for key in ('firstName', 'lastName', 'middleName'):
             if key in name:
                 _set(name, key, person.get(key), role + '.' + key, changes)
         if target.get('dateOfBirth'):
@@ -150,7 +198,7 @@ def confirms(change: Correction, payload: dict, payer: dict) -> bool:
         sent = commercial.payer_person(body[role])
         actual = commercial.payer_person(payload[role])
         if any(identity.normalized(sent[key]) != identity.normalized(actual[key])
-               for key in ('firstName', 'lastName') if sent.get(key)):
+               for key in ('firstName', 'lastName', 'middleName') if sent.get(key)):
             return False
         if sent.get('dateOfBirth') and identity.birth_date(sent['dateOfBirth']) != identity.birth_date(actual['dateOfBirth']):
             return False

@@ -5,7 +5,7 @@ from copy import deepcopy
 from types import ModuleType
 
 from app.insurance import stedi_correction
-from .commercial_previsit_correction import corrected_bodies, corrected_post, saved_correction
+from .commercial_previsit_correction import correct_service, corrected_bodies, corrected_post, saved_correction
 from app.api.routers.commercial_flow.commercial_previsit_requirements import check_cpt_authorization
 from app.api.routers.commercial_flow.commercial_previsit_tpa import check_administrator
 from app.insurance.stedi_benefits.linked import same_member_and_medical_plan as _same_member_and_medical_plan
@@ -86,10 +86,10 @@ async def submit_previsit_eligibility(api: ModuleType, *, payer: dict, provider:
             case['previsit_discovery'] = {'request_state': 'not_requested', 'recovery_requested': True}
             case = await api.run_in_threadpool(api._save, case, session, 'previsit-enrollment-required')
             return await api._start_previsit_recovery(case, session, provider, background_tasks)
-    single_policy = coverage.get('active_coverages') == 1 and not coverage.get('other_active_coverage')
+    selected = stedi_correction.selected_policy(coverage)
     correction = None
-    if single_policy and (not refresh_benefits or (case.get('previsit') or {}).get('correction')):
-        correction = await saved_correction(api, case, body, payer)
+    if selected and (not refresh_benefits or (case.get('previsit') or {}).get('correction')):
+        correction = await saved_correction(api, case, body, payer, coverage)
     case.pop('previsit_discovery', None)
     case.pop('previsit_cob', None)
     case["previsit"] = {"request_state": "pending"}
@@ -102,8 +102,9 @@ async def submit_previsit_eligibility(api: ModuleType, *, payer: dict, provider:
             if not correction:
                 response, payload, _ = await api._post_stedi_eligibility(
                     client, headers, body, basic_body)
-                if not response.is_error and single_policy:
-                    correction = stedi_correction.correction(body, payload, payer)
+                if not response.is_error and selected:
+                    correction = stedi_correction.correction(body, payload, payer,
+                        allow_member_change=stedi_correction.single_policy(coverage))
                     original = payload
             if correction:
                 response, payload = await corrected_post(api, client, headers, correction, payer,
@@ -165,8 +166,10 @@ async def submit_previsit_eligibility(api: ModuleType, *, payer: dict, provider:
             try:
                 async with api.httpx.AsyncClient(timeout=api.httpx.Timeout(30, connect=5)) as client:
                     extra_response, extra, _ = await api._post_stedi_eligibility(
-                        client, headers,
-                        next_body, next_basic)
+                        client, headers, next_body, next_basic)
+                    if selected:
+                        extra_response, extra = await correct_service(api, client, headers, next_body,
+                            extra_response, extra, payer, case, session, stc)
             except (api.httpx.HTTPError, ValueError):
                 if optional_medical_limits and stc == '30':
                     supplemental_note = 'General medical limit inquiry outcome is unknown; the office copay remains provisional.'
@@ -177,6 +180,7 @@ async def submit_previsit_eligibility(api: ModuleType, *, payer: dict, provider:
             normalized = (api.commercial.normalize_stedi_271(extra, stc, False,
                 service_date=inputs['service_date']) if isinstance(extra, dict) else {})
             if (extra_response.is_error or not isinstance(extra, dict)
+                    or str(extra.get('status') or '').upper() in {'ERROR', 'REJECTED', 'FAILED'}
                     or api.commercial.eligibility_errors(extra)
                     or not same_member_and_medical_plan(api, payload, extra)
                     or normalized.get('active') is not True

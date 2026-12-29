@@ -4,6 +4,7 @@ from __future__ import annotations
 from copy import deepcopy
 from types import ModuleType
 
+from app.insurance import stedi_correction
 from .commercial_previsit_correction import corrected_bodies, saved_correction
 from app.api.routers.commercial_flow.commercial_previsit_requirements import check_cpt_authorization
 from app.api.routers.commercial_flow.commercial_previsit_tpa import administrator_route, check_administrator
@@ -275,8 +276,8 @@ async def reuse_previsit_case(api: ModuleType, *, case: dict, result: dict,
                         and case.get('previsit_context')):
                     return api._previsit_result(case, session['practice_id'])
         change = None
-        if fresh and same_services and body and coverage.get('active_coverages') == 1 and not coverage.get('other_active_coverage'):
-            change = await saved_correction(api, case, body, payer or {'stediId': payer_id})
+        if fresh and same_services and body and stedi_correction.selected_policy(coverage):
+            change = await saved_correction(api, case, body, payer or {'stediId': payer_id}, coverage)
             if change and change.fingerprint != (saved.get('correction') or {}).get('request_sha256'):
                 return None
         if fresh and same_services:

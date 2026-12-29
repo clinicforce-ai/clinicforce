@@ -2,6 +2,7 @@
 from __future__ import annotations
 from app.api.routers import commercial_estimator as _api
 from app.insurance import cpt_policy
+from .commercial_previsit_correction import intake_coverage
 from app.api.routers.commercial_flow.commercial_previsit_saved import reuse_saved_eligibility
 from app.api.routers.commercial_flow.commercial_previsit_reuse import reuse_previsit_case, retain_saved_group_binding, support_saved_card_conflict, saved_visit_cases, saved_visit_review_date, telehealth_inquiry_coverage, telehealth_setting
 from app.api.routers.commercial_flow.commercial_previsit_submit import submit_previsit_eligibility
@@ -10,7 +11,7 @@ from app.api.routers.commercial_flow.commercial_previsit_appointment import load
 from app.api.routers.commercial_flow.commercial_previsit_service_scope import inquiry_service_types
 @_api.router.post("/appointments/previsit", description=(
     "On a booked Original Medicare visit with a malformed MBI rejected by CMS, exhausted empty recovery retains the insurance record and uses a zero check-in advance while coverage is unverified. A new eligibility check can resume the unsubmitted MBI lookup once enrollment is available. Verified in-network UHC Medicare Advantage specialist office benefits prefer expressly named specialist BY rows, with zero advance when QMB protection remains unresolved. Estimate a patient-bound eCW visit. A generic booked EMG visit automatically selects one editable provisional study-count and muscle-exam scenario using the LLM or bounded clinic-authorized fallback. NMCT booked insured estimates produce a numeric claim-first zero advance when no supported positive advance is available after terminal calculation. A signed BlueCard office visit with explicit same-plan family deductible applicability, zero copay, sourced specialist coinsurance and individual out-of-pocket cap can collect a refundable deposit from the resolved BCBSTX fee fallback. For eligible family-tier HSA Aetna Choice POS II office alternatives, compute the lowest priced suggested E/M coinsurance share after the met family deductible and apply the family medical out-of-pocket cap; collect it as a refundable advance after a visit-date response, or defer collection at $0 on prior-date evidence. Card OCR reads the uniquely newest dated document when timestamps order the returned current eCW insurance cards. When one complete UMR card is accompanied by partial scans without a unique newest document, reconcile their identifiers before the payer request. A payer-confirmed UMR Choice Plus office policy may use the clinic's current UHC Choice Plus roster and commercial CPT fees for the same provider, date and location; the card and payer must agree on the group and member. The returned specialist copay is a provisional advance subject to visit selection and collection guards. For a patient-bound NMCT BCBS Texas specialist office visit with a current clinic contract and no applicable copay, use the payer's EPO coinsurance after the remaining deductible; a scoped clinic fee reference supports only a refundable advance under approved policy. Exact patient-bound 2026 FEP Blue Focus diagnostic CPT 95908 or 95886 may use the published Preferred 30% after-deductible term when scoped Blue Choice PPO participation and matching payer diagnostic rows support it; BCBSTX fallback fees remain provisional. A single matched in-network office CPT may use a refundable full-deductible advance only when its clinic rate is entirely within sourced individual deductible and out-of-pocket remainders, with no other pricing issue and approved collection policy. For a confirmed eCW patient, card retrieval and OCR overlap the appointment read, but card comparison still finishes before a new Stedi request. Insurance checking opens 31 calendar days before the appointment in the practice timezone; later coverage start dates and staff holds can defer it. An existing saved visit can be re-read by its original service date after its start time; cancelled encounters remain excluded. Compatible saved payer evidence is reused without another "
-    "eligibility request. A patient-bound payer correction to a submitted field triggers one fresh Stedi inquiry. "
+    "eligibility request. A patient-bound correction triggers one fresh Stedi inquiry on any plan. Confirmed intake fields take precedence over eCW for the same patient and payer. The selected policy can be checked before coordination of benefits. "
     "Only a matching follow-up can supply benefits. A card-supplied group that matches a fresh, patient-bound saved payer "
     "response and member ID preserves that visit binding for reuse. A recent single discovery "
     "candidate with an address conflict can trigger "
@@ -401,8 +402,9 @@ async def previsit_estimate(value: _api.PrevisitInput, request: _api.Request, ba
             return await _api._begin_coverage_discovery(result, session, inputs, source, provider, background_tasks,
                 result['eligibility_failure']['detail'], refresh_benefits=value.refresh_benefits)
         return await incomplete_result()
+    intake_policy = intake_coverage(coverage, session, source)
     saved_result = None
-    if not setting:
+    if not setting and intake_policy == coverage:
         saved_result = await reuse_saved_eligibility(_api, result, session, inputs, source, coverage, prior_cases)
     if saved_result is not None:
         return saved_result
@@ -441,7 +443,7 @@ async def previsit_estimate(value: _api.PrevisitInput, request: _api.Request, ba
             refresh_benefits=value.refresh_benefits, payer_routes=payer_routes)
     payer_id = payer["stediId"]
     inquiry_coverage = (await telehealth_inquiry_coverage(_api, prior_cases, inputs, source,
-        original_token, payer_id, coverage)) if setting else coverage
+        original_token, payer_id, coverage)) if setting else intake_policy
     requested_stc = _api._payer_previsit_service_types(payer_id, inputs)
     if payer_id == 'QDTRP' or payer_id == 'KMQTZ' and uhc_ecw_check and requested_stc == ['98', '30']:
         # Use one service type per BCBSTX inquiry and for the independent UHC office check.
@@ -460,6 +462,8 @@ async def previsit_estimate(value: _api.PrevisitInput, request: _api.Request, ba
         return await incomplete_result()
     binding_data = {"coverage": coverage, "payer": payer_id,
         "provider": provider, "service_date": inputs["service_date"]}
+    if inquiry_coverage != coverage:
+        binding_data['inquiry_coverage'] = inquiry_coverage
     if setting:
         binding_data['telehealth'] = result['telehealth']
     binding = _api.hashlib.sha256(_api.json.dumps(binding_data, sort_keys=True).encode()).hexdigest()

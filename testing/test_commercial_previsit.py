@@ -791,7 +791,9 @@ PCP $0 Specialist $50''')])
         await self._flow((date.today() + timedelta(days=2)).isoformat())
 
     async def test_payer_surname_correction_uses_one_fresh_response(self):
-        await self._flow(date.today().isoformat(), payer_correction=True)
+        for multiple in (False, True):
+            with self.subTest(multiple=multiple):
+                await self._flow(date.today().isoformat(), payer_correction=True, two_coverages=multiple)
 
     async def test_refresh_rechecks_same_visit_and_keeps_pending_requests_single(self):
         await self._flow(date.today().isoformat(), refresh=True)

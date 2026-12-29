@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 from app.api.routers import commercial_estimator as _api
-from .commercial_previsit_correction import policy_changed
+from app.insurance import stedi_correction
+from .commercial_previsit_correction import corrected_post, policy_changed
 from app.api.routers.commercial_flow.commercial_recovery_saved import cigna_response_route, saved_cigna_followup
 
 
@@ -97,6 +98,9 @@ async def _accept_recovered_coverage(case: dict, session: dict, verified: dict, 
     discovery.update(request_state='complete', outcome='recovered', stage='complete', verified_coverage=coverage,
                      pricing_source=pricing_source, checked_at=_api._now(), reason_code='coverage_recovered', selection_error=None)
     result = _api.deepcopy(context['result'])
+    if discovery.get('identity_correction'):
+        result['identity_correction'] = discovery['identity_correction']
+        case['previsit']['correction'] = discovery['correction']
     result.pop('eligibility_failure', None); result.pop('eligibility_error', None)
     if discovery.get('identity_pathway') == 'card_eligibility_followup' and result.get('card_check'):
         card_check = result['card_check']
@@ -264,6 +268,22 @@ async def _recheck_discovery_candidate(case: dict, session: dict, provider: dict
             submitted = True
             response, verified, _ = await _api._post_stedi_eligibility(
                 client, headers, body, basic_body)
+            if not response.is_error and not inquiry_only and stedi_correction.selected_policy(coverage):
+                change = stedi_correction.correction(body, verified, payer,
+                    allow_member_change=stedi_correction.single_policy(coverage) and source.get('active_coverages') == 1)
+                if change:
+                    if any(row['fingerprint'] == change.fingerprint for row in attempts):
+                        discovery.update(request_state='complete', outcome='review_needed', reason_code='duplicate_inquiry_skipped')
+                        case.update(await _api.run_in_threadpool(_api._save, case, session, 'stedi-discovery-duplicate'))
+                        return
+                    request_key = await _api.run_in_threadpool(_api.object_store.put_staff_document, session['practice_id'], case['id'],
+                        'recovery-eligibility-request.json', _api.json.dumps(change.body).encode(), 'application/json')
+                    attempts.append({'fingerprint': change.fingerprint, 'request_object_key': request_key})
+                    response, verified = await corrected_post(_api, client, headers, change, payer,
+                        case, session, None, verified, journal='previsit_discovery')
+                    discovery = case['previsit_discovery']
+                    if discovery.get('identity_correction'):
+                        coverage = {**coverage, **(_api.stedi_discovery.candidate_identity(verified, inputs) or {})}
         if not isinstance(verified, dict):
             raise ValueError('Invalid eligibility response')
         saved_bytes = _api.json.dumps(verified).encode()

@@ -5,7 +5,7 @@ from copy import deepcopy
 from app.insurance import commercial, identity, stedi_correction
 
 
-async def saved_correction(api, case: dict, body: dict, payer: dict) -> stedi_correction.Correction | None:
+async def saved_correction(api, case: dict, body: dict, payer: dict, coverage: dict) -> stedi_correction.Correction | None:
     """Use the original visit slot and the checksum-verified response as the source."""
     saved = case.get('previsit') or {}
     if (saved.get('request_state') != 'complete' or saved.get('benefit_source') == 'eCW saved eligibility'
@@ -16,7 +16,7 @@ async def saved_correction(api, case: dict, body: dict, payer: dict) -> stedi_co
             case['previsit_raw_object_key'], case['previsit_raw_sha256'])
     except Exception:
         return None
-    return stedi_correction.correction(body, payload, payer)
+    return stedi_correction.correction(body, payload, payer, allow_member_change=stedi_correction.single_policy(coverage))
 
 
 def corrected_bodies(change: stedi_correction.Correction) -> tuple[dict, dict]:
@@ -31,7 +31,7 @@ def corrected_bodies(change: stedi_correction.Correction) -> tuple[dict, dict]:
 
 async def corrected_post(api, client, headers: dict, change: stedi_correction.Correction,
                          payer: dict, case: dict, session: dict, result: dict | None, original: dict | None,
-                         *, journal: str = 'previsit'):
+                         *, journal: str = 'previsit', service: str | None = None):
     """Reserve the corrected request before sending it and keep both receipts distinct."""
     evidence = {'fields': list(change.fields), 'request_sha256': change.fingerprint}
     if original is not None:
@@ -42,7 +42,10 @@ async def corrected_post(api, client, headers: dict, change: stedi_correction.Co
     else:
         evidence.update(source_object_key=case['previsit_raw_object_key'],
                         source_sha256=case['previsit_raw_sha256'])
-    case[journal]['correction'] = evidence
+    if service:
+        case[journal].setdefault('service_corrections', {})[service] = evidence
+    else:
+        case[journal]['correction'] = evidence
     reserved = await api.run_in_threadpool(api._save, case, session, f'{journal}-stedi-correction-pending')
     case.update(reserved)
     response = await client.post(api.STEDI_URL, headers=headers, json=change.body)
@@ -51,11 +54,24 @@ async def corrected_post(api, client, headers: dict, change: stedi_correction.Co
         if isinstance(payload, dict) and not commercial.eligibility_errors(payload):
             payload = {**payload, 'status': 'REJECTED'}
         return response, payload
+    if service:
+        return response, payload
     if result is None:
         result = case[journal]
     result['identity_correction'] = {'source': 'Stedi', 'fields': list(change.fields),
                                      'request_sha256': change.fingerprint}
     return response, payload
+
+
+async def correct_service(api, client, headers, body, response, payload, payer, case, session, service,
+                          *, journal='previsit'):
+    """A service-specific correction must still pass the calling workflow's primary-policy checks."""
+    if response.is_error:
+        return response, payload
+    change = stedi_correction.correction(body, payload, payer, allow_member_change=False)
+    if not change:
+        return response, payload
+    return await corrected_post(api, client, headers, change, payer, case, session, None, payload, journal=journal, service=service)
 
 
 def corrected_coverage(coverage: dict, result: dict, payload: dict) -> dict:
@@ -80,3 +96,34 @@ def policy_changed(recorded: dict, discovered: dict) -> bool:
         if discovered.get(key) and normalize(recorded.get(key)) != normalize(discovered[key]):
             return True
     return (recorded.get('relationship') in ('18', 'self')) != (discovered.get('relationship') in ('18', 'self'))
+
+
+def intake_coverage(coverage: dict, session: dict, source: dict) -> dict:
+    """Use policy fields from the patient's confirmed intake on the selected payer route."""
+    intake = session.get('intake') or {}
+    fields, patient = intake.get('fields') or {}, intake.get('patient') or {}
+    if (not stedi_correction.single_policy(coverage) or not coverage.get('coverage_id')
+            or not patient.get('ecw_patient_id') or str(patient['ecw_patient_id']) != str(coverage.get('patient_id'))
+            or not patient.get('birth_date') or identity.birth_date(patient['birth_date']) != identity.birth_date(coverage.get('patient_birth_date'))):
+        return coverage
+    if not fields.get('payer') or identity.normalized(fields['payer']) != identity.normalized(source.get('payer')):
+        return coverage
+    if not all(identity.normalized(patient.get(key)) and identity.normalized(patient[key]) == identity.normalized(coverage.get(target))
+               for key, target in [('given_name', 'patient_first'), ('family_name', 'patient_last')]):
+        return coverage
+    updated = dict(coverage)
+    for key in ('member_id', 'group_number', 'plan_number'):
+        value = fields.get(key)
+        if isinstance(value, str) and identity.normalized(value) not in ('', 'unknown') and identity.normalized(value) != identity.normalized(coverage.get(key)):
+            updated[key] = value.strip()
+    name = str(fields.get('subscriber_name') or '').split()
+    birth = identity.birth_date(fields.get('subscriber_birth_date'))
+    if len(name) >= 2 and birth and birth == identity.birth_date(coverage.get('subscriber_birth_date')):
+        first, last = name[0], ' '.join(name[1:])
+        if (identity.normalized(first) == identity.normalized(coverage.get('subscriber_first'))
+                or identity.normalized(last) == identity.normalized(coverage.get('subscriber_last'))):
+            if identity.normalized(first) != identity.normalized(coverage.get('subscriber_first')):
+                updated['subscriber_first'] = first
+            if identity.normalized(last) != identity.normalized(coverage.get('subscriber_last')):
+                updated['subscriber_last'] = last
+    return updated
