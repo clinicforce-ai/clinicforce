@@ -219,3 +219,24 @@ def test_fixed_copay_when_either_household_cap_covers_it(monkeypatch, family_cap
         place_of_service='11', service_date='2026-12-27')
     assert result["amount_cents"] == expected
     assert terms["oop_remaining_cents"] is None
+
+
+@pytest.mark.parametrize("status,echo,remaining,expected", [
+    ("not_qmb", None, 100000, 1500), ("not_qmb", False, 100000, None),
+    ("not_qmb", None, 0, None), ("unconfirmed", None, 100000, None),
+    ("qmb", None, 100000, None),
+])
+def test_specialist_copay_with_dated_hets_protection(monkeypatch, status, echo, remaining, expected):
+    match, benefits, price, services = office_case()
+    benefits.update(plan_details={"names": ["Medicare Advantage PPO"]}, service_date_matches=echo,
+                    oop_remaining_cents=remaining, coverage_evidence={"status": "ACTIVE", "start": "2026-01-01"})
+    terms = price["lines"][0]["benefits"]
+    terms.update(service_date_matches=echo, oop_remaining_cents=remaining, copay_period="DAY")
+    terms["reported_options"][0].update(service_type_code="BY", network="IN_AND_OUT_OF_NETWORK", time_period="DAY")
+    monkeypatch.setattr(prebooking_collection, "configured_policy", lambda *_: {})
+    result = prebooking_collection._prospective_collection(
+        network_participation.NMCT_PRACTICE_ID, "EXAMPLE", benefits, match, price, services,
+        {"source": "clinic_library_contract"}, False, place_of_service="11", service_date="2026-12-27",
+        billing_protection={"status": status, "identity_binding": match["binding"], "service_date": "2026-12-27",
+                            "reference": "test", "verified_at": "2026-12-27T00:00:00Z"})
+    assert result["amount_cents"] == expected

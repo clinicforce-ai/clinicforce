@@ -4,6 +4,7 @@ import {
   getPrebookingRecovery,
   prebookingPhases,
   type PrebookingPhase,
+  type CopayPreview,
 } from '../../services/api/prebooking-eligibility'
 
 const MAX_WAIT_MS = 15 * 60 * 1000
@@ -28,6 +29,7 @@ export function usePrebookingRecovery<T>(
   onProgress?: (phase: PrebookingPhase) => void,
 ) {
   const [failure, setFailure] = useState<{ id: string; message: string } | null>(null)
+  const [preview, setPreview] = useState<{ id: string; copay: CopayPreview }>()
   const [retryCount, setRetryCount] = useState(0)
 
   useEffect(() => {
@@ -51,6 +53,11 @@ export function usePrebookingRecovery<T>(
         const record = await getPrebookingRecovery<T>(id, portal)
         if (!active) return
         failedReads = 0
+        setPreview(
+          record.state === 'running' && record.copay_preview
+            ? { id, copay: record.copay_preview }
+            : undefined,
+        )
         if (record.phase && record.phase in prebookingPhases) onProgress?.(record.phase)
         if (record.state === 'complete') {
           if (record.result) onResult(record.result)
@@ -81,6 +88,7 @@ export function usePrebookingRecovery<T>(
   }, [jobId, onResult, portal, onProgress, retryCount])
 
   return {
+    copay: preview?.id === jobId ? preview?.copay : undefined,
     error: failure?.id === jobId ? failure?.message : undefined,
     retry: () => {
       setFailure(null)

@@ -195,7 +195,9 @@ def defer(job: dict, result: dict, *, allow_restart: bool = False) -> bool:
 
 def read(job_id: str, owner: str, portal: bool, practice: str | None = None) -> dict | None:
     with patient_store._connection() as db:
-        return db.execute("""SELECT state,result,checkpoint->>'phase' AS phase FROM prebooking_recovery_jobs
+        return db.execute("""SELECT state,result,checkpoint->>'phase' AS phase,
+            CASE WHEN state='running' AND NOT portal THEN checkpoint->'copay_preview' END AS copay_preview
+            FROM prebooking_recovery_jobs
             WHERE id=%s AND owner_id=%s AND portal=%s AND (%s::text IS NULL OR practice_id=%s) AND expires_at>now()""",
             (job_id, owner, portal, practice, practice)).fetchone()
 

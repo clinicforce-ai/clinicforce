@@ -453,8 +453,7 @@ export default function StaffPrebookingScreen({
       {recoveryPending && (
         <PrebookingRecoveryStatus
           phase={phase}
-          error={recovery.error}
-          retry={recovery.retry}
+          {...recovery}
           onClose={() => {
             clearResult()
             setError('Review Stedi activity before starting another check for this patient.')

@@ -34,21 +34,23 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
     execution = prebooking_runtime.current.get()
     saved = execution.checkpoint if execution else {}
     binding = prebooking_evidence.checkpoint_binding(practice_id, details, context, payer, provider, service_date, lines, payload)
-    prior = saved.get("evidence")
     if prebooking_evidence.checkpoint_matches(saved, binding, payload):
-        payload = prior
+        payload = saved["evidence"]
         check_ids.extend(receipt for receipt in saved.get("check_ids", []) if receipt not in check_ids)
         uncertain = uncertain or saved.get("uncertain", False)
     else:
         saved = {}
+        if not uncertain and context:
+            payload = await prebooking_protection_recovery.bind_retained_protection(
+                client, payload, details, context, service_date, inquiry_date, check_ids)
     registered = saved.get("registered") or ecw_policy or {}
     if execution:
         execution.role = "insurance_researcher"
         execution.transaction_states.update(saved.get("transaction_states") or {})
         execution.financial_cross_review_done = bool(saved.get("financial_cross_review_done"))
         execution.financial_proposal = saved.get("financial_proposal")
-    if saved.get("verified_diagnoses_by_code"):
-        details["verified_diagnoses_by_code"] = saved["verified_diagnoses_by_code"]
+    if diagnoses := saved.get("verified_diagnoses_by_code"):
+        details["verified_diagnoses_by_code"] = diagnoses
     current, evidence = await prebooking_runtime.required("calculate_collection", lambda: price(payload)), payload
     coordination, secondary_contact, recovered_categories = saved.get("coordination") or {}, saved.get("secondary_contact"), set(saved.get("recovered_categories", []))
     diagnostic_facts, coordination_checked = {}, bool(saved.get("coordination_checked"))
@@ -64,7 +66,6 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
     research_topics_attempted, accepted_arrival = set(saved.get("research_topics_attempted", [])), None
     requested_evidence, review_round = saved.get("requested_financial_evidence"), saved.get("financial_review_round", 0)
     def argument(name, default=None):
-        execution = prebooking_runtime.current.get()
         return execution.arguments.get(name, default) if execution else default
     def observe_reply(reply, tool, category=None):
         nonlocal evidence
@@ -80,9 +81,7 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
             gaps.add("service_coverage")
         return gaps
     def complete() -> dict | None:
-        if current and prebooking_benefit_review.supported_collection(current) and not unresolved_scope():
-            return current
-        return None
+        return current if current and prebooking_benefit_review.supported_collection(current) and not unresolved_scope() else None
     def arrival_decision():
         if provisional or uncertain or execution and "uncertain" in execution.transaction_states.values():
             return None
@@ -448,7 +447,8 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
         attempts=saved.get("attempts") or {}, scopes={tuple(scope) for scope in saved.get("scopes", []) if scope[0] != "research_public_rates"})
     async def checkpoint():
         if execution:
-            await execution.save_checkpoint({"evidence": evidence, "check_ids": check_ids, **binding,
+            preview = prebooking_benefit_review.copay_preview(current, arrival_decision())
+            await execution.save_checkpoint({"copay_preview": preview, "evidence": evidence, "check_ids": check_ids, **binding,
                 "registered": registered, "uncertain": uncertain, "plan_identity": plan_identity,
                 "verified_diagnoses_by_code": details.get("verified_diagnoses_by_code") or {},
                 "transaction_states": execution.transaction_states,
@@ -489,6 +489,7 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
             research_topics_attempted, cpt_attempts, category_attempts, details, gaps_now(), documents)
     if not stop():
         prebooking_progress.publish("recovering_eligibility")
+        await checkpoint()
     await recovery.run(available, facts, stop=stop, revision=revision, checkpoint=checkpoint, report=lambda name, result: {
         **facts(), "outcome": "evidence_reconciled" if stop() else
         "evidence_updated" if result is not None else "gaps_remain"})

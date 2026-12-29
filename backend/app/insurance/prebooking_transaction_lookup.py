@@ -7,6 +7,7 @@ import re
 import httpx
 
 from app.insurance import identity
+from app.insurance.prebooking_office_receipts import corroborated_office_receipt as _corroborated_office_receipt, reconcile_office_scopes
 from app.insurance.stedi_request_scope import same_request
 
 ROOT = 'https://manager.us.stedi.com/2024-04-01/eligibility-manager/eligibility-checks'
@@ -136,7 +137,7 @@ def _planned_request(original: dict, expected: dict, planned: dict) -> dict | No
     return scoped
 
 
-async def retained_exact(client, body: dict, *, day: str, aliases: dict | None = None, planned_visit: dict | None = None, general_matches: list[dict] | None = None) -> list[dict] | None:
+async def retained_exact(client, body: dict, *, day: str, aliases: dict | None = None, planned_visit: dict | None = None, general_matches: list[dict] | None = None, office_matches: list[dict] | None = None) -> list[dict] | None:
     """Read all exact, same-day original request-bound receipts without submitting.
 
     None means history was incomplete; an empty list means no exact receipt.
@@ -187,66 +188,16 @@ async def retained_exact(client, body: dict, *, day: str, aliases: dict | None =
                     if not _corroborated_office_receipt(original_scope, bound, day):
                         continue
                 if exact:
-                    matched.append(bound)
+                    services = original_scope['encounter'].get('services') or []
+                    if office_matches is not None and [row['value'] for row in services] == ['98']:
+                        office_matches.append(bound)
+                    else:
+                        matched.append(bound)
                 if general:
                     general_matches.append(bound)
             return matched
     except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError):
         return None
-
-
-def _matching_address(submitted: dict, returned: dict) -> bool:
-    if not isinstance(submitted, dict) or not isinstance(returned, dict):
-        return False
-    for field, value in submitted.items():
-        left, right = identity.normalized(value), identity.normalized(returned.get(field))
-        if (field == 'postalCode' and left.isdigit() and right.isdigit()
-                and {len(left), len(right)} == {5, 9}):
-            left, right = left[:5], right[:5]
-        if left != right:
-            return False
-    return True
-
-
-def _corroborated_office_receipt(original: dict, payload: dict, day: str) -> bool:
-    """A scoped 98 reply must itself establish general medical eligibility."""
-    from app.insurance import commercial, prebooking
-
-    subscriber = original['subscriber']
-    returned = payload.get('subscriber') or {}
-    name = (subscriber.get('name') or {}).get('person') or {}
-    details = {'member_id': subscriber.get('memberId'), 'birth_date': identity.birth_date(subscriber.get('dateOfBirth')),
-               'given_name': name.get('firstName'), 'family_name': name.get('lastName'), 'relationship': 'self'}
-    for field in ('subscriber', 'dependent'):
-        prior = ((original.get(field) or {}).get('name') or {}).get('person') or {}
-        current = ((payload.get(field) or {}).get('name') or {}).get('person') or {}
-        if prior.get('middleName') and identity.normalized(prior['middleName']) != identity.normalized(current.get('middleName')):
-            return False
-    group = (subscriber.get('additionalInformation') or {}).get('groupNumber')
-    if group and identity.normalized(group) != identity.normalized(commercial.plan_details(payload).get('group_number')):
-        return False
-    if dependent := original.get('dependent'):
-        person = (dependent.get('name') or {}).get('person') or {}
-        details.update(relationship='dependent', subscriber_given_name=details['given_name'],
-                       subscriber_family_name=details['family_name'], subscriber_birth_date=details['birth_date'],
-                       given_name=person.get('firstName'), family_name=person.get('lastName'),
-                       birth_date=identity.birth_date(dependent.get('dateOfBirth')))
-    if (not details['birth_date'] or bool(payload.get('dependent')) != bool(original.get('dependent'))
-            or not prebooking.matches_identity(payload, details)
-            or 'gender' in subscriber and subscriber['gender'] != returned.get('gender')):
-        return False
-    if 'address' in subscriber and not _matching_address(subscriber['address'], returned.get('address')):
-        # The payer can return a newer street address for the same subscriber.
-        # Preserve the difference, but do not cross states or infer plan scope.
-        address = subscriber['address']
-        current = returned.get('address')
-        if (not isinstance(address, dict) or not isinstance(current, dict)
-                or not address.get('state') or identity.normalized(address['state']) != identity.normalized(current.get('state'))
-                or not address.get('city') or identity.normalized(address['city']) != identity.normalized(current.get('city'))
-                or not subscriber.get('gender') or not address.get('addressLine1') or not current.get('addressLine1')):
-            return False
-        payload['_prebooking_registration_address_changed'] = True
-    return prebooking.evaluate(payload, details, day)['status'] in {'active_today', 'inactive_today'}
 
 
 async def _retained_requests(reader, member: str, provider: str, day: str):
@@ -426,23 +377,35 @@ async def retained_hets_visit(client, details: dict, payer: dict, provider: dict
     day = inquiry_date or prebooking_bootstrap.today()
     aliases = {identifier: identity.normalized(payer['stediId']) for identifier in prebooking_requirements.route_ids(payer)}
     general_matches = []
+    office_matches = [] if planned.get("office_only") else None
     try:
         matches = await asyncio.wait_for(retained_exact(client, body, day=day, aliases=aliases, planned_visit=planned,
-            general_matches=general_matches), min(15, execution.seconds_left() - 10))
+            general_matches=general_matches, office_matches=office_matches), min(15, execution.seconds_left() - 10))
     except TimeoutError:
         return None
     if matches is None:
         return None
     booked = _bound_reply(matches, body, details, payer, planned_visit=planned)
     general = _bound_reply(general_matches, body, details, payer, bind_provider=True)
-    for candidate in (booked, general):
+    office = _bound_reply(office_matches, body, details, payer, planned_visit=planned) if office_matches else None
+    for candidate in (booked, general, office):
         if candidate and candidate.get('outcome') == 'retained_receipt_conflict':
             return candidate
+    if booked and office:
+        booked = reconcile_office_scopes(booked, office, details, day)
+        if booked is None:
+            return conflict_reply(matches + office_matches)
+    elif office:
+        booked = office
     if booked and general:
         statuses = {prebooking.evaluate(reply['payload'], details, day)['status'] for reply in (booked, general)}
         if statuses >= {'active_today', 'inactive_today'}:
             return conflict_reply(matches + general_matches)
-        booked['receipt_ids'] = list(dict.fromkeys([item['id'] for item in matches + general_matches]))
+        booked['receipt_ids'] = list(dict.fromkeys([*(booked.get('receipt_ids') or []),
+                                                  *(item['id'] for item in matches + general_matches)]))
+    if booked and planned.get("office_only"):
+        # This date comes from the original request, not a fabricated 271 echo.
+        booked["payload"] = {**booked["payload"], "_prebooking_verified_office_request_date": day}
     return booked or general
 
 

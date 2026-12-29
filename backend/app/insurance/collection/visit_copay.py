@@ -6,7 +6,7 @@ import re
 from app.insurance import insurance_product, nmct_visit_policy
 from app.insurance.benefit_review import selected_service_blocker
 from app.insurance.collection.requirements import requirement_blocker
-from app.insurance.identity import patient_benefits_bound
+from app.insurance.identity import patient_benefits_bound, patient_plan_applies
 from app.insurance.provider_specialty import office_role
 from app.insurance.network_participation import verified_in_network
 
@@ -61,7 +61,9 @@ def quote(result: dict, review: dict | None = None, *, clinic_visit_rule: bool =
                 or result.get('eligibility_request_state') != 'complete'))
             or prospective and (result.get('service_selection_status') != 'confirmed'
                 or len(lines) != 1 or not clinic_visit_rule and not (result.get('collection_policy') or {}).get('approved_at')
-                or benefits.get('service_date_matches') is not True)
+                or not patient_plan_applies(benefits, identity, day)
+                   and not (clinic_visit_rule and benefits.get('verified_office_request_date') == day
+                            and benefits.get('service_date_matches') is None))
             or prospective and pos != '11'
             or (result.get('billing_note') or {}).get('kind') == 'no_collection'
             or result.get('eligibility_failure')
@@ -85,7 +87,7 @@ def quote(result: dict, review: dict | None = None, *, clinic_visit_rule: bool =
             or prospective and benefits.get('separate_copay_limit')
             or card.get('conflicts') or card.get('status') in {'conflict', 'mismatch', 'multiple_cards'}
             or card.get('independent_ecw_check') or result.get('refresh_requires_selection')
-            or prospective and (result.get('agreement_exclusion') or price.get('service_issues'))
+            or prospective and (result.get('agreement_exclusion') or not clinic_visit_rule and price.get('service_issues'))
             or (result.get('recovery') or {}).get('reason_code') in {'multiple_active_policies', 'same_policy_evidence_conflict'}
             or selected_service_blocker(benefits.get('network_status') or 'unknown', identity, lines)
             or prospective and (requirement_blocker(result) or benefits.get('source_errors')
@@ -133,7 +135,8 @@ def quote(result: dict, review: dict | None = None, *, clinic_visit_rule: bool =
         if specialist:
             periods = periods | {'', None}
         applicable = [row for row in rows if row.get('kind') == 'copay'
-                      and row.get('network') in {'IN_NETWORK', 'Y'}
+                      and (row.get('network') in {'IN_NETWORK', 'Y'} or prospective and clinic_visit_rule
+                           and row in selected and row.get('network') in {'IN_AND_OUT_OF_NETWORK', 'W'})
                       and (row.get('coverage_level') in {'INDIVIDUAL', 'IND', 'EMPLOYEE_ONLY'}
                            or row in specialist and row.get('coverage_level') == 'FAMILY')
                       and row.get('time_period') in periods
