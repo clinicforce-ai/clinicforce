@@ -258,8 +258,8 @@ export function deriveCommercialEstimateView({
       patientBenefitsBound &&
       payerEvidenceSafe &&
       financialSourceValid) ||
-    guidance?.basis === 'claim_after_service' ||
-    guidance?.basis === 'payer_reported_copay' ||
+    (guidance?.basis === 'visit_copay_advance' && guidance.visit_copay_evidence != null) ||
+    ['claim_after_service', 'payer_reported_copay'].includes(guidance?.basis || '') ||
     (guidance?.basis === 'ecw_billing_note' &&
       (guidance.amount_cents === 0 || benefits?.active !== true))
   const requirementIssue = !cash ? selectedRequirementIssue(result) : null

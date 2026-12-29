@@ -125,9 +125,11 @@ def build(result: dict, review: dict | None = None) -> dict:
     collect = guidance.get('amount_cents')
     if type(collect) is not int or collect < 0:
         collect = None
-    if guidance.get('basis') == visit_copay.BASIS:
+    # Revalidate the copay against its own source, independently of the CPT total.
+    visit_advance = guidance.get('basis') == visit_copay.BASIS
+    if visit_advance:
         decision = visit_copay.quote(result, review)
-        if integrity_error or not decision or decision != guidance.get('visit_copay_evidence') or collect != decision['amount_cents']:
+        if not decision or decision != guidance.get('visit_copay_evidence') or collect != decision['amount_cents']:
             collect = None
             integrity_error = 'collection_amount_mismatch'
     selected_copay = (multiple_policy_copay_quote(result, review)
@@ -241,7 +243,7 @@ def build(result: dict, review: dict | None = None) -> dict:
         and not benefits.get('source_errors') and not (office_line.get('benefits') or {}).get('source_errors')
         and selected_service_blocker(benefits.get('network_status') or 'unknown', identity, [office_line]) is None
         and not participation_conflict(benefits))
-    if (unsupported_insurance or requirement_blocker(result) is not None) and collect is not None and not clinic_zero_instruction and not office_only_collection and not stedi_office_copay and not multiple_policy_copay and not medicare_advance and not dbs_advance and not assumed_advance and not verified_office_advance and not aetna_assumed_advance and not hsa_advance:
+    if not visit_advance and (unsupported_insurance or requirement_blocker(result) is not None) and collect is not None and not clinic_zero_instruction and not office_only_collection and not stedi_office_copay and not multiple_policy_copay and not medicare_advance and not dbs_advance and not assumed_advance and not verified_office_advance and not aetna_assumed_advance and not hsa_advance:
         collect = None
     office = [line for line in lines if str(line.get('code') or '').isdigit() and
               (99202 <= int(line['code']) <= 99205 or 99212 <= int(line['code']) <= 99215)]
@@ -250,7 +252,7 @@ def build(result: dict, review: dict | None = None) -> dict:
     out_of_network_office_copay = verified_out_of_network(benefits) and guidance.get('basis') == 'office_copay'
     proxy_advance = (verified_out_of_network(benefits) and guidance.get('basis') == 'bcbstx_proxy_advance'
                      and (result.get('fee_proxy_estimate') or {}).get('basis') == 'bcbstx_fee_proxy')
-    if (not cash and collect is not None and collect > 0 and not verified_in_network(benefits)
+    if (not visit_advance and not cash and collect is not None and collect > 0 and not verified_in_network(benefits)
             and not independent_office_copay and not out_of_network_share
             and not out_of_network_office_copay and not proxy_advance
             and not original_medicare_share
