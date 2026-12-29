@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from copy import deepcopy
 from types import ModuleType
+
+from .commercial_previsit_correction import corrected_bodies, saved_correction
 from app.api.routers.commercial_flow.commercial_previsit_requirements import check_cpt_authorization
 from app.api.routers.commercial_flow.commercial_previsit_tpa import administrator_route, check_administrator
 
@@ -222,11 +224,13 @@ async def reuse_previsit_case(api: ModuleType, *, case: dict, result: dict,
                               coverage: dict, provider: dict, background_tasks,
                               requested_stc: list[str], payer_id: str,
                               refresh_benefits: bool, api_key: str | None = None,
-                              body: dict | None = None, basic_body: dict | None = None) -> dict | None:
+                              body: dict | None = None, basic_body: dict | None = None, payer: dict | None = None) -> dict | None:
     """Return an existing or held case result when another request is unsafe."""
     saved = case.get("previsit") or {}
     if case.get('previsit_discovery', {}).get('request_state') in {'pending', 'indeterminate'}:
         return await api._start_previsit_recovery(case, session, provider, background_tasks)
+    if not refresh_benefits and saved.get('request_state') == 'rejected' and saved.get('correction') and case.get('previsit_context'):
+        return api._previsit_result(case, session['practice_id'])
     if not refresh_benefits and saved.get('request_state') == 'partial' and case.get('previsit_context'):
         return api._previsit_result(case, session['practice_id'])
     if saved.get('request_state') == 'indeterminate' and case.get('previsit_context'):
@@ -270,7 +274,16 @@ async def reuse_previsit_case(api: ModuleType, *, case: dict, result: dict,
                         and dates.get('start') and (dates.get('end') or dates['start']) < today
                         and case.get('previsit_context')):
                     return api._previsit_result(case, session['practice_id'])
+        change = None
+        if fresh and same_services and body and coverage.get('active_coverages') == 1 and not coverage.get('other_active_coverage'):
+            change = await saved_correction(api, case, body, payer or {'stediId': payer_id})
+            if change and change.fingerprint != (saved.get('correction') or {}).get('request_sha256'):
+                return None
         if fresh and same_services:
+            prior = (case.get('previsit_context') or {}).get('result') or {}
+            if (prior.get('identity_correction') and saved.get('correction')
+                    and prior['identity_correction'].get('request_sha256') == saved['correction'].get('request_sha256')):
+                result['identity_correction'] = prior['identity_correction']
             result["checked_at"] = saved.get("checked_at")
             result["benefits"] = dict(saved.get("benefits") or {})
             payload = None
@@ -281,8 +294,13 @@ async def reuse_previsit_case(api: ModuleType, *, case: dict, result: dict,
                     payload = api.json.loads(raw)
                 except Exception:
                     payload = None
+            if (payload and saved.get('correction')
+                    and api.hashlib.sha256(raw).hexdigest() != case.get('previsit_raw_sha256')):
+                payload = None
             if (payload and api_key and body and basic_body and not administrator_state
                     and not payload.get('_administrator_route') and administrator_route(payload)):
+                if change:
+                    body, basic_body = corrected_bodies(change)
                 linked, administrator_state = await check_administrator(api, primary=payload,
                     coverage=coverage, inputs=inputs, body=body, basic_body=basic_body,
                     api_key=api_key, case=case, session=session)

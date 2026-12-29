@@ -10,7 +10,7 @@ from typing import Callable
 import httpx
 from fastapi.concurrency import run_in_threadpool
 
-from app.insurance import prebooking_runtime, prebooking_transactions, prebooking_transaction_lookup, prebooking_patient_route
+from app.insurance import prebooking_runtime, prebooking_transaction_lookup, prebooking_patient_route
 from app.core import clinic_store
 from app.logs.collection_audit import collection_event
 from app.insurance import (commercial, identity, prebooking, prebooking_271, prebooking_agent,
@@ -62,12 +62,10 @@ async def check(client, details: dict, payer: dict, provider: dict, inquiry_date
     for attempt in range(2 if retry else 1):
         start = monotonic()
         try:
-            reply = await prebooking_transactions.recorded("eligibility", body, lambda:
-                prebooking_transaction_lookup.retained_or_submit(client, body, details, payer, inquiry_date,
-                    enabled=retained_lookup, targeted=category != "30" or bool(procedure), preloaded=retained_reply),
-                retry_number=attempt + 2 if after_credential_refresh else attempt,
-                reconcile=lambda reserved_at: prebooking_transaction_lookup.reconcile(client, body, reserved_at=reserved_at,
-                    aliases={identifier: identity.normalized(payer["stediId"]) for identifier in prebooking_requirements.route_ids(payer)}))
+            reply = await prebooking_transaction_lookup.check_eligibility(
+                client, body, details, payer, inquiry_date, enabled=retained_lookup,
+                targeted=category != "30" or bool(procedure), preloaded=retained_reply,
+                retry_number=attempt + 2 if after_credential_refresh else attempt)
         except (httpx.HTTPError, ValueError, TypeError):
             reply = {"outcome": "unavailable"}
         track_check(ids, reply)
@@ -126,7 +124,7 @@ async def check(client, details: dict, payer: dict, provider: dict, inquiry_date
             collection_event("prebooking_payer_rejection", stage="eligibility", source="stedi",
                              outcome="payer_rejected", status=f"aaa_{code}",
                              reason_code=failure_kind(reply))
-        if attempt or not retry or not _retryable(reply):
+        if attempt or not retry or reply.get("_corrected_request") or not _retryable(reply):
             return reply
         await asyncio.sleep(0.5)
 
@@ -145,7 +143,9 @@ async def general_check(client, details: dict, payer: dict, rendering_npi: str |
     provider = {"npi": npi, **(provider_fields or {})}
     if details.get("remote_pos"):
         provider["prebooking_pos"] = details["remote_pos"]
-    if prior := prebooking_patient_route.consume_prior(details, payer, provider, inquiry_date):
+    if details.get('_fresh_payer_identity'):
+        retained_lookup = False
+    if retained_lookup and (prior := prebooking_patient_route.consume_prior(details, payer, provider, inquiry_date)):
         track_check(ids, prior)
         return provider, prior
     if retained_lookup and (booked := await prebooking_transaction_lookup.retained_hets_visit(client, details, payer, provider, inquiry_date)):
@@ -330,10 +330,8 @@ async def recover(client, details: dict, trial_details: dict, payer: dict, provi
                     "ecw_multiple_policies": bool(current.get("multiple")), "deposit_protected": bool(current.get("multiple"))}
         if proposed.get("relationship") != "dependent" and all(proposed.get(key) for key in ("given_name", "family_name", "birth_date")):
             chart_demographics.update(proposed, _recovered_ecw_policy=current)
-        confirmed = await confirm_candidate(proposed, payer, chart_replacement=True)
-        if confirmed:
-            confirmed[0]["_recovered_ecw_policy"] = current
-        return confirmed
+        proposed["_recovered_ecw_policy"] = current
+        return await confirm_candidate(proposed, payer, chart_replacement=True)
 
     async def demographic_eligibility():
         proposed = {**chart_demographics, "member_id": ""}

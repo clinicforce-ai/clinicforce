@@ -139,7 +139,8 @@ async def discover(practice: str, details: dict, payer: dict, day: str, *, confi
             # The exact payer-bound person's registration may mislabel the subscriber.
             # Preserve true identity conflicts and validate the payer relationship with the new 271.
             registered = [item for item in registered
-                          if not prebooking_identity.registration_role_difference(local.details, item)]
+                          if not prebooking_identity.registration_role_difference(local.details, item)
+                          and not prebooking_identity.registration_mismatch(local.details, item, details)]
         verified = [item for item in ((local.details if local else None), *registered, card) if item]
         if len({prebooking_identity._person_key(item) for item in verified}) > 1:
             return "identity_conflict"
@@ -169,6 +170,8 @@ async def discover(practice: str, details: dict, payer: dict, day: str, *, confi
     if local and local.details and local.retained_payer_identity:
         registered = local.policy or indexed or ecw or live
         recovered = local.details
+        if registered and prebooking_identity.registration_mismatch(recovered, registered, details):
+            recovered = {**recovered, '_fresh_payer_identity': True}
         if (registered and registered.get("given_name") and registered.get("family_name") and prebooking_identity._person_key(registered) == prebooking_identity._person_key(recovered)
                 and not recovered.get("subscriber_birth_date") and registered.get("subscriber_birth_date")):
             recovered = {**recovered, "subscriber_birth_date": registered["subscriber_birth_date"]}

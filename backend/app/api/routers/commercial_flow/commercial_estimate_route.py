@@ -10,7 +10,8 @@ from app.api.routers.commercial_flow.commercial_previsit_appointment import load
 from app.api.routers.commercial_flow.commercial_previsit_service_scope import inquiry_service_types
 @_api.router.post("/appointments/previsit", description=(
     "On a booked Original Medicare visit with a malformed MBI rejected by CMS, exhausted empty recovery retains the insurance record and uses a zero check-in advance while coverage is unverified. A new eligibility check can resume the unsubmitted MBI lookup once enrollment is available. Verified in-network UHC Medicare Advantage specialist office benefits prefer expressly named specialist BY rows, with zero advance when QMB protection remains unresolved. Estimate a patient-bound eCW visit. A generic booked EMG visit automatically selects one editable provisional study-count and muscle-exam scenario using the LLM or bounded clinic-authorized fallback. NMCT booked insured estimates produce a numeric claim-first zero advance when no supported positive advance is available after terminal calculation. A signed BlueCard office visit with explicit same-plan family deductible applicability, zero copay, sourced specialist coinsurance and individual out-of-pocket cap can collect a refundable deposit from the resolved BCBSTX fee fallback. For eligible family-tier HSA Aetna Choice POS II office alternatives, compute the lowest priced suggested E/M coinsurance share after the met family deductible and apply the family medical out-of-pocket cap; collect it as a refundable advance after a visit-date response, or defer collection at $0 on prior-date evidence. Card OCR reads the uniquely newest dated document when timestamps order the returned current eCW insurance cards. When one complete UMR card is accompanied by partial scans without a unique newest document, reconcile their identifiers before the payer request. A payer-confirmed UMR Choice Plus office policy may use the clinic's current UHC Choice Plus roster and commercial CPT fees for the same provider, date and location; the card and payer must agree on the group and member. The returned specialist copay is a provisional advance subject to visit selection and collection guards. For a patient-bound NMCT BCBS Texas specialist office visit with a current clinic contract and no applicable copay, use the payer's EPO coinsurance after the remaining deductible; a scoped clinic fee reference supports only a refundable advance under approved policy. Exact patient-bound 2026 FEP Blue Focus diagnostic CPT 95908 or 95886 may use the published Preferred 30% after-deductible term when scoped Blue Choice PPO participation and matching payer diagnostic rows support it; BCBSTX fallback fees remain provisional. A single matched in-network office CPT may use a refundable full-deductible advance only when its clinic rate is entirely within sourced individual deductible and out-of-pocket remainders, with no other pricing issue and approved collection policy. For a confirmed eCW patient, card retrieval and OCR overlap the appointment read, but card comparison still finishes before a new Stedi request. Insurance checking opens 31 calendar days before the appointment in the practice timezone; later coverage start dates and staff holds can defer it. An existing saved visit can be re-read by its original service date after its start time; cancelled encounters remain excluded. Compatible saved payer evidence is reused without another "
-    "eligibility request. A card-supplied group that matches a fresh, patient-bound saved payer "
+    "eligibility request. A patient-bound payer correction to a submitted field triggers one fresh Stedi inquiry. "
+    "Only a matching follow-up can supply benefits. A card-supplied group that matches a fresh, patient-bound saved payer "
     "response and member ID preserves that visit binding for reuse. A recent single discovery "
     "candidate with an address conflict can trigger "
     "one automatic member-specific payer inquiry; only a matching active 271 supplies benefits. BCBSTX can reject a next-month visit date with AAA 62. For a single NMCT insured office E/M with one active eCW policy and no conflicting evidence, the clinic no-upfront hold returns amount_cents=0 and claim_after_service only until the visit month opens; it does not assert coverage, network or patient share. Recheck eligibility in the visit month before collection. "
@@ -400,7 +401,9 @@ async def previsit_estimate(value: _api.PrevisitInput, request: _api.Request, ba
             return await _api._begin_coverage_discovery(result, session, inputs, source, provider, background_tasks,
                 result['eligibility_failure']['detail'], refresh_benefits=value.refresh_benefits)
         return await incomplete_result()
-    saved_result = None if setting else await reuse_saved_eligibility(_api, result, session, inputs, source, coverage)
+    saved_result = None
+    if not setting:
+        saved_result = await reuse_saved_eligibility(_api, result, session, inputs, source, coverage, prior_cases)
     if saved_result is not None:
         return saved_result
     if not ((_api.re.fullmatch(r"\d{10}", rendering_npi) and rendering_first and rendering_last) or
@@ -480,14 +483,14 @@ async def previsit_estimate(value: _api.PrevisitInput, request: _api.Request, ba
         session=session, coverage=coverage, provider=provider,
         background_tasks=background_tasks, requested_stc=requested_stc,
         payer_id=payer_id, refresh_benefits=value.refresh_benefits, api_key=api_key,
-        body=body, basic_body=basic_body,
+        body=body, basic_body=basic_body, payer=payer,
     )
     if reused_result is not None:
         return reused_result
     return await submit_previsit_eligibility(
         _api, payer=payer, provider=provider, api_key=api_key,
         session=session, case=case, result=result, coverage=coverage, inputs=inputs, source=source, background_tasks=background_tasks,
-        requested_stc=requested_stc, body=body, basic_body=basic_body,
+        requested_stc=requested_stc, body=body, basic_body=basic_body, refresh_benefits=value.refresh_benefits,
         card_candidate=_api.stedi_discovery.card_candidate(card.get('fields') or {}, inputs, source)
         if result['card_check']['status'] in {'matched', 'filled_missing'} else None,
     )

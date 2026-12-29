@@ -53,6 +53,22 @@ def registration_role_difference(payer_identity: dict, registration: dict) -> bo
     return payer_key[:2] == chart_key[:2] and payer_key[2] != chart_key[2]
 
 
+def registration_mismatch(payer_identity: dict, registration: dict, details: dict) -> bool:
+    """Only a bound chart can be superseded by a unique retained payer identity."""
+    if (not registration.get('given_name') or not registration.get('family_name')
+            or registration.get('multiple') or not registration.get('member_id')
+            or identity.normalized(registration['member_id']) != identity.normalized(details.get('member_id'))
+            or not details.get('birth_date') or identity.birth_date(registration.get('birth_date')) != details['birth_date']):
+        return False
+    registered = _person_key(registration)
+    retained = _person_key(payer_identity)
+    if not any(a and a == b for a, b in zip(retained[:2], registered[:2])):
+        return False
+    return retained != registered or bool(
+        payer_identity.get('subscriber_birth_date') and registration.get('subscriber_birth_date')
+        and payer_identity['subscriber_birth_date'] != registration['subscriber_birth_date'])
+
+
 def _historical_candidate(row: dict, details: dict, payer: dict) -> tuple[dict | None, str]:
     try:
         if not row["object_key"] or not row["digest"] or not object_store.owns_staff_document(
@@ -221,8 +237,12 @@ async def resolve(practice_id: str, details: dict, payer: dict, service_date: st
         policies_by_person = dict(zip(demographics, policies))
         verified = [row for row in policies if row and row.get("member_id")]
         _event("ecw_policy", "matched" if verified else "missing", start, len(verified))
+    changed_policy = None
     for policy in verified:
         key = _person_key(policy)
+        if retained_key and registration_mismatch(canonical[retained_key], policy, details):
+            changed_policy = policy
+            continue
         if retained_key and registration_role_difference(canonical[retained_key], policy):
             _event("ecw_policy", "payer_relationship_preferred", start, reason="registration_relationship_differs")
             continue
@@ -243,6 +263,8 @@ async def resolve(practice_id: str, details: dict, payer: dict, service_date: st
     key, enriched = next(iter(canonical.items()))
     policy = next((row for row in verified if _person_key(row) == key or
                    retained_key == key and registration_role_difference(enriched, row)), None)
+    if not policy and changed_policy:
+        policy = changed_policy
     if not policy and (policies_by_person.get(key[:2]) or {}).get("multiple"):
         policy = {"multiple": True}
     if policy and policy.get("given_name") and policy.get("family_name") and _person_key(policy) == key and not enriched.get("subscriber_birth_date"):
@@ -250,6 +272,8 @@ async def resolve(practice_id: str, details: dict, payer: dict, service_date: st
     _event("identity_resolution", "matched", start, 1)
     verified = _projection(enriched)
     if retained_key == key:
+        if changed_policy:
+            verified['_fresh_payer_identity'] = True
         verified.update({field: enriched[field] for field in ("_retained_chart_ids", "_retained_payer_labels") if enriched.get(field)})
     return Resolution("matched", verified, policy, retained_payer_identity=retained_key == key)
 

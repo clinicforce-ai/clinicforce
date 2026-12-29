@@ -268,7 +268,7 @@ def _compare_card_hints(card: dict, inputs: dict, source: dict) -> dict:
         (not card_dob or dob_matches) and not phcs_hpi_card and (
             cigna_card_policy or alternate_ecw_policy or group_only_alternative
             or umr_choice_plus_candidate or patient_bound and (
-                bool(result['conflicts']) and dob_matches and group_matches or
+                bool(result['conflicts']) and dob_matches and (group_matches or member_matches) or
                 payer_difference and member_matches and (group_matches or dob_matches))))
     if result['alternative_supported']:
         result['alternative_fingerprint'] = _api.hashlib.sha256(_api.json.dumps(fields, sort_keys=True).encode()).hexdigest()

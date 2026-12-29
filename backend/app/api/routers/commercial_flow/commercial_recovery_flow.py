@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from app.api.routers import commercial_estimator as _api
+from .commercial_previsit_correction import policy_changed
 from app.api.routers.commercial_flow.commercial_recovery_saved import cigna_response_route, saved_cigna_followup
 
 
@@ -204,7 +205,8 @@ async def _recheck_discovery_candidate(case: dict, session: dict, provider: dict
             return
         returned_services = {code for row in _api.commercial._stedi_entries(item) for code in row.get('serviceTypeCodes', [])}
         discovery.pop('enrollment', None)
-        if (reuse_benefits and _api.stedi_discovery.automatic_match(item, inputs, source)
+        if (reuse_benefits and not policy_changed(_api._coverage_snapshot(inputs, source), coverage)
+                and _api.stedi_discovery.automatic_match(item, inputs, source)
                 and set(_api._previsit_service_types(inputs)) <= returned_services):
             saved_bytes = _api.json.dumps(item).encode()
             key = await _api.run_in_threadpool(_api.object_store.put_staff_document, session['practice_id'], case['id'],

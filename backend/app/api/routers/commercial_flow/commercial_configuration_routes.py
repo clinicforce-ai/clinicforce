@@ -276,8 +276,13 @@ async def record_evidence(case_id: str, value: _api.EvidenceInput, request: _api
     raise _api.HTTPException(409, "Automatic insured estimates require a direct Stedi response for the selected eClinicalWorks visit.")
 
 
-@_api.router.post("/cases/{case_id}/eligibility")
+@_api.router.post("/cases/{case_id}/eligibility", description=(
+    "Check the selected eCW policy with Stedi. A patient-bound correction to the submitted identity or plan "
+    "triggers one fresh inquiry. Only the matching follow-up supplies benefits."))
 async def stedi_eligibility(case_id: str, request: _api.Request) -> _api.Any:
+    from app.insurance import stedi_correction
+    from .commercial_previsit_correction import corrected_post
+
     session = await _api._session(request); case = await _api.run_in_threadpool(_api._load, case_id, session); data = case["commercial"]
     if data.get("request_state") != "not_requested":
         raise _api.HTTPException(409, "A Stedi eligibility request already exists for this case. Check its saved result before retrying.")
@@ -322,13 +327,21 @@ async def stedi_eligibility(case_id: str, request: _api.Request) -> _api.Any:
     _api.log_info("Commercial estimator", "Stedi eligibility started: case=%s service_lines=%d", case_id, len(data["lines"]))
     try:
         async with _api.httpx.AsyncClient(timeout=_api.httpx.Timeout(30, connect=5)) as client:
-            response, payload, _ = await _api._post_stedi_eligibility(
-                client, {"Authorization": api_key, "Content-Type": "application/json"}, body, basic_body)
+            headers = {"Authorization": api_key, "Content-Type": "application/json"}
+            response, payload, _ = await _api._post_stedi_eligibility(client, headers, body, basic_body)
+            coverage = case["ecw_coverage"]
+            if not response.is_error and coverage.get('active_coverages') == 1 and not coverage.get('other_active_coverage'):
+                change = stedi_correction.correction(body, payload, payer)
+                if change:
+                    response, payload = await corrected_post(_api, client, headers, change, payer,
+                        case, session, None, payload, journal='commercial')
+                    body = change.body
     except (_api.httpx.HTTPError, ValueError):
         _api.log_warning("Commercial estimator", "Stedi eligibility indeterminate: case=%s duration_ms=%d", case_id, (_api.time.monotonic() - started) * 1000)
         case = await _api.run_in_threadpool(_api._load, case_id, session); case["commercial"]["request_state"] = "review"; case["review_tasks"] = ["Stedi request outcome is indeterminate; check Stedi activity before retrying."]
         return _api._response(_api._public(await _api.run_in_threadpool(_api._save, case, session, "stedi-indeterminate")))
-    if response.is_error or not isinstance(payload, dict):
+    if (response.is_error or not isinstance(payload, dict) or _api.commercial.eligibility_errors(payload)
+            or str(payload.get("status") or "").upper() in {"REJECTED", "FAILED", "ERROR"}):
         _api.log_warning("Commercial estimator", "Stedi eligibility rejected: case=%s http_status=%s duration_ms=%d", case_id, response.status_code, (_api.time.monotonic() - started) * 1000)
         case = await _api.run_in_threadpool(_api._load, case_id, session); case["commercial"]["request_state"] = "review"; case["review_tasks"] = ["Stedi/payer did not return usable eligibility. Review payer response in the protected audit record."]
         return _api._response(_api._public(await _api.run_in_threadpool(_api._save, case, session, "stedi-error")))
@@ -339,7 +352,7 @@ async def stedi_eligibility(case_id: str, request: _api.Request) -> _api.Any:
     # in-network benefit rows. Missing/ambiguous values stay review-required.
     benefits = _api.commercial.normalize_stedi_271(payload, stc, True, case["ecw_coverage"].get("active_coverages", 0) > 1)
     returned_member = (payload.get("subscriber") or {}).get("memberId") if isinstance(payload.get("subscriber"), dict) else None
-    if returned_member and _api.re.sub(r"\W", "", str(returned_member)).casefold() != _api.re.sub(r"\W", "", str(case["ecw_coverage"]["member_id"])).casefold():
+    if returned_member and _api.re.sub(r"\W", "", str(returned_member)).casefold() != _api.re.sub(r"\W", "", str(body["subscriber"]["memberId"])).casefold():
         benefits["requires_review"] = True
         benefits["normalization_notes"].append("Stedi returned a different member ID.")
     evidence = _api.EvidenceInput(source="stedi", response_reference=str(payload.get("id") or "Stedi eligibility response"), requested_dos=data["service_date"], payer_checked_at=_api._now(), expires_at=(_api.datetime.now(_api.timezone.utc) + _api.timedelta(hours=24)).isoformat(), benefits=benefits)

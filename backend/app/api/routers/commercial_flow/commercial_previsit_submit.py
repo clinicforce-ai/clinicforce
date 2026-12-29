@@ -3,6 +3,9 @@ from __future__ import annotations
 
 from copy import deepcopy
 from types import ModuleType
+
+from app.insurance import stedi_correction
+from .commercial_previsit_correction import corrected_bodies, corrected_post, saved_correction
 from app.api.routers.commercial_flow.commercial_previsit_requirements import check_cpt_authorization
 from app.api.routers.commercial_flow.commercial_previsit_tpa import check_administrator
 from app.insurance.stedi_benefits.linked import same_member_and_medical_plan as _same_member_and_medical_plan
@@ -31,7 +34,8 @@ async def submit_previsit_eligibility(api: ModuleType, *, payer: dict, provider:
                                       result: dict, coverage: dict, inputs: dict,
                                       source: dict, background_tasks,
                                       requested_stc: list[str], body: dict,
-                                      basic_body: dict, card_candidate: dict | None = None) -> dict:
+                                      basic_body: dict, card_candidate: dict | None = None,
+                                      refresh_benefits: bool = False) -> dict:
     """Persist pending before the paid request and retain indeterminate outcomes."""
     payer_id = payer['stediId']
     rendering_npi = provider['rendering_npi']
@@ -82,6 +86,10 @@ async def submit_previsit_eligibility(api: ModuleType, *, payer: dict, provider:
             case['previsit_discovery'] = {'request_state': 'not_requested', 'recovery_requested': True}
             case = await api.run_in_threadpool(api._save, case, session, 'previsit-enrollment-required')
             return await api._start_previsit_recovery(case, session, provider, background_tasks)
+    single_policy = coverage.get('active_coverages') == 1 and not coverage.get('other_active_coverage')
+    correction = None
+    if single_policy and (not refresh_benefits or (case.get('previsit') or {}).get('correction')):
+        correction = await saved_correction(api, case, body, payer)
     case.pop('previsit_discovery', None)
     case.pop('previsit_cob', None)
     case["previsit"] = {"request_state": "pending"}
@@ -90,10 +98,19 @@ async def submit_previsit_eligibility(api: ModuleType, *, payer: dict, provider:
                      case_id=case['id'], stage='eligibility', source='stedi', count=len(requested_stc))
     try:
         async with api.httpx.AsyncClient(timeout=api.httpx.Timeout(30, connect=5)) as client:
-            response, payload, _ = await api._post_stedi_eligibility(
-                client, headers, body, basic_body)
+            original = None
+            if not correction:
+                response, payload, _ = await api._post_stedi_eligibility(
+                    client, headers, body, basic_body)
+                if not response.is_error and single_policy:
+                    correction = stedi_correction.correction(body, payload, payer)
+                    original = payload
+            if correction:
+                response, payload = await corrected_post(api, client, headers, correction, payer,
+                                                         case, session, result, original)
+                body, basic_body = corrected_bodies(correction)
     except (api.httpx.HTTPError, ValueError):
-        case["previsit"] = {"request_state": "indeterminate"}
+        case["previsit"].update(request_state="indeterminate")
         await api.run_in_threadpool(api._save, case, session, "previsit-stedi-indeterminate")
         api.collection_event('eligibility_indeterminate', practice_id=session['practice_id'], intake_id=(session.get('intake') or {}).get('id'),
                          case_id=case['id'], stage='eligibility', reason_code='transport_or_parse_error')
@@ -102,7 +119,7 @@ async def submit_previsit_eligibility(api: ModuleType, *, payer: dict, provider:
     demographic_unresolved = bool(not coverage.get('member_id') and isinstance(payload, dict)
                                   and not api.stedi_discovery.candidate_identity(payload, inputs))
     if response.is_error or not isinstance(payload, dict) or str(payload.get("status", "")).upper() in {"ERROR", "FAILED", "REJECTED"} or api.commercial.eligibility_errors(payload) or demographic_unresolved:
-        case["previsit"] = {"request_state": "rejected", "identity_retry_version": 1}
+        case["previsit"].update(request_state="rejected", identity_retry_version=1)
         if isinstance(payload, dict):
             raw_bytes = api.json.dumps(payload).encode()
             case["previsit_raw_object_key"] = await api.run_in_threadpool(
@@ -128,6 +145,8 @@ async def submit_previsit_eligibility(api: ModuleType, *, payer: dict, provider:
         result['response_reference'] = payload.get('id') if isinstance(payload, dict) else None
         # Planned services remain editable; failed benefits cannot be verified away.
         case = await api.run_in_threadpool(api._save, case, session, "previsit-stedi-rejected")
+        if correction:
+            return result
         return await api._start_previsit_recovery(case, session, provider, background_tasks)
     inquiry_state = 'complete'
     optional_medical_limits = (payer_id == 'QDTRP' and requested_stc == ['98']
@@ -209,8 +228,8 @@ async def submit_previsit_eligibility(api: ModuleType, *, payer: dict, provider:
     api.collection_event('eligibility_received', practice_id=session['practice_id'], intake_id=(session.get('intake') or {}).get('id'),
                      case_id=case['id'], stage='eligibility', source='stedi', http_status=response.status_code)
     await api.run_in_threadpool(api._finish_previsit, result, case, inputs, source, payload, session, payer_id)
-    case["previsit"] = {"request_state": inquiry_state, "benefits": benefits,
-                        "checked_at": result["checked_at"], "requested_service_types": requested_stc}
+    case["previsit"].update(request_state=inquiry_state, benefits=benefits,
+                           checked_at=result["checked_at"], requested_service_types=requested_stc)
     case["previsit_raw_object_key"] = raw_key
     case["previsit_raw_sha256"] = api.hashlib.sha256(raw_bytes).hexdigest()
     if inquiry_state == 'complete':

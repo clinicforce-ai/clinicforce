@@ -790,6 +790,9 @@ PCP $0 Specialist $50''')])
     async def test_future_visit_uses_documented_service_date_object(self):
         await self._flow((date.today() + timedelta(days=2)).isoformat())
 
+    async def test_payer_surname_correction_uses_one_fresh_response(self):
+        await self._flow(date.today().isoformat(), payer_correction=True)
+
     async def test_refresh_rechecks_same_visit_and_keeps_pending_requests_single(self):
         await self._flow(date.today().isoformat(), refresh=True)
 
@@ -815,7 +818,7 @@ PCP $0 Specialist $50''')])
     async def test_newer_conflicting_ecw_check_refreshes_cached_stedi_evidence(self):
         await self._flow(date.today().isoformat(), newer_ecw=True)
 
-    async def _flow(self, service_date, reject=False, retry_basic=False, payer_missing=False, refresh=False, newer_ecw=False, too_early=False, self_pay=False, coverage_start=None, saved_hold=False, enrollment_missing=False, ecw_saved=False, ecw_incomplete=False, medicare_secondary=False, billing_note=None, member_id_missing=False, card_fields=None, card_conflict=False, card_status=None, pos=None, scheduled_code=None, emg_review=False, expect_preliminary=False, visit_type='new', combined_emg=False, secondary_mismatch=False, cash_office=False, telehealth=False, confirmed_card=False, aetna_payer_id=None, cash_package=False, two_coverages=False, empty_coverage=False, empty_office=False, stale_cash_selection=False, four_area_reason_only=False, duplicate_full_study=False, plus_followup=False, card_payer_match=False):
+    async def _flow(self, service_date, reject=False, retry_basic=False, payer_missing=False, refresh=False, newer_ecw=False, too_early=False, self_pay=False, coverage_start=None, saved_hold=False, enrollment_missing=False, ecw_saved=False, ecw_incomplete=False, medicare_secondary=False, billing_note=None, member_id_missing=False, card_fields=None, card_conflict=False, card_status=None, pos=None, scheduled_code=None, emg_review=False, expect_preliminary=False, visit_type='new', combined_emg=False, secondary_mismatch=False, cash_office=False, telehealth=False, confirmed_card=False, aetna_payer_id=None, cash_package=False, two_coverages=False, empty_coverage=False, empty_office=False, stale_cash_selection=False, four_area_reason_only=False, duplicate_full_study=False, plus_followup=False, card_payer_match=False, payer_correction=False):
         if empty_office:
             self.cash_current.return_value = {'id': 'synthetic-office-cash', 'filename': 'synthetic.csv',
                 'effective_from': '2026-01-01', 'rows': [{'code': '99203', 'cash_cents': 25000,
@@ -952,6 +955,13 @@ PCP $0 Specialist $50''')])
                 'lastName': 'Example', 'dateOfBirth': '1980-01-01', 'memberId': 'M123'}}
                 if card_payer_match else {})})
         client.post = AsyncMock(return_value=success_response)
+        if payer_correction:
+            registered = {'payerId': 'QDTRP', 'subscriber': {'firstName': 'Pat',
+                'lastName': 'Example Smith', 'dateOfBirth': '1980-01-01', 'memberId': 'M123'}}
+            first = httpx.Response(200, json={**registered, 'id': 'original',
+                'benefitsInformation': [{'code': '6'}]})
+            corrected = {**success_response.json(), **registered, 'id': 'confirmed'}
+            client.post.side_effect = [first, httpx.Response(200, json=corrected)]
         if plus_followup:
             client.post.side_effect = [success_response,
                 httpx.Response(200, json={'errors': [{'code': '62',
@@ -1025,6 +1035,22 @@ PCP $0 Specialist $50''')])
                                                if combined_emg else []))
             setting = {'telehealth_pos': '10', 'telehealth_modality': 'audio_video'} if telehealth else {}
             result = await previsit_estimate(PrevisitInput(appointment_id="visit-1", refresh_benefits=refresh if too_early else False, **setting), MagicMock())
+            if payer_correction:
+                original, fresh = [call.kwargs['json'] for call in client.post.await_args_list]
+                self.assertEqual(original['subscriber']['name']['person']['lastName'], 'Example')
+                self.assertEqual(fresh['subscriber']['name']['person']['lastName'], 'Example Smith')
+                self.assertEqual(fresh['encounter'], original['encounter'])
+                self.assertEqual(result['response_reference'], 'confirmed')
+                self.assertTrue(result['benefits']['active'])
+                self.assertEqual(result['identity_correction']['fields'], ['subscriber.lastName'])
+                self.assertEqual(inputs['patient']['patient_last_name'], 'Example')
+                with patch('app.api.routers.commercial_estimator.object_store.verified_json', return_value=corrected), \
+                     patch('app.api.routers.commercial_estimator.object_store.get_object_bytes',
+                           return_value=json.dumps(corrected).encode()):
+                    saved = await previsit_estimate(PrevisitInput(appointment_id='visit-1'), MagicMock())
+                self.assertEqual(saved['response_reference'], 'confirmed')
+                self.assertEqual(client.post.await_count, 2)
+                return
             if card_payer_match:
                 self.assertTrue(result['card_check']['payer_response_match'])
                 self.assertEqual(result['card_check']['status'], 'matched')

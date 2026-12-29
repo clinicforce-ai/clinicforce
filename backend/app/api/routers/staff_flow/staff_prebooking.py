@@ -39,7 +39,7 @@ async def prebooking_estimate_plan(value: PrebookingPlanRequest, request: Reques
 @router.post("/prebooking-estimate/check", response_model=PrebookingEstimateResponse,
              responses={200: {"content": {prebooking_progress.MEDIA_TYPE: {"schema": {"type": "string"},
                          "example": '{"phase":"searching_records"}\n'}}}},
-             description="Calculate ClinicForce’s upfront collection decision for planned services. "
+             description="Calculate ClinicForce’s upfront collection decision for planned services. A unique payer identity that corrects a bound eCW registration triggers a fresh Stedi inquiry. "
              "A supported payer and patient policy are reconciled against bound historical evidence before a materially justified first inquiry. ClinicForce matches the returned member and patient before using the result. "
              "Exact member and DOB recovery supports numeric identifiers and verified Medicare routing independently of issuer prefixes. Payers requiring additional identity use retained 271, clinic records and eCW. Directory-bound response aliases preserve independently matched payer evidence. Verified duplicate chart registrations are reconciled before payer filtering, including during financial research. Bedrock reviews applicable "
              "gaps before and after pricing, including exact service and QMB evidence, and uses explicit remote POS with verified provider identity. Collection is a nonnegative amount with its insured, refundable deposit, "
