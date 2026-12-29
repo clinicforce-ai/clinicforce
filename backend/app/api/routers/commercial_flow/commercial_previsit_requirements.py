@@ -6,6 +6,7 @@ import json
 import re
 from types import ModuleType
 from app.insurance.identity import patient_benefits_bound
+from .commercial_previsit_correction import correct_service
 from app.insurance import cpt_rules, network_participation, stedi_cpt_authorization, visit_estimate
 from app.insurance.requirements.published import PUBLISHED_RULESET_VERSION
 from app.insurance import plan_matrix
@@ -91,15 +92,18 @@ async def check_cpt_authorization(api: ModuleType, result: dict, case: dict, pay
             'services': [{'system': 'CPT', 'value': code} for code in group]}}
         try:
             async with api.httpx.AsyncClient(timeout=api.httpx.Timeout(30, connect=5)) as client:
-                response = await client.post(api.STEDI_URL,
-                    headers={'Authorization': api_key, 'Content-Type': 'application/json'}, json=inquiry)
+                headers = {'Authorization': api_key, 'Content-Type': 'application/json'}
+                response = await client.post(api.STEDI_URL, headers=headers, json=inquiry)
                 checked = response.json()
+                response, checked = await correct_service(api, client, headers, inquiry, response, checked,
+                    {'stediId': inquiry['payerId']}, case, session, group[0], journal='cpt_authorization')
         except (api.httpx.HTTPError, ValueError):
             case['cpt_authorization']['state'] = 'indeterminate'
             return await api.run_in_threadpool(api._save, case, session, 'cpt-authorization-indeterminate')
         returned_subscriber = (checked.get('subscriber') or {}) if isinstance(checked, dict) else {}
         returned_dependent = (checked.get('dependent') or {}) if isinstance(checked, dict) else {}
         if (response.is_error or not isinstance(checked, dict)
+                or str(checked.get('status') or '').upper() in {'ERROR', 'REJECTED', 'FAILED'}
                 or checked.get('payerId') != payload['payerId']
                 or normalize_id(returned_subscriber.get('memberId')) != normalize_id(subscriber['memberId'])
                 or returned_subscriber.get('dateOfBirth') != subscriber.get('dateOfBirth')

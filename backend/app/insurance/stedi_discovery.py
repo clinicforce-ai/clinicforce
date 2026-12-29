@@ -174,6 +174,9 @@ def discovered_coverage(recorded: dict, inputs: dict, item: dict) -> dict:
     if not matched:
         raise ValueError('Discovery candidate no longer matches the eCW patient.')
     coverage = {**recorded, **matched, 'active_coverages': 1}
+    patient = commercial.payer_person(item.get('dependent') or item['subscriber'])
+    coverage.update(patient_first=patient['firstName'], patient_last=patient['lastName'],
+                    patient_birth_date=patient['dateOfBirth'])
     coverage['coverage_id'] = recorded.get('coverage_id') or 'stedi-discovery'
     coverage['relationship'] = matched['relationship_code']
     return coverage

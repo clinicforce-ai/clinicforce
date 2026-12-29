@@ -5,9 +5,19 @@ from types import ModuleType
 
 
 async def reuse_saved_eligibility(api: ModuleType, result: dict, session: dict,
-                                  inputs: dict, source: dict, coverage: dict) -> dict | None:
+                                  inputs: dict, source: dict, coverage: dict, prior_cases=()) -> dict | None:
     """Return a completed previsit result only when saved evidence supports it."""
     # Evaluate saved eCW evidence before credentials, payer directory or any paid request.
+    if (result.get('card_check') or {}).get('fields_added'):
+        return None
+    for prior in prior_cases:
+        saved = prior.get('previsit') or {}
+        context = prior.get('previsit_context') or {}
+        if (context.get('source', {}).get('appointment_id') == source.get('appointment_id')
+                and context.get('inputs', {}).get('service_date') == inputs.get('service_date')
+                and saved.get('benefit_source') != 'eCW saved eligibility'
+                and (saved.get('correction') or prior.get('previsit_raw_sha256'))):
+            return None
     ecw_payload = api.ecw_benefits.payload(source['saved_eligibility'], source, inputs)
     if ecw_payload and api.object_store.enabled() and coverage['active_coverages'] == 1:
         connections = [row for row in api.commercial_store.list_connections(session['practice_id'])

@@ -476,7 +476,7 @@ async def start_from_ecw(value: _api.EcwStartInput, request: _api.Request) -> _a
 
 @_api.router.post("/cases/{case_id}/ecw-intake")
 async def read_ecw_appointment(case_id: str, request: _api.Request) -> _api.Any:
-    """Read the scheduled appointment and fail closed on any card/eCW mismatch."""
+    """Read the scheduled appointment and reconcile patient-bound policy fields."""
     session = await _api._session(request)
     case = await _api.run_in_threadpool(_api._load, case_id, session)
     data = case["commercial"]

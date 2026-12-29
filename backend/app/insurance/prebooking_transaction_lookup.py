@@ -460,3 +460,41 @@ async def retained_or_submit(client, body: dict, details: dict, payer: dict, inq
         if retained:
             return retained
     return await client.check(body)
+
+async def check_eligibility(client, body, details, payer, inquiry_date, *, enabled, targeted, preloaded, retry_number):
+    """Journal each distinct request and use a live check for a corrected eCW identity."""
+    from app.insurance import commercial, prebooking_requirements, prebooking_transactions, stedi_correction
+
+    aliases = {key: identity.normalized(payer["stediId"]) for key in prebooking_requirements.route_ids(payer)}
+
+    async def recorded(request, submit):
+        return await prebooking_transactions.recorded("eligibility", request, submit, retry_number=retry_number,
+            reconcile=lambda reserved_at: reconcile(client, request, reserved_at=reserved_at, aliases=aliases))
+
+    fresh = details.get('_fresh_payer_identity')
+    reply = await recorded(body, lambda: retained_or_submit(client, body, details, payer, inquiry_date,
+        enabled=enabled and not fresh, targeted=targeted, preloaded=None if fresh else preloaded))
+    chart = details.get('_recovered_ecw_policy') or {}
+    if reply.get('outcome') != 'complete':
+        return reply
+    original = reply.get('payload') or {}
+    change = stedi_correction.correction(body, original, payer,
+        allow_member_change=not (targeted or chart.get('multiple') or details.get('ecw_multiple_policies')))
+    if not change:
+        return reply
+    result = await recorded(change.body, lambda: client.check(change.body))
+    payload = result.get('payload') or {}
+    if result.get('outcome') == 'complete':
+        if not stedi_correction.confirms(change, payload, payer):
+            result = {'outcome': 'identity_conflict', 'receipt_ids': [payload.get('id')]}
+        elif not targeted:
+            dependent = payload.get('dependent')
+            person = commercial.payer_person(dependent or payload['subscriber'])
+            details.update(relationship='dependent' if dependent else 'self',
+                           given_name=person['firstName'], family_name=person['lastName'],
+                           birth_date=identity.birth_date(person['dateOfBirth']), member_id=payload['subscriber']['memberId'])
+            if dependent:
+                subscriber = commercial.payer_person(payload['subscriber'])
+                details.update(subscriber_given_name=subscriber['firstName'], subscriber_family_name=subscriber['lastName'],
+                               subscriber_birth_date=identity.birth_date(subscriber['dateOfBirth']))
+    return {**result, '_corrected_request': True, 'receipt_ids': [original.get('id'), *(result.get('receipt_ids') or [])]}

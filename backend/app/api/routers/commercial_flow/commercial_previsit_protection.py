@@ -3,6 +3,7 @@ import asyncio
 import logging
 
 from app.api.routers import commercial_estimator as api
+from .commercial_previsit_correction import corrected_coverage
 from app.insurance import identity, insurance_product, payer_allowance, prebooking_secondary, stedi, stedi_financial
 from app.insurance.stedi_benefits.qmb import current_ids, explicit_clearance_ids
 
@@ -39,7 +40,7 @@ async def resolve(result, inputs, source, payer_id, payload, practice_id, *, ret
     prior = bound_protection(result, result.get('billing_protection'), plan, payer_id)
     if prior:
         return
-    coverage = api._coverage_snapshot(inputs, source)
+    coverage = corrected_coverage(api._coverage_snapshot(inputs, source), result, payload)
     fresh = identity.stedi_response_identity(payload, coverage)
     if (not coverage.get('coverage_id') or not coverage.get('patient_id')
             or not fresh.get('payer_self_subscriber') or fresh.get('binding') != comparison['binding']

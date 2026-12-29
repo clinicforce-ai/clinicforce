@@ -4,6 +4,8 @@ from __future__ import annotations
 from copy import deepcopy
 from types import ModuleType
 
+from .commercial_previsit_correction import correct_service
+
 from app.insurance.identity import normalized, patient_benefits_bound
 
 
@@ -132,8 +134,10 @@ async def check_administrator(api: ModuleType, *, primary: dict, coverage: dict,
             request_body['encounter']['services'] = [{'system': 'STC', 'value': stc}]
         try:
             async with api.httpx.AsyncClient(timeout=api.httpx.Timeout(30, connect=5)) as client:
-                response, extra, _ = await api._post_stedi_eligibility(client,
-                    {'Authorization': api_key, 'Content-Type': 'application/json'}, next_body, next_basic)
+                headers = {'Authorization': api_key, 'Content-Type': 'application/json'}
+                response, extra, _ = await api._post_stedi_eligibility(client, headers, next_body, next_basic)
+                response, extra = await correct_service(api, client, headers, next_body, response, extra,
+                    {'stediId': route}, case, session, route + '-' + stc)
         except (api.httpx.HTTPError, ValueError):
             case['previsit']['administrator_request_state'] = 'indeterminate'
             case.update(await api.run_in_threadpool(api._save, case, session, 'previsit-administrator-indeterminate'))
@@ -141,6 +145,7 @@ async def check_administrator(api: ModuleType, *, primary: dict, coverage: dict,
         normalized_benefits = (api.commercial.normalize_stedi_271(extra, stc, False,
             service_date=inputs['service_date']) if isinstance(extra, dict) else {})
         if (response.is_error or not isinstance(extra, dict)
+                or str(extra.get('status') or '').upper() in {'ERROR', 'REJECTED', 'FAILED'}
                 or api.commercial.eligibility_errors(extra)
                 or not same_administrator_patient(primary, extra, route)
                 or normalized_benefits.get('active') is not True
