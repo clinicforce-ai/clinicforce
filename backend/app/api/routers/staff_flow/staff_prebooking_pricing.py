@@ -36,6 +36,8 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
     benefits = commercial.normalize_stedi_271(payload, "30", False, service_date=service_date,
         provider_npi=provider["npi"], place_of_service=(context or {}).get("place_of_service"),
         visit_context={"reason": details["reason"]})
+    if payload.get("_prebooking_verified_office_request_date") == service_date:
+        benefits["verified_office_request_date"] = service_date
     benefits["identity"] = comparison
     benefits["benefit_source"] = "Stedi"
     original_medicare = stedi_payers.original_medicare_271(payload)

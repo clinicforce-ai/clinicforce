@@ -478,3 +478,36 @@ def test_category_receipt_with_dependent_preserves_both_people_and_request_scope
     if change == 'middle':
         reply['dependent']['name']['person']['middleName'] = 'B'
     assert lookup._corroborated_office_receipt(original, reply, DAY) is (change in (None, 'pos'))
+
+
+@pytest.mark.parametrize("specialist,expected", [("35", "complete"), ("45", "retained_receipt_conflict")])
+def test_office_receipts_reconcile_shared_specialist_benefit(monkeypatch, specialist, expected):
+    from app.insurance import prebooking_runtime
+
+    scope = {"service_types": ["30", "98"], "pos": "11", "office_only": True}
+    details = dict(DETAILS, _prebooking_office_visit_scope=scope)
+    booked = copy.deepcopy(BODY)
+    booked["encounter"]["services"] = [{"system": "STC", "value": code} for code in ("30", "98")]
+    booked["encounter"]["placeOfService"] = {"code": "11"}
+    targeted = prebooking.request_body(details, PAYER, PROVIDER, service_type="98", service_date=DAY)
+
+    def reply(receipt, amount, extra):
+        doc = copy.deepcopy(response(receipt))
+        doc["plans"] = [{"name": "Example PPO", "benefits": {
+            "statuses": [{"service": {"system": "STC", "value": "30"}, "status": "ACTIVE_COVERAGE"}],
+            "coPayment": [{"service": {"system": "STC", "value": "BY"}, "network": {"indicator": "Y"},
+                           "coverageLevel": "IND", "amount": amount, "messages": ["Specialist Office Visit"]},
+                          *extra]}}]
+        return doc
+
+    extra = [{"service": {"system": "STC", "value": "98"}, "network": {"indicator": "Y"},
+              "coverageLevel": "IND", "amount": "0", "messages": ["Primary Care Office Visit"]}]
+    install_manager(monkeypatch, {"ec_booked": booked, "ec_targeted": targeted},
+                    {"ec_booked": reply("ec_booked", "35", extra), "ec_targeted": reply("ec_targeted", specialist, [])})
+    token = prebooking_runtime.current.set(prebooking_runtime.Execution({}, practice_id="practice", budget_seconds=60))
+    try:
+        result = asyncio.run(lookup.retained_hets_visit(CLIENT, details, PAYER, PROVIDER, DAY))
+        assert result["outcome"] == expected
+        assert set(result["receipt_ids"]) == {"ec_booked", "ec_targeted"}
+    finally:
+        prebooking_runtime.current.reset(token)

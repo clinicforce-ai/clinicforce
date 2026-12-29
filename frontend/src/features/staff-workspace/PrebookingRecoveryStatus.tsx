@@ -1,12 +1,18 @@
-import { prebookingPhases, type PrebookingPhase } from '../../services/api/prebooking-eligibility'
+import {
+  prebookingPhases,
+  type PrebookingPhase,
+  type CopayPreview,
+} from '../../services/api/prebooking-eligibility'
 
 export default function PrebookingRecoveryStatus({
   phase,
+  copay,
   error,
   retry,
   onClose,
 }: {
   phase: PrebookingPhase
+  copay?: CopayPreview
   error?: string
   retry: () => void
   onClose: () => void
@@ -32,7 +38,16 @@ export default function PrebookingRecoveryStatus({
     <section className="staff-panel" role="status" aria-live="polite">
       <h2>ClinicForce is continuing this estimate in the background.</h2>
       <p>{prebookingPhases[phase]}</p>
-      <p>Wait for the completed coverage and collection decision before collecting payment.</p>
+      {copay ? (
+        <p>
+          <strong>
+            Collect ${(copay.amount_cents / 100).toFixed(2)} for the {copay.scope} copay.
+          </strong>{' '}
+          ClinicForce is checking the remaining charges and will update this amount if needed.
+        </p>
+      ) : (
+        <p>Wait for the completed coverage and collection decision before collecting payment.</p>
+      )}
     </section>
   )
 }

@@ -471,8 +471,18 @@ export const submitPrebookingIdentity = (
     json(names),
   )
 
+export type CopayPreview = {
+  amount_cents: number
+  scope: 'specialist' | 'office' | 'diagnostic'
+}
+
 export const getPrebookingRecovery = <T>(jobId: string, portal: boolean) =>
-  request<{ state: 'running' | 'complete'; result: T | null; phase?: PrebookingPhase | null }>(
+  request<{
+    state: 'running' | 'complete'
+    result: T | null
+    phase?: PrebookingPhase | null
+    copay_preview?: CopayPreview | null
+  }>(
     `/api/${portal ? 'patient/prebooking' : 'staff/prebooking-estimate'}/recovery/${encodeURIComponent(jobId)}`,
     {},
     { timeoutMs: 15_000 },

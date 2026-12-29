@@ -453,6 +453,7 @@ export default function StaffPrebookingScreen({
       {recoveryPending && (
         <PrebookingRecoveryStatus
           phase={phase}
+          copay={recovery.copay}
           error={recovery.error}
           retry={recovery.retry}
           onClose={() => {

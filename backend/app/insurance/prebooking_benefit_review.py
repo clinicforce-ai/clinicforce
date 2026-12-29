@@ -145,6 +145,23 @@ def arrival_candidate(estimate: dict | None, gaps: set[str]) -> dict | None:
             'remaining_liability_gaps': sorted(gaps), 'insurance_liability_resolved': zero_verified}
 
 
+def copay_preview(current: dict | None, candidate: dict | None) -> dict | None:
+    """Publish only the independently supported component during financial research."""
+    if not candidate or candidate["basis"] not in {"office_copay", "diagnostic_day_copay"}:
+        return None
+    lines = current.get("lines") or []
+    if len(lines) != 1:
+        return None
+    terms = lines[0].get("benefits") or {}
+    scope = terms.get("copay_scope")
+    amount = candidate["amount_cents"]
+    if (scope not in {"office", "specialist", "diagnostic"} or type(amount) is not int or amount <= 0
+            or amount != terms.get("copay_cents") or type(terms.get("oop_remaining_cents")) is not int
+            or terms["oop_remaining_cents"] <= 0):
+        return None
+    return {"amount_cents": amount, "scope": scope}
+
+
 def accept_arrival(candidate: dict | None, rule: str) -> dict | None:
     if not candidate or rule != candidate['rule']:
         return None

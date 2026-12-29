@@ -9,6 +9,23 @@ from app.insurance import (commercial, prebooking, prebooking_claim_evidence, pr
                            prebooking_protection_identity, prebooking_recovery, prebooking_secondary,
                            prebooking_state_protection)
 from app.logs.collection_audit import collection_event
+from app.insurance import stedi_payers
+
+
+async def bind_retained_protection(client, payload, details, context, day, inquiry_date, ids):
+    """Use a matched HETS receipt before pricing, without sending a new inquiry."""
+    if (payload.get("_prebooking_medicare_protection") or stedi_payers.original_medicare_271(payload)
+            or not prebooking_secondary.protection_relevant(payload)
+            or not prebooking.matches_identity(payload, details)):
+        return payload
+    try:
+        proof = await prebooking_secondary.verify_medicare_protection(
+            client, payload, details, context, day, inquiry_date, ids, retained_only=True)
+    except (httpx.HTTPError, asyncio.TimeoutError, ValueError, TypeError, KeyError):
+        return payload
+    if proof and proof.get("status") in {"qmb", "not_qmb"}:
+        return {**payload, "_prebooking_medicare_protection": proof}
+    return payload
 
 
 async def _lookup_protection(client, evidence, details, context, day, ids, diagnostics):

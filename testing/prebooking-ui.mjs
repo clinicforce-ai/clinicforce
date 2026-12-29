@@ -110,7 +110,7 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
       await route.fulfill({ status: recoveryHttpError, json: { detail: "Synthetic recovery unavailable" } })
       return
     }
-    body = recoveryPolls === 1 ? { state: 'running', result: null } : { state: 'complete', result: recoveredResult }
+    body = recoveryPolls === 1 ? { state: 'running', result: null, copay_preview: { amount_cents: 2500, scope: 'specialist' } } : { state: 'complete', result: recoveredResult }
   } else if (url.pathname === '/api/staff/prebooking-estimate/confirm-insurance') {
     confirmations.push(route.request().postDataJSON())
     body = { status: 'verified' }
@@ -318,11 +318,13 @@ async function checkRecovery() {
   const beforeRecovery = checks
   await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
   await page.getByText('ClinicForce is continuing this estimate in the background.').waitFor()
-  // No numeric or terminal result should be visible while the worker owns the estimate.
+  await page.getByText('Collect $25.00 for the specialist copay.').waitFor()
+  // The supported component is separate from the full result.
   assert.equal(await page.locator('.prebooking-cost-card').count(), 0, 'pending estimate showed an arrival amount')
   assert.equal(await page.locator('.prebooking-result').count(), 0, 'pending estimate showed unverified coverage or identity')
   assert.equal(await page.getByRole('button', { name: 'Estimate in progress…' }).isDisabled(), true)
   await page.getByText('$13.90', { exact: true }).waitFor()
+  assert.equal(await page.getByText('Collect $25.00 for the specialist copay.').count(), 0)
   assert.equal(checks, beforeRecovery + 1)
   assert.equal(recoveryPolls, 2)
   for (const status of [401, 403, 404]) {

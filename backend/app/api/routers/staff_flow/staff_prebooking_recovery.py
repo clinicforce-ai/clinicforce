@@ -91,7 +91,7 @@ async def prebooking_recovery_check(value: PrebookingRecoveryRequest, request: R
     return JSONResponse(recovery_result(payload, details, response.get('outcome', '')), headers=_staff.NO_STORE)
 
 
-@_staff.router.get("/prebooking-estimate/recovery/{job_id}", description="Read a pending or completed estimate as the staff member who started recovery. Polling never submits a payer inquiry.")
+@_staff.router.get("/prebooking-estimate/recovery/{job_id}", description="Read a pending or completed estimate as the staff member who started recovery. A running job may include a supported copay_preview with amount_cents and scope. The completed decision supersedes the preview. Polling never submits a payer inquiry.")
 async def get_prebooking_recovery(job_id: UUID, request: Request):
     actor = await _staff.require_staff(request)
     record = await run_in_threadpool(prebooking_recovery_store.read, str(job_id),
