@@ -3840,3 +3840,28 @@ def test_booked_aetna_specialist_benefit_and_member_limit(balance, prior_day, ex
         assert guidance['visit_copay_evidence']['evidence_ids'] == ['specialist']
     else:
         assert guidance['collection_rule']['mode'] == 'individual_oop_zero_deferral'
+
+
+@pytest.mark.parametrize('balance, protected, expected', [
+    (12000, False, 3500), (0, False, 0), (12000, True, 0),
+])
+def test_booked_video_copay_is_independent_of_pricing_errors(balance, protected, expected):
+    result = scenario()
+    result.update(payment_mode='insurance', appointment_id='booked', eligibility_request_state='complete',
+                  service_date='2026-12-10', appointment_context={'place_of_service': '10'},
+                  nmct_fixed_office_copay_advance_enabled=True, plan_details={'stedi': {'names': ['Example PPO']}})
+    result['benefits'].update(oop_remaining_cents=balance, oop_id='member-limit',
+                              qmb_status='protected' if protected else 'unknown')
+    row = {'id': 'specialist', 'kind': 'copay', 'service_type_code': '98', 'amount_cents': 3500,
+           'network': 'IN_NETWORK', 'time_period': '', 'coverage_level': 'INDIVIDUAL', 'payer_note': 'SPECIALIST'}
+    line = result['price_range']['lines'][0]
+    line.update(code='99213', calculation=None, issues=['Rate unavailable'], conditions=['Unpriced service'])
+    line['benefits'].update(copay_cents=3500, copay_id='specialist', oop_remaining_cents=balance,
+                            reported_options=[row], unresolved_limit_ids=['unrelated-limit'])
+    result['price_range'].update(complete=False, service_issues=['Missing rate'])
+    guidance = arrival_zero_default.apply_booked(result, collection_guidance.build(result))
+    assert guidance['amount_cents'] == expected
+    assert encounter_summary.build({**result, 'collection_guidance': guidance})['collect_today_cents'] == expected
+    if expected:
+        assert guidance['visit_copay_evidence']['evidence_ids'] == ['specialist']
+        assert guidance['copay_type'] == 'Telehealth'

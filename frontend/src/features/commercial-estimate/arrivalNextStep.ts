@@ -7,6 +7,12 @@ export function nextStep(model: CommercialEstimateModel, result: PrevisitEstimat
   const lines = result.price_range?.mode === 'services' ? result.price_range.lines || [] : []
   const guidance = result.collection_guidance
   if (
+    model.supportedAmount &&
+    guidance?.basis === 'visit_copay_advance' &&
+    guidance.amount_cents != null
+  )
+    return { title: `Collect ${money(guidance.amount_cents)} at check-in`, hint: guidance.reason }
+  if (
     result.cash_fallback?.kind === 'expired_policy' &&
     model.supportedAmount &&
     guidance?.amount_cents != null &&
