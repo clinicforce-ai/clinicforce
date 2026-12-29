@@ -93,7 +93,12 @@ def test_all_sources_checked_before_ending_unresolved(execution):
 def test_non_stalled_results_skip_specialist(execution, data):
     _, calls = execution
     response = JSONResponse(data)
-    assert asyncio.run(stall.check_terminal(response, None, {})) is response
+    result = asyncio.run(stall.check_terminal(response, None, {}))
+    if data.get("coverage"):
+        import json
+        assert json.loads(result.body)["collection"]["arrival_action"] == "no_payment"
+    else:
+        assert result is response
     assert not calls
 
 
@@ -144,3 +149,69 @@ def test_corrected_subscriber_request_checks_history_first(execution, monkeypatc
     assert checked[1]["subscriber"]["name"]["person"]["lastName"] == "Subscriber"
     assert len(submitted) == expected
     assert result == (None if prior else "confirmed")
+
+
+@pytest.mark.parametrize("decision,amount,action", [
+    ("insured", 3610, "collect"),
+    ("partial", 3500, "collect"),
+    ("deferred", None, "no_payment"),
+    ("hold", 0, "no_payment"),
+    ("protected", 0, "no_payment"),
+    ("pending", None, None),
+    ("unavailable", None, None),
+])
+def test_final_arrival_instructions_preserve_liability(execution, decision, amount, action):
+    import json
+
+    parent, calls = execution
+    parent.stall_history["financial"] = {"outcome": "unresolved"}
+    response = JSONResponse({"collection": {"decision": decision, "amount_cents": amount,
+                                           "estimated_patient_responsibility_cents": None}})
+    result = asyncio.run(stall.check_terminal(response, None, {}))
+    collection = json.loads(result.body)["collection"]
+    assert collection.get("arrival_action") == action
+    assert collection["amount_cents"] == (0 if action == "no_payment" else amount)
+    assert collection["estimated_patient_responsibility_cents"] is None
+    assert not calls
+
+
+@pytest.mark.parametrize("explicit,previous,expected", [
+    (False, False, 1), (False, True, 0), (False, None, 0), (True, False, 0)
+])
+def test_date_correction_requires_missing_date_and_complete_history(execution, monkeypatch, explicit, previous, expected):
+    from app.insurance import prebooking_recovery, prebooking_transaction_lookup as lookup
+
+    day = "2026-12-29"
+    details = {"member_id": "TEST123", "birth_date": "2000-01-01", "given_name": "Test", "family_name": "Subscriber"}
+    payer = {"stediId": "TEST", "displayName": "Example"}
+    provider = {"npi": "1234567890"}
+    payload = {"id": "example", "payerId": "TEST", "provider": provider}
+    response = {"outcome": "complete", "payload": payload}
+    dates = []
+
+    def summary(*args):
+        return {"status": "needs_review", "date_echo": False, "provider_matches": True,
+                "patient_matches": True, "rejections": []}
+
+    async def history(client, body, **kwargs):
+        if not body["encounter"].get("dates"):
+            return []
+        return None if previous is None else ([payload] if previous else [])
+
+    async def check(client, details, payer, provider, date, ids):
+        dates.append(date)
+        return {"outcome": "complete", "payload": {**payload, "id": "corrected"}}
+
+    async def policy(*args):
+        return stall.Finding({"status": "policy_reviewed"})
+
+    monkeypatch.setattr(stall, "receipt_summary", summary)
+    monkeypatch.setattr(stall, "policy_read", policy)
+    monkeypatch.setattr(lookup, "retained_exact", history)
+    monkeypatch.setattr(prebooking_recovery, "check", check)
+    monkeypatch.setattr(stall.prebooking, "evaluate", lambda *args: {"status": "active_today"})
+    result = asyncio.run(stall.eligibility(None, details, payer, provider, response, day, day if explicit else None,
+        "practice", {}, None, can_read_chart=False, context=None, check_ids=[],
+        trial_coverage="needs_review", stopped="no_available_tools"))
+    assert dates == [day] * expected
+    assert bool(result) == bool(expected)

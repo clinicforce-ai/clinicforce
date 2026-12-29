@@ -208,6 +208,32 @@ async def eligibility(client, details, payer, provider, response, day, inquiry_d
             return Finding(finding.summary, apply)
         return finding
     tools["review_retained_inquiries"] = receipts
+    if (summary["date_echo"] is False and not inquiry_date and not response.get("retained_request_scope")
+            and response.get("outcome") == "complete" and not summary["rejections"]
+            and summary["provider_matches"] and summary["patient_matches"]
+            and prebooking_requirements.same_payer(payload, payer) and not prebooking_rejections.warning_actions(payload)
+            and not prebooking_requirements.missing(details, payer)):
+        async def dated_inquiry():
+            from app.insurance import prebooking_transaction_lookup as lookup
+            request = prebooking.request_body(details, payer, provider, service_date=day)
+            aliases = {key: identity.normalized(payer["stediId"]) for key in prebooking_requirements.route_ids(payer)}
+            matches = await lookup.retained_exact(client, request, day=day, aliases=aliases)
+            if matches is None:
+                return Finding({"status": "history_unavailable"})
+            if matches:
+                return Finding({"status": "dated_inquiry_already_submitted"})
+
+            async def apply():
+                revised = await prebooking_recovery.check(client, details, payer, provider, day, check_ids)
+                fresh = prebooking_rejections.payload_of(revised)
+                if (revised.get("outcome") == "complete" and prebooking_requirements.same_payer(fresh, payer)
+                        and (fresh.get("provider") or {}).get("npi") == provider["npi"]
+                        and not prebooking_rejections.warning_actions(fresh)
+                        and prebooking.evaluate(fresh, details, day)["status"] == "active_today"):
+                    return details, payer, provider, revised
+                return None
+            return Finding({"status": "explicit_visit_date_missing"}, apply)
+        tools["correct_visit_date"] = dated_inquiry
     if can_read_chart:
         async def chart():
             policy = await prebooking_ecw.corroborate(practice, details, payer, day)
@@ -360,11 +386,22 @@ async def check_terminal(response, value, staff):
     answer = json.loads(response.body)
     if not execution.stall_history and execution.seconds_left() >= 5.6:
         await terminal_investigation(answer, value, staff, execution)
-    if not execution.stall_history:
+    if execution.stall_history:
+        review = answer.get("benefit_review") or {}
+        review["stall_recovery"] = execution.stall_history
+        answer["benefit_review"] = review
+    collection = answer.get("collection") or {}
+    if (not answer.get("recovery_pending") and not answer.get("_recovery_continuable")
+            and not answer.get("_recovery_restartable") and not answer.get("planning_question")
+            and collection.get("decision") not in {"pending", "unavailable"}):
+        # The evidence disposition is separate from the instruction at the desk.
+        if collection.get("decision") in {"hold", "deferred"}:
+            collection["amount_cents"] = 0
+        amount = collection.get("amount_cents")
+        if type(amount) is int and amount >= 0:
+            collection["arrival_action"] = "collect" if amount else "no_payment"
+    if not execution.stall_history and "arrival_action" not in collection:
         return response
-    review = answer.get("benefit_review") or {}
-    review["stall_recovery"] = execution.stall_history
-    answer["benefit_review"] = review
     from fastapi.responses import JSONResponse
     return JSONResponse(answer, headers={"Cache-Control": "no-store"})
 

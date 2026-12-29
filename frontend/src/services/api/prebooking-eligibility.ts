@@ -318,6 +318,7 @@ export type PrebookingEstimate = {
   collection: {
     office_copay_rule?:
       'shared' | 'shared_deductible_unknown' | 'separate' | 'no_office_copay' | 'unresolved' | null
+    arrival_action?: "collect" | "no_payment" | null
     amount_cents: number | null
     scenario?: {
       services: Array<{ code: string; units: number }>

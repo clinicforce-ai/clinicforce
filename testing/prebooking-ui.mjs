@@ -522,10 +522,11 @@ try {
   assert.match(await page.locator('.prebooking-status-row:not([aria-label])').innerText(), /rejected the birth date/)
   assert.match(await page.locator('.prebooking-status-row:not([aria-label])').innerText(), /Cannot check member network/)
   assert.equal(await page.getByText('Total estimated visit cost', { exact: true }).count(), 0)
-  const deferred = page.locator('.prebooking-arrival-card').filter({ hasText: 'Collection hold' })
+  const deferred = page.locator('.prebooking-arrival-card').filter({ hasText: 'Take no payment today' })
   await page.getByText('Verified first and last name required').waitFor()
   await page.getByText('No verified identity found').waitFor()
   assert.equal(await deferred.count(), 1)
+  assert.match(await deferred.innerText(), /\$0\.00/)
   assert.equal(await page.getByText('Amount to collect at the visit', { exact: true }).count(), 1)
   assert.equal(await page.getByText('Claim-first collection', { exact: true }).count(), 0)
   await page.getByRole('button', { name: 'Retry secure patient information link' }).click()
@@ -561,7 +562,7 @@ try {
   await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
   assert.equal(checks, 2)
   assert.match(await page.locator('.prebooking-status-row:not([aria-label])').innerText(), /Insurer rejection code 99.*Likely explanation \(AI inference\)/)
-  assert.match(await deferred.innerText(), /Likely explanation \(AI inference\)/)
+  assert.match(await deferred.innerText(), /\$0\.00.*Take no payment today/s)
 
   priced = true
   await page.getByLabel('Member ID').fill('SYNTHETIC2')
@@ -585,7 +586,7 @@ try {
   partial = true
   await page.getByLabel('Member ID').fill('SYNTHETIC3')
   await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
-  await page.getByText('Collection hold · Remaining responsibility pending', { exact: true }).waitFor()
+  await page.getByText('Take no payment today', { exact: true }).waitFor()
   assert.match(await page.locator('.prebooking-cost-grid').innerText(), /\$100\.00/)
   assert.match(await page.locator('.prebooking-cost-grid').innerText(), /Not calculated/)
   assert.match(await page.getByText('Estimated patient responsibility', { exact: true }).locator('..').innerText(), /Not calculated/)
@@ -698,7 +699,7 @@ try {
   await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
   await page.getByRole('heading', { name: 'Eligibility recovery outcome' }).waitFor()
   assert.equal(await page.getByText('Amount to collect at the visit', { exact: true }).count(), 1)
-  assert.match(await page.locator('.prebooking-arrival-card').filter({ hasText: 'Collection hold' }).innerText(), /no electronic eligibility route/)
+  assert.match(await page.locator('.prebooking-arrival-card').filter({ hasText: 'Take no payment today' }).innerText(), /This amount applies at arrival/)
   multipleContexts = false
   await page.reload()
   await page.getByRole('button', { name: 'Check before booking' }).click()

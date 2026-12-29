@@ -344,9 +344,9 @@ class PrebookingCollectionScenario(Model):
 
 
 class PrebookingCollection(Model):
-    """Automatic insured share or separately labeled clinic collection policy."""
 
-    amount_cents: int | None = Field(ge=0, description="Upfront collection in cents, or null during unfinished or failed technical recovery; a zero hold represents unresolved eligibility. The decision and liability fields distinguish a hold from verified zero responsibility.")
+    arrival_action: Literal["collect", "no_payment"] | None = Field(default=None, description="Final staff instruction for the visit. No payment means take $0 at arrival. It does not establish zero liability. Omitted during unfinished recovery.")
+    amount_cents: int | None = Field(ge=0, description="Amount to take at arrival in cents. Null during unfinished or failed technical recovery.")
     estimated_patient_responsibility_cents: int | None = Field(default=None, ge=0,
         description="Complete supported patient estimate in cents. Null when patient responsibility is undetermined, even if the upfront collection decision is $0.")
     basis: str = Field(description="Insured calculation, invariant service share, separately supported copay, authorized refundable advance, billing protection, or explicit clinic deferral or routine out-of-network service exclusion basis")

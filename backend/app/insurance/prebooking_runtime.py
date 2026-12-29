@@ -19,6 +19,7 @@ from app.ingestion.bedrock_extractor import BEDROCK_MODEL_ID
 from app.logs.collection_audit import collection_event
 
 TOOLS = {
+    "correct_visit_date": "Check whether adding the explicit visit date to a previously undated inquiry would correct a mismatched payer response. Reconcile history before recommending submission.",
     "review_provider_configuration": "Read the verified clinic provider and location for the requested date.",
     "check_local_identity": "Inspect bound retained identity and card candidates for this member.",
     "review_retained_inquiries": "Compare the original dated requests with bound raw 271 responses. Distinguish a rejected scope, missing rows, a mismatched service date and genuine contradictions.",

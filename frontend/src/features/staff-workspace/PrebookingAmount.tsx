@@ -24,8 +24,6 @@ export default function PrebookingAmount({
   eligibility,
   scenario,
   collectionBasis,
-  unresolvedAmountLabel,
-  protectionHold,
   staffDecisionLabel,
   autoFocus = true,
 }: {
@@ -38,31 +36,25 @@ export default function PrebookingAmount({
   eligibility?: EligibilityVerification
   scenario?: PrebookingEstimate['collection']['scenario']
   collectionBasis?: string
-  unresolvedAmountLabel?: string
-  protectionHold?: boolean
   staffDecisionLabel?: string
   autoFocus?: boolean
 }) {
   const card = useRef<HTMLDivElement>(null)
   const deferred = decision === 'deferred' || decision === 'hold'
   const status =
-    decision === 'hold'
-      ? collectionBasis === 'out_of_network_service_excluded'
-        ? 'Collection hold · Out-of-network service not covered'
-        : 'Collection hold · Responsibility unknown'
-      : collectionBasis === 'verified_zero_share'
-        ? 'Verified $0 patient responsibility'
-        : decision === 'deferred'
-          ? 'Collect $0 now · Final responsibility pending'
-          : decision === 'self_pay'
-            ? 'Self-pay price'
-            : decision === 'partial'
-              ? 'Collect the supported portion only'
-              : decision === 'insured'
-                ? 'Estimated insured collection'
-                : decision === 'protected'
-                  ? 'Billing protection applies'
-                  : null
+    collectionBasis === 'verified_zero_share'
+      ? 'Verified $0 patient responsibility'
+      : deferred
+        ? 'Take no payment today'
+        : decision === 'self_pay'
+          ? 'Self-pay price'
+          : decision === 'partial'
+            ? 'Collect the supported portion only'
+            : decision === 'insured'
+              ? 'Estimated insured collection'
+              : decision === 'protected'
+                ? 'Billing protection applies'
+                : null
   const label = staffDecisionLabel
     ? 'Amount to collect at the visit'
     : scenario
@@ -86,13 +78,9 @@ export default function PrebookingAmount({
     >
       <span>{label}</span>
       <strong>
-        {protectionHold
-          ? 'Hold collection'
-          : collectionBasis === 'eligibility_unresolved'
-            ? unresolvedAmountLabel || 'Coverage unverified'
-            : amount != null && Number.isFinite(amount)
-              ? currency.format(amount / 100)
-              : 'Check did not return a collection decision'}
+        {amount != null && Number.isFinite(amount)
+          ? currency.format(amount / 100)
+          : 'Check did not return a collection decision'}
       </strong>
       {staffDecisionLabel ? (
         <span
