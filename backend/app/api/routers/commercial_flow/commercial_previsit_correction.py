@@ -93,9 +93,11 @@ def policy_changed(recorded: dict, discovered: dict) -> bool:
     for key in ('member_id', 'subscriber_first', 'subscriber_last', 'subscriber_birth_date',
                 'group_number', 'plan_number', 'patient_first', 'patient_last', 'patient_birth_date'):
         normalize = identity.birth_date if key.endswith('birth_date') else identity.normalized
-        if discovered.get(key) and normalize(recorded.get(key)) != normalize(discovered[key]):
+        if recorded.get(key) and discovered.get(key) and normalize(recorded[key]) != normalize(discovered[key]):
             return True
-    return (recorded.get('relationship') in ('18', 'self')) != (discovered.get('relationship') in ('18', 'self'))
+    if recorded.get('relationship') in (None, '', 'unknown'):
+        return False
+    return (recorded['relationship'] in ('18', 'self')) != (discovered.get('relationship') in ('18', 'self'))
 
 
 def intake_coverage(coverage: dict, session: dict, source: dict) -> dict:

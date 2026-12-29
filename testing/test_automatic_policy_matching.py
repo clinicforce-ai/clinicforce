@@ -295,7 +295,7 @@ def test_discovery_automatically_prices_single_dependent_policy_and_holds_multip
     case['previsit_discovery'] = {'request_state': 'pending', 'raw_object_key': 'saved',
         'identity_binding': api._recovery_binding(inputs, source), 'context_token': case['previsit_context']['context_token']}
     client = MagicMock(); client.__aenter__ = AsyncMock(return_value=client); client.__aexit__ = AsyncMock(return_value=None)
-    client.post = AsyncMock(); client.get = AsyncMock()
+    client.post = AsyncMock(return_value=httpx.Response(200, json=item)); client.get = AsyncMock()
     monkeypatch.setattr(api.httpx, 'AsyncClient', lambda **kwargs: client)
     monkeypatch.setattr(api.object_store, 'get_object_bytes', lambda *args: json.dumps({'status': 'COMPLETE', 'coveragesFound': len(items), 'items': items}).encode())
     monkeypatch.setattr(api.object_store, 'put_staff_document', lambda *args: 'protected')
@@ -307,5 +307,10 @@ def test_discovery_automatically_prices_single_dependent_policy_and_holds_multip
         assert api._previsit_result(case)['collection_guidance']['amount_cents'] == 4000
         assert inputs['subscriber']['firstName'] == 'Alex'
         assert case['previsit_discovery']['verified_coverage']['subscriber_first'] == 'Sam'
-    client.post.assert_not_awaited()  # Sufficient saved benefits avoid another paid transaction.
+        client.post.assert_awaited_once()
+        sent = client.post.await_args.kwargs['json']
+        assert sent['subscriber']['name']['person']['firstName'] == 'Sam'
+        assert sent['dependent']['name']['person']['lastName'] == 'Morgan'
+    else:
+        client.post.assert_not_awaited()
     client.get.assert_not_awaited()
