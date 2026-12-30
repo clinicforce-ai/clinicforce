@@ -11,6 +11,7 @@ from app.core import staff_store
 from app.insurance import (collection_guidance, commercial_store, contract_requirements, encounter_summary,
                            identity, network_participation, visit_estimate)
 from app.insurance.collection.requirements import _cleared_with_source
+from app.insurance.collection.office_copay import visit_copay_amount
 from app.insurance.stedi_benefits.fields import _stedi_entries, _dates_apply
 
 
@@ -55,7 +56,8 @@ def _prospective_collection(practice_id: str, payer_id: str, benefits: dict, com
         and len(price.get("lines") or []) == 1
         and price["lines"][0].get("id") == lines[0]["id"]
         and visit_estimate.clinical_group(lines[0]["code"]) == "visit")
-    if not ready and not office_copay_candidate:
+    visit_copay = visit_copay_amount(price, benefits)
+    if not ready and not office_copay_candidate and visit_copay is None:
         return missing
     policy = configured_policy(practice_id, payer_id)
     evidence = {"benefits": benefits, "identity": comparison, "price_range": price, "payer": payer_name,
@@ -71,7 +73,9 @@ def _prospective_collection(practice_id: str, payer_id: str, benefits: dict, com
         summary = encounter_summary.build({**evidence, "collection_guidance": guidance})
     except (ValueError, TypeError, KeyError, AttributeError, IndexError):
         return {**missing, "reason": "The clinic collection formula could not be completed; review the payer check and clinic policy."}
-    independent_copay = guidance.get("basis") == "office_copay" and office_copay_candidate
+    independent_copay = (guidance.get("basis") == "office_copay" and office_copay_candidate
+                         or visit_copay is not None and guidance.get("amount_cents") == visit_copay
+                         and guidance.get("basis") in {"office_copay", "diagnostic_day_copay"})
     amount = (summary.get("collect_today_cents") if not summary.get("integrity_error")
               and (summary.get("complete") or independent_copay) else None)
     components = summary.get("components") or {}

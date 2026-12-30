@@ -37,7 +37,7 @@ def apply(result: dict, guidance: dict, review: dict | None, *, allowed: bool) -
             or line.get('allowed_basis') != 'payer_fee_schedule'
             or (line.get('rate_resolution') or {}).get('status') != 'RESOLVED'
             or type(fee) is not int or fee <= 0 or type(copay) is not int or copay <= 0
-            or type(oop) is not int or oop < copay or copay > fee
+            or type(oop) is not int or oop <= 0
             or terms.get('active') is not True or terms.get('copay_period') != 'VISIT'
             or str(terms.get('coinsurance_percent')) not in {'0', '0.0', '0.00'}
             or terms.get('deductible_applies') is True or terms.get('source_errors')
@@ -60,7 +60,7 @@ def apply(result: dict, guidance: dict, review: dict | None, *, allowed: bool) -
     paid = payments.get('amount_cents') if payments.get('reference') else 0
     if type(paid) is not int or paid < 0:
         return None
-    amount = max(0, copay - paid)
+    amount = copay
     guidance.update(amount_cents=amount, status='estimated', basis='humana_specialist_copay_advance',
         payer_reported_office_copay_cents=copay,
         reason='Refundable specialist office copay advance from the matched Humana Medicare PPO benefit. Final liability follows the processed claim and member billing protections.',

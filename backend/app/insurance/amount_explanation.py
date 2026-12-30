@@ -269,7 +269,9 @@ def build(result: dict, guidance: dict, review: dict | None = None) -> dict:
             else:
                 source = 'plan' if basis == 'office_copay' else 'visit billing note'
                 sentence = f'Collect {_money(amount)} for the consultation: the {"out-of-network " if network == "out_of_network" else ""}{source} office copay'
-                if paid:
+                if paid and not any(
+                        type(terms.get('oop_remaining_cents')) is int and terms['oop_remaining_cents'] > 0
+                        for terms in [benefits, *office_terms]):
                     sentence += ' after the recorded payment'
             if deductible_waived:
                 sentence += ', and the office deductible does not apply'

@@ -14,6 +14,32 @@ NCS_STUDY_RANGES = {
 }
 
 
+NMCT_ROUTINE_OFFICE_CODES = frozenset({'99203', '99204', '99213', '99214'})
+
+
+def nmct_routine_office(codes: set[str], benefits: dict, plans: list) -> bool:
+    """An HMO designation anywhere in the visit's plan evidence takes precedence."""
+    if not codes or not codes <= NMCT_ROUTINE_OFFICE_CODES or benefits.get('active') is not True:
+        return False
+    details = benefits.get('plan_details') or {}
+    names = [*plans, *details.get('names', []), *details.get('network_names', []),
+             details.get('identified_product'), details.get('plan_type')]
+    return not details.get('medicare_hmo_evidence') and not any(
+        re.search(r'\bHMO\b|health maintenance organization', str(name or ''), re.I)
+        for name in names)
+
+
+def right_arm_study_preview(inputs: dict) -> bool:
+    """An editable estimate for an uncoded new visit, independent of an order."""
+    return bool(inputs.get('visit_type') == 'new'
+                and inputs.get('emg_required') is None and not inputs.get('diagnoses')
+                and not any(row.get('service_status') == 'scheduled' for row in inputs.get('lines') or [])
+                and re.fullmatch(
+                    r'(?:reason:\s*)?(?:(?:right|rt|r)\.?\s+(?:arm|upper extremity)|rue)'
+                    r'\s+(?:numbness|tingling|paresthesias?)',
+                    str(inputs.get('appointment_reason') or inputs.get('reason') or '').strip(), re.I))
+
+
 def new_patient_office_fallback(reason: str, scheduled: list, emg: bool,
                                 choices: list[dict], by_code: dict) -> tuple | None:
     """Keep one provisional E/M when an uncoded clinical reason names a new visit."""

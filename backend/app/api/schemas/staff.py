@@ -377,7 +377,7 @@ class PrebookingCollectionComponents(Model):
 class PrebookingCollection(Model):
     """Automatic insured share or separately labeled clinic collection policy."""
 
-    amount_cents: int = Field(ge=0, description="Nonnegative automatic amount to collect on arrival in cents: insured share, refundable clinic deposit, or explicit clinic $0 deferral.")
+    amount_cents: int = Field(ge=0, description="Nonnegative amount to collect on arrival in cents. With a positive remaining out-of-pocket balance, the insured visit amount equals the full applicable positive visit copay. Other decisions include a refundable clinic deposit or a $0 deferral.")
     basis: str = Field(description="Insured calculation, refundable clinic deposit, or explicit clinic deferral basis")
     decision: Literal["insured", "partial", "deposit", "self_pay", "deferred"] = "deferred"
     reason: str = Field(description="Collection policy and any remaining insurer benefit or pricing uncertainty")

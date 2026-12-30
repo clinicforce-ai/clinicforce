@@ -26,12 +26,11 @@ export function pricedOfficeCopayDetail(result: PrevisitEstimate): string | null
     amount == null
   )
     return null
-  const paid = result.encounter_summary?.payments_verified_cents || 0
   const source =
     line.allowed_basis === 'aetna_fee_schedule'
       ? 'clinic Aetna fee reference'
       : line.allowed_basis === 'payer_fee_schedule'
         ? 'clinic payer fee reference'
         : 'clinic contract rate'
-  return `${money(calc.copay_cents)} copay + $0.00 deductible + 0% coinsurance = ${money(calc.patient_cents)} estimated patient share. ${money(line.allowed_cents)} ${source} = ${money(calc.patient_cents)} patient + ${money(calc.plan_cents)} estimated plan share. ${paid ? `Less ${money(paid)} already paid = ${money(amount)} to collect.` : `Collect ${money(amount)} before any verified prior payment; check the clinic ledger.`} Final responsibility follows the processed claim.`
+  return `${money(calc.copay_cents)} copay + $0.00 deductible + 0% coinsurance = ${money(calc.patient_cents)} estimated patient share. ${money(line.allowed_cents)} ${source} = ${money(calc.patient_cents)} patient + ${money(calc.plan_cents)} estimated plan share. Collect ${money(amount)} at the visit. Final responsibility follows the processed claim.`
 }

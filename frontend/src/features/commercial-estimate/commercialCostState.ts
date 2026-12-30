@@ -104,11 +104,11 @@ export function pendingHumanaSpecialistCopay(
     !terms.source_errors?.length &&
     typeof terms.copay_cents === 'number' &&
     terms.copay_cents > 0
-    ? Math.min(
-        terms.copay_cents,
-        line.allowed_cents!,
-        terms.oop_remaining_cents ?? terms.copay_cents,
-      )
+    ? terms.oop_remaining_cents === 0
+      ? 0
+      : terms.oop_remaining_cents == null
+        ? Math.min(terms.copay_cents, line.allowed_cents!)
+        : terms.copay_cents
     : null
 }
 

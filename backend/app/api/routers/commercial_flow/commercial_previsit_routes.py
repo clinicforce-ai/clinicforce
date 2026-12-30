@@ -19,7 +19,7 @@ async def saved_previsit(case_id: str, request: _api.Request) -> dict:
     Coverage verification does not imply that a price is available.
     A checksum-verified saved CMS IP-chain AAA 41 rejection can refresh eligibility_failure.kind to cms_us_ip_restriction without another 270; coverage and insured amount remain unverified. A narrowly matched Medicare/Blue Cross CPT 99203 can return a refundable 20% clinic-assumed met-deductible advance in collection_guidance.amount_cents and matching encounter_summary.collect_today_cents; known QMB protection or conflicting evidence blocks it. A later complete patient-bound Part B response with a met deductible and 20% coinsurance can return medicare_verified_office_advance for the same Medicare-first/Blue Cross-second CPT 99203 office pattern, with independent visit-summary validation; known QMB, Medicare-secondary, conflicting evidence and no-collection instructions block it. evidence_resolution reports each field's source findings and precise
     remaining action after the shared estimator evaluates saved evidence.
-    Saved reads project current network rules; an intact protected 2026 FEP Blue Standard response can refresh a Preferred $40 office copay and deductible waiver under current clinic policy without a payer call or write. Older Humana Medicare-risk HMO saves recover the product category from the checksum-verified response before current database CPT repricing and collection. plan_details.stedi.response_payer_name records the organization that answered the protected eligibility response; it does not identify a plan product.
+    Saved reads project NMCT insurer, routine office CPT and Stedi copay rules including collection_guidance.copay_type. A positive applicable copay with a positive out-of-pocket remainder sets the visit advance to the full copay once. An intact protected 2026 FEP Blue Standard response can refresh a Preferred $40 office copay and deductible waiver under current clinic policy without a payer call or write. Older Humana Medicare-risk HMO saves recover the product category from the checksum-verified response before current database CPT repricing and collection. plan_details.stedi.response_payer_name records the organization that answered the protected eligibility response; it does not identify a plan product.
     benefits.reported_secondary_payer names one dated, patient-bound medical
     271 secondary payer; it does not verify Medicare entitlement or claim order.
     An uncoded saved Cigna BTX visit can rebind its selected policy from the hash-verified protected 271 without a new payer call. Fresh saved Cigna responses are reparsed without treating an exact
@@ -78,10 +78,16 @@ async def saved_previsit(case_id: str, request: _api.Request) -> dict:
     checksum-verified protected 271; this saved read never submits a payer transaction. A BCBSTX AAA 62 next-month office rejection may show a $0 check-in hold until the visit month; it confirms no benefits or provider tier. A saved single-CPT office price may refresh its matched clinic rate and use the full-individual-deductible invariant for a refundable advance when the approved collection policy and other guards pass; this does not assert a payer-returned 0% coinsurance. Other missing
     collection inputs return guidance with a null
     amount, status action_required and basis missing_collection_inputs; the reason
-    names the next staff action. For NMCT, amount_cents=0 for an unsupported charge; potential_office_collection can show a conditional sourced Stedi office copay with caps and exact identity, QMB or unpriced-service blockers. A supported diagnostic per-visit copay without an
+    names the next staff action. For NMCT, amount_cents=0 for an unsupported charge; potential_office_collection can show a conditional sourced Stedi office copay with exact identity, QMB or unpriced-service blockers. A supported diagnostic per-visit copay without an
     approved positive-advance policy returns diagnostic_copay_reference_cents
     for UI display while amount_cents stays null. An administrator-approved
     policy can set a $0 claim-first advance without waiving later liability.
+    For an eligible NMCT Aetna office visit, a selected in-network STC 98
+    employee-only specialist benefit at POS 11 can support a provisional
+    office copay when the Stedi subscriber is the patient. Older responses
+    require matching identity and a verified saved 271 to recover that scope.
+    The collection rule retains the payer response date and caps the advance
+    by applicable limits and fees before subtracting verified payments.
     Saved reads use current policy. Active, patient-bound Original Medicare EMG
     with unmodified NCS alternatives and no selected CPT leaves final coding,
     allowance and liability unresolved.

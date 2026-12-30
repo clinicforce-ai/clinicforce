@@ -15,13 +15,19 @@ const identityLabels: Record<string, string> = {
 }
 
 export function potentialOfficeFormula(value: Potential): string {
+  if (value.oop_remaining_cents != null && value.oop_remaining_cents > 0) {
+    return `The payer reports ${money(value.oop_remaining_cents)} remaining out of pocket. The full office copay is ${money(value.copay_cents)} for CPT ${value.office_code}.`
+  }
   const caps = [`${money(value.copay_cents)} office copay`]
-  if (value.allowed_cents != null) caps.push(`${money(value.allowed_cents)} office allowed amount`)
-  if (value.oop_remaining_cents != null)
-    caps.push(`${money(value.oop_remaining_cents)} remaining out-of-pocket`)
+  if (value.oop_remaining_cents == null && value.allowed_cents != null)
+    caps.push(`${money(value.allowed_cents)} office allowed amount`)
   if (value.separate_copay_remaining_cents != null)
     caps.push(`${money(value.separate_copay_remaining_cents)} remaining copay limit`)
-  return `max($0.00, min(${caps.join(', ')}) − ${money(value.verified_payments_cents)} verified prior payments) = ${money(value.amount_cents)}. This covers CPT ${value.office_code} only.`
+  const copay = caps.length === 1 ? caps[0] : `min(${caps.join(', ')})`
+  const remaining = value.oop_remaining_cents == null
+    ? ''
+    : `The payer reports ${money(value.oop_remaining_cents)} remaining out of pocket. `
+  return `${remaining}max($0.00, ${copay} − ${money(value.verified_payments_cents)} verified prior payments) = ${money(value.amount_cents)}. This covers CPT ${value.office_code} only.`
 }
 
 export function potentialOfficeIssueLabel(issue: Issue): string {

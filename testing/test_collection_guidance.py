@@ -578,6 +578,35 @@ def test_nmct_can_collect_sourced_stedi_office_copay_with_a_date_or_roster_misma
     assert summary['collect_today_cents'] == 2500
     assert summary['complete'] is False
 
+    aetna = deepcopy(result)
+    aetna['identity'].update(status='matched', payer_self_subscriber=True)
+    aetna.update(service_selection_status='preview', service_plan={'recommended_ids': ['office']})
+    aetna['codes'][0]['code'] = '99213'
+    office = aetna['price_range']['lines'][0]
+    office.update(code='99213', allowed_cents=7553, allowed_basis='aetna_fee_schedule')
+    terms = office['benefits']
+    terms.update(copay_cents=7500, oop_remaining_cents=55375, copay_period='',
+                 service_date_matches=False, review_reasons=[
+                     'Payer evidence covers a different service date.',
+                     'Confirm whether authorization applies to this service and, if required, that it is approved.',
+                     "Confirm the plan's referral requirement and, if required, that a referral is on file."])
+    employee = terms['reported_options'][0]
+    employee.update(coverage_level='EMPLOYEE_ONLY', amount_cents=7500, time_period='',
+                    payer_note='GYN Visit,COPAY INCLUDED IN OOP Specialist Visit or Evaluation,COPAY INCLUDED IN OOP')
+    for payment, expected in [(None, 7500), (review, 7000)]:
+        decision = arrival_zero_default.apply(aetna, collection_guidance.build(aetna, payment), payment)
+        assert decision['amount_cents'] == expected
+        assert encounter_summary.build({**aetna, 'collection_guidance': decision}, payment)['collect_today_cents'] == expected
+    from app.insurance.collection import stedi_office_copay
+    aetna['identity']['payer_self_subscriber'] = False
+    assert stedi_office_copay.eligible(aetna) is None
+    aetna['identity']['payer_self_subscriber'] = True
+    employee['places_of_service'] = []
+    assert stedi_office_copay.eligible(aetna) is None
+    employee['places_of_service'] = ['11']
+    terms['requirements']['authorization']['status'] = 'denied'
+    assert stedi_office_copay.eligible(aetna) is None
+
     for period in ('', 'SERVICE'):
         visit_copay = deepcopy(result)
         visit_copay['price_range']['lines'][0]['benefits']['copay_period'] = period
@@ -797,16 +826,6 @@ def test_nmct_reports_potential_office_copay_with_exact_blockers():
     assert 'other_service_unpriced' in {issue['code'] for issue in potential['issues']}
     assert 'mri_contrast_code_mismatch' in {issue['code'] for issue in potential['issues']}
     assert 'office_not_selected' in {issue['code'] for issue in potential['issues']}
-
-    capped = deepcopy(imaging)
-    capped['price_range']['lines'][0]['allowed_cents'] = 2500
-    capped['price_range']['lines'][0]['benefits']['oop_remaining_cents'] = 2000
-    capped['benefits']['oop_remaining_cents'] = 2000
-    paid = {'payments': {'reference': 'synthetic-receipt', 'amount_cents': 500}}
-    capped_guidance = arrival_zero_default.apply(capped, collection_guidance.build(capped, paid), paid)
-    assert capped_guidance['potential_office_collection']['amount_cents'] == 1500
-    assert capped_guidance['potential_office_collection']['oop_remaining_cents'] == 2000
-    assert capped_guidance['potential_office_collection']['verified_payments_cents'] == 500
 
     unsourced = deepcopy(imaging)
     unsourced['price_range']['lines'][0]['benefits']['reported_options'] = []
@@ -3594,3 +3613,60 @@ def test_bcbstx_uncoded_botox_injection_uses_only_sourced_refundable_copay():
     deferred = deepcopy(result)
     deferred['collection_policy']['mode'] = 'defer_to_claim'
     assert collection_guidance.build(deferred)['amount_cents'] == 0
+
+
+@pytest.mark.parametrize('code', ['99203', '99204'])
+def test_nmct_choice_plus_specialist_visit_copay_without_allowance(code):
+    result = scenario()
+    result.pop('collection_policy')
+    result.update(payer='United Healthcare', payment_mode='insurance', service_date='2026-12-10',
+        appointment_context={'place_of_service': '11'}, nmct_fixed_office_copay_advance_enabled=True,
+        plan_details={'stedi': {'names': [], 'network_names': ['UNITEDHEALTHCARE CHOICE PLUS'],
+                                'group_number': 'synthetic'}})
+    result['benefits'].update(coverage_evidence={'status': 'ACTIVE', 'start': '2026-01-01', 'end': '2026-12-31'})
+    price = result['price_range']
+    price.update(complete=False, patient_min_cents=None, patient_max_cents=None)
+    line = price['lines'][0]
+    line.update(code=code, calculation=None, allowed_cents=None, rate_resolution={'status': 'RATE_UNAVAILABLE'})
+    line['benefits'].update(copay_cents=4000, coinsurance_percent='0', deductible_applies=False,
+        oop_remaining_cents=120000, copay_period='VISIT', copay_id='specialist',
+        reported_options=[{'id': 'specialist', 'kind': 'copay', 'service_type_code': '98',
+            'amount_cents': 4000, 'network': 'IN_NETWORK', 'time_period': 'VISIT',
+            'coverage_level': 'INDIVIDUAL', 'payer_note': 'PHY VISIT - SPECIALIST'}])
+    assert collection_guidance.build(result)['amount_cents'] == 4000
+    paid = {'payments': {'reference': 'receipt', 'amount_cents': 4500}}
+    assert collection_guidance.build(result, paid)['amount_cents'] == 0
+    result['benefits']['coverage_evidence']['end'] = '2026-12-01'
+    assert collection_guidance.build(result)['amount_cents'] in {None, 0}
+
+
+@pytest.mark.parametrize('copay,remaining,paid,expected,label', [
+    ('35', '1500', 0, 3500, 'Specialist office visit'),
+    ('0', '1500', 0, 3600, None),
+    (None, '1500', 0, 3600, None),
+    ('35', '0', 0, 0, None),
+])
+def test_nmct_booked_stedi_cost_share_priority(copay, remaining, paid, expected, label):
+    payload = office_coinsurance_payload()
+    rows = payload['plans'][0]['benefits']
+    if copay is None:
+        rows.pop('coPayment')
+    else:
+        rows['coPayment'][0]['amount'] = copay
+    rows['deductible'][0]['amount'] = '20'
+    rows['outOfPocket'][0]['amount'] = remaining
+    day = '2026-10-07'
+    benefits = commercial.normalize_stedi_271(payload, '98', False, service_date=day, provider_npi='1234567890')
+    codes = [{'code': '99213', 'id': 'office', 'units': 1}]
+    price = visit_estimate.price_lines(codes, [{'code': '99213', 'allowed_cents': 10000}], benefits,
+        {'cost_share': 'payer_returned', 'nmct_visit_copay': True, 'provider_npi': '1234567890',
+         'place_of_service': '11'}, payload=payload, service_date=day)
+    result = {**scenario(), 'codes': codes, 'payment_mode': 'insurance', 'benefits': benefits,
+              'price_range': price, 'nmct_fixed_office_copay_advance_enabled': True,
+              'service_selection_status': 'approved'}
+    review = {'payments': {'reference': 'synthetic', 'amount_cents': paid}}
+    guidance = collection_guidance.build(result, review)
+    assert guidance['amount_cents'] == expected
+    assert guidance.get('copay_type') == label
+    assert encounter_summary.build({**result, 'collection_guidance': guidance}, review)['collect_today_cents'] == expected
+    assert guidance['requirements'] == {'referral': 'Not required', 'authorization': 'Not required'}

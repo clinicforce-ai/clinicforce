@@ -11,6 +11,43 @@ def is_nmct_practice(practice_id: str) -> bool:
     return practice_id in {NMCT_PRACTICE_ID, NMCT_REGISTERED_PRACTICE_ID}
 
 
+def apply_nmct_insurer_policy(result: dict, benefits: dict, practice_id: str, payer: str, *, plan_bound: bool = False) -> bool:
+    """NMCT participates across the insurer's networks. This supplies no fee schedule."""
+    if not is_nmct_practice(practice_id) or benefits.get('active') is not True:
+        return False
+    from app.insurance.identity import patient_benefits_bound
+    identity = result.get('identity') or benefits.get('identity') or {}
+    if not plan_bound and not patient_benefits_bound(identity):
+        return False
+    coverage = benefits.get('coverage_evidence') or {}
+    day = result.get('service_date')
+    if (benefits.get('coverage_status_conflict') or benefits.get('coverage_dates_invalid')
+            or coverage.get('status') in {'INACTIVE', 'EXPIRED', 'FUTURE', 'CONFLICT'}
+            or day and (coverage.get('end') and coverage['end'] < day
+                        or coverage.get('start') and coverage['start'] > day)):
+        return False
+    brands = re.findall(r'\b(?:blue\s*cross|blue\s*shield|bcbs(?:tx)?|aetna|cigna|humana|'
+                        r'united\s*health\s*care|uhc)\b', payer, re.I)
+    insurers = {'blue' if name.lower().startswith(('blue', 'bcbs')) else name.lower()
+                for name in brands}
+    if benefits.get('original_medicare') is True:
+        insurers = {'original_medicare'}
+    if len(insurers) != 1:
+        return False
+    if participation_conflict(benefits) or benefits.get('network_source') == 'payer_participation_message':
+        return True
+    if verified_in_network(benefits) and benefits.get('network_source') != 'clinic_nmct_insurer_policy':
+        return True
+    benefits.update(network_status='in_network', network_source='clinic_nmct_insurer_policy',
+                    network_evidence_ids=[], network_provider_npi=None)
+    result.pop('agreement_exclusion', None)
+    result['network_evidence'] = {
+        'decision': 'in_network_by_clinic_attestation', 'source': 'clinic_nmct_insurer_policy',
+        'reason': 'NMCT treats all networks for this insurer as in network under clinic policy.',
+    }
+    return True
+
+
 def nmct_library_contract(documents: list[dict], payer: str, service_date: str) -> dict | None:
     """A current Library insurer contract covers NMCT's HMO, PPO and Medicare products."""
     def payer_key(value: str) -> str:
@@ -74,7 +111,8 @@ def verified_in_network(benefits: dict) -> bool:
             and benefits.get('network_source') in {'clinic_library_contract', 'clinic_group_agreement',
                                                    'payer_participation_message', 'clinic_attested_phcs_roster',
                                                    'clinic_attested_cigna_tpa', 'clinic_attested_cigna_ppo',
-                                                   'clinic_attested_aetna_office', 'clinic_product_roster'}
+                                                   'clinic_attested_aetna_office', 'clinic_product_roster',
+                                                   'clinic_nmct_insurer_policy'}
             and not participation_conflict(benefits))
 
 
@@ -99,3 +137,32 @@ def outcome(benefits: dict, evidence: dict) -> str:
                 if benefits.get('network_source') == 'clinic_contract_inventory'
                 else 'OUT_OF_NETWORK_VERIFIED')
     return 'UNRESOLVED'
+
+
+def collection_source_label(result: dict, benefits: dict, candidate_network: str | None) -> str:
+    return ('Signed Texas BlueCard agreement and scoped clinic provider-network record'
+            if (result.get('network_evidence') or {}).get('product_network_source') == 'signed_bluecard_agreement' else
+            'Clinic Blue contract policy and scoped provider-network record'
+            if (result.get('network_evidence') or {}).get('product_network_source') == 'clinic_blue_contract_policy' else
+            'Current signed clinic agreement; review member product and clinician tier'
+            if (result.get('network_evidence') or {}).get('decision') == 'in_network_contract_supported' else
+            'Payer statement about the requesting provider' if verified_in_network(benefits) and benefits.get('network_source') == 'payer_participation_message' else
+            'NMCT all-network insurer policy' if benefits.get('network_source') == 'clinic_nmct_insurer_policy' else
+            'Current Clinical Library contract' if verified_in_network(benefits) and benefits.get('network_source') == 'clinic_library_contract' else
+            'Clinic-stated PHCS/MultiPlan participation; payer-specific provider tier not returned' if benefits.get('network_source') == 'clinic_attested_phcs_roster' else
+            'Clinic-stated Aetna Choice POS II office participation for the matched group and provider; payer confirmation not returned' if benefits.get('network_source') == 'clinic_attested_aetna_office' else
+            ('Clinic-stated Cigna participation for this Allegiance-administered office visit; provider tier not independently confirmed by the administrator' if benefits.get('network_source') == 'clinic_attested_cigna_tpa' else 'Clinic-stated Cigna PPO participation for the matched office provider; payer confirmation not returned') if benefits.get('network_source') in {'clinic_attested_cigna_tpa', 'clinic_attested_cigna_ppo'} else
+            'Legacy NMCT clinic policy; recalculate against current Clinical Library contracts' if benefits.get('network_source') == 'clinic_nmct_policy' else
+            'No contract linked to this exact payer product and provider' if benefits.get('network_source') == 'clinic_library_absent' else
+            'Payer and clinic provider participation evidence conflict' if participation_conflict(benefits) else
+            'In-network label has no current product/provider participation source' if benefits.get('network_status') == 'in_network' else
+            'Payer statement about the requesting provider' if verified_out_of_network(benefits) and benefits.get('network_source') == 'payer_participation_message' else
+            'Certified clinic agreement inventory; payer participation not independently confirmed' if verified_out_of_network(benefits) and benefits.get('network_source') == 'clinic_contract_inventory' else
+            'No current Blue contract registered in the clinic Library' if verified_out_of_network(benefits) and benefits.get('network_source') == 'clinic_no_blue_contract' else
+            'No current insurer contract registered in the NMCT Clinical Library' if verified_out_of_network(benefits) and benefits.get('network_source') == 'clinic_no_insurer_contract' else
+            'Clinic administrator attestation for this product and provider; payer participation not independently confirmed' if verified_out_of_network(benefits) and (result.get('network_evidence') or {}).get('source') == 'clinic_admin_attestation' else
+            'Current scoped clinic nonparticipation rule' if verified_out_of_network(benefits) else
+            'The plan returned out-of-network benefit terms without establishing this provider tier' if benefits.get('network_status') == 'out_of_network' else
+            f'No exact product and rendering-provider link to the {candidate_network} agreement' if candidate_network else
+            f'No exact product and rendering-provider link in the {(result.get("network_evidence") or {}).get("network_name")} agreement' if (result.get('network_evidence') or {}).get('network_name') else
+            (result.get('network_evidence') or {}).get('reason') or 'No provider participation result available')

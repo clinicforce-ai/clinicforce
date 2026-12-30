@@ -222,9 +222,7 @@ export function aetnaOfficeReferenceCopay(
     copay == null
   )
     return null
-  return benefits.network_status === 'in_network'
-    ? Math.min(copay, benefits.oop_remaining_cents!)
-    : copay
+  return benefits.network_status === 'in_network' && benefits.oop_remaining_cents === 0 ? 0 : copay
 }
 
 export function publishedHumanaOfficeCopay(
@@ -306,9 +304,7 @@ export function aetnaOfficePlanningCopay(
   const benefits = result.reference_benefits ?? result.benefits
   const officeLine = lines.length === 1 ? lines[0] : null
   const terms = officeLine?.benefits
-  const remainingCopayCap = terms?.separate_copay_limit
-    ? terms.copay_remaining_cents
-    : terms?.oop_remaining_cents
+  const remainingCopayCap = terms?.oop_remaining_cents ?? benefits?.oop_remaining_cents
   const otherCoverage =
     benefits?.has_secondary || result.recovery?.reason_code === 'multiple_active_policies'
   return !model.cash &&
@@ -351,10 +347,8 @@ export function aetnaOfficePlanningCopay(
       aetnaSignatureOfficeNoDeductible(result, officeLine)) &&
     remainingCopayCap != null &&
     Number.isInteger(remainingCopayCap) &&
-    (terms.separate_copay_limit ? remainingCopayCap >= 0 : remainingCopayCap >= terms.copay_cents)
-    ? terms.separate_copay_limit
-      ? Math.min(terms.copay_cents, remainingCopayCap)
-      : terms.copay_cents
+    remainingCopayCap > 0
+    ? terms.copay_cents
     : null
 }
 
@@ -410,17 +404,16 @@ export function aetnaPendingOfficeCopay(
     copay! <= 0 ||
     (benefits.copay_cents != null && benefits.copay_cents !== copay) ||
     (benefits.deductible_applies === true && benefits.deductible_remaining_cents !== 0) ||
-    (benefits.oop_remaining_cents != null && benefits.oop_remaining_cents < copay!) ||
+    (benefits.oop_remaining_cents != null && benefits.oop_remaining_cents <= 0) ||
     specialistOfficeCopay({ ...result, benefits: terms }) !== copay ||
     Number(terms.coinsurance_percent) !== 0 ||
     (terms.deductible_applies === true && terms.deductible_remaining_cents !== 0) ||
     ((terms.deductible_applies === false || terms.deductible_remaining_cents === 0) &&
       terms.oop_remaining_cents != null) ||
-    (terms.oop_remaining_cents != null && terms.oop_remaining_cents < copay!)
+    (terms.oop_remaining_cents != null && terms.oop_remaining_cents <= 0)
   )
     return null
-  const remaining = copay! - Math.max(0, result.encounter_summary?.payments_verified_cents || 0)
-  return remaining > 0 ? remaining : null
+  return copay!
 }
 
 export function payerReportedPartialCopay(
@@ -478,6 +471,6 @@ export function payerReportedPartialCopay(
     return null
   const copay = line.benefits.copay_cents
   return typeof copay === 'number' && Number.isInteger(copay) && copay > 0
-    ? Math.max(0, copay - (result.encounter_summary?.payments_verified_cents || 0))
+    ? copay
     : null
 }

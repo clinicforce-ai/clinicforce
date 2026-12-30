@@ -59,7 +59,6 @@ def test_nmct_keeps_unbound_plan_unresolved_without_clinic_contract(monkeypatch,
 
 @pytest.mark.parametrize('payer,documents', [
     ('Wellcare', [{'id': 'synthetic-aetna', 'kind': 'contract', 'payer': 'Aetna'}]),
-    ('Aetna', []),
     ('Other insurer', []),
 ])
 def test_nmct_payer_without_current_contract_is_out_of_network(monkeypatch, payer, documents):
@@ -302,7 +301,7 @@ def test_saved_nmct_payer_without_contract_clears_amount_and_marks_out_of_networ
     assert 'arrival_collection' not in result
 
 
-def test_saved_cigna_contract_absence_clears_stale_out_of_network_amount():
+def test_saved_cigna_policy_clears_stale_out_of_network_amount():
     result = {'payer': 'Cigna',
               'identity': {'status': 'matched', 'match_version': 2, 'binding': 'synthetic-binding'},
               'benefits': {'active': True, 'service_date_matches': True,
@@ -312,8 +311,8 @@ def test_saved_cigna_contract_absence_clears_stale_out_of_network_amount():
               'arrival_collection': {'amount_cents': 4000}}
     case = {'previsit_context': {'inputs': {'service_date': '2026-11-07'}, 'source': {}, 'payer_id': ''}}
     recheck_saved_network_evidence(result, case, 'primary', None)
-    assert result['benefits']['network_status'] == 'unknown'
-    assert result['network_evidence']['decision'] == 'lacking_applicable_network_evidence'
+    assert result['benefits']['network_status'] == 'in_network'
+    assert result['network_evidence']['source'] == 'clinic_nmct_insurer_policy'
     assert result['price_range']['patient_min_cents'] is None
     assert result['price_range']['lines'][0]['allowed_cents'] is None
     assert 'arrival_collection' not in result
@@ -448,7 +447,7 @@ def test_saved_nmct_visit_uses_current_admin_attestation(monkeypatch):
     assert result['benefits'].get('network_source') is None
 
 
-def test_draft_uhc_route_uses_admin_attestation_for_initial_pricing(monkeypatch):
+def test_draft_uhc_route_uses_nmct_insurer_policy_for_initial_pricing(monkeypatch):
     row = {'id': 'rule-1', 'payer_connection_id': 'payer-1', 'status': 'nonparticipating',
            'evidence_reference': 'clinic-admin-attestation: synthetic clinic determination',
            'billing_npi': '1111111111', 'rendering_npi': '2222222222', 'tin': '123456789',
@@ -472,8 +471,9 @@ def test_draft_uhc_route_uses_admin_attestation_for_initial_pricing(monkeypatch)
          'payer_plan_scope': {'group_number': '13705'},
          'billing_provider': {'npi': '1111111111', 'tin': '123456789'}, 'location_id': 'office-1'},
         'uhc-route', benefits)
-    assert observed == [('out_of_network', 'clinic_nonparticipation_rule')]
-    assert result['network_evidence']['source'] == 'clinic_admin_attestation'
+    assert observed == []
+    assert benefits['network_status'] == 'in_network'
+    assert result['network_evidence']['source'] == 'clinic_nmct_insurer_policy'
 
 
 def test_sparse_admin_attestation_store_keeps_missing_fields_empty(monkeypatch):
@@ -1321,7 +1321,9 @@ def test_saved_nmct_linked_group_agreement_survives_read_recheck(monkeypatch):
     changed = {**case, 'previsit_context': {**case['previsit_context'], 'inputs': {
         **inputs, 'rendering_provider': {'npi': '3333333333'}}}}
     recheck_saved_network_evidence(result, changed, 'primary', payer)
-    assert result['benefits']['network_status'] == 'unknown'
+    assert result['benefits']['network_status'] == 'in_network'
+    assert result['benefits']['network_source'] == 'clinic_nmct_insurer_policy'
+    assert 'document_id' not in result['network_evidence']
 
 
 def test_group_agreement_allows_approved_copay_advance():
@@ -1504,3 +1506,28 @@ def test_cigna_open_access_plus_diagnostics_do_not_require_published_precertific
         for code in ('64612', '64615', 'J0585'):
             decision = published._published_rule('authorization', result, context, ['Open Access Plus'], {code})
             assert decision['status'] == 'Required'
+
+
+@pytest.mark.parametrize('payer', ['Blue Cross Blue Shield', 'BCBS TX', 'Aetna', 'Cigna', 'Humana',
+                                   'United Healthcare', 'UHC', 'Medicare Part A and B'])
+def test_nmct_insurer_policy_covers_all_networks(payer):
+    benefits = {'active': True, 'original_medicare': payer.startswith('Medicare')}
+    result = {}
+    assert network_participation.apply_nmct_insurer_policy(result, benefits, 'primary', payer, plan_bound=True)
+    assert network_participation.verified_in_network(benefits)
+    assert result['network_evidence']['source'] == 'clinic_nmct_insurer_policy'
+    assert 'document_id' not in result['network_evidence']
+
+
+@pytest.mark.parametrize('code', ['99203', '99204', '99213', '99214'])
+def test_nmct_office_requirements_hmo_exception(code):
+    result = {'codes': [{'code': code}], 'benefits': {'active': True}, 'payer': 'Example Health'}
+    context = {'nmct': True, 'service_date': DAY, 'plans': ['Example PPO']}
+    decisions = api.contract_requirements.evaluate(result, context, [])
+    for kind in ('referral', 'authorization'):
+        assert decisions[kind]['status'] == 'Not required'
+        assert decisions['procedures'][0][kind]['status'] == 'Not required'
+    context['plans'] = ['Example HMO-POS']
+    decisions = api.contract_requirements.evaluate(result, context, [])
+    for kind in ('referral', 'authorization'):
+        assert decisions[kind]['status'] == 'Verification required'

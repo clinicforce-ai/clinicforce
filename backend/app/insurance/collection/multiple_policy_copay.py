@@ -102,8 +102,8 @@ def apply(result: dict, guidance: dict, review: dict | None = None) -> dict:
                 'source': 'selected_payer_271'},
             'collection_rule': {'mode': 'multiple_policy_payer_copay',
                 'reference': (result['collection_policy'] or {})['reference']},
-            'reason': ('Collect the selected payer’s reported office copay as a provisional advance, '
-                       'less verified payments. Reconcile all claims and refund any excess.'),
+            'reason': ('Collect the selected payer’s reported office copay as a provisional advance. '
+                       'Reconcile all claims and refund any excess.'),
             'patient_message': ('The clinic requests the selected payer’s office copay now. '
                                 'Other coverage may reduce the final patient balance.')}
     return {**common, 'amount_cents': 0, 'status': 'zero_advance',

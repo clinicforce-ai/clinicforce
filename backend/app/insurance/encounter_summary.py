@@ -8,6 +8,7 @@ from app.insurance.identity import patient_benefits_bound
 from app.insurance.benefit_review import selected_service_blocker
 from app.insurance.collection.requirements import requirement_blocker
 from app.insurance.collection.stedi_office_copay import eligible as stedi_office_copay_eligible
+from app.insurance.collection.office_copay import full_visit_copay
 from app.insurance.collection.secondary_order import original_medicare_office_share
 from app.insurance.collection.multiple_policy_copay import quote as multiple_policy_copay_quote
 from app.insurance.collection.medicare_dbs_advance import quote as medicare_dbs_quote
@@ -182,10 +183,14 @@ def build(result: dict, review: dict | None = None) -> dict:
             and (type(guidance.get('reference_total_cents')) is not int
                  or collect != max(0, guidance['reference_total_cents'] - (paid or 0)))):
         integrity_error = 'collection_amount_mismatch'
-    if (guidance.get('basis') == 'cigna_refundable_office_copay' and collect is not None
-            and (type(guidance.get('payer_reported_office_copay_cents')) is not int
-                 or collect != max(0, guidance['payer_reported_office_copay_cents'] - (paid or 0)))):
-        integrity_error = 'collection_amount_mismatch'
+    if guidance.get('basis') == 'cigna_refundable_office_copay' and collect is not None:
+        copay = guidance.get('payer_reported_office_copay_cents')
+        terms = lines[0].get('benefits') or {} if len(lines) == 1 else {}
+        expected = full_visit_copay(copay, terms, benefits)
+        if expected is None and type(copay) is int:
+            expected = max(0, copay - (paid or 0))
+        if collect != expected:
+            integrity_error = 'collection_amount_mismatch'
     if (guidance.get('basis') == 'aetna_clinic_assumed_televisit' and collect is not None
             and (type(guidance.get('reference_total_cents')) is not int
                  or collect != max(0, guidance['reference_total_cents'] - (paid or 0)))):
@@ -246,15 +251,7 @@ def build(result: dict, review: dict | None = None) -> dict:
     if guidance.get('basis') == 'office_copay' and components['copay_cents'] is None:
         amounts = {line.get('benefits', {}).get('copay_cents') for line in office}
         if len(amounts) == 1 and type(next(iter(amounts))) is int and collect is not None:
-            # The stated plan copay is capped before verified payments. Do not
-            # mistake the remaining collection amount for the copay itself.
-            caps = [line.get('benefits', {}).get('copay_remaining_cents')
-                    if line.get('benefits', {}).get('separate_copay_limit') else line.get('benefits', {}).get('oop_remaining_cents')
-                    for line in office]
-            allowed = [line.get('allowed_cents') for line in office]
-            components['copay_cents'] = min([next(iter(amounts)),
-                                            *(cap for cap in caps if type(cap) is int and cap >= 0),
-                                            *(allowed if all(type(value) is int and value >= 0 for value in allowed) else [])])
+            components['copay_cents'] = next(iter(amounts))
     if (guidance.get('basis') == 'qmb_protection' and collect == 0
             and benefits.get('original_medicare') is True
             and benefits.get('qmb_status') == 'protected'

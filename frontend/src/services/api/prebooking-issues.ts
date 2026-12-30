@@ -2,6 +2,24 @@ import { json, request } from './client'
 
 const base = '/api/staff/prebooking-issues'
 
+export const issueFileExtensions = [
+  '.pdf',
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.gif',
+  '.webp',
+  '.bmp',
+  '.tif',
+  '.tiff',
+  '.heic',
+  '.heif',
+  '.xlsx',
+  '.xls',
+  '.docx',
+  '.doc',
+]
+
 export type IssueSubmitResult = {
   id: string
   status: 'submitted'
@@ -24,7 +42,14 @@ export type IssueSummary = {
   visit_at: string | null
 }
 export type IssueFile = { id: string; filename: string; content_type: string; size_bytes: number }
-export type IssueUpdate = { id: string; body: string; created_at: string; author_name: string }
+export type IssueUpdate = {
+  id: string
+  body: string
+  created_at: string
+  author_name: string
+  author_role?: 'staff' | 'developer'
+  files?: IssueFile[]
+}
 export type IssueDetail = IssueSummary & {
   practice_id: string
   file_count: number
@@ -49,8 +74,16 @@ export function getMyIssues(page: number) {
   )
 }
 
-export function addIssueUpdate(issueId: string, body: string) {
-  return request<IssueUpdate>(`${base}/${encodeURIComponent(issueId)}/updates`, json({ body }))
+export function addIssueUpdate(
+  issueId: string,
+  body: string,
+  fileIds: string[] = [],
+  commentId?: string,
+) {
+  return request<IssueUpdate>(
+    `${base}/${encodeURIComponent(issueId)}/updates`,
+    json({ body, file_ids: fileIds, comment_id: commentId }),
+  )
 }
 
 export function getIssueClinics() {
@@ -134,11 +167,16 @@ export async function uploadPrebookingIssueFile(
   issueId: string,
   file: File,
   onProgress: (loaded: number) => void,
+  forUpdate = false,
 ) {
   const prefix = `${base}/${encodeURIComponent(issueId)}/files`
   const started = await request<{ id: string; part_size: number; part_count: number }>(
     prefix,
-    json({ filename: file.name, size_bytes: file.size }),
+    json({
+      filename: file.name,
+      size_bytes: file.size,
+      ...(forUpdate ? { for_update: true } : {}),
+    }),
   )
   const parts: Array<{ part_number: number; etag: string }> = []
   for (let number = 1; number <= started.part_count; number += 1) {
@@ -155,6 +193,7 @@ export async function uploadPrebookingIssueFile(
   await request(`${prefix}/${encodeURIComponent(started.id)}/complete`, json({ parts }), {
     timeoutMs: 120_000,
   })
+  return started.id
 }
 
 export function submitPrebookingIssue(issueId: string) {

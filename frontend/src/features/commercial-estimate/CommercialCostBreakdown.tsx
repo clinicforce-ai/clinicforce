@@ -468,7 +468,7 @@ export default function CommercialCostBreakdown({
                                                 : costState.unresolvedShareDetail(result),
           },
           ...(summary?.payments_verified_cents != null && summary.payments_verified_cents > 0
-            ? [{ label: 'Already paid', value: `−${money(summary.payments_verified_cents)}` }]
+            ? [{ label: 'Already paid', value: money(summary.payments_verified_cents) }]
             : []),
         ]
   costState.applyCostRowCopy(rows, result, model)

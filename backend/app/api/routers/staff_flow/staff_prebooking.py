@@ -39,6 +39,7 @@ async def prebooking_estimate_plan(value: PrebookingPlanRequest, request: Reques
 
 @router.post("/prebooking-estimate/check", response_model=PrebookingEstimateResponse,
              description="Calculate ClinicForce’s upfront collection decision for the selected services and expected visit date. "
+             "With one applicable positive copay and a positive remaining out-of-pocket balance, the insured visit amount equals the full copay once. "
              "ClinicForce uses clinic-linked eCW coverage, Stedi eligibility and bounded Insurance Discovery, "
              "then matches available benefit, provider, contract and dated price evidence. A finished check returns a numeric "
              "insured, partial, deposit, self-pay or $0 decision regardless of remaining evidence gaps. The response includes "

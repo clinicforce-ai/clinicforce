@@ -9,6 +9,7 @@ from datetime import date, datetime
 
 from app.insurance import commercial, cpt_rules, identity
 from app.insurance.network_participation import verified_in_network
+from app.insurance.collection.office_copay import visit_copay_amount
 from app.insurance.pricing.visit import _workflow_condition, service_type, review_valid, resolve_requirements, price_lines
 
 
@@ -145,7 +146,8 @@ def arrival_collection(price: dict, benefits: dict, review: dict) -> dict:
     same_alternative_total = (price.get('mode') == 'alternatives' and price.get('complete')
                               and price.get('patient_min_cents') is not None
                               and price.get('patient_min_cents') == price.get('patient_max_cents'))
-    if price.get('mode') == 'alternatives' and not price.get('conditional') and not same_alternative_total:
+    visit_copay = visit_copay_amount(price, benefits)
+    if visit_copay is None and price.get('mode') == 'alternatives' and not price.get('conditional') and not same_alternative_total:
         # One office visit: collect a common verified copay only when every
         # possible level resolves to the same applicable benefit and approvals.
         lines = price.get('lines') or []
@@ -156,18 +158,22 @@ def arrival_collection(price: dict, benefits: dict, review: dict) -> dict:
             amounts = [arrival_collection({'complete': False, 'lines': [row]}, benefits, review) for row in lines]
             if all(row['status'] == 'copay_only' for row in amounts) and len({row['verified_copay_cents'] for row in amounts}) == 1:
                 return {**amounts[0], 'reason': 'The same verified office-visit copay applies to every anticipated E/M level. ' + amounts[0]['reason']}
-    if price.get('conditional') or price.get('mode') == 'options' or (price.get('mode') == 'alternatives' and not same_alternative_total):
+    if visit_copay is None and (price.get('conditional') or price.get('mode') == 'options' or (price.get('mode') == 'alternatives' and not same_alternative_total)):
         result['estimated_cents'] = price.get('patient_max_cents')
         result['reason'] = 'This is a planning amount. Confirm the services and resolve benefit or approval conditions before collection.'
         return result
     office = [line for line in price.get('lines', []) if str(line.get('code')) in {str(n) for n in (*range(99202, 99206), *range(99212, 99216))}]
-    if len(office) == 1:
+    result['verified_copay_cents'] = visit_copay
+    if len(office) == 1 and result['verified_copay_cents'] is None:
         terms = office[0]['benefits']
         if (office[0].get('units') == 1 and not terms.get('requires_review') and not office[0].get('conditions')
                 and terms.get('cost_share') == 'copay' and terms.get('deductible_applies') is False
                 and terms.get('copay_period') in {'VISIT', '27', 'DAY', '7', 'EPISODE'}
                 and terms.get('copay_cents') is not None and terms.get('oop_remaining_cents') is not None):
-            result['verified_copay_cents'] = min(terms['copay_cents'], terms['oop_remaining_cents'])
+            if terms.get('separate_copay_limit') and type(terms.get('copay_remaining_cents')) is int:
+                result['verified_copay_cents'] = min(terms['copay_cents'], terms['copay_remaining_cents'])
+            elif not terms.get('separate_copay_limit'):
+                result['verified_copay_cents'] = terms['copay_cents'] if terms['oop_remaining_cents'] > 0 else 0
     if not price.get('complete') and result['verified_copay_cents'] is None:
         return result
     payments = review.get('payments') or {}
@@ -176,12 +182,16 @@ def arrival_collection(price: dict, benefits: dict, review: dict) -> dict:
               else result['estimated_cents'])
     if payments.get('reference'):
         result['payments_received_cents'] = payments['amount_cents']
-        amount = max(0, amount - payments['amount_cents'])
+        if visit_copay is None:
+            amount = max(0, amount - payments['amount_cents'])
     result.update(amount_cents=amount, status='estimate', reason=(
         'Copay, applicable deductible and coinsurance for this visit, less verified payments. Prior balances and non-covered charges are not included unless separately verified.' if payments.get('reference') else
         'Copay, applicable deductible and coinsurance for this visit, before payments or credits. Check the clinic ledger for prior balances and amounts already collected; those values were not returned.'))
-    if result['verified_copay_cents'] is not None:
-        result.update(status='copay_only', basis='office_copay', reason='Only the verified office copay is included. Additional deductible and coinsurance remain for estimation or post-adjudication billing. ' +
+    if visit_copay is not None:
+        result.update(status='copay_only', basis='office_copay' if office or not price.get('lines') else 'diagnostic_day_copay',
+                      reason='Collect the full visit copay once. Other cost sharing follows the processed claim.')
+    elif result['verified_copay_cents'] is not None:
+        result.update(status='copay_only', basis='office_copay' if office else 'diagnostic_day_copay', reason='Collect the verified visit copay once. Additional deductible and coinsurance remain for estimation or post-adjudication billing. ' +
                       ('Verified payments have been subtracted.' if payments.get('reference') else 'Before payments or credits; check the clinic ledger.'))
     return result
 

@@ -41,15 +41,15 @@ def test_versioned_s3_delete_removes_exact_key_versions_and_markers():
     assert all(item["Key"] == KEY for item in deleted)
 
 
-def test_resolve_delete_and_preview_require_developer():
-    async def denied(_request):
+def test_resolve_delete_and_preview_require_issue_access():
+    async def denied(_request, _issue_id):
         raise HTTPException(403, "Developer access is required")
 
     async def run():
         from fastapi import FastAPI
         app = FastAPI()
         app.include_router(staff_issues.router)
-        with patch.object(staff_issues, "require_developer", side_effect=denied), \
+        with patch.object(staff_issues, "issue_actor", side_effect=denied), \
              patch.object(staff_issues.store, "set_status") as status, \
              patch.object(staff_issues.store, "begin_delete") as deletion, \
              patch.object(staff_issues.preview, "prepare") as prepared:
@@ -92,14 +92,11 @@ def test_case_actions_keep_case_when_s3_delete_fails():
 
 
 def test_pdf_preview_is_inline_and_private():
-    async def reviewer(_request):
-        return ACTOR
-
     async def run():
         from fastapi import FastAPI
         app = FastAPI()
         app.include_router(staff_issues.router)
-        with patch.object(staff_issues, "require_developer", side_effect=reviewer), \
+        with patch.object(staff_issues, "issue_actor", return_value=(ACTOR, REPORT)), \
              patch.object(staff_issues.store, "detail", return_value=REPORT), \
              patch.object(staff_issues.store, "get_file", return_value=ITEM), \
              patch.object(storage, "open_file", return_value=BytesIO(b"%PDF-synthetic")):

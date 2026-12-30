@@ -2,6 +2,17 @@ import type { PrevisitEstimate } from '../../services/api/commercial-estimator'
 import type { CommercialEstimateModel } from './useCommercialEstimateModel'
 import { networkSourceLabel } from './networkSourceLabel'
 
+export function supportedVisitCopay(result: PrevisitEstimate, model: CommercialEstimateModel) {
+  const guidance = result.collection_guidance
+  if (!model.supportedAmount || !model.amount || !guidance?.amount_cents) return null
+  if (guidance.scope === 'office_only' || stediOfficeAdvance(result)) return null
+  if (!['office_copay', 'diagnostic_day_copay', 'payer_reported_copay',
+        'cigna_refundable_office_copay'].includes(guidance.basis)) return null
+  const label = guidance.copay_type ||
+    (guidance.basis === 'diagnostic_day_copay' ? 'Diagnostic' : 'Office visit')
+  return { label: `Amount to collect at visit · ${label} copay`, value: model.amount, detail: guidance.reason }
+}
+
 export function isProvisionalOfficeArrival(
   result: PrevisitEstimate,
   model: CommercialEstimateModel,

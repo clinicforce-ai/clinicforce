@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from threading import Lock
 from uuid import uuid4
 
-from app.core import object_store, staff_store
+from app.core import object_store, prebooking_issue_storage as storage, staff_store
 
 
 _initialized = False
@@ -59,6 +59,10 @@ def _connection():
                     )""")
                     connection.execute("""CREATE INDEX IF NOT EXISTS prebooking_issue_updates_issue
                         ON prebooking_issue_updates (issue_id,created_at,id)""")
+                    connection.execute("ALTER TABLE prebooking_issue_updates ADD COLUMN IF NOT EXISTS author_role TEXT NOT NULL DEFAULT 'staff'")
+                    connection.execute("ALTER TABLE prebooking_issue_files ADD COLUMN IF NOT EXISTS comment_author_id TEXT")
+                    connection.execute("""ALTER TABLE prebooking_issue_files ADD COLUMN IF NOT EXISTS
+                        update_id TEXT REFERENCES prebooking_issue_updates(id)""")
                     connection.commit()
                     _initialized = True
     except Exception:
@@ -98,9 +102,9 @@ def get(issue_id: str, practice_id: str) -> dict | None:
 def files_page(issue_id: str, page: int, limit: int = 100) -> tuple[int, list[dict]]:
     with _connection() as connection:
         total = connection.execute("""SELECT COUNT(*) AS total FROM prebooking_issue_files
-            WHERE issue_id=%s AND status='ready'""", (issue_id,)).fetchone()["total"]
+            WHERE issue_id=%s AND status='ready' AND comment_author_id IS NULL""", (issue_id,)).fetchone()["total"]
         rows = connection.execute("""SELECT id,filename,content_type,size_bytes FROM prebooking_issue_files
-            WHERE issue_id=%s AND status='ready' ORDER BY created_at,id LIMIT %s OFFSET %s""",
+            WHERE issue_id=%s AND status='ready' AND comment_author_id IS NULL ORDER BY created_at,id LIMIT %s OFFSET %s""",
             (issue_id, limit, (page - 1) * limit)).fetchall()
         return total, [dict(row) for row in rows]
 
@@ -108,12 +112,13 @@ def files_page(issue_id: str, page: int, limit: int = 100) -> tuple[int, list[di
 def get_file(issue_id: str, file_id: str) -> dict | None:
     with _connection() as connection:
         row = connection.execute("""SELECT id,issue_id,filename,content_type,size_bytes,
-            object_key,upload_id,status,created_at,completed_at FROM prebooking_issue_files
+            object_key,upload_id,status,created_at,completed_at,comment_author_id,update_id FROM prebooking_issue_files
             WHERE issue_id=%s AND id=%s""", (issue_id, file_id)).fetchone()
         return dict(row) if row else None
 
 
-def add_file(issue_id: str, practice_id: str, filename: str, content_type: str, size: int) -> dict | None:
+def add_file(issue_id: str, practice_id: str, filename: str, content_type: str, size: int,
+             comment_author_id: str | None = None) -> dict | None:
     file_id = str(uuid4())
     key = "/".join((object_store.S3_PREFIX, "prebooking-issues",
                     hashlib.sha256(practice_id.encode()).hexdigest(), issue_id, file_id))
@@ -121,12 +126,13 @@ def add_file(issue_id: str, practice_id: str, filename: str, content_type: str, 
     with _connection() as connection:
         report = connection.execute("""SELECT status FROM prebooking_issue_reports
             WHERE id=%s AND practice_id=%s FOR UPDATE""", (issue_id, practice_id)).fetchone()
-        if not report or report["status"] != "draft":
+        expected_status = "submitted" if comment_author_id else "draft"
+        if not report or report["status"] != expected_status:
             return None
         connection.execute("""INSERT INTO prebooking_issue_files
-            (id,issue_id,filename,content_type,size_bytes,object_key,status,created_at)
-            VALUES (%s,%s,%s,%s,%s,%s,'starting',%s)""",
-            (file_id, issue_id, filename, content_type, size, key, created_at))
+            (id,issue_id,filename,content_type,size_bytes,object_key,status,created_at,comment_author_id)
+            VALUES (%s,%s,%s,%s,%s,%s,'starting',%s,%s)""",
+            (file_id, issue_id, filename, content_type, size, key, created_at, comment_author_id))
     return {"id": file_id, "issue_id": issue_id, "filename": filename,
             "content_type": content_type, "size_bytes": size, "object_key": key,
             "status": "starting", "created_at": created_at}
@@ -143,6 +149,33 @@ def set_file_status(file_id: str, status: str) -> None:
         connection.execute("""UPDATE prebooking_issue_files SET status=%s,completed_at=%s
             WHERE id=%s AND status IN ('starting','uploading')""",
             (status, _now() if status == "ready" else None, file_id))
+
+
+def complete_file(issue_id: str, item: dict, parts: list[dict]) -> str | None:
+    """Serialize final S3 writes with issue resolution and permanent deletion."""
+    with _connection() as connection:
+        report = connection.execute("SELECT status FROM prebooking_issue_reports WHERE id=%s FOR UPDATE",
+                                    (issue_id,)).fetchone()
+        expected_status = "submitted" if item.get("comment_author_id") else "draft"
+        if not report or report["status"] != expected_status:
+            return "This file cannot be completed."
+        current = connection.execute("SELECT status,update_id FROM prebooking_issue_files WHERE id=%s",
+                                     (item["id"],)).fetchone()
+        if not current or current["update_id"] or current["status"] not in ("uploading", "ready"):
+            return "This file cannot be completed."
+        if current["status"] == "ready":
+            return None
+        error = None
+        try:
+            storage.complete(item["object_key"], item["upload_id"], parts, item["size_bytes"])
+            if not storage.signature_ok(item["object_key"], item["content_type"]):
+                storage.delete(item["object_key"])
+                error = "The file content does not match its type. Add the correct file."
+        except ValueError as caught:
+            error = str(caught)
+        connection.execute("UPDATE prebooking_issue_files SET status=%s,completed_at=%s WHERE id=%s",
+                           ("failed" if error else "ready", None if error else _now(), item["id"]))
+        return error
 
 
 def submit(issue_id: str, practice_id: str) -> dict | None:
@@ -217,22 +250,65 @@ def detail(issue_id: str) -> dict | None:
 
 def updates(issue_id: str) -> list[dict]:
     with _connection() as connection:
-        rows = connection.execute("""SELECT u.id,u.body,u.created_at,m.display_name AS author_name
+        rows = connection.execute("""SELECT u.id,u.body,u.created_at,u.author_role,m.display_name AS author_name
             FROM prebooking_issue_updates u JOIN staff_members m ON m.id=u.author_id
             WHERE u.issue_id=%s ORDER BY u.created_at,u.id""", (issue_id,)).fetchall()
-        return [dict(row) for row in rows]
+        files = connection.execute("""SELECT id,update_id,filename,content_type,size_bytes
+            FROM prebooking_issue_files WHERE issue_id=%s AND update_id IS NOT NULL AND status='ready'
+            ORDER BY created_at,id""", (issue_id,)).fetchall()
+        by_update = {row["id"]: {**row, "files": []} for row in rows}
+        for file in files:
+            if file["update_id"] in by_update:
+                by_update[file["update_id"]]["files"].append({key: value for key, value in file.items() if key != "update_id"})
+        return list(by_update.values())
 
 
-def add_update(issue_id: str, practice_id: str, actor_id: str, body: str) -> dict | None:
+def add_update(issue_id: str, practice_id: str, actor_id: str, body: str,
+               *, developer: bool = False, file_ids: list[str] | None = None,
+               comment_id: str | None = None) -> dict | None:
+    file_ids = file_ids or []
     with _connection() as connection:
         report = connection.execute("""SELECT status FROM prebooking_issue_reports
-            WHERE id=%s AND practice_id=%s AND created_by=%s FOR UPDATE""",
-            (issue_id, practice_id, actor_id)).fetchone()
-        if not report or report["status"] != "submitted":
+            WHERE id=%s AND (%s OR (practice_id=%s AND created_by=%s)) FOR UPDATE""",
+            (issue_id, developer, practice_id, actor_id)).fetchone()
+        if not report:
             return None
-        update = {"id": str(uuid4()), "body": body, "created_at": _now()}
-        connection.execute("""INSERT INTO prebooking_issue_updates (id,issue_id,author_id,body,created_at)
-            VALUES (%s,%s,%s,%s,%s)""", (update["id"], issue_id, actor_id, body, update["created_at"]))
+        role = "developer" if developer else "staff"
+        if comment_id:
+            existing = connection.execute("""SELECT id,issue_id,author_id,body,created_at,author_role
+                FROM prebooking_issue_updates WHERE id=%s""", (comment_id,)).fetchone()
+            if existing:
+                if (existing["issue_id"], existing["author_id"], existing["author_role"], existing["body"]) != (
+                        issue_id, actor_id, role, body):
+                    raise ValueError("This comment reference has already been used.")
+                files = connection.execute("""SELECT id,filename,content_type,size_bytes
+                    FROM prebooking_issue_files WHERE update_id=%s ORDER BY created_at,id""",
+                    (comment_id,)).fetchall()
+                if {file["id"] for file in files} != set(file_ids):
+                    raise ValueError("This comment reference has already been used.")
+                return {"id": comment_id, "body": body, "created_at": existing["created_at"],
+                        "author_role": role, "files": [dict(file) for file in files]}
+        if report["status"] != "submitted":
+            return None
+        files = []
+        if file_ids:
+            files = connection.execute("""SELECT id,filename,content_type,size_bytes FROM prebooking_issue_files
+                WHERE issue_id=%s AND comment_author_id=%s AND status='ready'
+                    AND update_id IS NULL AND id=ANY(%s)
+                ORDER BY created_at,id""", (issue_id, actor_id, file_ids)).fetchall()
+            if len(files) != len(file_ids):
+                raise ValueError("Every attachment must be uploaded by you for this issue before posting.")
+        update = {"id": comment_id or str(uuid4()), "body": body, "created_at": _now(),
+                  "author_role": role, "files": [dict(file) for file in files]}
+        inserted = connection.execute("""INSERT INTO prebooking_issue_updates
+            (id,issue_id,author_id,body,created_at,author_role)
+            VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT (id) DO NOTHING RETURNING id""",
+            (update["id"], issue_id, actor_id, body, update["created_at"], update["author_role"])).fetchone()
+        if not inserted:
+            raise ValueError("This comment reference has already been used.")
+        if files:
+            connection.execute("UPDATE prebooking_issue_files SET update_id=%s WHERE id=ANY(%s)",
+                               (update["id"], file_ids))
         return update
 
 

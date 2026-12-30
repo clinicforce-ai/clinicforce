@@ -22,7 +22,7 @@ import UhcLppoOfficeArrival from './UhcLppoOfficeArrival'
 import { uhcNmOfficeReference } from './uhcNmOfficeReference'
 import UhcNmOfficeArrival from './UhcNmOfficeArrival'
 import ProvisionalOfficeArrival from './ProvisionalOfficeArrival'
-import { isProvisionalOfficeArrival } from './arrivalEvidence'
+import { isProvisionalOfficeArrival, supportedVisitCopay } from './arrivalEvidence'
 import { BotoxCopayArrival } from './BotoxCopayAdvance'
 import OfficeOnlyArrival from './OfficeOnlyArrival'
 import BluecardIndividualArrival from './BluecardIndividualArrival'
@@ -44,6 +44,16 @@ export default function ArrivalAmountSummary({
 }) {
   const early = earlyArrival(result, model)
   if (early) return early
+  const visitCopay = supportedVisitCopay(result, model)
+  if (visitCopay) {
+    return (
+      <>
+        <span>{visitCopay.label}</span>
+        <strong role="status">{visitCopay.value}</strong>
+        <p>{visitCopay.detail}</p>
+      </>
+    )
+  }
   if (isProvisionalOfficeArrival(result, model)) return <ProvisionalOfficeArrival result={result} />
   if (model.supportedAmount && result.collection_guidance?.basis === 'injection_copay_advance')
     return <BotoxCopayArrival result={result} />
@@ -224,15 +234,13 @@ export default function ArrivalAmountSummary({
     model,
     result.price_range?.mode === 'services' ? result.price_range.lines || [] : [],
   )
-  const officeBalance =
-    officePlan == null
-      ? null
-      : Math.max(0, officePlan - (result.encounter_summary?.payments_verified_cents || 0))
+  const officeBalance = officePlan
   const officeTerms =
     result.price_range?.mode === 'services' && result.price_range.lines?.length === 1
       ? result.price_range.lines[0].benefits
       : null
-  const separateOfficeCopayRemaining = officeTerms?.separate_copay_limit
+  const separateOfficeCopayRemaining = officeTerms?.separate_copay_limit &&
+    !(officeTerms.oop_remaining_cents && officeTerms.oop_remaining_cents > 0)
     ? officeTerms.copay_remaining_cents
     : null
   const officePolicyPending =
@@ -240,10 +248,7 @@ export default function ArrivalAmountSummary({
   const pendingAetnaCopay = aetnaPendingOfficeCopay(result, model)
   const pendingBluecardCopay = pendingBluecardOfficeCopay(result, model)
   const priorDateAetnaCopay = aetnaPriorDateReferenceCopay(result, model)
-  const priorDateAetnaBalance =
-    priorDateAetnaCopay == null
-      ? null
-      : Math.max(0, priorDateAetnaCopay - (result.encounter_summary?.payments_verified_cents || 0))
+  const priorDateAetnaBalance = priorDateAetnaCopay
   const aetnaMedicareScenario = /^medicare\b/i.test(
     (result.reference_benefits ?? result.benefits)?.reported_secondary_payer?.payer ||
       result.benefits?.primary_secondary_order?.secondary_payer ||
@@ -419,9 +424,7 @@ export default function ArrivalAmountSummary({
           {separateOfficeCopayRemaining != null
             ? `min(${money(officeTerms?.copay_cents || 0)} specialist office copay, ${money(separateOfficeCopayRemaining)} separate copay maximum remaining) = ${money(officePlan!)}. The general out-of-pocket balance does not reduce this separate copay.`
             : `${money(officePlan!)} specialist office copay + ${money(0)} deductible + 0% coinsurance.`}
-          {result.encounter_summary?.payments_verified_cents
-            ? ` Less ${money(result.encounter_summary.payments_verified_cents)} already paid = ${money(officeBalance)}.`
-            : ' Confirm prior payments.'}{' '}
+          {' '}
           {officePolicyPending
             ? 'Clinic policy approval is required before collection.'
             : 'Planning estimate; confirm the final allowed charge before collection.'}
@@ -433,7 +436,7 @@ export default function ArrivalAmountSummary({
         </p>
       ) : pendingBluecardCopay != null ? (
         <p>
-          Payer-reported specialist office copay after recorded payments. Confirm BlueCard provider
+          Payer-reported specialist office copay. Confirm BlueCard provider
           participation, home-plan authorization, and collection policy before charging.
         </p>
       ) : pendingCignaCopay != null ? (
@@ -450,7 +453,7 @@ export default function ArrivalAmountSummary({
               ? 'Planning amount for this visit date; confirm payer date and Medicare cost-sharing protection before collection.'
               : additionalServicesPending
                 ? 'Office copay reported; other service costs pending.'
-                : 'Payer-reported office copay after recorded payments; separately performed services may change the total.'}
+                : 'Payer-reported office copay. Separately performed services may change the final share.'}
         </p>
       ) : cardPlanningCopay != null ? (
         <p>
@@ -486,7 +489,7 @@ export default function ArrivalAmountSummary({
       ) : model.guidance?.collection_rule?.mode === 'bluecard_epo_neurology_office_copay' &&
         model.amount ? (
         <p>
-          One payer-reported in-network neurologist office copay after recorded payments. Separately
+          One payer-reported in-network neurologist office copay. Separately
           performed testing and the final claim may change the total.
         </p>
       ) : model.guidance?.basis === 'office_copay' && model.amount ? (

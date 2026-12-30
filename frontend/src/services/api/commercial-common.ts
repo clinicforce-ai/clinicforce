@@ -154,6 +154,7 @@ export type CollectionGuidance = {
   unresolved_service_issues?: string[]
   office_visit_copay_advance?: { amount_cents: number; source: 'selected_office_benefit' } | null
   payer_reported_office_copay_cents?: number
+  copay_type?: string
   payer_response_date?: string
   potential_office_collection?: {
     amount_cents: number

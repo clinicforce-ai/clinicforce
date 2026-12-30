@@ -1,5 +1,6 @@
 import type { PrevisitEstimate } from '../../services/api/commercial-estimator'
 import { patientBenefitsBound } from './identityBinding'
+import { stediOfficeAdvance } from './arrivalEvidence'
 
 export function firstSelectedCptIssue(result?: PrevisitEstimate | null): string | null {
   const network = result?.benefits?.network_status
@@ -11,7 +12,9 @@ export function firstSelectedCptIssue(result?: PrevisitEstimate | null): string 
         const code = `CPT ${line.code}`
         if (terms.active === false)
           return `${code} is marked inactive or noncovered. Ask the payer whether it is covered on this visit date.`
-        if (terms.service_date_matches === false)
+        if (terms.service_date_matches === false &&
+            !(result?.price_range?.lines?.length === 1 && stediOfficeAdvance(result) &&
+              result.collection_guidance?.payer_response_date === result.benefits?.returned_service_dates?.start))
           return `${code} benefits cover a different date. Recheck this CPT for the visit date.`
         if (terms.coverage_status_conflict === true)
           return `${code} has conflicting active and inactive coverage. Ask the payer which status applies.`

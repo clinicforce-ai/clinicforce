@@ -147,7 +147,9 @@ export function deriveCommercialEstimateView({
   const contractCandidate =
     benefits?.network_status === 'unknown' ? result?.mapping_candidate?.network : null
   let networkLabel =
-    benefits?.original_medicare === true && benefits.active === true
+    benefits?.network_source === 'clinic_nmct_insurer_policy' && patientBenefitsBound
+      ? 'In network · NMCT clinic policy'
+      : benefits?.original_medicare === true && benefits.active === true
       ? 'Original Medicare · no plan network tier'
       : isOriginalMedicareRecord(result) && benefits?.active == null
         ? 'Original Medicare record · no plan network tier'

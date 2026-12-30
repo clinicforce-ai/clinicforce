@@ -147,3 +147,43 @@ def test_preliminary_model_retries_once_with_allowed_codes_after_policy_violatio
     assert client.converse.call_count == 2
     assert [row['code'] for group in result['groups'] for row in group['codes']] == ['99204']
     assert result['notes'] == ['Office visit may apply']
+
+
+def test_new_sensory_complaint_uses_clinic_default_after_model_proposes_unordered_testing():
+    available = [{'id': code, 'code': code, 'source': 'CPT planning catalog', 'units': 1}
+                 for code in ('99203', '99204', '95908')]
+    model = MagicMock()
+    model.converse.return_value = {'output': {'message': {'content': [{'toolUse': {
+        'name': 'submit_visit_plan', 'input': {'services': [{'code': '99203', 'units': 1},
+            {'code': '95908', 'units': 1}], 'reason': 'Office visit', 'assumptions': [], 'cash_package': ''}}}]}}}
+    with patch.object(cpt_suggester.boto3, 'client', return_value=model):
+        plan = cpt_suggester.recommend_visit_plan(
+            {'visit_type': 'new', 'reason': 'LT hand tingling'}, {}, available, POLICY)
+    assert plan['recommended_ids'] == ['99204']
+    assert plan['method'] == 'appointment'
+    assert 'provisional' in plan['assumptions'][0]
+
+
+@pytest.mark.parametrize('reason', ['RT arm numbness', 'Right arm numbness'])
+def test_right_arm_preview_keeps_office_and_one_editable_study_bundle(reason):
+    available = [{'id': code, 'code': code, 'source': 'CPT planning catalog', 'units': 1}
+                 for code in ('99203', '99204', '95908', '95909', '95885', '95886')]
+    model = MagicMock()
+    model.converse.return_value = {'output': {'message': {'content': [{'toolUse': {
+        'name': 'submit_visit_plan', 'input': {'services': [
+            {'code': code, 'units': 1} for code in ('99203', '95908', '95885')],
+            'reason': 'Provisional testing', 'assumptions': [], 'cash_package': ''}}}]}}}
+    inputs = {'visit_type': 'new', 'appointment_reason': reason,
+              'reason': f'Reason: {reason}; Visit type: New Patient'}
+    with patch.object(cpt_suggester.boto3, 'client', return_value=model):
+        plan = cpt_suggester.recommend_visit_plan(inputs, {}, available, POLICY)
+        assert plan['recommended_ids'] == ['99204', '95908', '95885']
+        assert plan['kind'] == 'emg_ncs'
+        assert plan['method'] == 'llm'
+        request = json.loads(model.converse.call_args.kwargs['messages'][0]['content'][0]['text'])
+        assert request['clinic_wide_study_counts']['95908'] == POLICY['historical_frequency']['95908']
+        removed = cpt_suggester.recommend_visit_plan({**inputs, 'emg_required': False}, {}, available, POLICY)
+        assert removed['recommended_ids'] == ['99204']
+        assert cpt_suggester.recommend_visit_plan(inputs, {}, available)['recommended_ids'] == ['99203']
+        model.converse.return_value['output']['message']['content'][0]['toolUse']['input']['services'][2]['units'] = 2
+        assert cpt_suggester.recommend_visit_plan(inputs, {}, available, POLICY)['recommended_ids'] == ['99204']

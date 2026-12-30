@@ -180,6 +180,8 @@ def _finish_previsit(result: dict, case: dict, inputs: dict, source: dict, paylo
     plan_key = _api.hashlib.sha256(_api.json.dumps([token, review.get('emg_required'), review.get('separate_em_planned'), source.get('recent_completed_appointments', []),
         [(row['id'], row.get('units')) for row in available], cpt_policy_revision], sort_keys=True).encode()).hexdigest()
     prior_plan = case.get('previsit_plan') or {}
+    if cpt_policy_config and planning_inputs.get('visit_type') == 'new' and 'selected_ids' not in review:
+        plan_key = _api.hashlib.sha256(f'{plan_key}:new-office-default-v2'.encode()).hexdigest()
     if (prior_plan.get('key') != plan_key or prior_plan.get('plan', {}).get('version') != 20
             or botox_review.is_botox_visit(inputs) and prior_plan.get('plan', {}).get('kind') != 'botox'
             or botox_review.is_botox_visit(inputs) and prior_plan.get('plan', {}).get('method') == 'clinician'

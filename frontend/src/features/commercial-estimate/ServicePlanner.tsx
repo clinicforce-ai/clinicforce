@@ -214,9 +214,15 @@ export function ServicePlanner({
           : 'Choose care for this estimate'}
       </h3>
       <p className="visit-muted">
-        {emgVisit && !chosen.length
-          ? 'Nerve testing is planned from this booking. Choose the study-count CPT when its scope is documented; final coding follows the care provided.'
-          : 'The suggested services are included in the estimate. Remove or change them if planned care differs. Final coding follows the care provided.'}
+        {emgVisit &&
+        selectedTesting &&
+        result.visit_type === 'new' &&
+        result.service_plan?.selection_source === 'suggested' &&
+        chosen.some((row) => groupOf(row) === 'visit')
+          ? 'Provisional testing for this estimate. Use the slider to change the study count or remove testing. Confirm the planned services before billing.'
+          : emgVisit && !chosen.length
+            ? 'Nerve testing is planned from this booking. Choose the study-count CPT when its scope is documented; final coding follows the care provided.'
+            : 'The suggested services are included in the estimate. Remove or change them if planned care differs. Final coding follows the care provided.'}
       </p>
       {emgVisit && result.visit_type !== 'new' && (
         <label className="visit-muted">

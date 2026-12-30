@@ -21,6 +21,7 @@ import {
   type IssueDetail,
   type IssueSummary,
 } from '../../services/api/prebooking-issues'
+import IssueConversation from './IssueConversation'
 
 const IssueAttachmentViewer = lazy(() => import('./IssueAttachmentViewer'))
 
@@ -49,6 +50,18 @@ export default function DeveloperIssueInbox() {
   const [previewId, setPreviewId] = useState('')
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [saving, setSaving] = useState(false)
+
+  useEffect(() => {
+    const refresh = () => {
+      if (!saving && document.visibilityState === 'visible') setRevision((value) => value + 1)
+    }
+    window.addEventListener('focus', refresh)
+    const timer = window.setInterval(refresh, 30_000)
+    return () => {
+      window.removeEventListener('focus', refresh)
+      window.clearInterval(timer)
+    }
+  }, [saving])
 
   async function updateStatus(status: 'submitted' | 'resolved') {
     if (!detail) return
@@ -174,6 +187,7 @@ export default function DeveloperIssueInbox() {
           <button
             type="button"
             className="staff-text-button"
+            disabled={saving}
             onClick={() => {
               setSelectedId('')
               setDetail(null)
@@ -261,18 +275,6 @@ export default function DeveloperIssueInbox() {
           </dl>
           <h3>Original report</h3>
           <p className="developer-issue-description">{detail.description}</p>
-          {detail.updates?.length > 0 && (
-            <section aria-label="Additional information">
-              <h3>Additional information</h3>
-              {detail.updates.map((item) => (
-                <article className="staff-issue-update" key={item.id}>
-                  <strong>New information · {item.author_name}</strong>
-                  <small>{dateLabel(item.created_at)}</small>
-                  <p>{item.body}</p>
-                </article>
-              ))}
-            </section>
-          )}
           <h3>Attached files ({detail.file_count})</h3>
           {detail.files.length ? (
             <ul className="developer-issue-files">
@@ -338,6 +340,13 @@ export default function DeveloperIssueInbox() {
               </button>
             </div>
           )}
+          <IssueConversation
+            key={detail.id}
+            detail={detail}
+            saving={saving}
+            onSaving={setSaving}
+            onPosted={() => setRevision((value) => value + 1)}
+          />
         </article>
       ) : (
         <>

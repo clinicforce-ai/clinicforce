@@ -35,6 +35,32 @@ def refresh_saved_stedi_identity(result: dict, case: dict) -> bool:
     return True
 
 
+def restore_aetna_subscriber_scope(result: dict, case: dict) -> None:
+    """Recover the subscriber scope for older employee-only office copays."""
+    identity = result.get('identity') or {}
+    lines = (result.get('price_range') or {}).get('lines') or []
+    if (identity.get('reconciliation_rule') != 'stedi_payer_response'
+            or 'payer_self_subscriber' in identity or len(lines) != 1
+            or not aetna_fees.is_aetna_payer(str(result.get('payer') or ''))
+            or not case.get('previsit_raw_object_key') or not case.get('previsit_raw_sha256')):
+        return
+    terms = lines[0].get('benefits') or {}
+    if not any(row.get('id') == terms.get('copay_id') and row.get('coverage_level') == 'EMPLOYEE_ONLY'
+               for row in terms.get('reported_options') or (result.get('benefits') or {}).get('reported_options') or []):
+        return
+    try:
+        raw = _api.object_store.get_object_bytes(case['previsit_raw_object_key'])
+        if _api.hashlib.sha256(raw).hexdigest() != case['previsit_raw_sha256']:
+            return
+        context = case['previsit_context']
+        coverage = _api._coverage_snapshot(context['inputs'], context['source'])
+        fresh = insurance_identity.stedi_response_identity(_api.json.loads(raw), coverage)
+    except Exception:
+        return
+    if patient_benefits_bound(fresh) and fresh['binding'] == identity.get('binding'):
+        identity['payer_self_subscriber'] = fresh['payer_self_subscriber']
+
+
 def refresh_saved_aetna_identity(result: dict, case: dict) -> None:
     """Rebind a narrow legacy review from the hash-verified saved Aetna 271."""
     context = case.get('previsit_context') or {}

@@ -11,7 +11,7 @@ import re
 from app.insurance import plan_matrix
 from app.insurance.library_network_exclusions import product_kind
 from app.insurance.identity import generic_plan_label, payer_identity_verified
-from app.insurance import stedi_cpt_authorization
+from app.insurance import cpt_rules, stedi_cpt_authorization
 from app.insurance.requirements.published import (
     UHC_MA_2026_AUTH_SOURCE, _published_rule, _uhc_choice_plus_referral, _uhc_ma_ppo_referral,
 )
@@ -333,6 +333,15 @@ def evaluate(result: dict, context: dict, documents: list[dict], *, include_proc
             if len(required_auth) == 1 and output['authorization']['approval_status'] == 'Verified':
                 output['authorization']['approval_reference'] = required_auth[0]['authorization']['approval_reference']
                 output['authorization']['approval_verified_at'] = required_auth[0]['authorization']['approval_verified_at']
+    if context.get('nmct') and cpt_rules.nmct_routine_office(
+            codes, result.get('benefits') or {}, [*reported_plans, result.get('plan'), result.get('payer')]):
+        for kind in KINDS:
+            output[kind] = {
+                'status': 'Not required',
+                'reason': 'NMCT waives referral and prior authorization for these routine office CPTs outside HMO plans.',
+                'sources': [{'label': 'NMCT routine office visit policy'}],
+            }
+        attach_approval_status(output, result, codes)
     for kind in KINDS:
         if output[kind]['status'] == 'Verification required':
             output[kind]['member_specific_check'] = True

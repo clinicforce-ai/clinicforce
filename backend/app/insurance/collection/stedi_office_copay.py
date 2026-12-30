@@ -4,13 +4,40 @@ from __future__ import annotations
 import re
 from datetime import date
 
-from app.insurance import insurance_product
+from app.insurance import aetna_fees, insurance_product, nmct_visit_policy
 from app.insurance.collection.requirements import requirement_blocker
+from app.insurance.collection.office_copay import full_visit_copay
 from app.insurance.identity import patient_plan_applies, patient_plan_without_response_day
 from app.insurance.network_participation import verified_out_of_network
 
 
 _OFFICE_CODES = {str(code) for code in (*range(99202, 99206), *range(99212, 99216))}
+_REQUIREMENT_REMINDERS = {
+    'Confirm whether authorization applies to this service and, if required, that it is approved.',
+    "Confirm the plan's referral requirement and, if required, that a referral is on file.",
+}
+
+
+def _office_amount(line: dict, benefits: dict) -> int | None:
+    terms = line['benefits']
+    copay = terms['copay_cents']
+    balances = [value for value in (terms.get('oop_remaining_cents'), benefits.get('oop_remaining_cents'))
+                if value is not None]
+    allowed = line.get('allowed_cents')
+    if any(type(value) is not int or value < 0 for value in balances):
+        return None
+    if allowed is not None and (type(allowed) is not int or allowed < 0):
+        return None
+    if full_visit_copay(copay, terms, benefits) is not None:
+        return copay
+    if terms.get('separate_copay_limit') is True:
+        limit = terms.get('copay_remaining_cents')
+        if type(limit) is not int or limit < 0:
+            return None
+        copay = min(copay, limit)
+    if not balances:
+        return min(copay, allowed) if allowed is not None else copay
+    return 0 if 0 in balances else copay
 
 
 def eligible(result: dict, review: dict | None = None) -> tuple[int, int, str] | None:
@@ -79,10 +106,7 @@ def eligible(result: dict, review: dict | None = None) -> tuple[int, int, str] |
             or type(copay) is not int or not 0 < copay <= 100_000
             or terms.get('copay_period') not in {'', 'VISIT', '27', 'DAY', '7', 'SERVICE', 'PROCEDURE'}
             or type(terms.get('oop_remaining_cents')) is not int
-            or terms.get('oop_remaining_cents') <= 0
-            or any(not any(word in str(reason).lower()
-                           for word in ('date', 'deductible', 'coinsurance'))
-                   for reason in terms.get('review_reasons') or [])):
+            or terms.get('oop_remaining_cents') <= 0):
         return None
     rows = [row for row in terms.get('reported_options') or benefits.get('reported_options') or []
             if row.get('id') == terms.get('copay_id') and row.get('kind') == 'copay']
@@ -90,39 +114,42 @@ def eligible(result: dict, review: dict | None = None) -> tuple[int, int, str] |
         return None
     row = rows[0]
     note = str(row.get('payer_note') or '')
+    # Aetna groups specialist and GYN visits on one POS 11 row. The separate
+    # telemedicine row can carry the same amount and must stay out of scope.
+    aetna_specialist = (
+        aetna_fees.is_aetna_payer(str(result.get('payer') or ''))
+        and identity.get('payer_self_subscriber') is True
+        and row.get('coverage_level') == 'EMPLOYEE_ONLY'
+        and row.get('places_of_service') == ['11']
+        and not row.get('diagnosis_scoped') and not row.get('procedure_code')
+        and re.search(r'\bSpecialist Visit or Evaluation\b', note, re.I)
+        and not re.search(r'\b(?:telemedicine|telehealth|virtual|remote|primary care|pcp)\b', note, re.I))
+    for reason in terms.get('review_reasons') or []:
+        if aetna_specialist and reason in _REQUIREMENT_REMINDERS:
+            continue
+        if not any(word in str(reason).lower() for word in ('date', 'deductible', 'coinsurance')):
+            return None
     umr_specialist_card = (result.get('umr_choice_plus_pricing') is True
         and (result.get('card_check') or {}).get('status') == 'payer_verified'
         and (result.get('card_check') or {}).get('card_specialist_copay_cents') == copay
         and re.fullmatch(r'\s*specialist\s*', note, re.I))
     if (row.get('amount_cents') != copay or row.get('service_type_code') != '98'
             or row.get('network') not in {'IN_NETWORK', 'Y'}
-            or str(row.get('coverage_level') or '').upper() not in {'INDIVIDUAL', 'IND'}
+            or (str(row.get('coverage_level') or '').upper() not in {'INDIVIDUAL', 'IND'}
+                and not aetna_specialist)
             or row.get('time_period') not in {'', 'VISIT', '27', 'DAY', '7', 'SERVICE', 'PROCEDURE'}
             or row.get('places_of_service') and '11' not in row['places_of_service']
-            or not (re.search(r'\boffice\b', note, re.I) or umr_specialist_card)
+            or not (re.search(r'\boffice\b', note, re.I) or umr_specialist_card or aetna_specialist)
             or not re.search(r'\b(?:specialist|primary care|pcp)\b', note, re.I)):
         return None
-    caps = [copay]
-    separate_copay_remaining = None
-    if terms.get('separate_copay_limit') is True:
-        separate_copay_remaining = terms.get('copay_remaining_cents')
-        if type(separate_copay_remaining) is not int or separate_copay_remaining < 0:
-            return None
-        caps.append(separate_copay_remaining)
-    for value in (terms.get('oop_remaining_cents'), benefits.get('oop_remaining_cents'),
-                  line.get('allowed_cents')):
-        if value is not None:
-            if type(value) is not int or value < 0:
-                return None
-            caps.append(value)
+    amount = _office_amount(line, benefits)
+    if amount is None:
+        return None
     payments = (review or {}).get('payments') or {}
     paid = payments.get('amount_cents') if payments.get('reference') else 0
-    prior_payment = (result.get('arrival_collection') or {}).get('payments_received_cents')
-    if type(prior_payment) is int and prior_payment > 0 and not payments.get('reference'):
-        return None
     if type(paid) is not int or paid < 0:
         return None
-    return max(0, min(caps) - paid), copay, returned
+    return amount, copay, returned
 
 
 def apply(result: dict, guidance: dict, review: dict | None = None) -> dict:
@@ -132,14 +159,16 @@ def apply(result: dict, guidance: dict, review: dict | None = None) -> dict:
     if decision is None:
         return guidance
     amount, copay, returned = decision
+    terms = result['price_range']['lines'][0]['benefits']
+    copay_type = nmct_visit_policy.copay_type(terms, result['benefits']) or 'Office visit'
     return {**guidance, 'amount_cents': amount, 'status': 'estimated', 'basis': 'office_copay',
             'payer_reported_office_copay_cents': copay, 'payer_response_date': returned,
+            'copay_type': copay_type,
             'unresolved_collection_reason': guidance.get('reason'),
             'collection_rule': {'mode': 'nmct_stedi_provisional_office_copay',
                                 'reference': 'NMCT provisional office-copay collection from returned Stedi benefits'},
-            'reason': ('Collect the Stedi-reported office copay as a provisional advance using the returned '
-                       f'{returned} benefit date, capped by the remaining individual out-of-pocket balance '
-                       'and less verified payments. Additional deductible or coinsurance may follow the claim. '
+            'reason': (f'Collect the Stedi-reported {copay_type.lower()} copay as a provisional advance using the returned '
+                       f'{returned} benefit date. Additional deductible or coinsurance may follow the claim. '
                        'Reconcile the processed claim and refund any excess.'),
             'patient_message': ('The clinic requests a provisional office copay from the payer benefit response '
                                 f'dated {returned}; final responsibility follows the processed claim.')}
@@ -176,24 +205,16 @@ def potential(result: dict, review: dict | None = None) -> dict | None:
             or not re.search(r'\b(?:office|visit)\b', note, re.I)
             or not re.search(r'\b(?:specialist|primary care|pcp)\b', note, re.I)):
         return None
-    caps = [copay]
-    separate_copay_remaining = None
-    if terms.get('separate_copay_limit') is True:
-        separate_copay_remaining = terms.get('copay_remaining_cents')
-        if type(separate_copay_remaining) is not int or separate_copay_remaining < 0:
-            return None
-        caps.append(separate_copay_remaining)
-    for value in (terms.get('oop_remaining_cents'), benefits.get('oop_remaining_cents'),
-                  line.get('allowed_cents')):
-        if value is not None:
-            if type(value) is not int or value < 0:
-                return None
-            caps.append(value)
+    amount = _office_amount(line, benefits)
+    if amount is None:
+        return None
+    separate_copay_remaining = terms.get('copay_remaining_cents') if terms.get('separate_copay_limit') else None
     payments = (review or {}).get('payments') or {}
     paid = payments.get('amount_cents') if payments.get('reference') else 0
     if type(paid) is not int or paid < 0:
         return None
-    amount = max(0, min(caps) - paid)
+    if full_visit_copay(copay, terms, benefits) is None:
+        amount = max(0, amount - paid)
     if amount == 0:
         return None
     issues = []

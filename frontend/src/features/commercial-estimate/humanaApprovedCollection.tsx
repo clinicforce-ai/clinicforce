@@ -14,7 +14,7 @@ export function humanaApprovedCollection(result: PrevisitEstimate, model: Commer
         <span>Amount approved to collect at visit</span>
         <strong role="status">{money(guidance!.amount_cents!)}</strong>
         <p>
-          Refundable advance from Stedi’s specialist office copay, less recorded payments. Final
+          Refundable advance for the full specialist office copay reported by Stedi. Final
           responsibility follows the processed claim and member billing protections.
         </p>
       </>
