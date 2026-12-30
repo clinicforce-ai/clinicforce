@@ -140,21 +140,43 @@ def merge_category_evidence(existing: dict | None, fresh: dict, category: str, *
     return {**existing, "_prebooking_linked_rows": linked}
 
 
-def with_general_accumulators(primary: dict, selected: dict) -> dict:
-    if primary is selected or not same_member_and_medical_plan(primary, selected):
+def with_general_accumulators(primary: dict, selected: dict, day: str | None = None) -> dict:
+    """Carry general limits across independently bound service and procedure receipts."""
+    from app.insurance import commercial, prebooking_271, prebooking_recovery
+
+    if not same_member_and_medical_plan(primary, selected):
         return selected
+    receipts = [primary]
+    if day:
+        receipts.extend((primary.get("_service_payloads") or {}).values())
+        receipts.extend((primary.get("_procedure_payloads") or {}).values())
     existing = _stedi_entries(selected)
     linked = list(selected.get("_prebooking_linked_rows") or [])
-    for row in _stedi_entries(primary):
-        if (row.get("code") not in {"C", "G"} or _procedure(row)
-                or "30" not in (row.get("serviceTypeCodes") or [])):
+    for receipt in receipts:
+        if receipt is selected or not same_member_and_medical_plan(selected, receipt):
             continue
-        # Preserve a general balance even if the targeted response has only
-        # a service-level balance. Do not duplicate identical general rows.
-        if any(_scope(row) == _scope(other) and row.get("benefitAmount") == other.get("benefitAmount")
-               and _compatible_dates(row, other) for other in existing):
-            continue
-        linked.append({**row, "evidence_path": "primary:" + row["evidence_path"]})
+        if day:
+            if (not (receipt.get("provider") or {}).get("npi")
+                    or (receipt.get("provider") or {}).get("npi") != (selected.get("provider") or {}).get("npi")
+                    or receipt.get("_prebooking_raw_conflicts") or prebooking_recovery.warning_actions(receipt)
+                    or prebooking_271.rejection_rows(receipt)):
+                continue
+            terms = commercial.normalize_stedi_271(receipt, "30", False, service_date=day)
+            if (terms.get("active") is not True or terms.get("service_date_matches") is False
+                    or any(terms.get(k) for k in ("coverage_dates_invalid", "coverage_status_conflict",
+                                                   "source_errors", "historical_only", "has_secondary"))):
+                continue
+        prefix = "primary" if receipt is primary else "inquiry:" + signature(receipt)[:16]
+        for row in _stedi_entries(receipt):
+            if (row.get("code") not in {"C", "G"} or _procedure(row)
+                    or "30" not in (row.get("serviceTypeCodes") or [])):
+                continue
+            if any(_scope(row) == _scope(other) and row.get("benefitAmount") == other.get("benefitAmount")
+                   and _compatible_dates(row, other) for other in existing):
+                continue
+            bound = {**row, "evidence_path": f"{prefix}:{row['evidence_path']}"}
+            linked.append(bound)
+            existing.append(bound)
     return {**selected, "_prebooking_linked_rows": linked}
 
 

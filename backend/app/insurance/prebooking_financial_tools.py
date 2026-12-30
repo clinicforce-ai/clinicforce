@@ -10,6 +10,14 @@ PAID_TOOLS = SERVICE_TOOLS | {'verify_secondary_benefits',
               'check_payer_coordination', 'check_medicare_protection'}
 
 
+def restore_execution(execution, saved):
+    if execution:
+        execution.role = "insurance_researcher"
+        execution.transaction_states.update(saved.get("transaction_states") or {})
+        execution.financial_cross_review_done = bool(saved.get("financial_cross_review_done"))
+        execution.financial_proposal = saved.get("financial_proposal")
+
+
 def rate_research_menu(tools, gaps, recovery, revision, accept_arrival, requested_evidence):
     rate_gaps = {'clinic_rate', 'payer_allowance'}
     if not gaps & rate_gaps:
@@ -154,6 +162,58 @@ def service_category_evidence(reply, category, evidence, details, payer, provide
             if bound := prebooking_evidence.bind_cpt(reply, evidence, details, payer, provider["npi"], day, line, pos):
                 procedures[line["id"]] = bound
     return {**evidence, "_service_payloads": {**services, category: source}, "_procedure_payloads": procedures}
+
+
+async def retained_balance(client, details, payer, provider, day, lines, context, evidence, current, ids):
+    """Look for missing balances in existing medical and planned service receipts before a paid inquiry."""
+    import asyncio
+    from app.insurance import (identity, prebooking, prebooking_271, prebooking_requirements,
+                               prebooking_runtime, prebooking_transaction_lookup as lookup)
+    from app.insurance.stedi_benefits.fields import _stedi_entries
+
+    execution = prebooking_runtime.current.get()
+    if (not execution or not execution.practice_id or execution.seconds_left() < 18
+            or not context or not provider.get("npi") or stedi_payers.original_medicare_route(payer)
+            or "out_of_pocket" not in (current or {}).get("financial_gaps", [])
+            or not prebooking_evidence.bound_service_reply(evidence, evidence, details, payer, provider["npi"])):
+        return evidence
+    aliases = {key: identity.normalized(payer["stediId"]) for key in prebooking_requirements.route_ids(payer)}
+    categories = {"30"}
+    for line in lines:
+        categories.update(prebooking_evidence.inquiry_categories(line, context.get("place_of_service")))
+    services = dict(evidence.get("_service_payloads") or {})
+    changed = False
+    for category in sorted(categories - services.keys()):
+        if execution.seconds_left() < 15:
+            break
+        body = prebooking.request_body(details, payer, provider, service_type=category, service_date=day)
+        try:
+            matches = await asyncio.wait_for(lookup.retained_exact(client, body, day=day, aliases=aliases),
+                                             min(10, execution.seconds_left() - 10))
+        except asyncio.TimeoutError:
+            break
+        reply = lookup._bound_reply(matches, body, details, payer, bind_provider=True)
+        if not reply or reply.get("outcome") != "complete":
+            continue
+        doc = reply["payload"]
+        if (doc.get("id") == evidence.get("id")
+                or not prebooking_evidence.bound_service_reply(evidence, doc, details, payer, provider["npi"])
+                or prebooking.evaluate(doc, details, day)["status"] != "active_today"):
+            continue
+        doc = prebooking_271.recover(doc, details, provider["npi"]) or doc
+        if doc.get("_prebooking_raw_conflicts") or not any(row.get("code") == "G" for row in _stedi_entries(doc)):
+            continue
+        if category != "30" and not prebooking.confirmed_service_category(
+                doc, category, day, lines, provider, context, explicit_date=True):
+            continue
+        services[category] = doc
+        prebooking_recovery.track_check(ids, reply)
+        changed = True
+    if not changed:
+        return evidence
+    collection_event("prebooking_evidence_received", stage="financial_evidence", source="retained_accumulators",
+                     outcome="new_evidence")
+    return {**evidence, "_service_payloads": services}
 
 
 async def retained_category(client, details, payer, provider, day, categories):
