@@ -8,7 +8,6 @@ import {
   issueText,
   estimateDisplay,
   formatPrebookingMoney as money,
-  unresolvedEligibilityLabel,
 } from './prebookingHints'
 import PrebookingPayerAnswers from './PrebookingPayerAnswers'
 import PrebookingServiceRows from './PrebookingServiceRows'
@@ -89,7 +88,11 @@ export default function StaffPrebookingResult({
   const unresolvedEligibility = ['eligibility_unresolved', 'eligibility_inactive'].includes(
     result.collection.basis,
   )
-  const hold = result.collection.decision === 'hold'
+  const noPayment =
+    result.collection.arrival_action === 'no_payment' ||
+    (result.collection.arrival_action == null &&
+      ['hold', 'deferred'].includes(result.collection.decision ?? '') &&
+      result.collection.amount_cents === 0)
   const labels = new Map(
     plan.groups.flatMap((group) => group.codes.map((item) => [item.code, item.label] as const)),
   )
@@ -123,42 +126,26 @@ export default function StaffPrebookingResult({
           : 'NMCT participation not confirmed'
   const coverageLabel = prebookingCoverageLabel(result)
   const serviceExcluded = result.collection.basis === 'out_of_network_service_excluded'
-  const protectionHold =
-    result.collection.decision === 'deferred' &&
-    result.financial_gaps?.includes('billing_protection')
-  const office =
-    result.lines.length === 1 && result.lines[0].role === 'visit' ? result.lines[0].benefits : null
-  const reportedCopay = office?.copay_cents ?? result.benefits?.copay_cents
-  const holdExplanation = protectionHold
-    ? `${
-        office && reportedCopay != null && reportedCopay > 0
-          ? `Payer-reported ${office.copay_scope === 'specialist' ? 'specialist' : 'office'} copay ${money(reportedCopay)}. `
-          : ''
-      }Hold collection until Medicare cost-sharing protection is resolved for this visit.`
-    : result.collection.reason
-  const resultLabel = hold
-    ? serviceExcluded
-      ? 'Collection hold · Out-of-network service not covered'
-      : 'Collection hold · Responsibility unknown'
+  const noAdvance = noPayment && ['hold', 'deferred'].includes(result.collection.decision ?? '')
+  const resultLabel = noAdvance
+    ? 'Take no payment today'
     : result.collection.basis === 'verified_zero_share'
       ? 'Verified $0 patient responsibility'
       : result.collection.decision === 'protected'
         ? 'Billing protection applies'
-        : result.collection.decision === 'deferred'
-          ? 'Collection hold · Remaining responsibility pending'
-          : result.collection.decision === 'partial'
-            ? 'Partial collection'
-            : result.collection.decision === 'self_pay'
-              ? 'Self-pay estimate'
-              : result.collection.amount_cents == null
-                ? 'Collection amount not calculated'
-                : result.collection.decision === 'deposit'
-                  ? 'Refundable clinic deposit'
-                  : priced
-                    ? result.estimate_status === 'conditional'
-                      ? 'Conditional estimate'
-                      : 'Estimate ready'
-                    : 'Arrival amount ready'
+        : result.collection.decision === 'partial'
+          ? 'Partial collection'
+          : result.collection.decision === 'self_pay'
+            ? 'Self-pay estimate'
+            : result.collection.amount_cents == null
+              ? 'Collection amount not calculated'
+              : result.collection.decision === 'deposit'
+                ? 'Refundable clinic deposit'
+                : priced
+                  ? result.estimate_status === 'conditional'
+                    ? 'Conditional estimate'
+                    : 'Estimate ready'
+                  : 'Arrival amount ready'
   const chosenReferences = result.deposit_lines?.length
     ? result.deposit_lines
     : (result.pricing_reference_lines ?? [])
@@ -189,25 +176,20 @@ export default function StaffPrebookingResult({
           </p>
         </div>
       </header>
-      {unresolvedEligibility && !hold ? (
-        <div role="alert" className="prebooking-unavailable">
-          <strong>Collection amount undetermined</strong>
-          <span>{result.collection.reason}</span>
-        </div>
-      ) : (
-        <PrebookingAmount
-          autoFocus={focusCollection}
-          staffDecisionLabel={protectionHold ? 'QMB status unresolved' : resultLabel}
-          amount={result.collection.amount_cents}
-          message={holdExplanation}
-          decision={result.collection.decision}
-          scenario={result.collection.scenario}
-          responsibility={result.collection.estimated_patient_responsibility_cents}
-          collectionBasis={result.collection.basis}
-          protectionHold={protectionHold}
-          unresolvedAmountLabel={unresolvedEligibilityLabel(result)}
-        />
-      )}
+      <PrebookingAmount
+        autoFocus={focusCollection}
+        staffDecisionLabel={resultLabel}
+        amount={result.collection.amount_cents}
+        message={
+          noAdvance
+            ? 'This amount applies at arrival. Any patient balance follows claim processing.'
+            : result.collection.reason
+        }
+        decision={result.collection.decision}
+        scenario={result.collection.scenario}
+        responsibility={result.collection.estimated_patient_responsibility_cents}
+        collectionBasis={result.collection.basis}
+      />
       {result.eligibility_recovery?.member_id === 'corrected_prior_receipts' && (
         <p role="note" className="staff-small">
           Member ID corrected using the patient’s previous verified payer responses.

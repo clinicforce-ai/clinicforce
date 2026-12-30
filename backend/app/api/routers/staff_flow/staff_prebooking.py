@@ -72,8 +72,10 @@ async def execute_prebooking(value: PrebookingEstimateRequest, staff: dict, *, j
     }, role="eligibility_identity_specialist", job_id=job_id, budget_seconds=140 if job_id else 42, practice_id=staff["practice_id"],
         checkpoint=staff.get("_recovery_checkpoint") or {}, job_attempt=staff.get("_recovery_attempt", 1))
     token = prebooking_runtime.current.set(execution)
+    from app.insurance import prebooking_stall
     try:
-        return await asyncio.wait_for(_estimate_prebooking(value, staff), 145 if job_id else 45)
+        response = await asyncio.wait_for(_estimate_prebooking(value, staff), 145 if job_id else 45)
+        return await prebooking_stall.check_terminal(response, value, staff)
     except asyncio.TimeoutError:
         body = await prebooking_jobs.fallback(value, staff)
         if execution.checkpoint_saved:

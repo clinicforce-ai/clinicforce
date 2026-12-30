@@ -1,6 +1,10 @@
 """Review scheduling prerequisites separately from financial collection."""
 
-from app.insurance import cpt_rules, identity, prebooking_benefit_review, stedi_payers
+from psycopg import Error as DatabaseError
+
+from app.core import staff_store
+from app.insurance import (commercial_store, contract_requirements, cpt_rules, identity,
+                            network_participation, prebooking_benefit_review, stedi_payers)
 
 
 def _status(status: str, *reasons: str) -> dict:
@@ -27,11 +31,14 @@ def _service_checks(selected: list[dict], scope: dict, network: str) -> list[str
             requirement = (terms.get("requirements") or {}).get(kind) or {}
             if requirement.get("cleared"):
                 continue
+            published = verified_requirements.get(kind) or {}
+            if kind == "referral" and published.get("referral_obtained") == "YES":
+                continue
             if (requirement.get("required") == "required" or requirement.get("payer_signal") == "required"
+                    or kind == "referral" and (terms.get("referral_signal") == "required" or published.get("status") == "Required")
                     or requirement.get("status") in {"denied", "expired", "pending", "conflict"}):
                 reasons.append(f"Confirm a current {kind} for CPT {code} before scheduling that service.")
             else:
-                published = verified_requirements.get(kind) or {}
                 if published.get("status") == "Not required" and published.get("sources"):
                     continue
                 contact = next((source.get("provider_contact") for source in published.get("sources") or []
@@ -108,3 +115,41 @@ def assess(result: dict, scope: dict, payment_preference: str, selected: list[di
     if network == "out_of_network":
         return _status("ready", "Out-of-network coverage and service requirements were verified for this visit.")
     return _status("ready", "The coverage and service requirements checked for this visit are satisfied.")
+
+
+def contract_blocker(result: dict, benefits: dict, comparison: dict, practice_id: str,
+                     provider: dict, source: dict, day: str, *, collection: dict | None = None) -> str | None:
+    """Apply structured, clinic-scoped procedure rules before authorizing collection."""
+    product = benefits.get("plan_details") or {}
+    if (not product.get("names") or not identity.patient_benefits_bound(comparison)
+            or not network_participation.verified_in_network(benefits) or not provider.get("place_of_service")):
+        return None
+    network = result.get("network_evidence") or {}
+    try:
+        stored = commercial_store.list_cpt_requirements(practice_id)
+        document = staff_store.get_library(network["document_id"], practice_id) if network.get("document_id") else None
+        context = {"stored_rules": stored, "service_date": day, "payer_verified": True,
+                   "payer_names": [result["payer"], (result.get("stedi_payer") or {}).get("id")],
+                   "plans": product["names"], "network": network.get("network_name"),
+                   "rendering_npi": provider.get("rendering_npi"), "billing_npi": provider.get("billing_npi"),
+                   "tin": provider.get("tin"), "group_number": product.get("group_number"),
+                   "plan_number": product.get("plan_number"), "member_id": source.get("member_id"),
+                   "location_id": provider.get("location_id"), "pos": provider["place_of_service"]}
+        requirements = contract_requirements.evaluate(
+            {**result, "benefits": benefits, "identity": comparison, "benefit_source": "Stedi"},
+            context, [document] if document else [], include_procedures=False)
+    except (ValueError, TypeError, KeyError, RuntimeError, DatabaseError):
+        return None
+    from app.insurance.requirements.uhc_texas import prospective_ppo_office
+    if network_participation.is_nmct_practice(practice_id):
+        prospective_ppo_office({**result, "identity": comparison}, benefits, context, requirements)
+    result["requirement_evidence"] = requirements
+    authorization, referral = requirements["authorization"], requirements["referral"]
+    if authorization["status"] == "Required" and authorization.get("approval_status") != "Verified":
+        return "The applicable clinic or payer rule requires prior authorization for this planned service."
+    if referral["status"] == "Required" and referral.get("referral_obtained") != "YES":
+        if (collection and collection.get("basis") == "office_copay" and collection.get("amount_cents", 0)
+                and referral.get("referral_obtained") in {None, "UNKNOWN", "NO"}):
+            return None
+        return "The applicable clinic or payer rule requires a referral for this planned service."
+    return None

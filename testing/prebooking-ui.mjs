@@ -156,7 +156,7 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
       collection: { amount_cents: 0, decision: 'hold', basis: 'eligibility_unresolved', reason: 'The administrator has no electronic eligibility route.', components: null },
       stedi_eligibility_support: 'NOT_SUPPORTED', estimate_status: 'needs_review', issues: [],
       next_steps: [{ why: 'Insurance benefit unverified.', action: 'Configure a Stedi route.', value_to_check: 'Insured patient share.' }],
-    } : copayOnly ? { coverage: { status: 'active_today', message: 'Synthetic active coverage.', coverage_start: null, coverage_end: null },
+    } : copayOnly ? { booking_readiness: { status: 'verification_required', reasons: ['Confirm a current referral before scheduling.'] }, coverage: { status: 'active_today', message: 'Synthetic active coverage.', coverage_start: null, coverage_end: null },
       payer: 'Example Health', checked_at: '2026-10-29T12:00:00Z', checked_on: '2026-10-29', check_ids: ['ec_synthetic'],
       patient_given_name: 'Pat', patient_family_name: 'Example', patient_birth_date: '1980-01-01', patient_address: null,
       network_status: 'in_network', network_evidence: { source: 'clinic_library_contract', reason: 'Synthetic NMCT contract.' }, plan_name: 'Example PPO', plan_type: 'PPO',
@@ -522,10 +522,11 @@ try {
   assert.match(await page.locator('.prebooking-status-row:not([aria-label])').innerText(), /rejected the birth date/)
   assert.match(await page.locator('.prebooking-status-row:not([aria-label])').innerText(), /Cannot check member network/)
   assert.equal(await page.getByText('Total estimated visit cost', { exact: true }).count(), 0)
-  const deferred = page.locator('.prebooking-arrival-card').filter({ hasText: 'Collection hold' })
+  const deferred = page.locator('.prebooking-arrival-card').filter({ hasText: 'Take no payment today' })
   await page.getByText('Verified first and last name required').waitFor()
   await page.getByText('No verified identity found').waitFor()
   assert.equal(await deferred.count(), 1)
+  assert.match(await deferred.innerText(), /\$0\.00/)
   assert.equal(await page.getByText('Amount to collect at the visit', { exact: true }).count(), 1)
   assert.equal(await page.getByText('Claim-first collection', { exact: true }).count(), 0)
   await page.getByRole('button', { name: 'Retry secure patient information link' }).click()
@@ -561,7 +562,7 @@ try {
   await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
   assert.equal(checks, 2)
   assert.match(await page.locator('.prebooking-status-row:not([aria-label])').innerText(), /Insurer rejection code 99.*Likely explanation \(AI inference\)/)
-  assert.match(await deferred.innerText(), /Likely explanation \(AI inference\)/)
+  assert.match(await deferred.innerText(), /\$0\.00.*Take no payment today/s)
 
   priced = true
   await page.getByLabel('Member ID').fill('SYNTHETIC2')
@@ -585,7 +586,7 @@ try {
   partial = true
   await page.getByLabel('Member ID').fill('SYNTHETIC3')
   await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
-  await page.getByText('Collection hold · Remaining responsibility pending', { exact: true }).waitFor()
+  await page.getByText('Take no payment today', { exact: true }).waitFor()
   assert.match(await page.locator('.prebooking-cost-grid').innerText(), /\$100\.00/)
   assert.match(await page.locator('.prebooking-cost-grid').innerText(), /Not calculated/)
   assert.match(await page.getByText('Estimated patient responsibility', { exact: true }).locator('..').innerText(), /Not calculated/)
@@ -628,6 +629,7 @@ try {
   await page.getByLabel('Member ID').fill('SYNTHETIC-COPAY')
   await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
   await page.getByText('Partial collection', { exact: true }).waitFor()
+  assert.match(await page.getByRole('region', { name: 'Scheduling readiness' }).innerText(), /Verify before scheduling.*referral/s)
   assert.match(await page.getByText('Amount to collect at the visit').locator('..').innerText(), /\$15\.00/)
   assert.match(await page.getByText('Estimated patient responsibility', { exact: true }).locator('..').innerText(), /Plan fee unmatched/)
   assert.match(await page.locator('.prebooking-unavailable').innerText(), /Example Health fee for CPT 99\d{3} remains unmatched/)
@@ -698,7 +700,7 @@ try {
   await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
   await page.getByRole('heading', { name: 'Eligibility recovery outcome' }).waitFor()
   assert.equal(await page.getByText('Amount to collect at the visit', { exact: true }).count(), 1)
-  assert.match(await page.locator('.prebooking-arrival-card').filter({ hasText: 'Collection hold' }).innerText(), /no electronic eligibility route/)
+  assert.match(await page.locator('.prebooking-arrival-card').filter({ hasText: 'Take no payment today' }).innerText(), /This amount applies at arrival/)
   multipleContexts = false
   await page.reload()
   await page.getByRole('button', { name: 'Check before booking' }).click()

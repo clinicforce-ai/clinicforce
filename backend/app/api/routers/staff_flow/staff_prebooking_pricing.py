@@ -206,7 +206,7 @@ def _estimate_from_payer(practice_id: str, details: dict, context: dict | None, 
     if snapshot_advance:
         collection = snapshot_advance
     contract_blocker = prebooking_collection.contract_blocker(result, benefits, comparison,
-        practice_id, context or {}, details, service_date)
+        practice_id, context or {}, details, service_date, collection=collection)
     operational_blocker = (prebooking_saved_financials.collection_hold(review)
                            or prebooking_collection.operational_blocker(benefits, price, collection) or contract_blocker)
     if (original_medicare and details.get("ecw_multiple_policies") and not benefits.get("resolved_secondary")

@@ -8,7 +8,7 @@ from fastapi.concurrency import run_in_threadpool
 from app.api.routers.staff_flow import prebooking_progress, prebooking_scenario_decision
 from app.insurance import (commercial, prebooking, prebooking_271, prebooking_agent, prebooking_benefit_review, prebooking_coordination, prebooking_diagnostics, prebooking_ecw, prebooking_knowledge, prebooking_library, prebooking_secondary,
                            prebooking_recovery, prebooking_runtime, stedi_payers, visit_estimate)
-from app.insurance import cpt_rules, prebooking_clinical_evidence, prebooking_evidence, prebooking_financial_tools, prebooking_trace, prebooking_plan_identity, prebooking_public_plans, prebooking_protection_recovery
+from app.insurance import prebooking_stall, cpt_rules, prebooking_clinical_evidence, prebooking_evidence, prebooking_financial_tools, prebooking_trace, prebooking_plan_identity, prebooking_public_plans, prebooking_protection_recovery
 from app.insurance.prebooking_document_recovery import DocumentRecovery
 from app.logs.collection_audit import collection_event
 from app.insurance.stedi_benefits.fields import _procedure, _stedi_entries
@@ -49,8 +49,7 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
         execution.transaction_states.update(saved.get("transaction_states") or {})
         execution.financial_cross_review_done = bool(saved.get("financial_cross_review_done"))
         execution.financial_proposal = saved.get("financial_proposal")
-    if diagnoses := saved.get("verified_diagnoses_by_code"):
-        details["verified_diagnoses_by_code"] = diagnoses
+    if diagnoses := saved.get("verified_diagnoses_by_code"): details["verified_diagnoses_by_code"] = diagnoses
     current, evidence = await prebooking_runtime.required("calculate_collection", lambda: price(payload)), payload
     coordination, secondary_contact, recovered_categories = saved.get("coordination") or {}, saved.get("secondary_contact"), set(saved.get("recovered_categories", []))
     diagnostic_facts, coordination_checked = {}, bool(saved.get("coordination_checked"))
@@ -61,12 +60,10 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
     generic_categories = set(saved.get("generic_categories", []))
     documents = DocumentRecovery(practice_id, payer, payload, service_date)
     documents.restore(saved.get("documents") or {})
-    if documents.restore_historical_rates(details):
-        current = await price(evidence) or current
+    if documents.restore_historical_rates(details): current = await price(evidence) or current
     research_topics_attempted, accepted_arrival = set(saved.get("research_topics_attempted", [])), None
     requested_evidence, review_round = saved.get("requested_financial_evidence"), saved.get("financial_review_round", 0)
-    def argument(name, default=None):
-        return execution.arguments.get(name, default) if execution else default
+    argument = lambda name, default=None: execution.arguments.get(name, default) if execution else default
     def observe_reply(reply, tool, category=None):
         nonlocal evidence
         evidence, equivalent = prebooking_financial_tools.observe_reply(reply, tool, payload, evidence,
@@ -80,12 +77,10 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
         if unresolved_scope():
             gaps.add("service_coverage")
         return gaps
-    def complete() -> dict | None:
-        return current if current and prebooking_benefit_review.supported_collection(current) and not unresolved_scope() else None
+    def complete() -> dict | None: return current if current and prebooking_benefit_review.supported_collection(current) and not unresolved_scope() else None
     def arrival_decision():
-        if provisional or uncertain or execution and "uncertain" in execution.transaction_states.values():
-            return None
-        return prebooking_benefit_review.arrival_candidate(current, gaps_now())
+        blocked = provisional or uncertain or execution and "uncertain" in execution.transaction_states.values()
+        return None if blocked else prebooking_benefit_review.arrival_candidate(current, gaps_now())
     def stop():
         if not provisional and not uncertain and prebooking_benefit_review.public_noncoverage(current):
             return "public_service_excluded"
@@ -447,8 +442,7 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
         attempts=saved.get("attempts") or {}, scopes={tuple(scope) for scope in saved.get("scopes", []) if scope[0] != "research_public_rates"})
     async def checkpoint():
         if execution:
-            preview = prebooking_benefit_review.copay_preview(current, arrival_decision())
-            await execution.save_checkpoint({"copay_preview": preview, "evidence": evidence, "check_ids": check_ids, **binding,
+            await execution.save_checkpoint({"copay_preview": prebooking_benefit_review.copay_preview(current, arrival_decision()), "evidence": evidence, "check_ids": check_ids, **binding,
                 "registered": registered, "uncertain": uncertain, "plan_identity": plan_identity,
                 "verified_diagnoses_by_code": details.get("verified_diagnoses_by_code") or {},
                 "transaction_states": execution.transaction_states,
@@ -495,6 +489,12 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
         "evidence_updated" if result is not None else "gaps_remain"})
     if documents.rate_status == "pending" and gaps_now() & {"clinic_rate", "payer_allowance"}:
         recovery.stop_reason = "request_deadline"
+    if not (provisional or uncertain) and recovery.stop_reason == "no_available_tools":
+        revised = await prebooking_stall.financial(current, evidence, client, practice_id, payer, provider, context,
+            details, service_date, inquiry_date, lines, registered, check_ids, gaps_now(), recovery, price, portal)
+        if revised:
+            current, evidence = revised
+            await checkpoint()
     prebooking_benefit_review.finish_recovery(current, recovery, documents, diagnostics, evidence,
         generic_categories, secondary_contact, uncertain, execution)
     return current, evidence, unresolved_scope()

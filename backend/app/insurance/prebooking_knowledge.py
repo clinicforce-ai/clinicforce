@@ -129,7 +129,7 @@ def for_scope(payer: dict, payload: dict, gaps: set[str], *, practice_id: str = 
     if route == "84980" and "service_coverage" in gaps:
         rules.append(("bcbstx_provider", "A covered office specialist visit does not establish MRI benefits. Request the diagnostic service category and exact CPT/POS. Keep any BlueCard reference fee designated as an estimate."))
     if route == "60054" and ("payer_requirements" in gaps or "provider_network" in gaps):
-        rules.append(("aetna_provider", "Verify exact Aetna medical product and specialty POS. Apply applicable clinic contract referral requirements before quoting or collecting a copay."))
+        rules.append(("aetna_provider", "Verify exact Aetna medical product and specialty POS. Track referral requirements for scheduling. Check whether the plan makes the copay conditional on approval."))
     if (collection_rule := _member_estimate_rule(payer)) and gaps & {"deductible", "out_of_pocket", "cost_sharing", "clinic_collection_policy", "plan_product", "payer_cost_estimator"}:
         rules.append((collection_rule, _MEMBER_ESTIMATE_RULES[collection_rule]))
     if ("62308" in {payer.get("stediId"), payer.get("primaryPayerId")} and pos == "10"

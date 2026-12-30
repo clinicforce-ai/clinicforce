@@ -92,6 +92,15 @@ def _medicare_specialist_advance(evidence: dict, review: dict | None) -> dict | 
             "reason": "Collect the verified specialist copay once in full. Reconcile after claim processing."}
 
 
+def referral_blocks_copay(terms: dict) -> bool:
+    """A scheduling prerequisite alone does not change the selected copay."""
+    referral = (terms.get("requirements") or {}).get("referral") or {}
+    if str(referral.get("status")).lower() in {"denied", "expired", "conflict"}:
+        return True
+    note = str(selected_row(terms).get("payer_note") or "")
+    return bool(re.search(r"\b(?:only with|subject to|contingent on|without|unless|if) (?:a |an |the |valid |approved )*referral\b", note, re.I))
+
+
 def office_advance(evidence: dict, review: dict | None) -> dict | None:
     """Use a separately supported copay when other cost sharing is still open."""
     from app.insurance.collection import multiple_policy_copay, visit_copay
@@ -145,7 +154,8 @@ def office_advance(evidence: dict, review: dict | None) -> dict | None:
             or any(terms.get(key) for key in ("unresolved_limit_ids", "diagnosis_unverified_ids",
                     "copay_conflict_ids", "oop_remaining_conflict_ids", "service_noncovered_public",
                     "service_noncoverage_conflict", "excluded_service_evidence_ids", "historical_only"))
-            or any(terms.get(key) == "required" for key in ("authorization_signal", "referral_signal"))):
+            or terms.get("authorization_signal") == "required"
+            or referral_blocks_copay(terms)):
         return None
     if (benefits.get("service_date_matches") is True and not price.get("conditional")
             and not price.get("service_issues") and (advance := _medicare_specialist_advance(evidence, review))):

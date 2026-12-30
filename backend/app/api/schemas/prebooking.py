@@ -344,9 +344,9 @@ class PrebookingCollectionScenario(Model):
 
 
 class PrebookingCollection(Model):
-    """Automatic insured share or separately labeled clinic collection policy."""
 
-    amount_cents: int | None = Field(ge=0, description="Upfront collection in cents, or null during unfinished or failed technical recovery; a zero hold represents unresolved eligibility. The decision and liability fields distinguish a hold from verified zero responsibility.")
+    arrival_action: Literal["collect", "no_payment"] | None = Field(default=None, description="Final staff instruction for the visit. No payment means take $0 at arrival. It does not establish zero liability. Omitted during unfinished recovery.")
+    amount_cents: int | None = Field(ge=0, description="Amount to take at arrival in cents. Null during unfinished or failed technical recovery.")
     estimated_patient_responsibility_cents: int | None = Field(default=None, ge=0,
         description="Complete supported patient estimate in cents. Null when patient responsibility is undetermined, even if the upfront collection decision is $0.")
     basis: str = Field(description="Insured calculation, invariant service share, separately supported copay, authorized refundable advance, billing protection, or explicit clinic deferral or routine out-of-network service exclusion basis")
@@ -478,7 +478,7 @@ class PrebookingEstimateResponse(Model):
     recovery_reason: str | None = Field(default=None, description="Classified payer or visit evidence gap, including birth_date_mismatch for an explicitly correctable rejected date of birth.")
     eligibility_recovery: dict[str, str] = Field(default_factory=dict, description="Verified route, provider, identity, member-ID correction, birth-date correction and insurance discovery outcomes after eligibility recovery. birth_date=month_day_swap_verified corroborates a literal date format reversal from an exact retained payer-bound member record and requires confirmation. No patient identifiers are included.")
     identity_dependencies: list[str] = Field(default_factory=list, description="Exact electronic identity source outcomes, including the live eCW demographic search and Encounter-derived Coverage index, when identity could not be verified.")
-    benefit_review: dict | None = Field(default=None, description="Financial resolution, missing fields, scoped accumulator conflicts, provenance of recovered plan rules, and termination reason.")
+    benefit_review: dict | None = Field(default=None, description="Financial resolution, missing fields, scoped accumulator conflicts, provenance of recovered plan rules, and termination reason. stall_recovery records the additional specialist’s source outcomes, handoff and remaining dependency when the usual investigation stalls.")
     place_of_service: str | None = Field(default=None, description="Place of service used to bind the estimate and any payer inquiry.")
     secondary_evidence: dict | None = Field(default=None, description="Bound secondary eligibility check, evidence paths and applicable verified rule.")
     cost_share_protected: bool = Field(default=False, description="The current member-bound payer response establishes a medical cost-sharing protection.")
