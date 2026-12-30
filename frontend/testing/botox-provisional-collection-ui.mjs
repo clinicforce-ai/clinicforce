@@ -67,6 +67,26 @@ try {
   const zeroSummary = renderToStaticMarkup(React.createElement(ArrivalAmountSummary,
     { model: zeroModel, result: zeroResult, partialCopay: null, visibleAmount: true }))
   assert(zeroSummary.includes('Amount to collect at visit') && zeroSummary.includes('$0.00'))
+  const cignaResult = {
+    ...zeroResult, payer: 'Cigna', plan_details: { stedi: { names: ['Open Access Plus'] } },
+    service_selection_status: 'selected', codes: [{ code: '64612', id: 'candidate', units: 1 }],
+    price_range: { mode: 'services', complete: false,
+      lines: [{ id: 'candidate', code: '64612', units: 1, allowed_cents: 10000, benefits: {} }],
+      service_issues: ['Confirm the Botox chart evidence reference before pricing the selected care.'] },
+    collection_guidance: { ...zeroResult.collection_guidance,
+      reason: 'Collect $0 at check-in. Final patient responsibility follows the processed claim.',
+      collection_rule: { mode: 'cigna_cost_estimate_deferral' } },
+  }
+  const cignaModel = deriveCommercialEstimateView({ result: cignaResult, appointments: [],
+    selectedVisit: null, busy: false, error: null, readOnly: false, recovering: false })
+  assert.equal(cignaModel.supportedAmount, true)
+  const cignaArrival = renderToStaticMarkup(React.createElement(ArrivalAmountSummary,
+    { model: cignaModel, result: cignaResult, partialCopay: null, visibleAmount: true }))
+  const cignaCosts = renderToStaticMarkup(React.createElement(CommercialCostBreakdown,
+    { model: cignaModel, result: cignaResult }))
+  assert(cignaArrival.includes('Amount to collect now') && cignaArrival.includes('$0.00'))
+  assert(cignaCosts.includes('Amount to collect at visit') && cignaCosts.includes('$0.00'))
+  assert(cignaCosts.includes('Not fully calculated'))
   console.log('Botox provisional collection UI: passed')
 } finally {
   await server.close()

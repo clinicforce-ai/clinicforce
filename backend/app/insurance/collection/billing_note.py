@@ -32,9 +32,12 @@ def apply_billing_note(result: dict, benefits: dict, price: dict, lines: list[di
                 and all((line.get('benefits') or {}).get('coinsurance_percent') in {None, '0', '0.0', '0.00'}
                     and (line.get('benefits') or {}).get('deductible_remaining_cents') in {None, 0}
                     and (line.get('benefits') or {}).get('active') is not False for line in lines)):
-            amount = note['amount_cents']
-            guidance.update(status='estimated', basis='ecw_billing_note',
-                reason='Office-visit copay recorded in the eCW billing note; the note records active coverage and a met deductible.')
+            oop_met = benefits.get('oop_remaining_cents') == 0 or any(
+                (line.get('benefits') or {}).get('oop_remaining_cents') == 0 for line in lines)
+            amount = 0 if oop_met else note['amount_cents']
+            guidance.update(status='no_advance' if oop_met else 'estimated', basis='ecw_billing_note',
+                reason=('The payer reports $0 remaining out of pocket for the visit.' if oop_met else
+                        'Office-visit copay recorded in the eCW billing note; the note records active coverage and a met deductible.'))
         if guidance['basis'] == 'ecw_billing_note':
             guidance.pop('range_min_cents', None)
             guidance.pop('range_max_cents', None)

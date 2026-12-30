@@ -12,7 +12,10 @@ export function earlyArrival(result: PrevisitEstimate, model: CommercialEstimate
   if (model.supportedAmount && guidance?.basis === 'visit_copay_advance' && !model.calculating) {
     return (
       <>
-        <span>Amount to collect at visit</span>
+        <span>
+          Amount to collect at visit
+          {guidance.copay_type ? ` · ${guidance.copay_type} copay` : null}
+        </span>
         <strong role="status">{money(guidance.amount_cents!)}</strong>
         <p>{guidance.reason}</p>
       </>

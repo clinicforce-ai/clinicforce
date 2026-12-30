@@ -66,6 +66,18 @@ def test_no_collection_directive_handles_secondary_but_copay_does_not_assume_coo
     assert collection_guidance.build(value)['amount_cents'] is None
 
 
+@pytest.mark.parametrize("scope", ["visit", "line"])
+def test_zero_remaining_oop_takes_precedence_over_billing_note_copay(scope):
+    value = result("Active, $47 copay, ded met")
+    value["benefits"] = {"active": True, "network_status": "in_network", "service_date_matches": True,
+                         "network_source": "clinic_library_contract",
+                         "identity": {"status": "matched", "binding": "synthetic", "match_version": 2}}
+    value.pop("eligibility_failure")
+    target = value["benefits"] if scope == "visit" else value["price_range"]["lines"][0]["benefits"]
+    target.update(oop_remaining_cents=0, oop_id="synthetic-limit")
+    assert collection_guidance.build(value)["amount_cents"] == 0
+
+
 def test_note_copay_does_not_override_stedi_or_cover_extra_services():
     value = result('Active, $47 copay, ded met')
     value['collection_policy'] = ADVANCE_POLICY
