@@ -260,7 +260,8 @@ async def eligibility(client, details, payer, provider, response, day, inquiry_d
                                    lambda: confirm_candidate(change, payer, chart_replacement=True))
             return Finding({"status": "chart_policy_matched", "saved_eligibility": saved.get("active")})
         tools["check_chart_coverage"] = chart
-    if context and prebooking_secondary.protection_relevant(payload):
+    # The final eligibility response gets the full protection workflow when the MA date is wrong.
+    if context and summary["date_echo"] is not False and prebooking_secondary.protection_relevant(payload):
         tools["check_program_protection"] = lambda: protection(
             client, details, payload, context, day, inquiry_date, check_ids, practice, payer, can_read_chart)
     tools["review_applicable_policy"] = lambda: policy_read(practice, payer, payload, day, dependencies)
