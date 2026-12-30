@@ -6,6 +6,15 @@ export interface ClinicalPatient {
   clinic_patient_id: string | null
   ecw_account_number?: string | null
   ecw_linked: boolean
+  ecw_link_source?: 'staff_confirmed' | 'ecw_schedule' | null
+  next_day_processing?: Array<{
+    encounter_id: string
+    service_date: string
+    state:
+      'imported' | 'processing' | 'estimated' | 'missing_insurance' | 'manual_review' | 'failed'
+    amount_cents: number | null
+    reason_code: string | null
+  }>
   ecw_visit_cache?: Array<{ date?: string; start?: string | null; status: string }> | null
   ecw_visit_cached_at?: string | null
   identity_status: 'unverified' | 'confirmed'

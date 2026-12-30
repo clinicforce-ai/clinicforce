@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
+import os
+from zoneinfo import ZoneInfo
 
 
 def patient_dashboard(practice_id: str, *, connection: Callable, hash_value: Callable[[str], str]) -> dict:
@@ -17,7 +19,16 @@ def patient_dashboard(practice_id: str, *, connection: Callable, hash_value: Cal
             jsonb_array_length(documents)>0 AS has_card FROM staff_intakes WHERE practice_id=%s ORDER BY updated_at DESC,id DESC""", (practice_id,)).fetchall()
         scans = db.execute("""SELECT ecw_patient_id,checked_at,jsonb_array_length(cards)>0 AS has_cards
             FROM staff_ecw_card_refresh WHERE practice_id=%s""", (practice_id,)).fetchall()
+        automation_rows = db.execute("""SELECT patient_id,encounter_id,service_date,state,amount_cents,reason_code
+            FROM staff_ecw_automation_visits WHERE practice_id=%s AND service_date >= %s
+            ORDER BY patient_id,service_date,updated_at DESC""",
+            (practice_id, datetime.now(ZoneInfo(os.getenv('COMMERCIAL_PRACTICE_TIMEZONE', 'America/New_York'))).date().isoformat())).fetchall()
     scan_by_patient = {row["ecw_patient_id"]: row for row in scans}
+    automation_by_patient = {}
+    for row in automation_rows:
+        if row['patient_id']:
+            automation_by_patient.setdefault(row['patient_id'], []).append(
+                {key: row[key] for key in ('encounter_id', 'service_date', 'state', 'amount_cents', 'reason_code')})
     fresh_since = datetime.now(timezone.utc) - timedelta(hours=FRESH_HOURS)
     patient_map = {row["id"]: row for row in patients}
     def matches_snapshot(row, patient_id):
@@ -72,6 +83,8 @@ def patient_dashboard(practice_id: str, *, connection: Callable, hash_value: Cal
             **{name: patient.get(name) or fields.get(name) or "" for name in ("given_name", "family_name", "birth_date")},
             "email": patient.get("email") or next((item["fields"].get("email") for item in history if item["fields"].get("email")), None),
             "ecw_account_number": patient.get("ecw_account_number"),
+            "ecw_link_source": patient.get('ecw_link_source'),
+            "next_day_processing": automation_by_patient.get(patient.get('id'), []),
             "ecw_linked": patient.get("identity_status") == "confirmed" and bool(patient.get("ecw_patient_id")),
             "ecw_visit_cache": patient.get("ecw_visit_cache") if cache_linked else None,
             "ecw_visit_cached_at": patient.get("ecw_visit_cached_at") if cache_linked else None,

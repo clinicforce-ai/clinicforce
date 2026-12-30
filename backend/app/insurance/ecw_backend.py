@@ -26,7 +26,6 @@ from app.insurance import provider_specialty
 from app.insurance.identity import one_name_edit as _one_name_edit
 from app.logs.collection_audit import collection_event
 
-
 # ChargeItem is intentionally omitted until it is granted in the eCW app.
 # Procedure and PractitionerRole are already granted by the registered app.
 SCOPES = (
@@ -48,13 +47,11 @@ HISTORY_VISIT_LIMIT = 12
 LOOKUP_TIMEOUT_SECONDS = 24  # CloudFront stops waiting for the origin after 30 seconds.
 TOKEN_STAGE_TIMEOUT_SECONDS = 10
 
-
 class EcwBackendError(RuntimeError):
     def __init__(self, message: str, *, reason_code: str | None = None, stage: str | None = None):
         super().__init__(message)
         self.reason_code = reason_code
         self.stage = stage
-
 
 class EcwPatientSelectionRequired(EcwBackendError):
     """Unconfirmed suggestions; callers must not fetch visits or eligibility."""
@@ -64,14 +61,12 @@ class EcwPatientSelectionRequired(EcwBackendError):
                          reason_code="patient_selection_required", stage="patient_identity")
         self.candidates = candidates
 
-
 class EcwResourceUnavailable(EcwBackendError):
     """A resource is not available to this activated eCW app."""
 
     def __init__(self, resource: str, *, reason_code: str | None = None, http_status: int | None = None):
         super().__init__(resource, reason_code=reason_code)
         self.http_status = http_status
-
 
 def _failure_reason(exc: BaseException) -> str:
     # Exception strings and URLs can contain patient data or credentials.
@@ -94,7 +89,6 @@ def _failure_reason(exc: BaseException) -> str:
         return _failure_reason(exc.__cause__)
     return "lookup_error" if isinstance(exc, EcwBackendError) else "internal_error"
 
-
 @contextmanager
 def _stage(stage: str, **fields):
     """Log fixed stage/query labels and numeric facts, never request or response values."""
@@ -116,7 +110,6 @@ def _stage(stage: str, **fields):
         collection_event("ecw_stage_completed", stage=stage, outcome=outcome,
                          duration_ms=int((time.monotonic() - started) * 1000), **fields, **facts)
 
-
 def _query_kind(params) -> str:
     document_type = dict(params or {}).get('type')
     if document_type in {'64290-0', '103140-0'}:
@@ -130,7 +123,6 @@ def _query_kind(params) -> str:
             frozenset({"patient", "date"}): "patient_date",
             frozenset({"patient"}): "patient"}.get(keys, "filtered")
 
-
 def settings() -> tuple[str, str]:
     client_id = os.getenv("ECW_BACKEND_CLIENT_ID", "").strip()
     issuer = os.getenv("ECW_BACKEND_ISSUER", "").strip().rstrip("/")
@@ -141,7 +133,6 @@ def settings() -> tuple[str, str]:
         raise EcwBackendError("The eClinicalWorks signing key is not configured yet.")
     return client_id, issuer
 
-
 def configured() -> bool:
     try:
         settings()
@@ -149,13 +140,11 @@ def configured() -> bool:
     except EcwBackendError:
         return False
 
-
 def binding() -> str:
     try:
         return "|".join(settings())
     except EcwBackendError:
         return ""
-
 
 def _https(value: Any, label: str) -> str:
     if not isinstance(value, str):
@@ -164,7 +153,6 @@ def _https(value: Any, label: str) -> str:
     if parsed.scheme != "https" or not parsed.netloc or parsed.username or parsed.password:
         raise EcwBackendError(f"eClinicalWorks did not publish a valid {label}.")
     return value.rstrip("/")
-
 
 def _token_endpoint(metadata: dict[str, Any]) -> str:
     for rest in metadata.get("rest", []):
@@ -177,7 +165,6 @@ def _token_endpoint(metadata: dict[str, Any]) -> str:
                     return _https(inner.get("valueUri") or inner.get("valueUrl"), "token endpoint")
     raise EcwBackendError("The eClinicalWorks metadata does not include its backend token endpoint.")
 
-
 async def _response_json(response: httpx.Response, message: str) -> dict[str, Any]:
     try:
         response.raise_for_status()
@@ -187,7 +174,6 @@ async def _response_json(response: httpx.Response, message: str) -> dict[str, An
     if not isinstance(payload, dict):
         raise EcwBackendError(message)
     return payload
-
 
 async def _access_token(client: httpx.AsyncClient, client_id: str, issuer: str,
                         scopes: tuple[str, ...] = SCOPES, *, required_resource: str | None = None) -> str:
@@ -247,18 +233,17 @@ async def _access_token(client: httpx.AsyncClient, client_id: str, issuer: str,
                               reason_code="stage_timeout", stage="backend_authorization") from exc
     return value
 
-
 def _entries(bundle: dict[str, Any]) -> list[dict[str, Any]]:
     return [resource for entry in bundle.get("entry", []) if isinstance(entry, dict)
             and isinstance((resource := entry.get("resource")), dict)
             and resource.get("resourceType") != "OperationOutcome"]
 
-
 async def _search(client: httpx.AsyncClient, issuer: str, token: str, resource: str,
-                  params: dict[str, str] | list[tuple[str, str]], *, first_page_only: bool = False, max_rows: int | None = None) -> list[dict[str, Any]]:
-    url, rows, seen = f"{issuer}/{resource}", [], set()
+                  params: dict[str, str] | list[tuple[str, str]], *, first_page_only: bool = False,
+                  max_rows: int | None = None, max_pages: int | None = 10) -> list[dict[str, Any]]:
+    url, rows, seen, page = f"{issuer}/{resource}", [], set(), 1
     origin = urlparse(issuer)
-    for page in range(1, 11):
+    while max_pages is None or page <= max_pages:
         parsed = urlparse(url)
         if (parsed.scheme, parsed.netloc) != (origin.scheme, origin.netloc) or not parsed.path.startswith(origin.path.rstrip('/') + '/') or url in seen:
             raise EcwBackendError(f"eClinicalWorks returned an invalid pagination link for {resource}.")
@@ -287,21 +272,21 @@ async def _search(client: httpx.AsyncClient, issuer: str, token: str, resource: 
         if len(next_links) != 1 or not isinstance(next_links[0], str):
             raise EcwBackendError(f"eClinicalWorks returned ambiguous pagination for {resource}.")
         url, params = urljoin(str(response.url), next_links[0]), None
+        page += 1
     raise EcwBackendError(f"eClinicalWorks {resource} results exceeded the supported page limit; the result is incomplete.")
-
 
 async def _bounded_search(client: httpx.AsyncClient, issuer: str, token: str, resource: str,
                           params: dict[str, str] | list[tuple[str, str]], *, attempts: int = 1,
-                          timeout_seconds: int = SEARCH_TIMEOUT_SECONDS) -> tuple[list[dict[str, Any]], str | None]:
+                          timeout_seconds: int = SEARCH_TIMEOUT_SECONDS,
+                          max_pages: int | None = 10) -> tuple[list[dict[str, Any]], str | None]:
     for _ in range(attempts):
         try:
             return await asyncio.wait_for(
-                _search(client, issuer, token, resource, params), timeout=timeout_seconds,
+                _search(client, issuer, token, resource, params, max_pages=max_pages), timeout=timeout_seconds,
             ), None
         except (asyncio.TimeoutError, httpx.TimeoutException):
             pass
     return [], resource
-
 
 async def _optional_search(client: httpx.AsyncClient, issuer: str, token: str, resource: str,
                            params: dict[str, str] | list[tuple[str, str]], *, timeout_seconds: int = SEARCH_TIMEOUT_SECONDS
@@ -317,7 +302,6 @@ async def _optional_search(client: httpx.AsyncClient, issuer: str, token: str, r
         # reporting a misleading access failure to clinical staff.
         return [], None, resource + " (read failed)"
 
-
 async def _read(client: httpx.AsyncClient, issuer: str, token: str, reference: Any) -> dict[str, Any]:
     if not isinstance(reference, str) or not re.fullmatch(r"(?:Patient|RelatedPerson|Organization|Practitioner|PractitionerRole|Location|Condition|Encounter|Appointment)/[A-Za-z0-9.\-]{1,200}", reference):
         return {}
@@ -327,7 +311,6 @@ async def _read(client: httpx.AsyncClient, issuer: str, token: str, reference: A
         if response.status_code in {403, 404}:
             return {}
         return await _response_json(response, "eClinicalWorks could not resolve an appointment-linked resource.")
-
 
 async def _bounded_read(client: httpx.AsyncClient, issuer: str, token: str,
                         reference: str) -> tuple[dict[str, Any], str | None]:
@@ -351,7 +334,6 @@ async def _bounded_read(client: httpx.AsyncClient, issuer: str, token: str,
             return {}, None
         return (rows[0] if len(rows) == 1 else {}), None
 
-
 async def _cached_patient(client: httpx.AsyncClient, issuer: str, token: str,
                           patient_id: str, profile: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
     patient, timed_out = await _bounded_read(client, issuer, token, f"Patient/{patient_id}")
@@ -360,7 +342,6 @@ async def _cached_patient(client: httpx.AsyncClient, issuer: str, token: str,
     if not patient:
         raise EcwBackendError("The saved eClinicalWorks patient link no longer exists.")
     return patient, None
-
 
 from app.insurance.ecw.ecw_fields import (
     _norm,
@@ -394,17 +375,13 @@ from app.insurance.ecw.ecw_coverage_fields import (
     _plan,
 )
 
-
 from app.insurance.ecw.ecw_patients import _patient_for_profile as _resolve_patient_for_profile, _patient_suggestions, patient_account_number
 
-
 from app.insurance.ecw.ecw_patient_contact import patient_email_for_card_request as _read_patient_email_for_card_request
-
 
 async def patient_email_for_card_request(clinic_patient: dict, *,
                                          transport: httpx.AsyncBaseTransport | None = None) -> str:
     return await _read_patient_email_for_card_request(sys.modules[__name__], clinic_patient, transport=transport)
-
 
 async def _patient_for_profile(client: httpx.AsyncClient, issuer: str, token: str, profile: dict[str, Any],
                                *, allow_suggestions: bool = False) -> tuple[dict, str, str | None]:
@@ -416,17 +393,16 @@ async def _patient_for_profile(client: httpx.AsyncClient, issuer: str, token: st
 from app.insurance.ecw.ecw_appointments import (
     patient_appointment_history as _read_patient_appointment_history,
     practice_appointment_date as _practice_appointment_date,
+    practice_booked_appointments as _practice_booked_appointments,
+    appointment_patient as _appointment_patient,
     lookup_patient_and_appointments as _lookup_patient_and_appointments,
     list_appointments as _list_appointments,
     list_completed_appointments as _list_completed_appointments,
 )
 
-
 from app.insurance.ecw.ecw_fetch import fetch_inputs as _fetch_inputs
 
-
 from app.insurance.ecw.ecw_coverage import coverage_subscriber, coverage_member_id, coverage_record_status, saved_eligibility_summary, appointment_insurance_candidates, appointment_insurance_fallback
-
 
 from app.insurance.ecw.ecw_insurance_evidence import (
     fetch_claim_identifiers as _fetch_claim_identifiers,
@@ -435,16 +411,21 @@ from app.insurance.ecw.ecw_insurance_evidence import (
     insurance_cards as _insurance_cards,
 )
 
-
 async def patient_appointment_history(profile: dict[str, Any], practice: dict[str, Any], *,
                                       transport: httpx.AsyncBaseTransport | None = None) -> dict:
     return await _read_patient_appointment_history(sys.modules[__name__], profile, practice, transport=transport)
-
 
 async def practice_appointment_date(day: str, *,
                                     transport: httpx.AsyncBaseTransport | None = None) -> list[dict[str, str]]:
     return await _practice_appointment_date(sys.modules[__name__], day, transport=transport)
 
+async def practice_booked_appointments(day: str, *, clinic_timezone: str,
+                                       transport: httpx.AsyncBaseTransport | None = None) -> list[dict[str, Any]]:
+    return await _practice_booked_appointments(sys.modules[__name__], day, clinic_timezone=clinic_timezone, transport=transport)
+
+async def appointment_patient(patient_id: str, *,
+                              transport: httpx.AsyncBaseTransport | None = None) -> dict[str, str]:
+    return await _appointment_patient(sys.modules[__name__], patient_id, transport=transport)
 
 async def lookup_patient_and_appointments(profile: dict[str, Any], practice: dict[str, Any], *,
                                           allow_suggestions: bool = False,
@@ -453,16 +434,13 @@ async def lookup_patient_and_appointments(profile: dict[str, Any], practice: dic
         sys.modules[__name__], profile, practice, allow_suggestions=allow_suggestions, transport=transport,
     )
 
-
 async def list_appointments(profile: dict[str, Any], practice: dict[str, Any], *,
                             transport: httpx.AsyncBaseTransport | None = None) -> list[dict[str, str]]:
     return await _list_appointments(sys.modules[__name__], profile, practice, transport=transport)
 
-
 async def list_completed_appointments(profile: dict[str, Any], practice: dict[str, Any], *,
                                       transport: httpx.AsyncBaseTransport | None = None) -> list[dict[str, Any]]:
     return await _list_completed_appointments(sys.modules[__name__], profile, practice, transport=transport)
-
 
 async def fetch_inputs(profile: dict[str, Any], practice: dict[str, Any], appointment_id: str | None = None,
                        *, transport: httpx.AsyncBaseTransport | None = None,
@@ -470,20 +448,16 @@ async def fetch_inputs(profile: dict[str, Any], practice: dict[str, Any], appoin
     return await _fetch_inputs(sys.modules[__name__], profile, practice, appointment_id,
                                transport=transport, review_service_date=review_service_date)
 
-
 async def fetch_claim_identifiers(source: dict, *, transport: httpx.AsyncBaseTransport | None = None) -> list[str]:
     return await _fetch_claim_identifiers(sys.modules[__name__], source, transport=transport)
-
 
 async def fetch_saved_eligibility(source: dict, service_date: str, *,
                                   transport: httpx.AsyncBaseTransport | None = None) -> dict:
     return await _fetch_saved_eligibility(sys.modules[__name__], source, service_date, transport=transport)
 
-
 async def probe_saved_eligibility(profile: dict[str, Any], *,
                                   transport: httpx.AsyncBaseTransport | None = None) -> dict[str, Any]:
     return await _probe_saved_eligibility(sys.modules[__name__], profile, transport=transport)
-
 
 async def insurance_cards(patient_id: str, *, document_id: str | None = None,
                           transport: httpx.AsyncBaseTransport | None = None,

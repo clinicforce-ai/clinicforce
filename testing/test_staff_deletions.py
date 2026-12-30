@@ -86,6 +86,12 @@ class StaffDeletionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.delete('/api/staff/intakes/not-owned')).status_code, 404)
 
     async def test_check_delete_is_scoped_audited_and_keeps_patient_and_library(self):
+        with staff_store._connection() as db:
+            db.execute("""INSERT INTO staff_ecw_automation_visits
+                (practice_id,ecw_issuer,encounter_id,ecw_patient_id,patient_id,intake_id,
+                 service_date,start_at,state,case_id,amount_cents,updated_at)
+                VALUES ('clinic-a','synthetic','visit-a','ecw-a','patient-a','intake-a',
+                        '2026-12-17','2026-12-17T09:00:00-05:00','estimated',%s,1000,'2026-12-16')""", (self.case['id'],))
         listing = await self.client.get('/api/staff/intakes/intake-a/checks')
         self.assertEqual(listing.json()['checks'][0]['id'], self.case['id'])
         response = await self.client.delete(self.check_url)
@@ -98,10 +104,20 @@ class StaffDeletionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(intake['events'][-1]['action'], 'Insurance check deleted')
         self.assertIsNone(store.get_case(self.case['id'], 'patient-a', '', practice_id='clinic-a', intake_id='intake-a'))
         self.assertIsNone(store.save_case(self.case, 'patient-a', '', 'late-write', practice_id='clinic-a', intake_id='intake-a'))
+        with staff_store._connection() as db:
+            receipt = db.execute("SELECT state,case_id,amount_cents FROM staff_ecw_automation_visits WHERE encounter_id='visit-a'").fetchone()
+            self.assertEqual(receipt['state'], 'manual_review')
+            self.assertIsNone(receipt['case_id']); self.assertIsNone(receipt['amount_cents'])
         self.assertEqual((await self.client.delete(self.check_url)).status_code, 200)
         self.assertEqual(self.deleted, [self.check_key])
 
     async def test_patient_delete_removes_dependents_but_preserves_portal_and_other_patients(self):
+        with staff_store._connection() as db:
+            db.execute("""INSERT INTO staff_ecw_automation_visits
+                (practice_id,ecw_issuer,encounter_id,ecw_patient_id,patient_id,intake_id,
+                 service_date,start_at,state,case_id,updated_at)
+                VALUES ('clinic-a','synthetic','visit-a','ecw-a','patient-a','intake-a',
+                        '2026-12-17','2026-12-17T09:00:00-05:00','estimated',%s,'2026-12-16')""", (self.case['id'],))
         response = await self.client.delete('/api/staff/patients/patient-a')
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(set(self.deleted), {self.check_key, self.intake_key})
@@ -111,6 +127,7 @@ class StaffDeletionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(staff_store.get_patient('foreign-patient', 'clinic-b'))
         self.assertIsNone(staff_store.get_intake('other-intake', 'clinic-a')['expected_patient_id'])
         with staff_store._connection() as db:
+            self.assertIsNone(db.execute("SELECT 1 FROM staff_ecw_automation_visits WHERE encounter_id='visit-a'").fetchone())
             self.assertIsNotNone(db.execute("SELECT 1 FROM patients WHERE patient_id='portal-owner'").fetchone())
             link = db.execute("SELECT * FROM insurance_upload_links WHERE id='link'").fetchone()
             self.assertEqual(link['status'], 'revoked')
