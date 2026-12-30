@@ -166,6 +166,10 @@ def _prospective_collection(practice_id: str, payer_id: str, benefits: dict, com
     except (ValueError, TypeError, KeyError, AttributeError, IndexError):
         return {**missing, "reason": "The clinic collection formula could not be completed; review the payer check and clinic policy."}
     if office_copay_candidate and in_network and not summary.get("integrity_error"):
+        # A verified copay can be reconciled after the claim unless the agreement
+        # requires a separate limit check or restricts collection to an established share.
+        evidence["allow_refundable_copay"] = not blue_cross_member_share and not prebooking_knowledge.member_estimate_source(
+            {"stediId": payer_id, "displayName": payer_name})
         if advance := prebooking_copay.office_advance(evidence, review):
             return advance
     independent_copay = guidance.get("basis") == "office_copay" and office_copay_candidate
