@@ -24,6 +24,7 @@ import { name } from './clinical-patient-labels'
 import { useClinicalCardRefresh } from './useClinicalCardRefresh'
 import { useCardEmailRequest } from './useCardEmailRequest'
 import {
+  adjacentVisitDay,
   filterClinicalPatients,
   formatVisitDay,
   groupPatientDates,
@@ -51,7 +52,7 @@ export default function ClinicalPatientDashboard({
   const [deleting, setDeleting] = useState(false)
   const [cleanupPending, setCleanupPending] = useState(false)
   const [notice, setNotice] = useState('')
-  const { cardRequestingId, requestCard } = useCardEmailRequest(
+  const cardEmail = useCardEmailRequest(
     dashboard?.gmail_available,
     onRequestCard,
     setError,
@@ -329,12 +330,8 @@ export default function ClinicalPatientDashboard({
     [patients, visitResults, exactDates],
   )
   const today = todaySnapshot?.date || localVisitDay(new Date())
-  const {
-    today: todayGroup,
-    upcoming: upcomingGroups,
-    past: pastGroups,
-    pending: pendingGroup,
-  } = partitionPatientDates(groups, today, selectedLookupDay)
+  const dates = partitionPatientDates(groups, today, selectedLookupDay)
+  const todayGroups: [string, ClinicalPatient[]][] = dates.today.length ? [[today, dates.today]] : []
   const renderGroup = (day: string, group: ClinicalPatient[]) => (
     <ClinicalPatientDateGroup
       key={day}
@@ -358,9 +355,9 @@ export default function ClinicalPatientDashboard({
         setNotice('')
         setCleanupPending(false)
       }}
-      onRequestCard={(patient) => void requestCard(patient)}
+      onRequestCard={cardEmail.requestCard}
       gmailAvailable={dashboard?.gmail_available}
-      cardRequestingId={cardRequestingId}
+      cardRequestingId={cardEmail.cardRequestingId}
     />
   )
   if (selected)
@@ -376,7 +373,7 @@ export default function ClinicalPatientDashboard({
         deleting={deleting}
         cleanupPending={cleanupPending}
         gmailAvailable={dashboard?.gmail_available}
-        cardRequesting={cardRequestingId === selected.id}
+        cardRequesting={cardEmail.cardRequestingId === selected.id}
         error={error}
         notice={notice}
         onBack={() => {
@@ -387,7 +384,7 @@ export default function ClinicalPatientDashboard({
         onDelete={() => void deletePatient()}
         onOpenIntake={onOpenIntake}
         onRecheckEstimate={onRecheckEstimate}
-        onRequestCard={(patient) => void requestCard(patient)}
+        onRequestCard={cardEmail.requestCard}
         onCreateLink={onRequestCard}
         onCardDeleted={() => refresh(false)}
         onOpenIssues={onOpenIssues}
@@ -480,21 +477,15 @@ export default function ClinicalPatientDashboard({
                 onSelect={(next) => {
                   setPeriod(next)
                   if (next) {
-                    const adjacent = new Date(`${today}T12:00:00`)
-                    adjacent.setDate(adjacent.getDate() + (next === 'past' ? -1 : 1))
-                    const day = localVisitDay(adjacent)
+                    const day = adjacentVisitDay(today, next)
                     setLookupDay(day)
                     if (!exactDates[day]) void loadExactDate(day)
                   }
                 }}
                 page={datePage}
                 onPageChange={setDatePage}
-                groups={{
-                  today: todayGroup.length ? [[today, todayGroup]] : [],
-                  upcoming: upcomingGroups,
-                  past: pastGroups,
-                }}
-                pending={pendingGroup.length ? ['pending', pendingGroup] : null}
+                groups={{ ...dates, today: todayGroups }}
+                pending={dates.pending.length ? ['pending', dates.pending] : null}
                 renderGroup={renderGroup}
               />
             )}

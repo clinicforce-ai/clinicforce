@@ -1,6 +1,6 @@
 import type { ClinicalPatient, DateAppointments } from '../../services/api/staff-patients'
 import { name } from './clinical-patient-labels'
-import { ecwVisitDays } from './ecwVisitDates'
+import { ecwVisitDays, localVisitDay } from './ecwVisitDates'
 
 export type VisitResult = { day: string; time: number | null }
 
@@ -128,4 +128,10 @@ export function formatVisitDay(day: string) {
     day: 'numeric',
     year: 'numeric',
   })
+}
+
+export function adjacentVisitDay(today: string, period: 'past' | 'upcoming') {
+  const adjacent = new Date(`${today}T12:00:00`)
+  adjacent.setDate(adjacent.getDate() + (period === 'past' ? -1 : 1))
+  return localVisitDay(adjacent)
 }
