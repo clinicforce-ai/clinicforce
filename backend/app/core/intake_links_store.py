@@ -118,7 +118,7 @@ def email_request(practice_id: str, request_key: str) -> dict | None:
 
 def create_email_link(clinic: dict, actor: dict, patient_id: str | None, recipient: str,
                       request_key: str) -> tuple[dict, str | None]:
-    """Reserve one link and one SES attempt for an idempotency key."""
+    """Reserve one link and one email attempt for an idempotency key."""
     if not clinic.get('npi'):
         raise UploadLinkError("A clinic administrator must set the clinic's NPI before requesting a card.")
     stamp = datetime.now(timezone.utc)

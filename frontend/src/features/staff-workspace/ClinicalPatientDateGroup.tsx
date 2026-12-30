@@ -16,6 +16,8 @@ export default function ClinicalPatientDateGroup({
   onShowMore,
   onOpen,
   onRequestCard,
+  gmailAvailable,
+  cardRequestingId,
 }: {
   day: string
   patients: ClinicalPatient[]
@@ -26,6 +28,8 @@ export default function ClinicalPatientDateGroup({
   onShowMore: () => void
   onOpen: (patient: ClinicalPatient) => void
   onRequestCard: (patient: ClinicalPatient) => void
+  gmailAvailable?: boolean
+  cardRequestingId: string | null
 }) {
   const displayed = patients.slice(0, visibleRows || PATIENTS_PER_GROUP)
   const coverageStatuses = useEcwCoverageStatuses(displayed, expanded && coverageEnabled)
@@ -110,8 +114,13 @@ export default function ClinicalPatientDateGroup({
               </span>
               <ChevronRight size={19} aria-hidden="true" />
             </button>
-            <button onClick={() => onRequestCard(patient)}>
-              <Mail size={17} /> Request insurance card
+            <button disabled={cardRequestingId !== null} onClick={() => onRequestCard(patient)}>
+              <Mail size={17} />{' '}
+              {cardRequestingId === patient.id
+                ? 'Sending…'
+                : gmailAvailable && patient.ecw_linked && patient.identity_status === 'confirmed'
+                  ? 'Email card request'
+                  : 'Request insurance card'}
             </button>
           </article>
         ))}

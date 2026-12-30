@@ -38,6 +38,7 @@ export interface ClinicalPatient {
 }
 
 export interface ClinicalDashboard {
+  gmail_available?: boolean
   pending_file_cleanup?: number
   patients: ClinicalPatient[]
   counts: {
@@ -57,6 +58,20 @@ export const getEcwCoverageStatuses = (patientIds: string[]) =>
   request<{ statuses: Record<string, EcwCoverageStatus> }>(
     '/api/staff/patients/ecw-coverage-status',
     json({ patient_ids: patientIds }),
+  )
+
+export type CardEmailResult = {
+  status: 'accepted' | 'unknown' | 'failed' | 'sending'
+  recipient: string | null
+  link_id: string | null
+  detail: string
+}
+
+export const emailPatientCardRequest = (patientId: string, requestId: string) =>
+  request<CardEmailResult>(
+    `/api/staff/patients/${encodeURIComponent(patientId)}/request-insurance-card`,
+    json({ request_id: requestId }),
+    { timeoutMs: 100_000 },
   )
 
 export type DateAppointments = {

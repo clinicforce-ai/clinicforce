@@ -15,7 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.api.routers import staff
 from app.api.settings import MAX_INSURANCE_CARD_BYTES, PUBLIC_BASE_URL
-from app.core import clinic_card_email, clinic_email, clinic_store, intake_links_store as links, object_store, staff_store
+from app.core import clinic_card_email, clinic_gmail, clinic_email, clinic_store, intake_links_store as links, object_store, staff_store
 from app.core.request_address import request_address
 from app.api.schemas.prebooking import PrebookingEstimateResponse
 from app.core import prebooking_card_resume_store
@@ -28,11 +28,9 @@ LegacyClinicCode = Annotated[str, ApiPath(min_length=2, max_length=80, pattern=r
 UploadCode = Annotated[str, ApiPath(min_length=43, max_length=43, pattern=r"^[A-Za-z0-9_-]{43}$")]
 HEADERS = {**staff.NO_STORE, "Referrer-Policy": "no-referrer"}
 
-
 class Start(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     npi: str = Field(min_length=10, max_length=10, pattern=r"^\d{10}$")
-
 
 class Create(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
@@ -45,14 +43,12 @@ class Create(BaseModel):
             raise ValueError("Choose one patient or intake for this request")
         return self
 
-
 class CardFieldSuggestions(BaseModel):
     given_name: str | None = None
     family_name: str | None = None
     birth_date: str | None = None
     member_id: str | None = None
     member_name: str | None = None
-
 
 class LinkMetadata(BaseModel):
     clinic_name: str
@@ -62,14 +58,15 @@ class LinkMetadata(BaseModel):
     prebooking: bool = False
     fields: CardFieldSuggestions = Field(description="Existing clinic fields for a private patient link; empty for a generic or received link.")
 
-
 class CardReadResult(BaseModel):
     fields: CardFieldSuggestions = Field(description="Available patient identity and member ID from the clinic record and card PDF/image.")
 
+class EmailCardRequest(BaseModel):
+    """One staff click and one email attempt; reuse the same key after a timeout."""
+    model_config = ConfigDict(extra="forbid")
+    request_id: UUID = Field(description="Client-generated idempotency UUID for this click. Reusing it never sends a second email.")
 
-class PrebookingCardRequest(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-    request_id: UUID = Field(description='Client-generated idempotency UUID for one staff click. Reusing it never sends another email.')
+class PrebookingCardRequest(EmailCardRequest):
     recipient: str | None = Field(default=None, max_length=254, description='Caller-confirmed email for a new patient without an NMCT eCW record.')
     intake_id: str | None = Field(default=None, max_length=100, description='Automatically matched eCW intake whose current Patient email is re-read.')
 
@@ -79,13 +76,11 @@ class PrebookingCardRequest(BaseModel):
             raise ValueError('Provide either a caller-confirmed email or an eCW intake')
         return self
 
-
 class CardEmailResult(BaseModel):
-    status: Literal['accepted', 'unknown', 'failed', 'sending'] = Field(description='Accepted means SES accepted the message, not inbox delivery. Unknown must be checked in SES activity before another request.')
+    status: Literal['accepted', 'unknown', 'failed', 'sending'] = Field(description='Accepted means the provider accepted the message, not inbox delivery. Check Gmail Sent or SES activity before retrying an unknown result.')
     recipient: str | None = None
     link_id: str | None = None
     detail: str
-
 
 async def call(function, *args, **kwargs):
     try:
@@ -93,13 +88,11 @@ async def call(function, *args, **kwargs):
     except links.UploadLinkError as exc:
         raise HTTPException(exc.status, str(exc), headers=HEADERS) from None
 
-
 async def clinic(npi: str) -> dict:
     value = await run_in_threadpool(clinic_store.get_public_clinic, npi)
     if not value:
         raise HTTPException(404, "Clinic not found. Check the 10-digit NPI or contact the clinic.", headers=HEADERS)
     return value
-
 
 async def prepared_cards(files: list[UploadFile]) -> list[tuple[str, bytes, str]]:
     if not 1 <= len(files) <= 2:
@@ -181,13 +174,8 @@ async def create_link(body: Create, request: Request):
 async def request_prebooking_card(body: PrebookingCardRequest, request: Request):
     actor = await staff.require_staff(request)
     key = str(body.request_id)
-    previous = await call(links.email_request, actor['practice_id'], key)
-    if previous:
-        if (previous['created_by'] != actor['id'] or
-                (body.recipient and previous['email_recipient'].casefold() != body.recipient.casefold())):
-            raise HTTPException(409, 'This request ID was already used.', headers=HEADERS)
-        return JSONResponse({'status': previous['email_status'], 'recipient': previous['email_recipient'],
-                             'link_id': previous['id'], 'detail': 'This request was already processed; no second email was sent.'}, headers=HEADERS)
+    if previous := await _previous_card_request(actor, key, recipient=body.recipient):
+        return previous
     try:
         sender = clinic_card_email.staff_sender(actor['username'])
     except clinic_card_email.CardEmailError as exc:
@@ -217,16 +205,60 @@ async def request_prebooking_card(body: PrebookingCardRequest, request: Request)
             raise HTTPException(422, str(exc), headers=HEADERS) from None
     if not await run_in_threadpool(clinic_store.allow_action, 'card-email-recipient', actor['practice_id'] + ':' + recipient.casefold(), 3, 86400):
         raise HTTPException(429, 'Too many card requests to this address today. Try again later.', headers=HEADERS)
+    return await _send_card_request(actor, patient_id, key, sender, recipient, clinic_card_email)
+
+
+@router.post("/api/staff/patients/{patient_id}/request-insurance-card", response_model=CardEmailResult)
+async def request_insurance_card(patient_id: str, body: EmailCardRequest, request: Request):
+    """Send a one-use link to the confirmed eCW Patient via configured Workspace Gmail. Missing or ambiguous contact, identity mismatch or disabled Gmail prevents sending. Reusing request_id returns the original state."""
+    actor = await staff.require_staff(request)
+    patient = await run_in_threadpool(staff_store.get_patient, patient_id, actor['practice_id'])
+    if not patient:
+        raise HTTPException(404, 'Clinic patient not found.', headers=HEADERS)
+    if patient.get('identity_status') != 'confirmed' or not patient.get('ecw_patient_id'):
+        raise HTTPException(409, 'Confirm this patient in eCW before emailing a card request.', headers=HEADERS)
+    key = str(body.request_id)
+    if previous := await _previous_card_request(actor, key, patient_id=patient_id):
+        return previous
+    try:
+        sender = clinic_gmail.sender_for_staff(actor['username'])
+    except clinic_gmail.GmailSendError as exc:
+        raise HTTPException(503, str(exc), headers=HEADERS) from None
+    if not await run_in_threadpool(clinic_store.allow_action, 'card-email-staff', actor['id'], 20, 3600):
+        raise HTTPException(429, 'Too many card emails from this staff account. Try again later.', headers=HEADERS)
+    if not await run_in_threadpool(clinic_store.allow_action, 'card-email-patient', actor['practice_id'] + ':' + patient_id, 3, 86400):
+        raise HTTPException(429, 'Too many card emails for this patient today. Try again later.', headers=HEADERS)
+    try:
+        recipient = await ecw_backend.patient_email_for_card_request(patient)
+    except ecw_backend.EcwBackendError as exc:
+        raise HTTPException(409, str(exc), headers=HEADERS) from None
+    return await _send_card_request(actor, patient_id, key, sender, recipient, clinic_gmail)
+
+async def _previous_card_request(actor, key, *, recipient=None, patient_id=None):
+    previous = await call(links.email_request, actor["practice_id"], key)
+    if not previous:
+        return None
+    if (previous["created_by"] != actor["id"]
+            or (recipient and previous["email_recipient"].casefold() != recipient.casefold())
+            or (patient_id and previous["expected_patient_id"] != patient_id)):
+        raise HTTPException(409, "This request ID was already used.", headers=HEADERS)
+    return _existing_email_result(previous)
+
+def _existing_email_result(row):
+    return JSONResponse({"status": row["email_status"], "recipient": row["email_recipient"],
+                         "link_id": row["id"], "detail": "This request was already processed. No second email was sent."}, headers=HEADERS)
+
+async def _send_card_request(actor, patient_id, key, sender, recipient, provider):
     clinic_value = await run_in_threadpool(clinic_store.get_for_practice, actor['practice_id'], actor['practice_name'])
     row, code = await call(links.create_email_link, clinic_value, actor, patient_id, recipient, key)
     if code is None:
-        return JSONResponse({'status': row['email_status'], 'recipient': row['email_recipient'],
-                             'link_id': row['id'], 'detail': 'This request was already processed; no second email was sent.'}, headers=HEADERS)
+        return _existing_email_result(row)
+    service = "Gmail" if provider is clinic_gmail else "SES"
     url = created(row, code, for_staff=True)['url']
     try:
-        message_id = await run_in_threadpool(clinic_card_email.send, sender=sender, recipient=recipient,
+        message_id = await run_in_threadpool(provider.send, sender=sender, recipient=recipient,
                                               clinic_name=clinic_value['name'], link_url=url)
-    except clinic_card_email.CardEmailError as exc:
+    except (clinic_card_email.CardEmailError, clinic_gmail.GmailSendError) as exc:
         outcome = 'unknown' if exc.uncertain else 'failed'
         await call(links.finish_email_request, row['id'], actor['practice_id'], outcome)
         return JSONResponse({'status': outcome, 'recipient': recipient, 'link_id': row['id'], 'detail': str(exc)},
@@ -234,11 +266,11 @@ async def request_prebooking_card(body: PrebookingCardRequest, request: Request)
     except Exception:
         await call(links.finish_email_request, row['id'], actor['practice_id'], 'unknown')
         return JSONResponse({'status': 'unknown', 'recipient': recipient, 'link_id': row['id'],
-                             'detail': 'The SES result is unknown. Check SES activity before trying again.'},
+                             'detail': 'The send result is unknown. Check Gmail Sent or SES activity before trying again.'},
                             status_code=202, headers=HEADERS)
     await call(links.finish_email_request, row['id'], actor['practice_id'], 'accepted', message_id)
     return JSONResponse({'status': 'accepted', 'recipient': recipient, 'link_id': row['id'],
-                         'detail': 'SES accepted the card request. Inbox delivery is not confirmed.'}, headers=HEADERS)
+                         'detail': f'{service} accepted the card request. Inbox delivery is not confirmed.'}, headers=HEADERS)
 
 
 @router.get("/api/staff/patients/dashboard", description=(
@@ -257,7 +289,9 @@ async def patient_dashboard(request: Request):
     Next-day processing is reported separately for each saved eCW encounter.
     """
     actor = await staff.require_staff(request)
-    return JSONResponse(await run_in_threadpool(staff_store.patient_dashboard, actor["practice_id"]), headers=HEADERS)
+    dashboard = await run_in_threadpool(staff_store.patient_dashboard, actor["practice_id"])
+    dashboard["gmail_available"] = clinic_gmail.configured()
+    return JSONResponse(dashboard, headers=HEADERS)
 
 
 @router.get("/api/staff/upload-links")
@@ -276,12 +310,10 @@ async def get_link(link_id: str, request: Request):
         raise HTTPException(404, 'Upload request not found.', headers=HEADERS)
     return JSONResponse(public_link(row), headers=HEADERS)
 
-
 class PrebookingRecoveryStatus(BaseModel):
     state: Literal["awaiting_card", "checking", "complete", "card_unavailable",
                    "card_unverified", "review_submission", "visit_date_passed", "expired"]
     result: PrebookingEstimateResponse | None = None
-
 
 class PrebookingNameAnswer(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
