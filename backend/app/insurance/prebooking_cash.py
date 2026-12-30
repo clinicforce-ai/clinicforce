@@ -91,6 +91,7 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
     advance_proof = collection.pop("_evidence_advance", None) or {}
     commercial_copay = collection.pop("_commercial_copay", False)
     copay_only = collection.pop("_copay_only", False)
+    refundable_copay = collection.pop("_refundable_copay", False)
     provisional_office_copay = collection.pop("_provisional_office_copay", False)
     result.pop("_research_arrival_rule", None)
     scenario = result.pop("_selected_arrival_scenario", None)
@@ -146,6 +147,7 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
                               and remaining_gaps == {"clinic_rate"} and not result.get("collection_blocker"))
         needs_reconciliation = collection["decision"] in {"deferred", "deposit"} or (
             collection["decision"] == "partial" and bool(remaining_gaps) and not reference_only_gap
+            and not (refundable_copay and remaining_gaps <= {"deductible", "out_of_pocket"})
             and not (commercial_copay and remaining_gaps <= {"secondary_coverage", "clinic_rate", "deductible"}))
         result["payer_call"] = (prebooking_payer_call.guidance(result, payer, selected, service_date, payload,
             practice_id=practice_id, secondary=secondary, pos=pos, medicare=medicare_evidence)

@@ -271,3 +271,72 @@ def test_referral_is_a_scheduling_requirement_for_supported_copays(monkeypatch, 
         assert prebooking_collection.operational_blocker(benefits, price, result)
         terms.update(authorization_signal="not_required", oop_remaining_cents=0)
         assert prebooking_collection.operational_blocker(benefits, price, result)
+
+
+@pytest.mark.parametrize("product,payer,protection,change,expected", [
+    ("Medicare Advantage PPO", "61101", "not_qmb", {}, 1500),
+    ("Medicare Advantage PPO", "CUSTOM", "not_qmb", {}, 1500),
+    ("Employer PPO", "CUSTOM", None, {}, 1500),
+    ("Medicare Advantage PPO", "CUSTOM", "qmb", {}, None),
+    ("Medicare Advantage PPO", "CUSTOM", "unknown", {}, None),
+    ("Medicare Advantage PPO", "CUSTOM", "not_qmb", {"service_date_matches": False}, None),
+    ("Employer PPO", "CUSTOM", None, {"oop_remaining_cents": 0}, None),
+    ("Employer PPO", "CUSTOM", None, {"copay_remaining_cents": 0}, None),
+    ("Employer PPO", "CUSTOM", None, {"oop_annual_cents": 0}, None),
+    ("Employer PPO", "CUSTOM", None, {"oop_annual_conflict_ids": ["one", "two"]}, None),
+    ("Employer PPO", "CUSTOM", None, {"oop_remaining_conflict_ids": ["one", "two"]}, None),
+    ("Employer PPO", "CUSTOM", None, {"oop_balance_scope": "family_rule_unverified"}, None),
+    ("Employer PPO", "CUSTOM", None, {"accumulator_evidence": {"oop": {
+        "in_network": {"family": {"remaining_cents": 0}}}}}, None),
+    ("Employer PPO", "CUSTOM", None, {"copay_conflict_ids": ["one", "two"]}, None),
+    ("Employer PPO", "CUSTOM", None, {"authorization_signal": "required"}, None),
+    ("Employer PPO", "CUSTOM", None, {"qmb_status": "protected"}, None),
+    ("Employer PPO", "CUSTOM", None, {"coinsurance_percent": "20"}, None),
+    ("Employer PPO", "CUSTOM", None, {"deductible_applies": True}, None),
+    ("Employer PPO", "CUSTOM", None, {"service_coverage_confirmed": False}, None),
+    ("Employer PPO", "CUSTOM", None, {"excluded_service_evidence_ids": ["telehealth"]}, 1500),
+    ("Employer PPO", "CUSTOM", None, {"excluded_service_evidence_ids": ["selected"]}, None),
+    ("Employer PPO", "CUSTOM", None, {"excluded_service_evidence_ids": ["excluded"],
+                                      "selected_benefit_ids": ["selected", "excluded"]}, None),
+    ("Employer PPO", "87726", None, {}, None),
+    ("Employer PPO", "62308", None, {}, None),
+    ("Employer PPO", "84980", None, {}, None),
+])
+def test_fixed_visit_copay_with_unreported_oop(monkeypatch, product, payer, protection, change, expected):
+    match, benefits, price, services = office_case()
+    benefits.update(plan_details={"names": [product]}, oop_remaining_cents=None,
+                    coverage_evidence={"status": "ACTIVE", "start": "2026-01-01"})
+    terms = price["lines"][0]["benefits"]
+    terms.update(oop_remaining_cents=None, oop_annual_cents=395000, deductible_applies=None)
+    terms.update(change)
+    monkeypatch.setattr(prebooking_collection, "configured_policy", lambda *_: {})
+    day = "2026-12-27"
+    result = prebooking_collection._prospective_collection(
+        network_participation.NMCT_PRACTICE_ID, payer, benefits, match, price, services,
+        {"source": "clinic_library_contract"}, False, place_of_service="11", service_date=day,
+        billing_protection={"status": protection, "identity_binding": match["binding"], "service_date": day,
+                            "reference": "test", "verified_at": "2026-12-27T00:00:00Z"})
+    assert result["amount_cents"] == expected
+    if expected:
+        assert result["basis"] == "office_copay" and "refund" in result["reason"]
+        assert terms["oop_remaining_cents"] is None and not price["complete"]
+        from app.insurance import prebooking_cash
+        final = prebooking_cash.finalize({"coverage": {"status": "active_today"}, "collection": result,
+            "financial_gaps": ["out_of_pocket", "deductible"]}, network_participation.NMCT_PRACTICE_ID,
+            {"stediId": payer}, day, services)
+        assert final["collection"]["decision"] == "partial"
+        assert final["collection"]["estimated_patient_responsibility_cents"] is None
+        assert final["payer_call"] is None
+
+
+@pytest.mark.parametrize("paid,expected", [(500, 1000), (1500, 0)])
+def test_missing_oop_never_recollects_a_paid_copay(monkeypatch, paid, expected):
+    match, benefits, price, services = office_case()
+    benefits.update(plan_details={"names": ["Employer PPO"]}, oop_remaining_cents=None)
+    price["lines"][0]["benefits"].update(oop_remaining_cents=None)
+    monkeypatch.setattr(prebooking_collection, "configured_policy", lambda *_: {})
+    result = prebooking_collection._prospective_collection(
+        network_participation.NMCT_PRACTICE_ID, "CUSTOM", benefits, match, price, services,
+        {"source": "clinic_library_contract"}, False, place_of_service="11", service_date="2026-12-27",
+        review={"payments": {"reference": "test", "amount_cents": paid}})
+    assert result["amount_cents"] == expected
