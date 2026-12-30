@@ -398,11 +398,14 @@ def test_qmb_remittance_never_queries_an_unbound_chart(monkeypatch):
     ("complete", "not_qmb", 1), ("bad_identity", None, 1), ("conflict", None, 0),
     ("missing_trace", None, 0), ("past_visit", None, 0),
 ])
-def test_ma_no_ssn_lookup_only_supplies_current_protection(monkeypatch, mode, expected, posts):
+@pytest.mark.parametrize("mismatched", [False, True])
+def test_ma_no_ssn_lookup_only_supplies_current_protection(monkeypatch, mode, expected, posts, mismatched):
     from app.insurance import prebooking_bootstrap, stedi, stedi_payers
 
     source = ma_payload(raw_mbi=None)
     source["subscriber"]["address"] = {"state": "TX"}
+    if mismatched:
+        source["subscriber"]["dates"] = {"service": {"start": "2026-12-21"}}
     client = stedi.Client(stedi.Settings("production", "synthetic"),
                           forwarded_for=None if mode == "missing_trace" else "synthetic")
     context = {"billing_npi": NPI, "organization_name": "Example Clinic"}
@@ -471,3 +474,63 @@ def test_tmhp_contact_is_reserved_for_verified_texas_sole_billing_protection_gap
     if expected_tmhp:
         assert guidance["source"] == "https://www.tmhp.com/contact"
         assert any("QMB or MQMB" in question and "PCN" in question for question in guidance["questions"])
+
+
+@pytest.mark.parametrize("status,day,expected", [
+    ("qmb", DAY, "qmb"), ("not_qmb", DAY, "not_qmb"), ("not_qmb", "2026-12-21", "unconfirmed"),
+])
+def test_wrong_ma_date_keeps_protection_independent(monkeypatch, status, day, expected):
+    from app.insurance import prebooking
+
+    source = ma_payload(raw_mbi=None)
+    source["subscriber"]["dates"] = {"service": {"start": "2026-12-21"}}
+    result = {"coverage": prebooking.evaluate(source, MA_PERSON, DAY), "check_ids": []}
+    verify = AsyncMock(return_value=({"status": status, "service_date": day, "evidence_ids": ["bound"]}, {}))
+    monkeypatch.setattr(protection_recovery, "verify", verify)
+    asyncio.run(protection_recovery.check_date_mismatch(result, object(), "practice", MA, {"npi": NPI},
+        {"outcome": "complete", "payload": source}, MA_PERSON, {}, {"billing_npi": NPI}, DAY))
+    assert verify.await_args.args[7:9] == (DAY, DAY)
+    assert result["benefit_review"]["date_mismatch_protection"]["status"] == expected
+    assert bool(result.get("qmb_protected")) == (expected == "qmb")
+    assert result["coverage"]["status"] == "needs_review"
+    assert result["collection_blocker"]
+    assert source["subscriber"]["dates"]["service"]["start"] == "2026-12-21"
+
+
+@pytest.mark.parametrize("condition", ["other_patient", "other_provider", "other_payer", "uncertain", "aaa", "raw_conflict", "commercial"])
+def test_mismatch_does_not_open_unbound_protection_search(monkeypatch, condition):
+    source = ma_payload(raw_mbi=None, raw_name="OTHER*PAT" if condition == "raw_conflict" else "EXAMPLE*PAT")
+    source["subscriber"]["dates"] = {"service": {"start": "2026-12-21"}}
+    reply = {"outcome": "complete", "payload": source}
+    if condition == "other_patient":
+        source["subscriber"]["memberId"] = "OTHER"
+    elif condition == "other_provider":
+        source["provider"]["npi"] = "OTHER"
+    elif condition == "other_payer":
+        source["payerId"] = "OTHER"
+    elif condition == "uncertain":
+        reply["submission_state"] = "uncertain"
+    elif condition == "aaa":
+        source["errors"] = [{"code": "72"}]
+    elif condition == "commercial":
+        source["plans"][0]["name"] = "Commercial PPO"
+    verify = AsyncMock()
+    monkeypatch.setattr(protection_recovery, "verify", verify)
+    asyncio.run(protection_recovery.check_date_mismatch({}, object(), "practice", MA, {"npi": NPI},
+        reply, MA_PERSON, {}, {"billing_npi": NPI}, DAY))
+    verify.assert_not_awaited()
+
+
+def test_undisputed_qmb_period_blocks_collection_without_a_second_inquiry(monkeypatch):
+    source = ma_payload(raw_mbi=None)
+    source["subscriber"]["dates"] = {"service": {"start": "2026-12-21"}}
+    source["plans"][0]["benefits"]["otherOrAdditionalPayer"] = [{
+        "insuranceTypeCode": "QM", "dates": {"coordinationOfBenefits": {"start": DAY, "end": DAY}}}]
+    verify = AsyncMock()
+    monkeypatch.setattr(protection_recovery, "verify", verify)
+    base = {"coverage": {"status": "needs_review"}, "check_ids": []}
+    asyncio.run(protection_recovery.check_date_mismatch(base, object(), "practice", MA, {"npi": NPI},
+        {"outcome": "complete", "payload": source}, MA_PERSON, {}, {"billing_npi": NPI}, DAY))
+    assert base["qmb_protected"]
+    assert base["benefit_review"]["date_mismatch_protection"]["status"] == "qmb"
+    verify.assert_not_awaited()
