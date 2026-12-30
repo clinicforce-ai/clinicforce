@@ -15,7 +15,7 @@ from app.api.schemas.prebooking import (PrebookingContextsResponse, PrebookingEs
 from app.core import clinic_store
 from app.insurance import (commercial, commercial_store, identity, prebooking, prebooking_271,
                            prebooking_benefit_review, prebooking_bootstrap, prebooking_cash, prebooking_ecw, prebooking_identity, prebooking_identity_correction, prebooking_identity_recovery, prebooking_medicare, prebooking_payer_selection,
-                           prebooking_reason, prebooking_recovery, prebooking_requirements, prebooking_runtime, prebooking_unavailable,
+                           prebooking_reason, prebooking_recovery, prebooking_requirements, prebooking_runtime, prebooking_stall, prebooking_unavailable,
                            provider_specialty, stedi, stedi_financial, stedi_payers, visit_estimate)
 from app.insurance.prebooking_collection import _terms, _unresolved_collection, _prospective_collection
 from app.insurance.prebooking_bootstrap import today as _today, contexts as _contexts, configuration as _configuration, plan as _plan
@@ -72,7 +72,6 @@ async def execute_prebooking(value: PrebookingEstimateRequest, staff: dict, *, j
     }, role="eligibility_identity_specialist", job_id=job_id, budget_seconds=140 if job_id else 42, practice_id=staff["practice_id"],
         checkpoint=staff.get("_recovery_checkpoint") or {}, job_attempt=staff.get("_recovery_attempt", 1))
     token = prebooking_runtime.current.set(execution)
-    from app.insurance import prebooking_stall
     try:
         response = await asyncio.wait_for(_estimate_prebooking(value, staff), 145 if job_id else 45)
         return await prebooking_stall.check_terminal(response, value, staff)
@@ -280,8 +279,7 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
     if response.get("outcome") == "retained_receipt_conflict":
         return await unavailable(prebooking_unavailable.RECEIPT_CONFLICT, payer, reason="retained_receipt_conflict", receipts=response.get("receipt_ids"))
     if not provider.get("npi"):
-        return await unavailable(response.get("message") or "ClinicForce could not route this eligibility inquiry.",
-                                 payer, reason="provider_access")
+        return await unavailable(response.get("message") or "ClinicForce could not route this eligibility inquiry.", payer, reason="provider_access")
     if not patient_self_service and response.get("outcome") == "complete":
         details, payer, provider, response, ecw_policy = await prebooking_payer_selection.ordered_coverage(
             client, staff["practice_id"], details, payer, provider, response, ecw_policy, context,
@@ -291,8 +289,7 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
     details, payer, provider, response, medicare, ecw_policy = await prebooking_medicare.research(
         client, details, payer, provider, response, context, ecw_policy, service_date, inquiry_date, check_ids,
         allow_discovery=not discovery_used, practice_id=None if patient_self_service else staff["practice_id"])
-    checked_at = datetime.now(timezone.utc).isoformat()
-    payload = prebooking_recovery.payload_of(response)
+    checked_at, payload = datetime.now(timezone.utc).isoformat(), prebooking_recovery.payload_of(response)
     if response.get("outcome") == "complete":
         details = prebooking.fill_payer_name(payload, details)
     interpretable = (response.get("outcome") == "complete" or response.get("outcome") == "payer_error"
@@ -358,6 +355,10 @@ async def _estimate_prebooking(value: PrebookingEstimateRequest, staff: dict) ->
     if coverage["status"] in {"active_today", "inactive_today"}:
         await prebooking_identity.retain(staff["practice_id"], details, payer, payload)
     if coverage["status"] != "active_today":
+        if coverage["status"] == "needs_review" and not patient_self_service:
+            from app.insurance import prebooking_protection_recovery
+            await prebooking_protection_recovery.check_date_mismatch(base, client, staff["practice_id"], payer,
+                provider, response, details, ecw_policy, context, service_date)
         if coverage["status"] == "inactive_today" and base["patient_registration"]:
             names = commercial.plan_details(payload).get("names") or []
             base.update(plan_name=names[0] if len(names) == 1 else None, plan_type=prebooking.plan_type(payload))

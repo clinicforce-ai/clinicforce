@@ -9,7 +9,7 @@ from app.insurance import (commercial, prebooking, prebooking_claim_evidence, pr
                            prebooking_protection_identity, prebooking_recovery, prebooking_secondary,
                            prebooking_state_protection)
 from app.logs.collection_audit import collection_event
-from app.insurance import stedi_payers
+from app.insurance import insurance_product, prebooking_requirements, prebooking_runtime, stedi_payers
 
 
 async def bind_retained_protection(client, payload, details, context, day, inquiry_date, ids):
@@ -28,17 +28,81 @@ async def bind_retained_protection(client, payload, details, context, day, inqui
     return payload
 
 
+def dated_ma_mismatch(evidence: dict, details: dict, day: str) -> bool:
+    """Use an independently bound MA identity for protection research only."""
+    from app.insurance import prebooking_271
+    npi = (evidence.get("provider") or {}).get("npi")
+    if (not npi or evidence.get("_prebooking_raw_conflicts")
+            or prebooking_271.rejection_rows(evidence)
+            or prebooking_271.recover_self_subscriber(evidence, details, npi).get("_prebooking_identity_conflict")
+            or details.get("_prebooking_payer_identity_conflict") or details.get("_prebooking_identity_lookup_conflict")
+            or not prebooking.matches_identity(evidence, details)
+            or prebooking_recovery.warning_actions(evidence) or commercial.eligibility_errors(evidence)):
+        return False
+    terms = commercial.normalize_stedi_271(evidence, "30", False, service_date=day)
+    plan = terms.get("plan_details") or {}
+    period = terms.get("coverage_evidence") or {}
+    return bool(terms.get("service_date_matches") is False and terms.get("active") is True
+                and period.get("status") == "ACTIVE" and (not period.get("start") or period["start"] <= day)
+                and (not period.get("end") or period["end"] >= day)
+                and not any(terms.get(k) for k in ("coverage_dates_invalid", "coverage_status_conflict",
+                                                   "historical_only", "source_errors"))
+                and (insurance_product.is_medicare_advantage(plan.get("names"))
+                     or plan.get("medicare_hmo_evidence") or plan.get("medicare_ppo_evidence")))
+
+
+async def check_date_mismatch(base, client, practice, payer, provider, response, details, registered, context, day):
+    """Run protection before the eligibility exit. Never substitute HETS for MA benefits."""
+    evidence = prebooking_recovery.payload_of(response)
+    execution = prebooking_runtime.current.get()
+    if (response.get("outcome") != "complete" or response.get("submission_state") == "uncertain"
+            or not context or not context.get("billing_npi") or not provider.get("npi")
+            or (evidence.get("provider") or {}).get("npi") != provider["npi"]
+            or not prebooking_requirements.same_payer(evidence, payer)
+            or not prebooking_secondary.protection_relevant(evidence)
+            or not dated_ma_mismatch(evidence, details, day)):
+        return
+    diagnostics = {}
+    base["recovery_reason"] = "visit_date"
+    base["collection_blocker"] = "The insurer returned benefits for a different service date."
+    base["coverage"]["message"] = "The insurer reported an active plan but returned benefits for a different date."
+    review = base["benefit_review"] = base.get("benefit_review") or {}
+    from app.insurance.stedi_benefits.qmb import current_ids
+    proof = None
+    if protections := current_ids(evidence, day):
+        # A positive protection is binding even when the daily copay cannot be used.
+        proof = {"status": "qmb", "service_date": day, "evidence_ids": protections}
+        diagnostics["protection_check"] = "payer_qmb"
+    elif execution and "uncertain" in execution.transaction_states.values():
+        diagnostics["protection_check"] = "submission_uncertain"
+    else:
+        try:
+            proof, _ = await prebooking_runtime.required("check_program_protection", lambda: verify(
+                client, practice, payer, evidence, details, registered or {}, context, day, day,
+                base["check_ids"], diagnostics, portal=False))
+        except (httpx.HTTPError, asyncio.TimeoutError, ValueError, TypeError, KeyError, RuntimeError):
+            diagnostics["protection_check"] = "source_unavailable"
+    status = (proof or {}).get("status", "unconfirmed")
+    if status not in {"qmb", "not_qmb"} or (proof or {}).get("service_date") != day or not (proof or {}).get("evidence_ids"):
+        status = "unconfirmed"
+    review["date_mismatch_protection"] = {"status": status, "checks": diagnostics}
+    if status == "qmb":
+        base["qmb_protected"] = True
+    collection_event("prebooking_medicare_protection", stage="eligibility", source="date_mismatch",
+                     outcome=status, reason_code=diagnostics.get("mbi_lookup"))
+
+
 async def _lookup_protection(client, evidence, details, context, day, ids, diagnostics):
     """Request a Medicare protection check only. Keep the MA payer as the pricing source."""
-    from app.insurance import (discovery_requests, identity, prebooking_bootstrap, prebooking_requirements,
-                               prebooking_transactions, stedi_payers)
+    from app.insurance import discovery_requests, identity, prebooking_bootstrap, prebooking_transactions
 
     settings = getattr(client, "settings", None)
     if (not settings or settings.mode != "production" or not settings.api_key
             or details.get("relationship") != "self" or evidence.get("dependent")
             or not prebooking_secondary.protection_relevant(evidence)
             or stedi_payers.original_medicare_271(evidence)
-            or prebooking.evaluate(evidence, details, day)["status"] != "active_today"):
+            or (prebooking.evaluate(evidence, details, day)["status"] != "active_today"
+                and not dated_ma_mismatch(evidence, details, day))):
         return None
     today = prebooking_bootstrap.today()
     if day < today:
