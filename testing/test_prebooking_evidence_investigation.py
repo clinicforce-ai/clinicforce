@@ -534,3 +534,61 @@ def test_current_chart_plan_card_uses_shared_inspection_worker(monkeypatch):
     assert found["cms_plan_id"] == "H1234-001"
     assert found["source"] == "ecw_card_visible"
     assert found["policy"] == policy
+
+
+@pytest.mark.parametrize("period,amount,expected", [
+    ("REMAINING", "50", 5000), ("YEAR_TO_DATE", "3950", 0), ("CALENDAR_YEAR", "3950", None),
+])
+def test_same_visit_medical_limit_survives_procedure_selection(period, amount, expected):
+    from app.insurance import commercial
+    from testing.test_prebooking_financial_agent import DAY, payer_response
+
+    def limit(qualifier, value):
+        return {"coverageLevel": "INDIVIDUAL", "network": {"indicator": "IN_NETWORK"},
+                "service": {"system": "STC", "value": "30"}, "timePeriod": qualifier, "amount": value}
+
+    primary, office, procedure = (payer_response(s) for s in ("30", "98", "99204"))
+    primary["plans"][0]["benefits"]["outOfPocket"] = [limit("CALENDAR_YEAR", "3950")]
+    office["plans"][0]["benefits"]["outOfPocket"] = [limit(period, amount)]
+    primary["_service_payloads"] = {"98": office}
+    linked = prebooking_evidence.with_general_accumulators(primary, procedure, DAY)
+    rows = [r for r in commercial._stedi_entries(linked) if r.get("code") == "G"]
+    assert balance(rows)["remaining_cents"] == expected
+
+    office["subscriber"]["dates"] = {"service": {"start": "2026-12-16"}}
+    linked = prebooking_evidence.with_general_accumulators(primary, procedure, DAY)
+    assert balance([r for r in commercial._stedi_entries(linked) if r.get("code") == "G"])["remaining_cents"] is None
+
+
+@pytest.mark.parametrize("case", ["matched", "wrong_member", "wrong_plan", "wrong_date", "wrong_provider", "conflict"])
+def test_retained_balance_is_reused_only_for_the_bound_visit(monkeypatch, case):
+    from app.insurance import prebooking_financial_tools as tools, prebooking_transaction_lookup as lookup
+    from testing.test_prebooking_financial_agent import DAY, NPI, OFFICE, PAYER, PERSON, payer_response
+
+    source, general = payer_response("98"), payer_response("30")
+    general["plans"][0]["benefits"]["outOfPocket"] = [{
+        "coverageLevel": "INDIVIDUAL", "network": {"indicator": "IN_NETWORK"},
+        "service": {"system": "STC", "value": "30"}, "timePeriod": "REMAINING", "amount": "25"}]
+    if case == "wrong_member":
+        general["subscriber"]["memberId"] = "OTHER"
+    if case == "wrong_plan":
+        general["plans"][0]["name"] = "Other plan"
+    if case == "wrong_provider":
+        general["provider"]["npi"] = "OTHER"
+    if case == "wrong_date":
+        general["subscriber"]["dates"] = {"service": {"start": "2026-12-16"}}
+
+    async def retained(client, body, **kwargs):
+        assert kwargs["day"] == DAY
+        if body["encounter"]["services"][0]["value"] == "30":
+            return [general, source] if case == "conflict" else [general]
+        return []
+
+    monkeypatch.setattr(lookup, "retained_exact", retained)
+    token = prebooking_runtime.current.set(prebooking_runtime.Execution({}, practice_id="example"))
+    try:
+        result = asyncio.run(tools.retained_balance(None, PERSON, PAYER, {"npi": NPI}, DAY,
+            [{"code": "99204", "id": "visit"}], OFFICE, source, {"financial_gaps": ["out_of_pocket"]}, []))
+    finally:
+        prebooking_runtime.current.reset(token)
+    assert ("30" in result.get("_service_payloads", {})) == (case == "matched")

@@ -44,19 +44,19 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
             payload = await prebooking_protection_recovery.bind_retained_protection(
                 client, payload, details, context, service_date, inquiry_date, check_ids)
     registered = saved.get("registered") or ecw_policy or {}
-    if execution:
-        execution.role = "insurance_researcher"
-        execution.transaction_states.update(saved.get("transaction_states") or {})
-        execution.financial_cross_review_done = bool(saved.get("financial_cross_review_done"))
-        execution.financial_proposal = saved.get("financial_proposal")
+    prebooking_financial_tools.restore_execution(execution, saved)
     if diagnoses := saved.get("verified_diagnoses_by_code"): details["verified_diagnoses_by_code"] = diagnoses
     current, evidence = await prebooking_runtime.required("calculate_collection", lambda: price(payload)), payload
+    if not saved and not uncertain:
+        evidence = await prebooking_financial_tools.retained_balance(
+            client, details, payer, provider, service_date, lines, context, payload, current, check_ids)
+        if evidence is not payload:
+            current = await price(evidence) or current
     coordination, secondary_contact, recovered_categories = saved.get("coordination") or {}, saved.get("secondary_contact"), set(saved.get("recovered_categories", []))
     diagnostic_facts, coordination_checked = {}, bool(saved.get("coordination_checked"))
     cpt_attempts, category_attempts = set(saved.get("cpt_attempts", [])), set(saved.get("category_attempts", []))
     plan_identity = saved.get("plan_identity") or prebooking_plan_identity.from_payer(payload)
-    received_signatures = {prebooking_evidence.signature(source) for source in
-                           [payload, *(payload.get("_service_payloads") or {}).values()]}
+    received_signatures = {prebooking_evidence.signature(source) for source in [evidence, *(evidence.get("_service_payloads") or {}).values()]}
     generic_categories = set(saved.get("generic_categories", []))
     documents = DocumentRecovery(practice_id, payer, payload, service_date)
     documents.restore(saved.get("documents") or {})
@@ -495,6 +495,5 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
         if revised:
             current, evidence = revised
             await checkpoint()
-    prebooking_benefit_review.finish_recovery(current, recovery, documents, diagnostics, evidence,
-        generic_categories, secondary_contact, uncertain, execution)
+    prebooking_benefit_review.finish_recovery(current, recovery, documents, diagnostics, evidence, generic_categories, secondary_contact, uncertain, execution)
     return current, evidence, unresolved_scope()

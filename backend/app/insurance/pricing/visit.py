@@ -78,7 +78,7 @@ def price_lines(codes: list[dict], rates: list[dict], benefits: dict, rules: dic
                 line_payload, stc, office_types = remote, '9', ['9']
             elif (diagnostic := prebooking_evidence.diagnostic_payload(payload, line_payload, code['code'])) is not None:
                 line_payload, stc = diagnostic, '73'
-            line_payload = prebooking_evidence.with_general_accumulators(payload, line_payload)
+            line_payload = prebooking_evidence.with_general_accumulators(payload, line_payload, service_date)
         visit_context = rules.get("visit_context") or {}
         if rules.get("prospective_accumulators"):
             visit_context = {**visit_context, "prebooking": True, "diagnoses": (visit_context.get("verified_diagnoses_by_code") or {}).get(
