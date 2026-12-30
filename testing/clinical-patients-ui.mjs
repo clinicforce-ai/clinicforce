@@ -481,7 +481,7 @@ try {
   assert.match(await summary.locator('.arrival-total').innerText(), /(?:US)?\$50\.00/)
   savedAmount = null
   projectedAmount = 3500
-  await summary.getByRole('button', { name: 'Refresh' }).click()
+  await summary.getByRole('button', { name: 'Reload saved estimate' }).click()
   await summary.locator('.arrival-total').getByText('$35.00').waitFor()
   assert.equal(await summary.getByText('$0.00').count(), 0)
   for (const width of [320, 375, 768, 1440]) {

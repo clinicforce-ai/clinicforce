@@ -2,10 +2,11 @@
 from copy import deepcopy
 from datetime import date
 import json
+import pytest
 from unittest.mock import MagicMock, patch
 
 from app.api.routers import commercial_estimator as api
-from app.insurance import amount_explanation, botox_review, commercial, cpt_suggester, visit_estimate
+from app.insurance import amount_explanation, botox_review, commercial, cpt_suggester, encounter_summary, visit_estimate
 from app.insurance import collection_guidance
 
 
@@ -366,3 +367,55 @@ def test_unresolved_botox_preserves_insurance_and_authorized_deferral():
                                    'approved_at': '2026-10-01T00:00:00Z', 'reference': 'Synthetic approval'}
     guidance = collection_guidance.build(result)
     assert guidance['amount_cents'] == 0 and guidance['basis'] == 'claim_after_service'
+
+
+@pytest.mark.parametrize('change', [None, 'unbound', 'wrong_date', 'secondary', 'wrong_product',
+                                   'wrong_setting', 'drug_line', 'copay', 'exact_copay', 'denied', 'pending'])
+def test_cigna_oap_single_botox_injection_defers_unverified_cost_sharing(change):
+    codes = _codes(('64612', 1))
+    identity = {'status': 'matched', 'match_version': 2, 'binding': 'synthetic-binding'}
+    benefits = {'active': True, 'service_date_matches': True, 'identity': identity,
+                'network_status': 'in_network', 'network_source': 'payer_participation_message'}
+    line = {**codes[0], 'allowed_cents': 10000, 'benefit_basis': 'Service category needs mapping',
+            'benefits': {'copay_cents': None, 'coinsurance_percent': '20',
+                         'deductible_remaining_cents': 0, 'oop_remaining_cents': 200000}}
+    result = {'payment_mode': 'insurance', 'payer': 'Cigna', 'stedi_payer': {'id': 'HGJLR'},
+              'plan_details': {'stedi': {'names': ['Open Access Plus']}}, 'service_date': DAY,
+              'checked_at': f'{DAY}T10:00:00Z',
+              'appointment_context': {'place_of_service': '11'}, 'eligibility_request_state': 'complete',
+              'nmct_fixed_office_copay_advance_enabled': True, 'benefits': benefits, 'codes': codes,
+              'service_plan': {'kind': 'botox'}, 'botox_review': {},
+              'price_range': {'mode': 'services', 'complete': False, 'lines': [line],
+                              'service_issues': botox_review.clinical_issues(codes, {})}}
+    if change == 'unbound':
+        benefits.pop('identity')
+    elif change == 'wrong_date':
+        benefits['service_date_matches'] = False
+    elif change == 'secondary':
+        benefits['has_secondary'] = True
+    elif change == 'wrong_product':
+        result['plan_details']['stedi']['names'] = ['PPO']
+    elif change == 'wrong_setting':
+        result['appointment_context']['place_of_service'] = '22'
+    elif change == 'drug_line':
+        codes.extend(_codes(('J0585', 100)))
+        result['price_range']['lines'].extend(codes[1:])
+    elif change == 'copay':
+        line['benefits']['copay_cents'] = 3000
+    elif change == 'exact_copay':
+        result['cpt_authorization'] = {'financial_terms': {'64612': {'copay_cents': 3000}}}
+    elif change == 'denied':
+        line['benefits']['requirements'] = {'authorization': {'required': 'required', 'status': 'denied'}}
+    elif change == 'pending':
+        result['eligibility_request_state'] = 'pending'
+    guidance = collection_guidance.build(result)
+    assert 'chart evidence reference' in result['price_range']['service_issues'][0]
+    if change:
+        assert (guidance.get('collection_rule') or {}).get('mode') != 'cigna_cost_estimate_deferral'
+    else:
+        assert guidance['amount_cents'] == 0
+        assert guidance['basis'] == 'claim_after_service'
+        assert guidance['collection_rule']['mode'] == 'cigna_cost_estimate_deferral'
+        summary = encounter_summary.build({**result, 'collection_guidance': guidance})
+        assert summary['collect_today_cents'] == 0
+        assert summary['estimated_total_patient_min_cents'] is None
