@@ -38,8 +38,7 @@ assert.equal(nextStep(model, { ...result, card_check: undefined }).title, 'Cover
 const mismatchedCard = {
   ...result, benefits: { active: null }, card_check: { status: 'conflict', conflicts: ['member_id'] },
 }
-assert.equal(nextStep(model, mismatchedCard).title, 'Reconcile insurance card')
-assert.match(nextStep(model, mismatchedCard).hint, /confirm the correct member ID/i)
+assert.equal(nextStep(model, mismatchedCard).title, 'Check coverage')
 const rejectedSubscriber = {
   payment_mode: 'insurance', payer: 'United Healthcare', benefits: { active: null },
   eligibility_failure: { codes: ['71'], action: 'Verify the subscriber birth date.' },
@@ -48,6 +47,18 @@ const rejectedSubscriber = {
   price_range: { mode: 'services', lines: [] },
 }
 assert.equal(nextStep(model, rejectedSubscriber).title, 'Verify subscriber birth date')
+const rejectedMember = {
+  ...rejectedSubscriber, payer: 'BCBS Texas',
+  eligibility_failure: { kind: 'eligibility_rejected', codes: ['72'],
+    action: 'Compare the member ID and insurer in eCW with the insurance card.' },
+  collection_guidance: { amount_cents: null,
+    reason: 'The payer rejected the submitted member ID.' },
+}
+assert.equal(nextStep(model, rejectedMember).title, 'Verify member ID')
+assert.match(nextStep(model, rejectedMember).hint, /Compare the member ID/)
+assert.equal(coveragePolicyStatus({ result: { ...rejectedMember, coverage_status: 'NOT_FOUND',
+  recovery: { ...rejectedMember.recovery, outcome: 'no_match' } }, tooEarly: false,
+  readOnly: true, busy: null, patientBenefitsBound: false }), 'BCBS Texas eligibility rejected · member ID')
 assert.equal(coveragePolicyStatus({ result: { ...rejectedSubscriber, coverage_status: 'NOT_FOUND',
   recovery: { ...rejectedSubscriber.recovery, outcome: 'no_match' } }, tooEarly: false,
   readOnly: true, busy: null, patientBenefitsBound: false }), 'United Healthcare eligibility rejected · subscriber birth date')

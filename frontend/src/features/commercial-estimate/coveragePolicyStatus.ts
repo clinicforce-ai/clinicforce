@@ -57,6 +57,13 @@ export function coveragePolicyStatus({
     result.benefits?.active !== true
   )
     return 'Medicare access blocked · coverage unverified'
+  if (
+    !tooEarly &&
+    result?.benefits?.active !== true &&
+    result?.eligibility_failure?.codes?.includes('72') &&
+    !result.eligibility_failure.codes.includes('71')
+  )
+    return `${result.payer || 'Payer'} eligibility rejected · member ID`
   if (!tooEarly && aetnaAssumedArrivalAmount(result) != null)
     return 'Aetna coverage active · clinic date assumption'
   if (

@@ -45,8 +45,9 @@ def _cash_cause(result: dict, failure: dict, recovery: dict, card: dict, network
     if fep_product in {'FEP Blue Basic PSHB', 'FEP Blue Standard FEHB'} and active_benefits and network == 'unknown':
         return f'{fep_product} is identified, but this rendering provider has no supported FEP Preferred participation for the visit', 'fep_preferred_unresolved'
     if not active_benefits and '71' in (failure.get('codes') or []): return 'the payer rejected the submitted subscriber birth date', 'subscriber_birth_date_rejected'
+    if not active_benefits and '72' in (failure.get('codes') or []): return 'the payer rejected the submitted member ID', 'member_id_rejected'
     if reason in {'no_coverage_found', 'upstream_no_policies'} and not active_benefits:
-        return 'the completed insurance search returned no policy for this patient', 'no_policy_returned'
+        return 'discovery found no electronic match and this does not establish that the patient has no coverage', 'no_policy_returned'
     line_blocker = selected_service_blocker(network, identity, lines)
     if line_blocker:
         return selected_service_detail(line_blocker)[0], line_blocker[0]
@@ -413,7 +414,7 @@ def build(result: dict, guidance: dict, review: dict | None = None) -> dict:
                             'coverage_status_conflict', 'coverage_date_invalid',
                             'service_inactive', 'service_date_mismatch', 'payer_service_date_mismatch', 'service_benefits_historical',
                             'service_secondary_coverage', 'service_identity_mismatch', 'service_network_conflict',
-                            'no_policy_returned', 'card_conflict', 'multiple_cards', 'member_identity_unverified',
+                            'no_policy_returned', 'card_conflict', 'multiple_cards', 'member_id_rejected', 'member_identity_unverified',
                             'subscriber_birth_date_rejected',
                             'clinic_product_mismatch', 'clinic_contract_missing', 'clinic_payer_connection_draft',
                             'clinic_agreement_exclusion',

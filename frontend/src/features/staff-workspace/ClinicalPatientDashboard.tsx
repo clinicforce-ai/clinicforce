@@ -51,7 +51,12 @@ export default function ClinicalPatientDashboard({
   const [deleting, setDeleting] = useState(false)
   const [cleanupPending, setCleanupPending] = useState(false)
   const [notice, setNotice] = useState('')
-  const { cardRequestingId, requestCard } = useCardEmailRequest(dashboard?.gmail_available, onRequestCard, setError, setNotice)
+  const { cardRequestingId, requestCard } = useCardEmailRequest(
+    dashboard?.gmail_available,
+    onRequestCard,
+    setError,
+    setNotice,
+  )
   const [visitResults, setVisitResults] = useState<Record<string, VisitResult[]>>({})
   const [visitProgress, setVisitProgress] = useState({ done: 0, total: 0, failed: 0 })
   const [todaySnapshot, setTodaySnapshot] = useState<DateAppointments | null>(null)

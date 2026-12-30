@@ -157,6 +157,12 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
         if basis == "out_of_network_service_excluded":
             result["next_steps"] = [{"why": "service_noncovered", "action": "Offer the patient an in-network provider or ask whether they explicitly elect self-pay at the clinic’s approved quote.",
                                      "value_to_check": "Patient payment preference or documented payer authorization for an out-of-network exception"}]
+        elif (deferred and result.get("deposit_protected") and not result.get("collection_blocker")
+              and insurance_product.is_medicare_advantage([result.get("plan_name") or ""])
+              and not benefits.get("qmb_status") and not result.get("qmb_clearance")
+              and type(high) is int and high > 0 and high == low):
+            collection["reason"] = ("Collect $0 upfront. Stedi did not report this Medicare Advantage member's QMB status. "
+                                    "The office copay remains conditional until billing protection is verified.")
         elif deferred and not prebooking_benefit_review.mark_unresolved_eligibility(result):
             collection["reason"] = f"Collect $0 upfront. {str(collection['reason']).rstrip('.')}. Reconcile after claim processing."
         collection_event("prebooking_collection_decided", practice_id=practice_id, stage="prebooking",
