@@ -331,7 +331,9 @@ export default function ClinicalPatientDashboard({
   )
   const today = todaySnapshot?.date || localVisitDay(new Date())
   const dates = partitionPatientDates(groups, today, selectedLookupDay)
-  const todayGroups: [string, ClinicalPatient[]][] = dates.today.length ? [[today, dates.today]] : []
+  const todayGroups: [string, ClinicalPatient[]][] = dates.today.length
+    ? [[today, dates.today]]
+    : []
   const renderGroup = (day: string, group: ClinicalPatient[]) => (
     <ClinicalPatientDateGroup
       key={day}
