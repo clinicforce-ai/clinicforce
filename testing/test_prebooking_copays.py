@@ -240,3 +240,34 @@ def test_specialist_copay_with_dated_hets_protection(monkeypatch, status, echo, 
         billing_protection={"status": status, "identity_binding": match["binding"], "service_date": "2026-12-27",
                             "reference": "test", "verified_at": "2026-12-27T00:00:00Z"})
     assert result["amount_cents"] == expected
+
+
+@pytest.mark.parametrize("payer_id", ["60054", "84980", "87726", "61101", "62308"])
+@pytest.mark.parametrize("status,expected", [(None, 4000), ("pending", 4000), ("denied", None), ("expired", None)])
+def test_referral_is_a_scheduling_requirement_for_supported_copays(monkeypatch, payer_id, status, expected):
+    from app.insurance import prebooking_booking
+
+    match, benefits, price, services = office_case()
+    benefits["plan_details"] = {"names": ["Commercial HMO"]}
+    row = price["lines"][0]
+    terms = row["benefits"]
+    terms.update(copay_cents=4000, oop_remaining_cents=435544, referral_signal="required",
+                 authorization_signal="not_required", requirements={"referral": {"required": "required", "status": status}})
+    terms["reported_options"][0].update(amount_cents=4000, payer_note="PHYSICIAN OFFICE VISIT")
+    monkeypatch.setattr(prebooking_collection, "configured_policy", lambda *_: COPAY_POLICY)
+    result = prebooking_collection._prospective_collection(network_participation.NMCT_PRACTICE_ID,
+        payer_id, benefits, match, price, services, {"source": "clinic_library_contract"}, False,
+        place_of_service="11", service_date="2026-12-27")
+    blocker = prebooking_collection.operational_blocker(benefits, price, result)
+    assert (None if blocker else result["amount_cents"]) == expected
+    reasons = prebooking_booking._service_checks(services, {"priced_rows": {"office": row}}, "in_network")
+    assert any("referral" in reason for reason in reasons)
+    if expected:
+        assert result["basis"] == "office_copay"
+        terms["reported_options"][0]["payer_note"] = "Office visit only with referral"
+        assert prebooking_collection.operational_blocker(benefits, price, result)
+        terms["reported_options"][0]["payer_note"] = "PHYSICIAN OFFICE VISIT"
+        terms["authorization_signal"] = "required"
+        assert prebooking_collection.operational_blocker(benefits, price, result)
+        terms.update(authorization_signal="not_required", oop_remaining_cents=0)
+        assert prebooking_collection.operational_blocker(benefits, price, result)

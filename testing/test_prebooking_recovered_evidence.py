@@ -241,7 +241,7 @@ def test_out_of_network_visit_uses_own_tier_and_separately_authorized_balance(mo
         return result
 
     monkeypatch.setattr(staff_prebooking_pricing.prebooking_saved_financials, "review", saved)
-    monkeypatch.setattr(staff_prebooking_pricing.prebooking_collection, "contract_blocker", lambda *_: None)
+    monkeypatch.setattr(staff_prebooking_pricing.prebooking_collection, "contract_blocker", lambda *_, **kwargs: None)
     result = staff_prebooking_pricing._estimate_from_payer(
         PRACTICE, body, OFFICE, payer, {"npi": NPI}, primary, DAY, [line])
     assert result["network_status"] == "out_of_network"

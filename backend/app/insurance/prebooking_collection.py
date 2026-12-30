@@ -7,10 +7,10 @@ import re
 
 from psycopg import Error as DatabaseError
 
-from app.core import staff_store
-from app.insurance import (collection_guidance, commercial_store, contract_requirements, encounter_summary,
+from app.insurance import (collection_guidance, commercial_store, encounter_summary,
                            identity, network_participation, prebooking_copay, prebooking_knowledge, visit_estimate)
 from app.insurance.collection.requirements import _cleared_with_source
+from app.insurance.prebooking_booking import contract_blocker
 from app.insurance.prebooking_evidence import (ESTIMATION_REFERENCE_BASES, nonbinding_family_bound,
                                                nonbinding_oop_conflict, office_collection_benefits)
 from app.insurance.stedi_benefits.fields import _stedi_entries, _dates_apply, _procedure
@@ -290,7 +290,7 @@ def operational_blocker(benefits: dict, price: dict, collection: dict | None = N
         if any(row.get("remaining_cents") == 0 or 0 in (row.get("remaining_candidates_cents") or [])
                for row in levels.values()):
             return POTENTIAL_OOP_ZERO_BLOCKER
-    fixed = len(rows) == 1 and (collection or {}).get("basis") == "office_copay" and type(amount) is int
+    fixed = len(rows) == 1 and (collection or {}).get("basis") == "office_copay" and type(amount) is int and amount > 0
     invariant = (collection or {}).get("basis") == "invariant_service_share"
     if invariant:
         from app.insurance.prebooking_invariants import invariant_single_service
@@ -325,7 +325,10 @@ def operational_blocker(benefits: dict, price: dict, collection: dict | None = N
             rows = [benefits]
         for terms in rows:
             requirement = (terms.get("requirements") or {}).get(kind) or {}
-            if requirement.get("status") in {"denied", "expired"} or (
+            # A referral still governs scheduling. It cannot erase an independently established visit copay.
+            if kind == "referral" and fixed and not prebooking_copay.referral_blocks_copay(terms):
+                continue
+            if requirement.get("status") in {"denied", "expired", "conflict"} or (
                     (requirement.get("required") == "required" or terms.get(f"{kind}_signal") == "required")
                     and not _cleared_with_source(requirement)):
                 return f"The payer requires {kind} and ClinicForce found no current approval for this service."
@@ -348,40 +351,6 @@ def has_qmb_history(payload: dict) -> bool:
     return any(str(row.get("insuranceType") or row.get("insuranceTypeCode") or "").upper()
                in {"QM", "QUALIFIED_MEDICARE_BENEFICIARY"} for row in _stedi_entries(payload))
 
-
-def contract_blocker(result: dict, benefits: dict, comparison: dict, practice_id: str,
-                     provider: dict, source: dict, day: str) -> str | None:
-    """Apply structured, clinic-scoped procedure rules before authorizing collection."""
-    product = benefits.get("plan_details") or {}
-    if (not product.get("names") or not identity.patient_benefits_bound(comparison)
-            or not network_participation.verified_in_network(benefits) or not provider.get("place_of_service")):
-        return None
-    network = result.get("network_evidence") or {}
-    try:
-        stored = commercial_store.list_cpt_requirements(practice_id)
-        document = staff_store.get_library(network["document_id"], practice_id) if network.get("document_id") else None
-        context = {"stored_rules": stored, "service_date": day, "payer_verified": True,
-                   "payer_names": [result["payer"], (result.get("stedi_payer") or {}).get("id")],
-                   "plans": product["names"], "network": network.get("network_name"),
-                   "rendering_npi": provider.get("rendering_npi"), "billing_npi": provider.get("billing_npi"),
-                   "tin": provider.get("tin"), "group_number": product.get("group_number"),
-                   "plan_number": product.get("plan_number"), "member_id": source.get("member_id"),
-                   "location_id": provider.get("location_id"), "pos": provider["place_of_service"]}
-        requirements = contract_requirements.evaluate(
-            {**result, "benefits": benefits, "identity": comparison, "benefit_source": "Stedi"},
-            context, [document] if document else [], include_procedures=False)
-    except (ValueError, TypeError, KeyError, RuntimeError, DatabaseError):
-        return None
-    from app.insurance.requirements.uhc_texas import prospective_ppo_office
-    if network_participation.is_nmct_practice(practice_id):
-        prospective_ppo_office({**result, "identity": comparison}, benefits, context, requirements)
-    result["requirement_evidence"] = requirements
-    authorization, referral = requirements["authorization"], requirements["referral"]
-    if authorization["status"] == "Required" and authorization.get("approval_status") != "Verified":
-        return "The applicable clinic or payer rule requires prior authorization for this planned service."
-    if referral["status"] == "Required" and referral.get("referral_obtained") != "YES":
-        return "The applicable clinic or payer rule requires a referral for this planned service."
-    return None
 
 def _covered_office_zero(payload: dict, selected: dict, terms: dict, day: str, pos: str) -> bool:
     """Use the payer's active office-service scope with a proven medical cap."""

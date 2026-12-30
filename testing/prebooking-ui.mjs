@@ -156,7 +156,7 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
       collection: { amount_cents: 0, decision: 'hold', basis: 'eligibility_unresolved', reason: 'The administrator has no electronic eligibility route.', components: null },
       stedi_eligibility_support: 'NOT_SUPPORTED', estimate_status: 'needs_review', issues: [],
       next_steps: [{ why: 'Insurance benefit unverified.', action: 'Configure a Stedi route.', value_to_check: 'Insured patient share.' }],
-    } : copayOnly ? { coverage: { status: 'active_today', message: 'Synthetic active coverage.', coverage_start: null, coverage_end: null },
+    } : copayOnly ? { booking_readiness: { status: 'verification_required', reasons: ['Confirm a current referral before scheduling.'] }, coverage: { status: 'active_today', message: 'Synthetic active coverage.', coverage_start: null, coverage_end: null },
       payer: 'Example Health', checked_at: '2026-10-29T12:00:00Z', checked_on: '2026-10-29', check_ids: ['ec_synthetic'],
       patient_given_name: 'Pat', patient_family_name: 'Example', patient_birth_date: '1980-01-01', patient_address: null,
       network_status: 'in_network', network_evidence: { source: 'clinic_library_contract', reason: 'Synthetic NMCT contract.' }, plan_name: 'Example PPO', plan_type: 'PPO',
@@ -629,6 +629,7 @@ try {
   await page.getByLabel('Member ID').fill('SYNTHETIC-COPAY')
   await page.getByRole('button', { name: 'Check insurance and estimate visit' }).click()
   await page.getByText('Partial collection', { exact: true }).waitFor()
+  assert.match(await page.getByRole('region', { name: 'Scheduling readiness' }).innerText(), /Verify before scheduling.*referral/s)
   assert.match(await page.getByText('Amount to collect at the visit').locator('..').innerText(), /\$15\.00/)
   assert.match(await page.getByText('Estimated patient responsibility', { exact: true }).locator('..').innerText(), /Plan fee unmatched/)
   assert.match(await page.locator('.prebooking-unavailable').innerText(), /Example Health fee for CPT 99\d{3} remains unmatched/)
