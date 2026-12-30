@@ -5,6 +5,7 @@ from app.api.routers import commercial_estimator as _api
 from .commercial_previsit_rate_reference import attach_visit_fee_estimate
 from .commercial_previsit_protection import bound_protection
 from app.api.routers.commercial_flow.commercial_previsit_catalog import build_catalog
+from app.api.routers.commercial_flow.commercial_saved_cash import apply_nmct_cash_televisit
 from app.api.routers.commercial_flow.commercial_previsit_requirements import attach_requirements
 from app.api.routers.commercial_flow.commercial_previsit_rate_reference import _attach_uhc_dsnp_office_reference
 from app.api.routers.commercial_flow.commercial_previsit_network_guard import apply_nmct_aetna_office_attestation
@@ -345,6 +346,8 @@ def _finish_previsit(result: dict, case: dict, inputs: dict, source: dict, paylo
                 cash_review = {**review, 'cash_selection': full_study['code'],
                                '_cash_package_scope': 'four_limbs'}
         _api.practice_prices.apply(result, uploaded_cash, cash_review)
+    if uploaded_cash and _api.visit_estimate.is_telehealth(planning_inputs):
+        apply_nmct_cash_televisit(result, planning_inputs, source, session['practice_id'], review, uploaded_cash)
     _api.practice_prices.apply_visit_quote(result, review)
     attach_requirements(_api, result, case, planning_inputs, source, session, connections, payer_id)
     result.pop('cigna_office_fee_scenarios', None)
