@@ -44,12 +44,15 @@ class CoverageStatusResponse(BaseModel):
     statuses: dict[str, ecw_coverage_status.CoverageStatus] = Field(
         description='By confirmed clinic patient ID. Empty means eCW returned a complete empty Coverage search. '
                     'On file means eCW returned at least one matching record. Unavailable means the read could not be verified.')
+    self_pay_declared: dict[str, bool | None] = Field(description='By confirmed clinic patient ID. True means the eCW '
+        'registration Self Pay checkbox was checked, false means explicitly unchecked, null means unknown.')
 
 
 @router.post('/patients/ecw-coverage-status', response_model=CoverageStatusResponse,
              description='Read coverage for selected patients in the clinical list. A completed empty eCW Coverage search '
-                         'can prompt staff to confirm self-pay. The eCW Self Pay checkbox state is unavailable through '
-                         'this read. The operation is read-only and does not submit an eligibility inquiry.')
+                         'can prompt staff to confirm self-pay only when the registration Self Pay checkbox is explicitly '
+                         'unchecked. The current FHIR read cannot verify that checkbox, so it returns null. '
+                         'The operation is read-only and does not submit an eligibility inquiry.')
 async def patient_coverage_status(body: CoverageStatusRequest, request: Request):
     actor = await _staff.require_staff(request)
     practice_id = actor['practice_id']
@@ -58,8 +61,9 @@ async def patient_coverage_status(body: CoverageStatusRequest, request: Request)
     patient_links = {patient_id: ecw_id for ecw_id, patient_ids in linked.items()
                      for patient_id in patient_ids if patient_id in requested}
     result = await ecw_coverage_status.statuses(practice_id, set(patient_links.values())) if patient_links else {}
-    return JSONResponse({'statuses': {patient_id: result[ecw_id] for patient_id, ecw_id in patient_links.items()}},
-                        headers=NO_STORE)
+    # The Coverage search does not expose the independent registration checkbox.
+    return JSONResponse({'statuses': {patient_id: result[ecw_id] for patient_id, ecw_id in patient_links.items()},
+                         'self_pay_declared': dict.fromkeys(patient_links)}, headers=NO_STORE)
 
 
 async def _appointments_for_date(practice_id: str, day: str) -> JSONResponse:

@@ -52,7 +52,7 @@ const cardStatusHeld = new Promise((resolve) => { releaseCardStatus = resolve })
 let useCache = false
 let releaseAppointments
 const appointmentsHeld = new Promise((resolve) => { releaseAppointments = resolve })
-const patients = Array.from({ length: process.env.LARGE_DIRECTORY ? 10_000 : 6 }, (_, index) => ({
+const patients = Array.from({ length: process.env.LARGE_DIRECTORY ? 10_000 : process.env.SELF_PAY_WARNING_CASE ? 8 : 6 }, (_, index) => ({
   id: String(index + 1),
   clinic_patient_id: String(index + 1),
   given_name: 'Patient',
@@ -100,15 +100,19 @@ await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
     body = { date: today, visits: [
       { clinic_patient_id: '6', date: today, start: `${today}T09:00:00-05:00`, status: 'booked' },
       { clinic_patient_id: '6', date: today, start: `${today}T10:00:00-05:00`, status: 'booked' },
-      ...(process.env.SELF_PAY_WARNING_CASE ? ['1', '2', '4'].map((id) => ({
+      ...(process.env.SELF_PAY_WARNING_CASE ? ['1', '2', '3', '5', '7', '8'].map((id) => ({
         clinic_patient_id: id, date: today, start: `${today}T11:00:00-05:00`, status: 'booked',
       })) : []),
     ] }
   } else if (path === '/api/staff/patients/ecw-coverage-status') {
     const ids = route.request().postDataJSON().patient_ids
     assert(!ids.includes('4'), 'Unlinked patients must not be sent for a Coverage read.')
-    const statuses = { '6': 'empty', '1': 'on_file', '2': 'unavailable' }
-    body = { statuses: Object.fromEntries(ids.map((id) => [id, statuses[id] || 'on_file'])) }
+    const statuses = { '1': 'on_file', '2': 'unavailable', '3': 'empty', '5': 'empty', '6': 'empty', '7': 'on_file', '8': 'empty' }
+    const selfPayDeclared = { '1': false, '2': false, '3': true, '5': null, '6': false, '7': true }
+    body = {
+      statuses: Object.fromEntries(ids.map((id) => [id, statuses[id] || 'on_file'])),
+      self_pay_declared: Object.fromEntries(ids.filter((id) => id in selfPayDeclared).map((id) => [id, selfPayDeclared[id]])),
+    }
   } else if (path === '/api/staff/patients/appointment-date') {
     exactDateReads += 1
     const selectedDate = new URL(route.request().url()).searchParams.get('day')
@@ -251,12 +255,16 @@ try {
     const warning = 'No insurance on file in eCW. Confirm self-pay.'
     await rows.filter({ hasText: 'Patient 06' }).locator('.staff-status-attention').getByText(warning).waitFor({ timeout: 8_000 })
     await rows.filter({ hasText: 'Patient 02' }).getByText('Could not check eCW coverage.').waitFor()
-    for (const patient of ['Patient 01', 'Patient 02', 'Patient 04']) {
-      assert.equal(await rows.filter({ hasText: patient }).getByText(warning).count(), 0)
+    for (const patient of ['Patient 01', 'Patient 02', 'Patient 03', 'Patient 05', 'Patient 07', 'Patient 08']) {
+      assert.equal(await rows.filter({ hasText: patient }).count(), 1, `${patient} missing from visible rows`)
+      assert.equal(await rows.filter({ hasText: patient }).getByText(warning).count(), 0, `${patient} must not have the warning`)
     }
     assert.equal(await rows.getByText(warning).count(), 1)
+    await page.getByLabel('Find a clinical patient').fill('Patient 04')
+    await waitForSingleSearchResult('Patient 04')
+    assert.equal(await rows.getByText(warning).count(), 0)
     assert.deepEqual(errors, [])
-    console.log('PASS: only the patient with a complete empty eCW Coverage read shows the amber self-pay warning')
+    console.log('PASS: only a complete empty eCW Coverage read with the Self Pay checkbox explicitly unchecked shows the amber warning')
   } else if (process.env.CARD_STATUS_CASE) {
     const filter = page.getByLabel('Insurance card status')
     await filter.selectOption('available')

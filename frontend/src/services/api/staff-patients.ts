@@ -55,10 +55,10 @@ export const getClinicalPatients = () => request<ClinicalDashboard>('/api/staff/
 export type EcwCoverageStatus = 'empty' | 'on_file' | 'unavailable'
 
 export const getEcwCoverageStatuses = (patientIds: string[]) =>
-  request<{ statuses: Record<string, EcwCoverageStatus> }>(
-    '/api/staff/patients/ecw-coverage-status',
-    json({ patient_ids: patientIds }),
-  )
+  request<{
+    statuses: Record<string, EcwCoverageStatus>
+    self_pay_declared?: Record<string, boolean | null>
+  }>('/api/staff/patients/ecw-coverage-status', json({ patient_ids: patientIds }))
 
 export type CardEmailResult = {
   status: 'accepted' | 'unknown' | 'failed' | 'sending'
