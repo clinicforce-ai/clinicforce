@@ -167,6 +167,105 @@ figcaption{font-size:.85rem;line-height:1.6;color:var(--muted)}
 .map-people svg{display:none}
 }
 
+/* Visit decisions use native links and disclosures so they work without scripts. */
+.vf {
+  --wire: #7892a9;
+  --box: #edf8f5;
+  --edge: #79b6a7;
+  max-width: 760px;
+  margin: 1.4rem auto;
+  padding: clamp(.65rem, 2.5vw, 1.5rem);
+  background: #f5f9fc;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  text-align: center;
+  line-height: 1.4;
+}
+.vf figcaption { margin-bottom: 1rem; font-size: .93rem; }
+.vf-step, .vf-pair > div, .vf-three > div {
+  display: block;
+  background: var(--box);
+  border: 1px solid var(--edge);
+  border-radius: 9px;
+  color: var(--ink);
+  padding: .8rem;
+  font-size: .96rem;
+  overflow-wrap: anywhere;
+}
+.vf > .vf-step { max-width: 440px; margin: auto; }
+.vf strong { display: block; margin-bottom: .18rem; font-size: 1.04rem; }
+.vf a { text-decoration: none; }
+.vf a strong, .vf a b { color: #126259; text-decoration: underline; text-underline-offset: .18em; }
+.vf a:hover, .vf a:focus-visible { box-shadow: 0 0 0 3px #5e91b7; }
+.vf .vf-data { --box: #ebf2ff; --edge: #8ba8d8; }
+.vf .vf-ai { --box: #f3edff; --edge: #ac93ce; }
+.vf .vf-warn { --box: #fff1df; --edge: #d89d57; }
+.vf .vf-data strong { color: #204e93; }
+.vf .vf-ai strong { color: #663b94; }
+.vf .vf-warn b { color: #864400; }
+.vf-pair, .vf-three { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .8rem; }
+.vf-three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.vf-merge {
+  position: relative;
+  height: 1.4rem;
+  margin: 0 25% 1.6rem;
+  border: solid var(--wire);
+  border-width: 0 2px 2px;
+  border-radius: 0 0 8px 8px;
+}
+.vf-merge::after { content: "↓"; position: absolute; left: 50%; transform: translateX(-50%); top: .9rem; color: var(--ink); font-size: 1.4rem; }
+.vf-down { color: #365976; font-size: .93rem; font-weight: 600; padding: .5rem 0; }
+.vf-down[aria-hidden] { font-size: 1.35rem; padding: .1rem 0; }
+.vf-choice {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: center;
+  gap: 2.25rem;
+  max-width: 620px;
+  margin: 0 auto;
+}
+.vf-diamond {
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-height: 108px;
+  width: min(100%, 240px);
+  justify-self: end;
+  font-weight: 600;
+  font-size: 1rem;
+  isolation: isolate;
+}
+.vf-diamond::before, .vf-diamond::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: #b67828;
+  clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%);
+}
+.vf-diamond::after { inset: 2px 3px; background: #fff3ce; }
+.vf-side { position: relative; text-align: left; }
+.vf-side::before { content: "→"; position: absolute; left: -2.1rem; top: 50%; transform: translateY(-50%); color: #365976; font-size: 1.5rem; }
+.vf-side b { display: block; margin-bottom: .2rem; }
+.vf-outcomes > div { background: var(--ink); border-color: var(--ink); color: white; }
+.vf-outcomes > div + div { background: #0b726a; border-color: #0b726a; }
+.vf-math { display: flex; align-items: center; justify-content: center; gap: .7rem; text-align: center; flex-wrap: wrap; padding: 1rem; border-radius: 10px; background: #e9f5f0; font-size: .9rem; }
+.vf-math strong { display: block; font-size: 1.14rem; }
+.vf-math span { color: var(--teal); font-size: 1.35rem; font-weight: bold; }
+.vf-code { background: var(--canvas); border-radius: 8px; padding: .85rem; overflow-wrap: anywhere; }
+.vf-code code { font-size: .83rem; }
+@media (max-width: 630px) {
+  .vf-pair, .vf-three, .vf-choice { grid-template-columns: 1fr; gap: .55rem; }
+  .vf-diamond { justify-self: center; width: min(100%, 226px); }
+  .vf-side { text-align: center; padding: .75rem; }
+  .vf-side b { display: inline; }
+  .vf-side::before { display: none; }
+  .vf-merge { margin: 0; height: 2.1rem; border: none; }
+  .vf-merge::after { top: 0; }
+  #visit-flow details > div { padding: .9rem .7rem; }
+  .vf-math { gap: .55rem; }
+}
+
 @media(max-width:760px){.topbar{padding:.75rem 1rem;flex-wrap:wrap;gap:.5rem}
 .topbar nav{flex-wrap:wrap}
 .topbar nav a{padding:.6rem .7rem}

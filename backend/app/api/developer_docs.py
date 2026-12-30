@@ -114,7 +114,9 @@ _TEMPLATE = Path(__file__).with_name("developer_docs.html").read_text(encoding="
 
 _GUIDE_SECTION_DIR = Path(__file__).with_name("developer_guide_sections")
 _GUIDE_SECTIONS = "".join((_GUIDE_SECTION_DIR / name).read_text(encoding="utf-8")
-                          for name in ('01-architecture-setup.html', '02-journeys-estimate.html', '03-data-insurance.html', '04-data-inspection.html', '05-debugging-infrastructure.html', '06-release.html'))
+                          for name in ('01-architecture-setup.html', '02-journeys-estimate.html',
+                                       '03-visit-flow.html', '03-data-insurance.html', '04-data-inspection.html',
+                                       '05-debugging-infrastructure.html', '06-release.html'))
 
 
 _GUIDE_STYLE = Path(__file__).with_name("developer_guide.css").read_text(encoding="utf-8")

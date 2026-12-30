@@ -1,0 +1,244 @@
+<section id="visit-flow" aria-labelledby="visit-flow-title" data-keywords="flowchart diagram insurance patient price cost collection payment agents Bedrock retry eligibility copay deductible coinsurance estimate advance deposit prebooking booked visit">
+<h2 id="visit-flow-title">What should the patient pay today?</h2>
+<p class="section-intro">ClinicForce checks the visit, asks the insurer what the plan covers, and works out a price. Then it decides how much the clinic can collect now.</p>
+<nav class="next-links" aria-label="Follow a payment question">
+  <a href="#visit-flow-agents">How the agents help</a>
+  <a href="#visit-flow-retry">What happens after an error?</a>
+  <a href="#visit-flow-price">How the math works</a>
+  <a href="#visit-flow-collect">What can the clinic collect?</a>
+</nav>
+<figure class="vf">
+  <figcaption>Start with the visit. Follow the arrows and choose a highlighted step for details.</figcaption>
+  <div class="vf-pair">
+    <a class="vf-step vf-ai" href="#visit-flow-agents"><strong>Before booking</strong>Use the reason for the visit to plan an exam or test.</a>
+    <a class="vf-step vf-data" href="#visit-flow-booked"><strong>Already booked</strong>Find the appointment, doctor and planned care in eClinicalWorks.</a>
+  </div>
+  <div class="vf-merge" aria-hidden="true"></div>
+  <div class="vf-choice">
+    <div class="vf-diamond">Pay without<br>insurance?</div>
+    <a href="#visit-flow-cash" class="vf-step vf-side"><b>Yes →</b> Look up the cash price. Check for payment restrictions.</a>
+  </div>
+  <div class="vf-down">No ↓</div>
+  <a href="#visit-flow-coverage" class="vf-step vf-data"><strong>Check the patient and plan</strong>Match the card, visit date and insurer’s reply.</a>
+  <div class="vf-down" aria-hidden="true">↓</div>
+  <div class="vf-choice">
+    <div class="vf-diamond">Covered on<br>this date?</div>
+    <a href="#visit-flow-retry" class="vf-step vf-side vf-warn"><b>No or unclear →</b> Check for another plan or fix a rejected request.</a>
+  </div>
+  <div class="vf-down">Yes ↓</div>
+  <a href="#visit-flow-price" class="vf-step"><strong>Estimate the patient’s share</strong>What does the plan charge for each service?</a>
+  <div class="vf-down" aria-hidden="true">↓</div>
+  <a href="#visit-flow-collect" class="vf-step"><strong>Check what the clinic can collect today</strong>Look for a copay, a payment restriction or an approved advance.</a>
+  <div class="vf-down" aria-hidden="true">↓</div>
+  <div class="vf-pair vf-outcomes">
+    <div><strong>Estimated share</strong>What the patient might owe for the visit.</div>
+    <div><strong>Due today</strong>What the clinic can ask for now. This can be less.</div>
+  </div>
+</figure>
+
+<details id="visit-flow-agents">
+  <summary>Before booking · Who checks the insurance?</summary>
+  <div>
+    <p>Staff or a signed-in patient describes the visit. The planner suggests an exam or tests. A doctor’s order can clarify which tests are needed. If the plan is still unclear, ClinicForce asks a question and can keep a separate coverage result.</p>
+    <figure class="vf">
+      <figcaption>Three Bedrock agents can help. The clinic’s calculator sets the dollar amounts.</figcaption>
+      <div class="vf-step vf-ai"><strong>1. Identity and coverage agent</strong>Who is covered, by which plan, on which day?</div>
+      <div class="vf-down">Active plan ↓</div>
+      <div class="vf-step vf-ai"><strong>2. Insurance researcher</strong>Find the benefits, prices and rules that apply to this visit.</div>
+      <div class="vf-down">Calculate the options ↓</div>
+      <div class="vf-step vf-ai"><strong>3. Billing reviewer</strong>Compare the supported amounts. Would one more check change what the clinic can collect?</div>
+      <div class="vf-pair vf-outcomes">
+        <div><strong>Yes ↺</strong>Ask the researcher for that source. Recalculate and review again.</div>
+        <div><strong>No ↓</strong>Choose a supported option or confirm the calculated result.</div>
+      </div>
+      <div class="vf-down" aria-hidden="true">↓</div>
+      <a class="vf-step" href="#visit-flow-collect">Apply the clinic’s payment rules</a>
+    </figure>
+    <p><strong>When a check gets stuck</strong> a fourth agent can look for a missing fact. It can send a verified correction back to the first agent or new price evidence to the researcher. If nothing changes, it names the missing fact. The backend can use its own rules if the model is unavailable.</p>
+    <p><strong>When the check takes longer</strong> the usual staff screen can show “still checking” after 20 seconds. The background job saves progress in PostgreSQL and reuses confirmed replies. A pending result has no payment amount yet. Only the account that started the check can read the job.</p>
+    <p>Staff can search authorized clinic records. The patient portal uses the signed-in profile and narrower tools. A secure card link or a confirmed answer can continue a check. A patient can also ask for a cash estimate.</p>
+    <p class="vf-code"><code>staff_flow/staff_prebooking.py</code> → <code>prebooking_runtime.py</code> → <code>prebooking_agent.py</code> → <code>staff_prebooking_financial_recovery.py</code> → <code>prebooking_scenario_decision.py</code>. See also <code>prebooking_stall.py</code>, <code>prebooking_jobs.py</code> and <code>patient_prebooking.py</code>.</p>
+  </div>
+</details>
+
+<details id="visit-flow-booked">
+  <summary>Already booked · New check, saved estimate or paid claim?</summary>
+  <div>
+    <figure class="vf">
+      <div class="vf-step vf-data">Find the patient and exact appointment in eClinicalWorks (eCW).</div>
+      <div class="vf-down" aria-hidden="true">↓</div>
+      <div class="vf-choice">
+        <div class="vf-diamond">Right person<br>and visit?</div>
+        <div class="vf-step vf-side vf-warn"><b>No →</b> Ask staff to confirm before checking the insurer.</div>
+      </div>
+      <div class="vf-down">Yes ↓</div>
+      <div class="vf-step">Check the date, location, doctor, card and planned care.</div>
+      <div class="vf-down" aria-hidden="true">↓</div>
+      <div class="vf-pair">
+        <div class="vf-step vf-data"><strong>Open a saved estimate</strong>Read the earlier reply. Check its match and recalculate using current prices.</div>
+        <div class="vf-step"><strong>Check the visit now</strong>Reuse matching evidence or ask the insurer for a new reply when needed.</div>
+      </div>
+    </figure>
+    <p>The booked check usually opens 31 days before the visit. A later staff hold can delay it. If the insurer rejects a future date, keep that reason. For example, a qualifying Blue Cross Texas office visit can show $0 today and need a recheck in the visit month.</p>
+    <p>PostgreSQL stores the case and saved versions. Private S3 storage holds the original card files and payer replies when available. ClinicForce checks the saved reply’s fingerprint before relying on protected evidence. A saved read can change the estimate when rates or rules change. The saved read itself sends no new eligibility request.</p>
+    <p>For a past visit, a separate financial check can match the claim and insurer’s payment record. Use a verified balance or payment when available. A planned visit price can still differ from the processed claim.</p>
+    <p class="vf-code"><code>commercial_flow/commercial_estimate_route.py</code> → <code>commercial_previsit_reuse.py</code> or <code>commercial_previsit_submit.py</code>. Saved reads use <code>commercial_previsit_routes.py</code> and <code>commercial_previsit_status.py</code>. See <code>insurance/store.py</code>, <code>core/object_store.py</code> and <code>commercial_financials.py</code>.</p>
+  </div>
+</details>
+
+<details id="visit-flow-coverage">
+  <summary>Coverage · What counts as proof?</summary>
+  <div>
+    <div class="vf-pair">
+      <div class="vf-step vf-data"><strong>Card and clinic records</strong>Find the insurer, member number and person who owns the plan.</div>
+      <div class="vf-step"><strong>Insurer’s answer</strong>Check the patient, plan, dates and services that the insurer actually covers.</div>
+    </div>
+    <p>A card can help find the right plan. ClinicForce uses Stedi to send a question (a 270) and read the answer (a 271). It checks whether the patient is the plan holder or a dependent. A correct name alone cannot prove coverage.</p>
+    <ul class="steps">
+      <li><strong>Active</strong> means the plan covers the person on the checked date. Check the specific service next. An office benefit may differ from a test benefit.</li>
+      <li><strong>Inactive</strong> applies to that policy. Staff can look for a replacement. A search result is a lead until a matching payer reply confirms it.</li>
+      <li><strong>Rejected or unknown</strong> means the check needs attention. A wrong member number, a missing provider registration or a timeout can stop the check.</li>
+    </ul>
+    <p>With more than one plan, check which pays first. Medicare Part A alone does not establish a secondary Part B office benefit. A matching second payer can change what the clinic collects.</p>
+    <p class="vf-code"><code>prebooking.py</code> → <code>prebooking_recovery.py</code> → <code>stedi_benefits/normalize.py</code>. See <code>stedi_discovery.py</code>, <code>commercial_cob_flow.py</code> and <code>prebooking_secondary.py</code>.</p>
+  </div>
+</details>
+
+<details id="visit-flow-retry">
+  <summary>Retry · How does Bedrock help fix a failed check?</summary>
+  <div>
+    <p>Bedrock picks the next check from a list the backend allows. The backend runs it, reports what it found and checks any proposed change against the records.</p>
+    <figure class="vf">
+      <div class="vf-step vf-warn"><strong>The insurer did not give a usable answer</strong>Read the error and check what was sent.</div>
+      <div class="vf-down" aria-hidden="true">↓</div>
+      <div class="vf-choice">
+        <div class="vf-diamond">Did it<br>go through?</div>
+        <div class="vf-step vf-side vf-warn"><b>Unsure →</b> Look for the reply. If still unsure, stop and check Stedi activity.</div>
+      </div>
+      <div class="vf-down">Known result ↓</div>
+      <div class="vf-choice">
+        <div class="vf-diamond">Is there a<br>matching reply?</div>
+        <div class="vf-step vf-side"><b>Yes →</b> Reuse it. Review conflicting replies before continuing.</div>
+      </div>
+      <div class="vf-down">No usable reply ↓</div>
+      <div class="vf-pair">
+        <div class="vf-step"><strong>Temporary problem</strong>Retry the same details only when the rules allow it.</div>
+        <div class="vf-step vf-ai"><strong>Wrong or missing detail</strong>Look for proof in the card, chart, insurer’s reply or earlier checks.</div>
+      </div>
+      <div class="vf-down">For a correction ↓</div>
+      <div class="vf-choice">
+        <div class="vf-diamond">Verified<br>change?</div>
+        <div class="vf-step vf-side vf-warn"><b>No →</b> Ask for the missing fact or hold the decision.</div>
+      </div>
+      <div class="vf-down">Yes ↓</div>
+      <div class="vf-step"><strong>Check the corrected request against history</strong>Use an existing answer or send the corrected request once when allowed.</div>
+      <div class="vf-down" aria-hidden="true">↓</div>
+      <div class="vf-step"><strong>Did the reply confirm the change?</strong>Use the verified result. Otherwise try a different allowed source or stop.</div>
+    </figure>
+    <h3>What can change?</h3>
+    <ul class="steps">
+      <li><strong>Member number</strong> A staff check can investigate a one-character error. It needs one verified earlier match for the same staff member, clinic, payer, patient and visit date, plus the original provider-bound request and reply. The agent cannot guess a digit.</li>
+      <li><strong>Birth date</strong> An earlier record may suggest the month and day were swapped. Ask for confirmation before trying again.</li>
+      <li><strong>Plan holder or dependent</strong> Compare the returned people and plan identifiers. A verified correction can change who is listed as the subscriber. The second reply must confirm the corrected details.</li>
+      <li><strong>Visit date</strong> If an earlier request omitted the date and the reply gives the wrong day, the recovery agent can check for a dated request. An existing dated inquiry blocks a duplicate. A mismatch on an already dated request stays visible.</li>
+      <li><strong>Provider or payer</strong> Verify the route, clinic provider number and enrollment. Use the right billing or treating provider. A provider access error can need administrator action.</li>
+    </ul>
+    <p>A temporary pre-booking connection failure can allow one retry of the same inquiry. A missing benefit can justify a different question about a specific service. A failed correction does not start an endless loop. The backend tracks attempts, results and time left.</p>
+    <p>Booked visits use the same evidence checks for payer corrections. The booked route can correct the outgoing request when the returned information matches the patient and policy. This does not edit the eCW chart.</p>
+    <p class="vf-code"><code>prebooking_rejections.py</code> → <code>prebooking_recovery.py</code> → <code>prebooking_agent.py</code>. See <code>prebooking_member_correction.py</code>, <code>prebooking_identity_correction.py</code>, <code>prebooking_stall.py</code>, <code>prebooking_transactions.py</code>, <code>prebooking_transaction_lookup.py</code>, <code>stedi_correction.py</code> and <code>commercial_previsit_correction.py</code>.</p>
+  </div>
+</details>
+<details id="visit-flow-price">
+  <summary>Price · How much might the patient owe?</summary>
+  <div>
+    <figure class="vf">
+      <div class="vf-step vf-data"><strong>Find the plan’s price for the service</strong>Match the doctor, location, plan, date, service and number of units.</div>
+      <div class="vf-down" aria-hidden="true">↓</div>
+      <div class="vf-choice">
+        <div class="vf-diamond">Price and<br>terms known?</div>
+        <a class="vf-step vf-side vf-warn" href="#visit-flow-collect"><b>No →</b> Leave the total open. Check for a separate copay.</a>
+      </div>
+      <div class="vf-down">Yes ↓</div>
+      <div class="vf-step"><strong>Check the remaining spending limit</strong>For a covered service, a verified $0 remaining limit can make the share $0.</div>
+      <div class="vf-down">Otherwise ↓</div>
+      <div class="vf-step"><strong>Apply the deductible if it applies</strong>Use the smaller of the remaining deductible and the allowed price.</div>
+      <div class="vf-down">What does the plan charge? ↓</div>
+      <div class="vf-three">
+        <div><strong>Copay</strong>A fixed fee</div>
+        <div><strong>Coinsurance</strong>A percentage of the price left after the deductible</div>
+        <div><strong>Both</strong>Use both only if the plan says so</div>
+      </div>
+      <div class="vf-down" aria-hidden="true">↓</div>
+      <div class="vf-step"><strong>Add the applicable amounts</strong>Check the allowed price and any applicable limit. Count a shared visit fee once.</div>
+    </figure>
+    <h3>Example · One test with no copay</h3>
+    <div class="vf-math">
+      <div><strong>$200</strong>Allowed price</div><span>−</span><div><strong>$50</strong>Deductible</div><span>=</span><div><strong>$150</strong>Left</div><span>→</span><div><strong>20% of $150</strong>$30 coinsurance</div>
+    </div>
+    <p><strong>Estimated share</strong> $50 + $30 = <strong>$80</strong>. If the clinic waits for the claim, the patient pays <strong>$0 today</strong>.</p>
+    <p>For a full estimate, match the payer’s benefit to a clinic contract, payer fee schedule, Medicare fee or supported out-of-network amount. Track remaining limits across services. If the doctor has several possible exam levels, show a range or a common copay. Do not add up alternative exams.</p>
+    <p>ClinicForce reads contracts and fee files from the Clinical Library. It can also check published plan rules, provider specialties, official Medicare information, prior claims and public prices. These sources can explain a rule or provide a reference price. A public document cannot tell us what one patient has already spent.</p>
+    <p class="vf-code"><code>commercial_previsit_pricing.py</code> → <code>pricing/visit.py</code> → <code>commercial.py</code>. See <code>library_pricing.py</code>, <code>payer_fees.py</code>, <code>medicare_fees.py</code> and <code>prebooking_public_rates.py</code>.</p>
+  </div>
+</details>
+
+<details id="visit-flow-collect">
+  <summary>Payment today · When can the clinic collect?</summary>
+  <div>
+    <figure class="vf">
+      <figcaption>Check the plan’s restrictions before taking money. Each answer depends on the patient, plan and visit.</figcaption>
+      <div class="vf-choice">
+        <div class="vf-diamond">Still<br>checking?</div>
+        <div class="vf-step vf-side vf-warn"><b>Yes →</b> Amount unknown. Wait for the result.</div>
+      </div>
+      <div class="vf-down">No ↓</div>
+      <div class="vf-choice">
+        <div class="vf-diamond">Payment<br>blocked?</div>
+        <div class="vf-step vf-side"><b>Yes →</b> Protect the patient or hold payment. Explain why.</div>
+      </div>
+      <div class="vf-down">No ↓</div>
+      <div class="vf-choice">
+        <div class="vf-diamond">Verified<br>copay?</div>
+        <div class="vf-step vf-side"><b>Yes →</b> Collect the allowed copay once, even if the full price is open.</div>
+      </div>
+      <div class="vf-down">No ↓</div>
+      <div class="vf-choice">
+        <div class="vf-diamond">Amount<br>supported?</div>
+        <div class="vf-step vf-side"><b>Yes →</b> Use the approved share or refundable advance.</div>
+      </div>
+      <div class="vf-down">No ↓</div>
+      <div class="vf-pair vf-outcomes">
+        <div><strong>$0 today</strong>A rule says to wait for the claim. A balance may come later.</div>
+        <div><strong>Unknown</strong>A missing or conflicting fact needs review before a number can be given.</div>
+      </div>
+    </figure>
+    <h3>Three different results</h3>
+    <ul class="steps">
+      <li><strong>Zero share</strong> The applicable benefits and price support a $0 estimate. A zero remaining individual spending limit can do this. A family limit alone may need more checking.</li>
+      <li><strong>Zero today</strong> The clinic may wait for a claim, hold payment for an unclear service or protect the patient from a charge. This does not settle the final balance.</li>
+      <li><strong>No number yet</strong> A running request or unresolved conflict can leave the amount blank. A failed check does not prove the patient has no insurance.</li>
+    </ul>
+    <h3>What can change the answer?</h3>
+    <ul class="steps">
+      <li><strong>One copay for the visit</strong> For a qualifying booked visit, a matching positive copay and positive remaining balance can support the full copay once even with a missing fee. For the clinic’s visit-copay rule, a smaller positive balance or an earlier payment does not reduce that fixed amount. Medicare limits can differ.</li>
+      <li><strong>Missing limit</strong> Pre-booking checks matching earlier replies for the balance. For a qualifying office visit, a truly omitted balance can allow a refundable copay under strict conditions. A zero or conflicting balance follows a different path.</li>
+      <li><strong>Several services</strong> A shared diagnostic copay can cover nerve tests once. A separate office copay can be supported while testing is still open. An injection needs its own benefit. A qualifying Blue Cross Texas Botox visit can use the professional injection copay as a refundable advance.</li>
+      <li><strong>Referral or approval</strong> A referral required only to schedule can leave a verified office copay payable. A denial, expired approval or condition on the benefit can block collection. Check the booking decision separately.</li>
+      <li><strong>Medicare protections</strong> Qualified Medicare Beneficiary (QMB) protection blocks Medicare cost-sharing collection. Check current evidence from Medicare, Medicaid, the plan or an applicable claim. An incorrect Medicare Advantage visit date can still trigger a separate protection check. It cannot confirm the visit price.</li>
+      <li><strong>More than one policy</strong> Verify payer order. Secondary Medicare Part B can require waiting for both claims. A supported copay or a specifically approved advance can be allowed in other cases. Keep the remaining balance open.</li>
+      <li><strong>Refundable advances</strong> Check the exact plan, service, price and clinic permission. Use a supported minimum when the full amount is uncertain. Subtract applicable recorded payments. Reconcile after the claim and refund any excess. A fee alone cannot justify a deposit when the agreement requires verified patient cost sharing.</li>
+    </ul>
+    <p class="vf-code"><code>collection_guidance.py</code> → <code>collection/visit_copay.py</code>, <code>collection/office_copay.py</code> and <code>arrival_zero_default.py</code> → <code>encounter_summary.py</code>. Pre-booking uses <code>prebooking_copay.py</code>, <code>prebooking_collection.py</code>, <code>prebooking_protection_recovery.py</code> and <code>prebooking_cash.py</code>.</p>
+  </div>
+</details>
+
+<details id="visit-flow-cash">
+  <summary>Cash · When does the clinic use its own prices?</summary>
+  <div>
+    <p>A patient can choose self-pay. A booked visit can also use a clear billing instruction or a completed eCW search with no policy, payer or candidate. A failed search is different. Some visits can switch to cash after recovery finishes. Keep an explicit insurance choice, conflicting evidence and applicable payer exceptions in view.</p>
+    <p>Use the clinic’s approved schedule for the visit date. Check all services and apply documented payments. If a price is missing, a booked cash quote can stay blank. Pre-booking can defer collection. A cash option alone does not say the patient lacks insurance.</p>
+    <p class="vf-code"><code>ecw_billing.py</code> → <code>commercial_saved_cash.py</code> → <code>practice_prices.py</code> → <code>collection/cash.py</code>. See <code>prebooking_cash.py</code> for prospective visits.</p>
+  </div>
+</details>
+<div class="next-links"><a href="#worked-example">Follow one visit</a><a href="#pipelines">See the plan-specific rules</a><a href="#code-atlas">Find the backend files</a></div>
+</section>
