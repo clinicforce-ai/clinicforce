@@ -97,6 +97,10 @@ export function remainingEstimateFacts(result: PrebookingEstimate) {
     ['office_copay', 'independent_component'].includes(result.collection.basis) &&
     (result.collection.amount_cents ?? 0) > 0
   const officeRule = result.collection.office_copay_rule
+  const categoryLimits = result.lines.filter(
+    (line) => line.benefits.accumulator_evidence?.category_oop?.[result.network_status],
+  )
+  const categoryCodes = categoryLimits.map((line) => line.code).join(', ')
   const facts: Record<string, { label: string; detail: string }> = {
     clinic_rate: {
       label: 'Plan fee unmatched',
@@ -124,12 +128,16 @@ export function remainingEstimateFacts(result: PrebookingEstimate) {
       detail:
         officeRule === 'shared_deductible_unknown'
           ? 'The payer waived the testing deductible but did not specify whether it applies to the office evaluation.'
-          : 'The applicable remaining deductible or whether it applies to the selected service is missing.',
+          : categoryCodes &&
+              categoryLimits.every((line) => line.benefits.deductible_remaining_cents == null)
+            ? `Stedi returned no remaining deductible for CPT ${categoryCodes}. The payer must establish whether it applies.`
+            : 'The applicable remaining deductible or whether it applies to the selected service is missing.',
     },
     out_of_pocket: {
-      label: 'Remaining limit unresolved',
-      detail:
-        'The applicable individual or family remaining out-of-pocket balance is missing or conflicting.',
+      label: categoryCodes ? 'Category limit applicability' : 'Remaining limit unresolved',
+      detail: categoryCodes
+        ? `Stedi reported category limits. The payer did not specify whether they apply to CPT ${categoryCodes}.`
+        : 'The applicable individual or family remaining out-of-pocket balance is missing or conflicting.',
     },
     billing_protection: {
       label: 'Billing protection unresolved',

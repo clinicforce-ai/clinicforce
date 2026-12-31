@@ -135,6 +135,23 @@ function benefitRows(
       { label: 'Family out-of-pocket remaining', value: benefitMoney(familyOop.remaining_cents) },
     )
   }
+  const category = terms.accumulator_evidence?.category_oop?.[network]
+  if (category) {
+    const balances = [
+      category.individual?.remaining_cents != null
+        ? `Individual ${benefitMoney(category.individual.remaining_cents)}`
+        : null,
+      category.family?.remaining_cents != null
+        ? `Family ${benefitMoney(category.family.remaining_cents)}`
+        : null,
+    ].filter(Boolean)
+    if (balances.length) {
+      rows.push({
+        label: 'Category out-of-pocket remaining',
+        value: `${balances.join(' · ')}. Procedure applicability unconfirmed.`,
+      })
+    }
+  }
   if (terms.separate_copay_limit) {
     rows.push({
       label: 'Individual copay limit remaining',

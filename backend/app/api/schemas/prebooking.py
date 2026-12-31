@@ -272,7 +272,7 @@ class PrebookingEstimateTerms(Model):
     authorization_signal: str | None
     referral_signal: str | None
     resolved_service_type: str | None
-    accumulator_evidence: dict | None = Field(default=None, description="Reported individual and family accumulators by benefit tier, including amounts, source paths and conflicts.")
+    accumulator_evidence: dict | None = Field(default=None, description="Reported individual and family accumulators by benefit tier, including amounts, source paths and conflicts. category_oop is contextual evidence only, separate from the applicable procedure limits.")
     service_coverage_confirmed: bool | None = Field(default=None, description="Whether applicable evidence establishes coverage for the selected provider tier and service.")
     service_noncovered_public: bool | None = Field(default=None, description="A date- and product-bound official plan document explicitly excludes the selected routine out-of-network service.")
     prospective_public_plan_rule: dict | None = Field(default=None, description="Bound official benefit rule and document provenance, including URL and checksum.")
