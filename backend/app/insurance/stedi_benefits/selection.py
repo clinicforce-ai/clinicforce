@@ -9,7 +9,7 @@ from app.insurance.stedi_benefits.fields import (
     _benefit_notes, _dates_apply, _network_indicator, _procedure,
     _provider_participation, _stedi_entries, coverage_kind, plan_details,
 )
-from app.insurance.cpt_rules import EMG_ADD_ONS, NCS_CODES, STANDALONE_EMG_CODES
+from app.insurance.cpt_rules import EEG_DESCRIPTIONS, EMG_ADD_ONS, NCS_CODES, STANDALONE_EMG_CODES
 from app.insurance.provider_specialty import office_role
 from app.insurance.stedi_payers import original_medicare_271
 from app.insurance.stedi_benefits.diagnosis import applicability
@@ -84,6 +84,20 @@ def _specialist_office_copays(rows: list[dict]) -> list[dict]:
     return [row for row in rows if not (labeled(row, r'(?:PHYSICIAN )?OFFICE VISIT') and scope(row) in specialist)]
 
 
+def _matches_shared_category(row: dict, eeg: bool) -> bool:
+    """STC 98 alone cannot establish EEG terms or transfer EEG terms to an office visit."""
+    if _procedure(row) or '98' not in (row.get('serviceTypeCodes') or []):
+        return True
+    notes = _benefit_notes([row.get('messages'), row.get('additionalInformation')])
+    labelled = any(re.search(r'\b(?:EEG|electroencephal\w*)\b', note, re.I) for note in notes)
+    if not eeg:
+        return not labelled
+    if row.get('code') not in {'1', 'A', 'B', 'C', 'G'}:
+        return True
+    return labelled and not any(re.search(r'\b(?:office|specialist|primary care) visit\b', note, re.I)
+                               for note in notes)
+
+
 def select_benefit_rows(payload: dict[str, Any], service_type_code: str,
                         provider_network_verified: bool, *, provider_out_of_network_verified: bool = False,
                         procedure_code: str | None,
@@ -106,6 +120,9 @@ def select_benefit_rows(payload: dict[str, Any], service_type_code: str,
         # Office and telehealth terms can share STC 98 but are different benefits.
         entries = [row for row in entries if not row.get('placesOfService') or
                    any(str(pos.get('code') or '') == place_of_service for pos in row['placesOfService'] if isinstance(pos, dict))]
+    office = office_visit or procedure_code in {str(n) for n in (*range(99202, 99206), *range(99212, 99216))}
+    if procedure_code in EEG_DESCRIPTIONS or office:
+        entries = [row for row in entries if _matches_shared_category(row, procedure_code in EEG_DESCRIPTIONS)]
     diagnostic = procedure_code in NCS_CODES | EMG_ADD_ONS | STANDALONE_EMG_CODES
     if diagnostic:
         # An office-only plan accumulator does not establish diagnostic terms.
@@ -132,7 +149,6 @@ def select_benefit_rows(payload: dict[str, Any], service_type_code: str,
         if diagnostic_rows:
             service_type_code = '98'
             entries = [row for row in entries if '98' not in (row.get('serviceTypeCodes') or []) or row in diagnostic_rows]
-    office = office_visit or procedure_code in {str(n) for n in (*range(99202, 99206), *range(99212, 99216))}
     if office:
         # Part A hospital coverage cannot establish another payer or cost share for a physician office visit.
         entries = [row for row in entries if row.get('insuranceType') != 'MEDICARE_PART_A']

@@ -1,4 +1,4 @@
-import type { PrebookingPlan } from '../../services/api/prebooking-eligibility'
+import type { PrebookingEstimate, PrebookingPlan } from '../../services/api/prebooking-eligibility'
 import { NerveStudyRuler } from '../commercial-estimate/NerveStudyRuler'
 import { ServiceQuantityStepper } from '../commercial-estimate/ServiceQuantityStepper'
 import { clinicalName, nerveCodeForStudyCount } from '../commercial-estimate/service-code'
@@ -10,6 +10,7 @@ type Props = {
   plan: PrebookingPlan
   selected: Record<string, number>
   busy: boolean
+  planning: boolean
   studyCountOverride: number | null
   onToggle: (code: string, group?: PrebookingPlan['groups'][number]) => void
   onUnits: (code: string, units: number) => void
@@ -22,6 +23,7 @@ export default function StaffPrebookingPlan({
   plan,
   selected,
   busy,
+  planning,
   studyCountOverride,
   onToggle,
   onUnits,
@@ -93,7 +95,7 @@ export default function StaffPrebookingPlan({
               <span>Office visit CPT for this estimate</span>
               <select
                 value={baseline.code}
-                disabled={busy}
+                disabled={planning}
                 onChange={(event) => onToggle(event.target.value, officeGroup)}
               >
                 {officeGroup.codes.map((candidate) => (
@@ -131,7 +133,7 @@ export default function StaffPrebookingPlan({
                       nerveCode ? { code: nerveCode.code, source: 'pre-booking plan' } : undefined
                     }
                     studyCount={studyCount}
-                    busy={busy}
+                    busy={planning}
                     onCountChange={onStudyCount}
                     helpText="Adjust the count if known. The estimate updates automatically. Change the visit reason if nerve testing is no longer planned."
                   />
@@ -148,7 +150,7 @@ export default function StaffPrebookingPlan({
                       <input
                         type="checkbox"
                         checked={candidate.code in selected}
-                        disabled={busy}
+                        disabled={planning}
                         onChange={() => onToggle(candidate.code, group)}
                       />
                       <span>
@@ -165,7 +167,7 @@ export default function StaffPrebookingPlan({
                         <ServiceQuantityStepper
                           code={candidate.code}
                           units={selected[candidate.code]}
-                          busy={busy}
+                          busy={planning}
                           maximum={candidate.code.startsWith('J') ? 10000 : 4}
                           label={
                             /^9588[5-7]$/.test(candidate.code)
@@ -193,10 +195,48 @@ export default function StaffPrebookingPlan({
         </div>
       )}
       {isProvisionalPlan(plan) && !diagnosticScenario && Object.keys(selected).length > 0 && (
-        <button type="button" disabled={busy} onClick={onConfirm}>
+        <button type="button" disabled={planning} onClick={onConfirm}>
           Confirm selected procedures and quantities
         </button>
       )}
     </section>
+  )
+}
+
+export function PrebookingSubmit({
+  busy,
+  queued,
+  result,
+}: {
+  busy: 'planning' | 'checking' | null
+  queued: boolean
+  result: PrebookingEstimate | null
+}) {
+  const pending = Boolean(result?.recovery_pending)
+  const mismatch = result?.recovery_reason === 'birth_date_mismatch'
+  const checking = Boolean(busy) || pending
+  return (
+    <>
+      {checking && queued && (
+        <p role="status" className="staff-small">
+          Your changes are queued. ClinicForce will update the estimate after the current check.
+        </p>
+      )}
+      <button className="staff-primary prebooking-submit" disabled={checking || mismatch}>
+        {busy === 'planning'
+          ? 'Finding visit services…'
+          : busy === 'checking'
+            ? 'Checking with insurer…'
+            : pending
+              ? 'Estimate in progress…'
+              : queued
+                ? 'Updating estimate…'
+                : mismatch
+                  ? 'Confirm date of birth below'
+                  : result
+                    ? 'Update estimate'
+                    : 'Check insurance and estimate visit'}
+      </button>
+    </>
   )
 }

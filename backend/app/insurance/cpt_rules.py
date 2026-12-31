@@ -141,8 +141,16 @@ def documented_ncs_code(reason: str) -> str | None:
 
 # Versioned clinical planning metadata. This classifies services; it never
 # supplies a payer benefit, covered status, allowance, or billable quantity.
-SERVICE_CATALOGUE_VERSION = 5
+SERVICE_CATALOGUE_VERSION = 6
+EEG_DESCRIPTIONS = {
+    '95724': 'Long-term video EEG · over 60 through 84 hours · professional interpretation',
+    '95812': 'Extended EEG · 41–60 minutes',
+    '95816': 'Routine EEG · awake and drowsy',
+}
 SERVICE_FAMILIES = {
+    'eeg': {'codes': set(EEG_DESCRIPTIONS), 'group': 'other', 'role': 'diagnostic_test',
+            'service_type': '98', 'exact_cpt_only': True, 'benefit_service_types': ('98',),
+            'candidate_descriptions': EEG_DESCRIPTIONS},
     'office_consultation': {'codes': {str(n) for n in (*range(99202, 99206), *range(99212, 99216))},
                             'group': 'visit', 'role': 'consultation', 'service_type': '98'},
     'nerve_conduction': {'codes': NCS_CODES, 'group': 'nerve', 'role': 'diagnostic_test', 'service_type': '73'},

@@ -215,3 +215,42 @@ def test_date_correction_requires_missing_date_and_complete_history(execution, m
         trial_coverage="needs_review", stopped="no_available_tools"))
     assert dates == [day] * expected
     assert bool(result) == bool(expected)
+
+
+def test_partial_office_collection_keeps_researching_diagnostic_approvals(execution, monkeypatch):
+    from types import SimpleNamespace
+    from app.insurance import prebooking_clinical_evidence, prebooking_saved_financials
+    from testing.test_prebooking_financial_agent import DAY, NPI, PAYER, PERSON, payer_response
+
+    parent, calls = execution
+    lines = [{"id": "office", "code": "99204", "units": 1}, {"id": "test", "code": "95816", "units": 1}]
+    current = {"collection": {"basis": "independent_component", "decision": "partial", "amount_cents": 4000},
+               "_pricing_scope": {"priced_rows": {line["id"]: {"benefits": {"active": True}} for line in lines}},
+               "network_status": "in_network", "lines": lines}
+
+    def review(*args):
+        assert args[5] == lines
+        return {"lines": {}}
+
+    async def orders(policy, details, selected, day):
+        assert selected == lines[1:]
+        return [{"code": "95816"}]
+
+    async def policy(*args):
+        return stall.Finding({"status": "policy_reviewed"})
+
+    monkeypatch.setattr(prebooking_saved_financials, "review", review)
+    monkeypatch.setattr(prebooking_clinical_evidence, "visit_referrals", orders)
+    monkeypatch.setattr(stall, "policy_read", policy)
+
+    def run(gaps):
+        return asyncio.run(stall.financial(current, payer_response("30"), None, "primary", PAYER,
+            {"npi": NPI}, {"place_of_service": "11"}, PERSON, DAY, DAY, lines, {"source": "synthetic"}, [],
+            gaps, SimpleNamespace(attempts={"read_historical_claim_evidence": 1}), None, False))
+
+    assert run(set()) is None and not calls
+    assert run({"clinic_rate", "cost_sharing"}) is None
+    assert (stall.ROLE, "check_visit_approval") in calls
+    assert (stall.ROLE, "review_applicable_policy") in calls
+    assert {"source": "check_visit_approval", "outcome": "order_without_approval"} in parent.stall_history["financial"]["actions"]
+    assert current["collection"]["amount_cents"] == 4000

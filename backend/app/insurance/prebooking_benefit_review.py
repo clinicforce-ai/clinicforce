@@ -63,11 +63,23 @@ def annual_limit_disclosure(issue: str, terms: dict) -> str:
     return f"{explanation} Confirmed {tier} remaining {_money(terms['oop_remaining_cents'])} supports the office copay."
 
 
+def _display_issue(issue: str) -> str:
+    if issue.startswith("Please enter rate for CPT "):
+        return issue.replace("Please enter rate for CPT ", "No fee found for CPT ").replace(" from the ", " in the ")
+    return issue
+
+
 def display_line_issues(row: dict, collection: dict) -> list[str]:
     """Preserve the specific annual-limit evidence without a redundant verification request."""
     material = material_line_issues(row, collection)
-    return [issue if issue in material else annual_limit_disclosure(issue, row.get("benefits") or {})
-            for issue in row.get("issues") or []]
+    issues = [issue if issue in material else annual_limit_disclosure(issue, row.get("benefits") or {})
+              for issue in row.get("issues") or []]
+    if (collection.get("basis") == "independent_component" and collection.get("amount_cents")
+            and (row.get("benefits") or {}).get("copay_cents") == collection["amount_cents"]):
+        from app.insurance import cpt_rules
+        if cpt_rules.service_definition(row.get("code"))["group"] == "visit":
+            issues = [issue for issue in issues if issue != "Resolve the preceding service before allocating the remaining visit balances."]
+    return [_display_issue(issue) for issue in issues]
 
 
 def prospective_pricing_issues(issues: list[str], payload: dict, payer: dict, benefits: dict, comparison: dict) -> list[str]:
@@ -88,6 +100,7 @@ def prospective_pricing_issues(issues: list[str], payload: dict, payer: dict, be
 
 def display_estimate_issues(issues: list[str], gaps: list[str]) -> list[str]:
     """A missing clinic allowance is not an insufficient payer-benefits finding."""
+    issues = [_display_issue(issue) for issue in issues]
     if set(gaps) == {"clinic_rate"}:
         return [issue for issue in issues if issue not in {
             "The insurer did not return enough applicable benefit terms to calculate the patient share.",

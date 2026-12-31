@@ -293,13 +293,26 @@ async def financial(current, evidence, client, practice, payer, provider, contex
                                prebooking_clinical_evidence, payer_allowance)
     if not current or current.get("qmb_protected") or current.get("cost_share_protected"):
         return None
-    if prebooking_benefit_review.supported_collection(current) or prebooking_benefit_review.public_noncoverage(current):
+    if prebooking_benefit_review.public_noncoverage(current):
+        return None
+    supported = prebooking_benefit_review.supported_collection(current)
+    collection = current.get("collection") or {}
+    if supported and (collection.get("basis") != "independent_component" or not gaps):
         return None
     if not provider.get("npi") or not context or not prebooking.matches_identity(evidence, details):
         return None
     scope = current.get("_pricing_scope") or {}
     benefits = scope.get("benefits") or {}
     terms = [row.get("benefits") or {} for row in (scope.get("priced_rows") or {}).values()]
+    visit_lines = lines
+    if supported:
+        # The office copay is settled. Research the remaining services without
+        # reopening this decision or retrying an equivalent payer request.
+        from app.insurance import prebooking_booking, prebooking_payer_call
+        lines = prebooking_payer_call._unresolved_services(current, lines)
+        checks = prebooking_booking._service_checks(lines, scope, current.get("network_status"))
+        if any("referral" in check or "authorization" in check for check in checks):
+            gaps = set(gaps) | {"payer_requirements"}
     dependencies = sorted(gaps) or ["calculation_evidence"]
     if "payer_requirements" in gaps:
         dependencies = [key for key in ("referral", "authorization")
@@ -345,16 +358,22 @@ async def financial(current, evidence, client, practice, payer, provider, contex
         async def approval():
             policy = await chart_policy()
             review = await run_in_threadpool(prebooking_saved_financials.review, practice, details, context,
-                payer["stediId"], day, lines, (scope.get("comparison") or {}).get("binding"),
+                payer["stediId"], day, visit_lines, (scope.get("comparison") or {}).get("binding"),
                 payer_allowance.product_binding(benefits.get("plan_details") or {}))
-            approvals = review.get("lines") or {}
+            approvals = {line["id"]: (review.get("lines") or {}).get(line["id"]) or {} for line in lines
+                         if line.get("id") in (review.get("lines") or {})}
             orders = await prebooking_clinical_evidence.visit_referrals(policy, details, lines, day)
             status = "order_without_approval" if orders else "approval_not_found"
             if not policy.get("source"):
                 status = "chart_policy_unavailable"
             if any(row.get("referral") or row.get("authorization") for row in approvals.values()):
                 status = "saved_approval_checked"
-            return Finding({"status": status, "dated_orders": len(orders), "saved_visit_scopes": len(approvals)})
+            summary = {"status": status, "dated_orders": len(orders), "saved_visit_scopes": len(approvals)}
+            prior = (scope.get("review") or {}).get("lines") or {}
+            if any(row.get(kind) and row[kind] != (prior.get(key) or {}).get(kind)
+                   for key, row in approvals.items() for kind in ("referral", "authorization")):
+                return Finding({**summary, "status": "new_visit_requirement_evidence"}, lambda: recalculate(evidence))
+            return Finding(summary)
         tools["check_visit_approval"] = approval
     if not portal and gaps & {"deductible", "cost_sharing", "billing_protection", "payer_allowance", "clinic_rate"}:
         async def claims():
@@ -375,7 +394,9 @@ async def financial(current, evidence, client, practice, payer, provider, contex
     tools["review_applicable_policy"] = lambda: policy_read(practice, payer, evidence, day, gaps, current.get("network_status"))
     return await investigate("financial", {"blocker": dependencies, "attempts": recovery.attempts,
         "service_terms": prebooking_evidence.pricing_facts(current), "network": current.get("network_status"),
-        "prior_decision": (current.get("collection") or {}).get("basis")}, tools, dependencies)
+        "prior_decision": collection.get("basis"),
+        "supported_arrival_cents": collection.get("amount_cents") if supported else None,
+        "remaining_services": [line["code"] for line in lines]}, tools, dependencies)
 
 
 async def check_terminal(response, value, staff):

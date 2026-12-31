@@ -44,13 +44,24 @@ def build(reason: str, visit_type: str, suggestions: dict, policy: dict | None =
                 continue
             if cpt_rules.service_definition(code)["group"] == "visit":
                 continue  # The planning visit has one explicit baseline, not an unchosen E/M family.
+            if code == "95724" and code not in explicit_codes and code not in scenario_codes:
+                continue  # A routine EEG suggestion cannot imply multi-day video interpretation.
             seen.add(code)
-            codes.append({"code": code, "label": str(candidate.get("description") or group.get("label") or "Possible service")[:160],
-                          "reason": str(candidate.get("reason") or "Possible planned service")[:500],
+            eeg = cpt_rules.EEG_DESCRIPTIONS.get(code)
+            codes.append({"code": code, "label": eeg or str(candidate.get("description") or group.get("label") or "Possible service")[:160],
+                          "reason": "EEG planning option" if eeg else str(candidate.get("reason") or "Possible planned service")[:500],
                           "role": "drug" if code.startswith("J") else cpt_rules.service_definition(code)["role"],
                           "service_type": visit_estimate.service_type(code, {}),
                           "selected_by_default": code in default_codes,
                           "default_units": scenario_codes.get(code, 1)})
+        if group.get("codes") and not codes and all(
+                isinstance(item, dict) and item.get("code") in cpt_rules.EEG_DESCRIPTIONS
+                for item in group["codes"]):
+            continue
+        if codes and all(item["code"] in cpt_rules.EEG_DESCRIPTIONS for item in codes):
+            groups.append({"label": "EEG testing", "description": "Select the planned EEG if known.",
+                           "selection_mode": "single", "codes": codes})
+            continue
         if codes or group.get("description") or group.get("codes"):
             groups.append({"label": str(group.get("label") or "Possible services")[:120],
                            "description": str(group.get("description") or (
@@ -95,7 +106,7 @@ def build(reason: str, visit_type: str, suggestions: dict, policy: dict | None =
         other_explicit = explicit_procedures - seen - cpt_rules.NCS_CODES - cpt_rules.EMG_ADD_ONS
         for code in sorted(other_explicit):
             groups.append({"label": f"Planned procedure · {code}", "description": "Explicitly requested procedure.",
-                           "selection_mode": "single", "codes": [{"code": code, "label": f"CPT {code}",
+                           "selection_mode": "single", "codes": [{"code": code, "label": cpt_rules.EEG_DESCRIPTIONS.get(code, f"CPT {code}"),
                            "reason": "Explicit CPT in the visit reason.", "role": cpt_rules.service_definition(code)["role"],
                            "service_type": visit_estimate.service_type(code, {}), "selected_by_default": True,
                            "default_units": 1}]})
