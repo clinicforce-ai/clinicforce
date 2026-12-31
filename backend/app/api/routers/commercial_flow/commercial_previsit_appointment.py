@@ -44,6 +44,12 @@ async def load_previsit_appointment(session: dict, value, request, review_servic
         _api.collection_event('previsit_failed', practice_id=session['practice_id'], intake_id=(session.get('intake') or {}).get('id'),
                          stage='appointment', reason_code='appointment_mismatch')
         raise _api.HTTPException(409, "The selected upcoming eClinicalWorks appointment could not be verified.")
+    recheck = session.get('date_window_recheck')
+    if recheck and (inputs['service_date'] != recheck['service_date']
+                    or str(source.get('appointment_status') or '').casefold() in {'finished', 'completed'}):
+        if card_task:
+            card_task.cancel()
+        raise _api.HTTPException(409, 'The visit date or status changed. Review the appointment before rechecking.')
     if value.telehealth_pos and not _api.visit_estimate.is_telehealth(inputs):
         if card_task:
             card_task.cancel()
