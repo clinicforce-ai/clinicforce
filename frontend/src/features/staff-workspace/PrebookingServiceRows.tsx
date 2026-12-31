@@ -59,9 +59,16 @@ export default function PrebookingServiceRows({
                 </strong>
               </div>
               <small className="prebooking-rate-source">
-                {line.rate_source
-                  ? `${isPrebookingRateReference(line.rate_basis) ? 'Estimation reference' : 'Rate source'}: ${line.rate_source}`
-                  : 'No matched contract rate'}
+                {line.rate_basis === 'bcbstx_published_reference' &&
+                line.rate_source?.startsWith('https://www.bcbstx.com/docs/provider/') ? (
+                  <a href={line.rate_source} target="_blank" rel="noreferrer">
+                    BCBSTX 2026 Other Codes schedule · Planning reference
+                  </a>
+                ) : line.rate_source ? (
+                  `${isPrebookingRateReference(line.rate_basis) ? 'Estimation reference' : 'Rate source'}: ${line.rate_source}`
+                ) : (
+                  'No matched contract rate'
+                )}
               </small>
               {lineIssues.length > 0 && (
                 <ul className="prebooking-line-issues">

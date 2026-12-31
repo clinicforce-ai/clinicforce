@@ -11,7 +11,12 @@ from app.insurance.identity import patient_benefits_bound
 from app.insurance.network_participation import is_nmct_practice, verified_in_network
 from app.logs.logger import log_warning
 
-BCBSTX_2026_OTHER_CODES = {'70496': 22719, '70498': 22693, '72195': 18964, '95992': 3412}
+# Unmodified procedure rows only. The EEG entries are on page 140 of the
+# 2026 Other Codes schedule, separate from its professional/technical rows.
+BCBSTX_2026_OTHER_CODES = {
+    '70496': 22719, '70498': 22693, '72195': 18964, '95992': 3412,
+    '95724': 24914, '95812': 27295, '95816': 30257,
+}
 BCBSTX_2026_OFFICE_CODES = {'99202': 5686, '99203': 8807, '99204': 13066, '99205': 17245}
 BCBSTX_2026_OTHER_CODES_SOURCE = ('https://www.bcbstx.com/docs/provider/tx/standards/general-reimbursement-information/'
     'gri-info/professional-schedules/2026-internet-posting-notices/other-codes-2026-files/dft-2026-v1.pdf')
