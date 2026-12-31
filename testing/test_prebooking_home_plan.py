@@ -105,3 +105,12 @@ def test_last_resort_is_scoped_to_unanswered_scheduling_questions():
     assert "Home Plan" in home.scheduling_reasons(result, reasons)[0]
     check["status"] = "uncertain_submission"
     assert prebooking_payer_call.guidance(result, PAYER, [LINE], DAY, pos="11") is None
+
+
+def test_ambiguous_home_coverage_precedes_indirect_research(visit):
+    from app.insurance import prebooking_financial_tools as tools
+    _, _, _, fresh = visit
+    estimate = {"collection": {"basis": "independent_component", "amount_cents": 4000}}
+    assert tools.home_plan_pending(estimate, fresh, [LINE["id"]], {"service_coverage"})
+    assert not tools.home_plan_pending(estimate, fresh, [], {"service_coverage"})
+    assert not tools.home_plan_pending(estimate, fresh, [LINE["id"]], {"billing_protection", "service_coverage"})

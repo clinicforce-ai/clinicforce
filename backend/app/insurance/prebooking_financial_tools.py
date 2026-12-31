@@ -44,6 +44,11 @@ def _reported_product_conflict(primary, additional) -> bool:
     return bool(names and other_names and names.isdisjoint(other_names))
 
 
+def signatures(evidence: dict) -> set:
+    sources = [evidence, *(evidence.get("_service_payloads") or {}).values()]
+    return {prebooking_evidence.signature(source) for source in sources}
+
+
 def observe_reply(reply, tool, primary, evidence, details, payer, provider_npi, signatures, category=None):
     if category is not None:
         record_retained_conflict(reply, evidence, category)
@@ -123,17 +128,29 @@ def pending_procedures(lines, attempts, evidence, generic_categories):
             and (visit_estimate.service_type(line["code"], {}) or "30") not in generic_categories]
 
 
+def home_plan_pending(estimate: dict | None, evidence: dict, lines: list, gaps: set[str]) -> bool:
+    """Keep a verified alternate's unresolved procedure ahead of indirect document research."""
+    result = estimate or {}
+    if (result.get("collection") or {}).get("basis") != "independent_component" or not lines:
+        return False
+    if result.get("original_medicare") or result.get("qmb_protected") or result.get("cost_share_protected"):
+        return False
+    if not gaps & {"service_coverage", "payer_requirements", "cost_sharing", "deductible", "out_of_pocket"}:
+        return False
+    if gaps & {"billing_protection", "secondary_coverage", "provider_network", "plan_product", "network_tier"}:
+        return False
+    plan = commercial.plan_details(evidence)
+    return bool((plan.get("verification_payer") or {}).get("payer_id") and plan.get("group_number"))
+
+
 def prioritize_exact_service(tools: dict, estimate: dict | None, gaps: set[str]) -> dict:
     """Resolve missing service-specific terms before slower indirect research when the plan is already bound."""
     from app.insurance import identity, network_participation, prebooking_benefit_review
     result = estimate or {}
     scope = result.get("_pricing_scope") or {}
     benefits = scope.get("benefits") or {}
-    partial = (result.get("collection") or {}).get("basis") == "independent_component"
-    home = (benefits.get("plan_details") or {}).get("verification_payer")
     if ("targeted_service_inquiry" not in tools
-            or prebooking_benefit_review.supported_collection(result) and not (partial and home)
-            or scope.get("arrival_scenarios")
+            or prebooking_benefit_review.supported_collection(result) or scope.get("arrival_scenarios")
             or not gaps & {"cost_sharing", "deductible", "out_of_pocket", "service_coverage", "calculation_evidence"}
             or gaps & {"billing_protection", "secondary_coverage", "provider_network", "plan_product", "network_tier"}
             or not identity.patient_benefits_bound(scope.get("comparison") or {})
