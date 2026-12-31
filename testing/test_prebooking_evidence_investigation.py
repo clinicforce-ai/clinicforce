@@ -625,6 +625,8 @@ def test_authorization_only_cpt_preserves_category_terms_and_unknown_indicators(
            "inPlanNetworkIndicatorCode": "Y", "placesOfService": [{"code": "11"}]}
     fresh["benefitsInformation"] = [row]
     assert not stedi_cpt_authorization.authorization_only(fresh, "99204", "11", DAY)
+    assert stedi_cpt_authorization.inquiry_facts(fresh)["99204"]["scope"] == "authorization_only"
+    assert not stedi_cpt_authorization.inquiry_facts({**fresh, "benefitsInformation": [row, {**row, "code": "B"}]})
     row["authOrCertIndicator"] = "N"
     assert not stedi_cpt_authorization.authorization_only(fresh, "99204", "22", DAY)
     assert not stedi_cpt_authorization.authorization_only(fresh, "95724", "11", DAY)

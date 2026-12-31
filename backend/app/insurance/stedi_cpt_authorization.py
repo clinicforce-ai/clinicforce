@@ -29,6 +29,24 @@ def visit_coverage_bound(benefits: dict, service_date: str) -> bool:
                 and (not end or end >= service_date))
 
 
+def inquiry_facts(payload: dict) -> dict:
+    """Retain the scope of an authorization-only reply without using it as benefit evidence."""
+    from app.insurance.prebooking_271 import _segments
+    from app.insurance.stedi_benefits.fields import _procedure, _stedi_entries
+
+    rows = _stedi_entries(payload)
+    codes = {_procedure(row) for row in rows if row.get("code") == "CB"}
+    benefits = {_procedure(row) for row in rows if row.get("code") in {"1", "status", "A", "B", "C", "G", "I"}}
+    segments, component, _ = _segments(payload.get("x12"))
+    for row in segments:
+        if row[:2] == ["EB", "CB"] and len(row) > 13:
+            qualifier, _, value = row[13].partition(component)
+            if qualifier in {"CJ", "HC", "AD"}:
+                codes.add(value)
+    return {code: {"scope": "authorization_only", "coverage": "not_established",
+                   "authorization": "unknown"} for code in codes - benefits if re.fullmatch(r"[0-9]{5}|[A-Z][0-9]{4}", code)}
+
+
 def authorization_only(payload: dict, code: str, pos: str, day: str) -> dict:
     """Keep exact CB indicators separate from coverage, cost sharing and accumulators."""
     from app.insurance.stedi_benefits.fields import _dates_apply, _network_indicator, _procedure, _stedi_entries

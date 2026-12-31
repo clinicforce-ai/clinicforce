@@ -342,7 +342,8 @@ def _published_rule(kind: str, result: dict, context: dict, plans: list[str], co
     bcbstx_ppo_testing = (bool(tests & cpt_rules.NCS_CODES) and codes - tests <= bcbstx_ppo.ROUTINE_OFFICE_CODES
         and len(codes - tests) <= 1 and str(context.get('pos') or '') == '11'
         and bcbstx_ppo.office_follow_up(exact, in_network, True, day, names, plans))
-    if kind == 'referral' and (bcbstx_ppo_follow_up and codes <= bcbstx_ppo.ROUTINE_OFFICE_CODES or bcbstx_ppo_testing):
+    if kind == 'referral' and (bcbstx_ppo_follow_up and codes <= bcbstx_ppo.ROUTINE_OFFICE_CODES or bcbstx_ppo_testing
+                               or bcbstx_ppo.diagnostic_referral(exact, in_network, day, names, plans, codes, context)):
         return rule('Not required', 'BCBSTX PPO permits direct access to in-network specialists without a PCP referral.', BCBSTX_PPO_REFERRAL_SOURCE)
     if kind == 'authorization' and bcbstx_ppo_testing:
         decision = rule('Verification required', bcbstx_ppo.diagnostic_authorization_reason(tests), bcbstx_ppo.NCS_AUTH_SOURCE, check=True)
@@ -451,7 +452,8 @@ def _published_rule(kind: str, result: dict, context: dict, plans: list[str], co
             and names & BCBSTX_PAYER_NAMES):
         if codes & {'J0585', '64612', '64615'}:
             return rule('Verification required', 'BCBSTX lists J0585 for some 2026 products, but the list has product and ASO exceptions and does not establish authorization for this member or the separate injection code.', BCBSTX_2026_PA_SOURCE, check=True)
-        return rule('Verification required', 'The BCBSTX published list does not establish authorization for this member and selected code; product and ASO exceptions require a member-specific check.', BCBSTX_2026_PA_SOURCE, check=True)
+        reason = bcbstx_ppo.authorization_reason(exact, in_network, day, names, plans, codes, context)
+        return rule('Verification required', reason, BCBSTX_2026_PA_SOURCE, check=True)
     if kind != 'referral' or not in_network:
         return None
     if 'cigna' in names:

@@ -339,6 +339,11 @@ async def financial(current, evidence, client, practice, payer, provider, contex
         return (revised, updated) if revised is not None else None
 
     tools["review_retained_inquiries"] = receipts
+    if "payer_requirements" in gaps or "service_coverage" in gaps:
+        async def requirements():
+            from app.insurance import prebooking_service_research
+            return Finding(prebooking_service_research.review(current, evidence, lines, day, context))
+        tools["review_service_requirements"] = requirements
     if "billing_protection" in gaps and prebooking_secondary.protection_relevant(evidence):
         async def check_protection():
             proof = await prebooking_secondary.verify_medicare_protection(

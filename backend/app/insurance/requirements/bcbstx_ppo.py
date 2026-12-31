@@ -37,7 +37,7 @@ def same_day_visit(kind: str, result: dict, benefits: dict, context: dict,
                    codes: set[str], payer_names: set[str]) -> bool:
     day = str(context.get('service_date') or '')
     return ((kind == 'referral' or kind == 'authorization' and len(codes) == 1
-             and codes <= ROUTINE_OFFICE_CODES
+             and codes <= (ROUTINE_OFFICE_CODES | cpt_rules.EEG_DESCRIPTIONS.keys())
              and str(context.get('pos') or '') == '11')
             and benefits.get('service_date_matches') is None
             and benefits.get('network_status') == 'in_network'
@@ -72,6 +72,24 @@ def office_follow_up(exact: set[str], in_network: bool, office: bool, day: str,
             and bool(names & PAYER_NAMES)
             and bool((ppo_labels | {'preferredprovideroptionmedical', 'preferredprovideroptionplusmedical'}) & plan_keys)
             and all(generic_plan_label(plan) or _key(plan) in ppo_labels for plan in plans))
+
+
+def diagnostic_referral(exact: set[str], in_network: bool, day: str, names: set[str],
+                        plans: list[str], codes: set[str], context: dict) -> bool:
+    """PCP access rules for in-network diagnostic services at the specialist office."""
+    tests = {code for code in codes if cpt_rules.service_definition(code)["family"] == "eeg"}
+    return (bool(tests) and codes - tests <= ROUTINE_OFFICE_CODES and context.get("pos") == "11"
+            and office_follow_up(exact, in_network, True, day, names, plans))
+
+
+def authorization_reason(exact: set[str], in_network: bool, day: str, names: set[str],
+                         plans: list[str], codes: set[str], context: dict) -> str:
+    if codes <= cpt_rules.EEG_DESCRIPTIONS.keys() and diagnostic_referral(
+            exact, in_network, day, names, plans, codes, context):
+        return ("The BCBSTX commercial authorization lists are nonexhaustive. "
+                "The member’s product and any delegated utilization review rules control this EEG.")
+    return ("The BCBSTX published list does not establish authorization for this member and selected code; "
+            "product and ASO exceptions require a member-specific check.")
 
 
 def member_product_key(plans: list[str], exact: set[str]) -> str:
