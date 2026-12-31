@@ -309,3 +309,24 @@ def test_provisional_testing_preserves_only_independently_confirmed_office_copay
         assert not result.get("patient_question") and not result.get("planning_question")
     else:
         assert not calls
+
+
+@pytest.mark.parametrize("code,cents", [("95724", 24914), ("95812", 27295), ("95816", 30257)])
+def test_2026_eeg_planning_reference(hpi_cta_scope, code, cents):
+    _, inputs, source = hpi_cta_scope
+    selected = [{"id": code, "code": code, "units": 1, "modifiers": []}]
+    rates = []
+    fallback.apply_missing_commercial_rates(selected, rates, {"provider_npi_conflict": False}, [],
+        {"network_status": "in_network"}, source, inputs, "primary", "Blue Cross and Blue Shield of Texas", False)
+    assert [(row["allowed_cents"], row["basis"], row["source_reference"]) for row in rates] == [
+        (cents, "bcbstx_published_reference", blue.BCBSTX_2026_OTHER_CODES_SOURCE)]
+
+
+@pytest.mark.parametrize("day,pos,modifiers", [
+    ("2026-04-30", "11", []), ("2027-01-01", "11", []), ("2026-12-31", "22", []),
+    ("2026-12-31", "11", ["26"]), ("2026-12-31", "11", ["TC"]),
+])
+def test_eeg_reference_does_not_cross_date_setting_or_component(day, pos, modifiers):
+    row = {"code": "95724", "modifiers": modifiers, "unit_reference_cents": 24914,
+           "source_reference": blue.BCBSTX_2026_OTHER_CODES_SOURCE}
+    assert references.blue_cross_reference_basis(row, pos, day) is None
