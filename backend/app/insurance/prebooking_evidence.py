@@ -379,7 +379,7 @@ def progress_phase(tool: str) -> str:
         return "checking_clinic_pricing"
     if tool in {"discover_plan_identity", "read_financial_policy"}:
         return "searching_records"
-    if tool in {"research_plan_documents", "find_public_documents", "read_public_document", "read_payer_knowledge"}:
+    if tool in {"review_home_plan_benefits", "research_plan_documents", "find_public_documents", "read_public_document", "read_payer_knowledge"}:
         return "checking_payer_rules"
     if tool in {"check_payer_coordination", "verify_secondary_benefits"}:
         return "checking_secondary_coverage"

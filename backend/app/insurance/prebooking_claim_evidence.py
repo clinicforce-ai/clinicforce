@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+from datetime import date
 from fastapi.concurrency import run_in_threadpool
 
 from app.core import staff_store, object_store
@@ -68,3 +69,53 @@ async def qmb_history(practice: str, details: dict, registered: dict, context: d
                     "reference": row["transaction_id"], "evidence_ids": row["qmb_remark_codes"]}
     return {"status": "historical_qmb_reported" if dated else result.get("status"),
             "current_protection_verified": False}
+
+
+async def diagnostic_history(practice: str, details: dict, registered: dict, payer: dict, context: dict,
+                             lines: list[dict], day: str, *, product: dict | None = None, transport=None) -> dict:
+    """Search adjudications even when Claim.read is unavailable. Historical PR codes are clues only."""
+    import asyncio
+    from app.insurance.ecw.ecw_claims import claim_search
+
+    policy = registered or {}
+    if not (policy.get("source") or {}).get("_patient_id"):
+        policy = await prebooking_ecw.corroborate(practice, details, payer, day) or {}
+    source = policy.get("source") or {}
+    if (not source.get("_patient_id") or policy.get("multiple") or policy.get("relationship") != "self"
+            or not details.get("member_id") or not details.get("given_name") or not details.get("family_name")
+            or not prebooking_ecw.matches_payer(policy.get("insurer_text") or "", payer)
+            or any(identity.normalized(policy.get(key)) != identity.normalized(details.get(key))
+                   for key in ("member_id", "given_name", "family_name"))):
+        return {"status": "historical_chart_unbound"}
+    claim_result, history = await asyncio.gather(
+        claim_search(ecw_backend, source), prebooking_ecw.completed_procedure_history(source, day))
+    claim_status, ids = claim_result
+    codes = {row["code"] for row in lines}
+    scope = {"billing_npi": context.get("billing_npi"), "tin": context.get("tin"),
+             "member_id": details["member_id"], "patient_first": details["given_name"],
+             "patient_last": details["family_name"], "claim_identifiers": ids}
+    result = await stedi_financial.fetch_patient_financials(practice, scope, transport=transport, history_only=not ids)
+    references = []
+    if ids:
+        from app.insurance import prebooking_historical_rates
+        references = await run_in_threadpool(prebooking_historical_rates.scoped_references, practice, details, policy,
+            payer, product or {}, context, lines, day, result.get("lines") or [])
+    remittances = []
+    for item in result.get("lines") or []:
+        try:
+            service_date = date.fromisoformat(identity.birth_date(item.get("service_date"))).isoformat()
+        except ValueError:
+            continue
+        if not day[:4] + "-01-01" <= service_date < day or item.get("place_of_service") != context.get("place_of_service"):
+            continue
+        if not prebooking_ecw.matches_payer(item.get("payer") or "", payer):
+            continue
+        for line in lines:
+            if (line["code"] == item.get("code") and line.get("modifiers", []) == item.get("modifiers", [])
+                    and str(line["units"]) == str(item.get("paid_units"))):
+                remittances.append({"code": line["code"], "historical_pr_codes": item.get("prior_cost_share", [])})
+    return {"status": "diagnostic_history_reviewed", "claim_search": claim_status,
+            "completed_procedures": sum(bool(codes.intersection(row.get("coded_services") or [])) for row in history),
+            "remittance_search": result.get("status"), "transactions_checked": result.get("transactions_checked"),
+            "partial": result.get("partial"), "prior_evidence": remittances, "matched_references": references,
+            "current_allowance_verified": False}

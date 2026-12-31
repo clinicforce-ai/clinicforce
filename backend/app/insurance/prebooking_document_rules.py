@@ -92,6 +92,19 @@ def _explicit_rule(statement: str) -> dict | None:
             "deductible_applies": subject, "cost_share_sequence": "deductible_first", "period": period}
 
 
+def _procedure_deductible(statement: str) -> dict | None:
+    """A standalone applicability statement does not supply a copay, percentage or balance."""
+    text = " ".join(statement.split()).rstrip(".")
+    match = re.fullmatch(
+        r"in[- ]network (?:office |POS 11 )?CPT (\d{5}) (?:is )?(subject to (?:the )?deductible|"
+        r"not subject to (?:the )?deductible|deductible (?:applies|waived|does not apply))", text, re.I)
+    if not match:
+        return None
+    phrase = match[2].lower()
+    return {"kind": "deductible_applicability", "network": "in_network",
+            "deductible_applies": "not" not in phrase and "waived" not in phrase}
+
+
 def _family_rule(statement: str) -> dict | None:
     text = " ".join(statement.lower().split())
     network = re.findall(r"\b(in[- ]network|out[- ]of[- ]network)\b", text)
@@ -205,7 +218,8 @@ def candidates(documents: dict, payload: dict, plan_id: str | None, day: str, li
             # Individual sentences or table rows must establish all relevant
             # conditions together. Never combine terms from separate rows.
             for sentence in re.split(r"(?<=[.!?])\s+(?=[A-Z])|\s*\|\s*", passage.get("text") or ""):
-                rule = _noncoverage_rule(sentence, document) or _explicit_rule(sentence) or _family_rule(sentence)
+                rule = (_noncoverage_rule(sentence, document) or _explicit_rule(sentence)
+                        or _procedure_deductible(sentence) or _family_rule(sentence))
                 if not rule:
                     continue
                 for line in lines:
@@ -226,6 +240,9 @@ def candidates(documents: dict, payload: dict, plan_id: str | None, day: str, li
                           and re.search(r"\bprimary care (?:office )?(?:visit|consultation)s?\b", sentence, re.I)):
                         category = "primary_office"
                     else:
+                        continue
+                    if rule.get("kind") == "deductible_applicability" and (pos != "11" or not re.search(
+                            r"\b(?:office|POS 11)\b", sentence, re.I)):
                         continue
                     remote = bool(re.search(r"\b(?:virtual|telehealth)\b", sentence, re.I))
                     if pos in {"02", "10"}:
