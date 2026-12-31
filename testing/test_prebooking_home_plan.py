@@ -114,3 +114,22 @@ def test_ambiguous_home_coverage_precedes_indirect_research(visit):
     assert tools.home_plan_pending(estimate, fresh, [LINE["id"]], {"service_coverage"})
     assert not tools.home_plan_pending(estimate, fresh, [], {"service_coverage"})
     assert not tools.home_plan_pending(estimate, fresh, [LINE["id"]], {"billing_protection", "service_coverage"})
+
+
+def test_bound_local_receipt_with_unknown_authorization_still_checks_home(visit, monkeypatch):
+    from app.insurance import prebooking_financial_tools as tools
+    _, client, history, fresh = visit
+    local = {"id": "ec_local", "_prebooking_cpt_authorization": {}}
+    monkeypatch.setattr(home.prebooking_evidence, "bind_cpt", lambda reply, *args: local if not reply.get("payload") else None)
+    fresh["benefitsInformation"] = [{"code": "1", "serviceTypeCodes": ["30"]}]
+    history.return_value = [fresh]
+    evidence = payer_response("30")
+    evidence["subscriber"]["additionalInformation"] = {"group": {"number": "SYN-GROUP"}}
+    evidence["_prebooking_inquiry_facts"] = {"95724": {"scope": "authorization_only", "authorization": "unknown"}}
+    current = {"network_status": "in_network", "_pricing_scope": {
+        "comparison": {"status": "matched", "binding": "example", "match_version": 2}}}
+    checked, bound = asyncio.run(tools.procedure_evidence(
+        {"outcome": "complete"}, evidence, PERSON, PAYER, {"npi": NPI}, DAY, LINE, "11", client, [], current))
+    assert bound is local
+    assert checked["_prebooking_home_checks"][LINE["id"]]["status"] == "member_terms_unavailable"
+    client.check.assert_not_awaited()

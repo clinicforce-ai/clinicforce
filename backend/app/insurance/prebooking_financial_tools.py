@@ -86,9 +86,12 @@ async def procedure_evidence(reply, evidence, details, payer, provider, day, lin
     from app.insurance import prebooking_home_plan
 
     bound = prebooking_evidence.bind_cpt(reply, evidence, details, payer, provider["npi"], day, line, pos)
-    if bound or reply.get("outcome") != "complete":
+    if reply.get("outcome") != "complete":
         return evidence, bound
-    return await prebooking_home_plan.recover(client, details, payer, provider, day, line, pos, ids, evidence, current)
+    # A receipt can be bound to the procedure while its authorization indicator is unknown.
+    # Retain the local evidence unless the home plan supplies applicable procedure evidence.
+    evidence, home = await prebooking_home_plan.recover(client, details, payer, provider, day, line, pos, ids, evidence, current)
+    return evidence, home or bound
 
 
 def pending_service_lines(lines, current, unresolved):
