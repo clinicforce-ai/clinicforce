@@ -44,6 +44,11 @@ def _reported_product_conflict(primary, additional) -> bool:
     return bool(names and other_names and names.isdisjoint(other_names))
 
 
+def signatures(evidence: dict) -> set:
+    sources = [evidence, *(evidence.get("_service_payloads") or {}).values()]
+    return {prebooking_evidence.signature(source) for source in sources}
+
+
 def observe_reply(reply, tool, primary, evidence, details, payer, provider_npi, signatures, category=None):
     if category is not None:
         record_retained_conflict(reply, evidence, category)
@@ -75,6 +80,18 @@ def observe_reply(reply, tool, primary, evidence, details, payer, provider_npi, 
     collection_event("prebooking_evidence_received", stage="financial_evidence", source=tool,
                      outcome="equivalent_response" if equivalent else "new_evidence", evidence_digest=digest)
     return evidence, equivalent
+
+
+async def procedure_evidence(reply, evidence, details, payer, provider, day, line, pos, client, ids, current):
+    from app.insurance import prebooking_home_plan
+
+    bound = prebooking_evidence.bind_cpt(reply, evidence, details, payer, provider["npi"], day, line, pos)
+    if reply.get("outcome") != "complete":
+        return evidence, bound
+    # A receipt can be bound to the procedure while its authorization indicator is unknown.
+    # Retain the local evidence unless the home plan supplies applicable procedure evidence.
+    evidence, home = await prebooking_home_plan.recover(client, details, payer, provider, day, line, pos, ids, evidence, current)
+    return evidence, home or bound
 
 
 def pending_service_lines(lines, current, unresolved):
@@ -112,6 +129,21 @@ def pending_procedures(lines, attempts, evidence, generic_categories):
     return [line["id"] for line in lines if not line.get("modifiers") and line["id"] not in attempts
             and line["id"] not in (evidence.get("_procedure_payloads") or {})
             and (visit_estimate.service_type(line["code"], {}) or "30") not in generic_categories]
+
+
+def home_plan_pending(estimate: dict | None, evidence: dict, lines: list, gaps: set[str]) -> bool:
+    """Keep a verified alternate's unresolved procedure ahead of indirect document research."""
+    result = estimate or {}
+    if (result.get("collection") or {}).get("basis") != "independent_component" or not lines:
+        return False
+    if result.get("original_medicare") or result.get("qmb_protected") or result.get("cost_share_protected"):
+        return False
+    if not gaps & {"service_coverage", "payer_requirements", "cost_sharing", "deductible", "out_of_pocket"}:
+        return False
+    if gaps & {"billing_protection", "secondary_coverage", "provider_network", "plan_product", "network_tier"}:
+        return False
+    plan = commercial.plan_details(evidence)
+    return bool((plan.get("verification_payer") or {}).get("payer_id") and plan.get("group_number"))
 
 
 def prioritize_exact_service(tools: dict, estimate: dict | None, gaps: set[str]) -> dict:

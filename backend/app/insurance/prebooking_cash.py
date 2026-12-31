@@ -154,6 +154,10 @@ def finalize(result: dict, practice_id: str, payer: dict, service_date: str,
             if needs_reconciliation else None)
         result["next_steps"] = (prebooking_payer_call.next_steps(result, result["payer_call"],
             uncertain=bool(recovery.get("uncertain_submission"))) if needs_reconciliation else [])
+        if (result.get("benefit_review") or {}).get("home_plan_checks"):
+            from app.insurance import prebooking_home_plan
+            readiness = result["booking_readiness"]
+            readiness["reasons"] = prebooking_home_plan.scheduling_reasons(result, readiness["reasons"])
         if basis == "out_of_network_service_excluded":
             result["next_steps"] = [{"why": "service_noncovered", "action": "Offer the patient an in-network provider or ask whether they explicitly elect self-pay at the clinic’s approved quote.",
                                      "value_to_check": "Patient payment preference or documented payer authorization for an out-of-network exception"}]

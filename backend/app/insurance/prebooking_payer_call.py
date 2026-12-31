@@ -264,6 +264,9 @@ def guidance(result: dict, payer: dict, selected: list[dict], service_date: str,
              payload: dict | None = None, *, practice_id: str = "",
              secondary: dict | None = None, pos: str | None = None, medicare: dict | None = None) -> dict | None:
     collection = result.get("collection") or {}
+    from app.insurance import prebooking_home_plan
+    if prebooking_home_plan.research_pending(result):
+        return None
     if _stedi_support_dependency(result):
         return None  # The unresolved rejection needs the clearinghouse, not a benefit estimate call.
     if (collection.get("amount_cents") is not None and collection.get("decision") not in {"deferred", "deposit", "partial"}
@@ -294,6 +297,7 @@ def guidance(result: dict, payer: dict, selected: list[dict], service_date: str,
     for key in missing:
         for question in (_scoped_financial_questions(result, key) if question_set is _QUESTIONS else []) or question_set[key]:
             add_question(question, key)
+    prebooking_home_plan.add_questions(result, question_impacts, _QUESTION_IMPACTS)
     rule = collection.get("office_copay_rule")
     if rule in {"shared_deductible_unknown", "unresolved"} and set(missing) <= {"deductible", "cost_sharing", "service_coverage"}:
         from app.insurance import cpt_rules

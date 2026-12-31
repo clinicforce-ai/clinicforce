@@ -267,6 +267,7 @@ def finish_recovery(current, recovery, documents, diagnostics, evidence, generic
         "public_rate_research": documents.rate_status,
         "historical_claim_research": (documents.claim_evidence or {}).get("status"),
         "equivalent_procedure_responses": sorted(generic_categories),
+        "home_plan_checks": list((evidence.get("_prebooking_home_checks") or {}).values()),
     }
     current["coordination_status"] = diagnostics.get("secondary_status") or diagnostics.get("coordination_status")
     if secondary_contact:
