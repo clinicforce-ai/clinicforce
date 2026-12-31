@@ -119,18 +119,19 @@ def apply(result: dict, guidance: dict, review: dict | None = None) -> dict:
                 {str(n) for n in (*range(99202, 99206), *range(99212, 99216))}
             and lines[0].get('units') == 1 and not lines[0].get('modifiers')):
         visit_month = month_name[visit_day.month]
-        first_day = f'{visit_month} 1'
+        next_step = ('The two-day recheck falls outside the payer window. Staff must review coverage directly with the payer'
+                     if visit_day.day <= 2 else
+                     'Review the specialist office benefit after the eligibility check two days before the visit')
         return {**guidance, 'amount_cents': 0, 'status': 'zero_advance',
                 'basis': 'claim_after_service',
                 'collection_rule': {'mode': 'clinic_zero_arrival_default',
                     'reference': 'BCBSTX 270/271 current-month date window; NMCT no-upfront check-in hold'},
                 'reason': (f'Collect $0 at check-in for this proposed office visit while the payer date window is closed. '
                            f'BCBSTX rejected the {visit_month} eligibility inquiry with code 62; this does not confirm '
-                           f'coverage, network participation or a $0 patient share. Recheck {visit_month} eligibility '
-                           f'and the specialist office benefit on or after {first_day}, then update the collection '
-                           'amount before the visit. Final responsibility follows the processed claim.'),
+                           f'coverage, network participation or a $0 patient share. {next_step}, then update the '
+                           'collection amount before the visit. Final responsibility follows the processed claim.'),
                 'patient_message': (f'No payment is requested yet. The payer could not check {visit_month} coverage '
-                                    'before that month; the clinic will recheck before the visit.')}
+                                    'before that month. The clinic will review your coverage.')}
     if result.get('nmct_fixed_office_copay_advance_enabled') is not True:
         return guidance
     if type(amount) is int and 0 <= amount <= 100_000_000:

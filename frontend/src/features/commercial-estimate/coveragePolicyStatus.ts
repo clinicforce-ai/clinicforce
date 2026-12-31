@@ -72,7 +72,9 @@ export function coveragePolicyStatus({
     result?.eligibility_failure?.codes?.length === 1 &&
     result.eligibility_failure.codes[0] === '62'
   )
-    return 'Payer date window · recheck in visit month'
+    return /-(01|02)$/.test(result.service_date ?? '')
+      ? 'Payer date window · staff review'
+      : 'Payer date window · recheck in visit month'
   if (
     !tooEarly &&
     result?.ecw_coverage_active &&

@@ -2,13 +2,15 @@
 from __future__ import annotations
 
 import os
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from fastapi.concurrency import run_in_threadpool
 
 from app.insurance import ecw_backend, store
 from app.jobs import ecw_next_day
+
+RECHECK_LEAD = timedelta(days=2)
 
 
 def candidates(practice_id: str, today: date) -> list[dict]:
@@ -36,24 +38,23 @@ def candidates(practice_id: str, today: date) -> list[dict]:
             FROM latest
             WHERE workflow #>> '{previsit,request_state}'='rejected'
                 AND workflow #> '{previsit_context,result,eligibility_failure,codes}'='["62"]'::jsonb
-                AND workflow #>> '{previsit_context,result,service_date}' >= %s
-                AND workflow #>> '{previsit_context,result,service_date}' LIKE %s
+                AND workflow #>> '{previsit_context,result,service_date}' = %s
                 AND workflow #>> '{previsit_context,result,benefits,active}' IS DISTINCT FROM 'true'
                 AND COALESCE(workflow #>> '{previsit_discovery,request_state}', '') NOT IN ('pending', 'indeterminate')
             ORDER BY service_date, id""",
-            (practice_id, today.isoformat(), today.isoformat()[:7] + '-%'),
+            (practice_id, (today + RECHECK_LEAD).isoformat()),
         ).fetchall()
 
 
 def due(row: dict, today: date, zone: ZoneInfo) -> bool:
-    """A second rejection in the visit month needs staff review, even after a restart."""
+    """Only retry on the two-day lead date, once the payer's visit month is open."""
     try:
         attempted = datetime.fromisoformat(row['attempted_at'].replace('Z', '+00:00'))
         visit = date.fromisoformat(row['service_date'])
     except (AttributeError, ValueError, TypeError):
         return False
     return (attempted.tzinfo is not None and attempted.astimezone(zone).date() < today.replace(day=1)
-            and visit >= today and visit.replace(day=1) == today.replace(day=1))
+            and visit == today + RECHECK_LEAD and visit.replace(day=1) == today.replace(day=1))
 
 
 async def run_rechecks(*, dry_run: bool = False) -> dict:

@@ -2,7 +2,7 @@
 
 import asyncio
 import os
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from unittest.mock import AsyncMock, Mock, patch
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -149,11 +149,17 @@ def test_imports_new_and_returning_visits_once_and_isolates_failure(monkeypatch)
 
 def test_date_window_uses_clinic_month_and_rechecks_only_prior_month_failures():
     zone = ZoneInfo('America/Denver')
-    row = {'service_date': '2027-01-31', 'attempted_at': '2027-01-01T06:59:59Z'}
+    row = {'service_date': '2027-01-03', 'attempted_at': '2027-01-01T06:59:59Z'}
     assert not payer_date_window.due(row, date(2026, 12, 31), zone)
     assert payer_date_window.due(row, date(2027, 1, 1), zone)
-    assert payer_date_window.due(row, date(2027, 1, 31), zone)
-    assert not payer_date_window.due(row, date(2027, 2, 1), zone)
+    assert not payer_date_window.due(row, date(2027, 1, 2), zone)
+    assert not payer_date_window.due(row, date(2027, 1, 3), zone)
+    assert not payer_date_window.due(row, date(2027, 1, 4), zone)
+    for day in (1, 2):
+        visit_day = date(2027, 1, day)
+        early = {**row, 'service_date': visit_day.isoformat()}
+        assert not payer_date_window.due(early, visit_day - timedelta(days=2), zone)
+        assert not payer_date_window.due(early, date(2027, 1, 1), zone)
     assert not payer_date_window.due({**row, 'attempted_at': '2027-01-01T07:00:00Z'}, date(2027, 1, 1), zone)
     assert not payer_date_window.due({**row, 'attempted_at': None}, date(2027, 1, 1), zone)
 
@@ -162,9 +168,12 @@ def test_date_window_job_refreshes_each_due_visit_and_dry_run_only_counts(monkey
     monkeypatch.setenv('STAFF_INTEGRATION_PRACTICE_IDS', 'clinic,clinic')
     monkeypatch.setattr(ecw_backend, 'configured', lambda: True)
     monkeypatch.setattr(ecw_next_day, '_lock', Mock())
-    today = datetime.now(ZoneInfo('America/Denver')).date()
-    rows = [{'appointment_id': name, 'service_date': today.isoformat(), 'attempted_at': '2025-12-01T12:00:00Z'}
+    today = datetime(2027, 1, 1, 6, tzinfo=ZoneInfo('America/Denver'))
+    monkeypatch.setattr(payer_date_window, 'datetime', Mock(now=Mock(return_value=today),
+                                                          fromisoformat=datetime.fromisoformat))
+    rows = [{'appointment_id': name, 'service_date': '2027-01-03', 'attempted_at': '2026-12-30T12:00:00Z'}
             for name in ('first', 'second')]
+    rows.extend({**rows[0], 'service_date': day} for day in ('2027-01-01', '2027-01-02', '2027-01-04'))
     monkeypatch.setattr(payer_date_window, 'candidates', lambda *_: rows)
     estimate = AsyncMock(side_effect=[RuntimeError('synthetic interruption'), ('estimated', 'case', 1500, None)])
     monkeypatch.setattr(ecw_next_day, '_estimate', estimate)
@@ -172,7 +181,7 @@ def test_date_window_job_refreshes_each_due_visit_and_dry_run_only_counts(monkey
     estimate.assert_not_awaited()
     summary = asyncio.run(payer_date_window.run_rechecks())
     assert (summary['result'], summary['failed'], summary['estimated']) == ('partial_failure', 1, 1)
-    assert [call.kwargs['recheck'] for call in estimate.await_args_list] == rows
+    assert [call.kwargs['recheck'] for call in estimate.await_args_list] == rows[:2]
 
 
 def test_saved_case_deduplicates_paid_work():
@@ -293,10 +302,11 @@ def test_import_receipts_are_idempotent_and_authoritatively_linked():
                                     'codes': codes, 'attempted_at': '2026-11-30T19:00:00Z'}}}}
                 ecw_next_day.store.create_case(first['patient_id'], '', 'synthetic', workflow,
                                                workflow_slot='commercial-previsit:' + uuid4().hex, **scope)
-            rows = payer_date_window.candidates('clinic', date(2026, 12, 1))
+            rows = payer_date_window.candidates('clinic', date(2026, 12, 15))
             assert [row['appointment_id'] for row in rows] == ['visit-1']
-            assert not payer_date_window.candidates('clinic', date(2026, 11, 30))
-            assert not payer_date_window.candidates('other', date(2026, 12, 1))
+            for day in (14, 16, 17):
+                assert not payer_date_window.candidates('clinic', date(2026, 12, day))
+            assert not payer_date_window.candidates('other', date(2026, 12, 15))
             with staff_store._connection() as db:
                 patient = db.execute('SELECT identity_status,ecw_link_source,ecw_patient_id FROM staff_patients WHERE id=%s',
                                      (first['patient_id'],)).fetchone()
