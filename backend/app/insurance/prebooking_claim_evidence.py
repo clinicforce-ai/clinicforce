@@ -87,10 +87,12 @@ async def diagnostic_history(practice: str, details: dict, registered: dict, pay
             or any(identity.normalized(policy.get(key)) != identity.normalized(details.get(key))
                    for key in ("member_id", "given_name", "family_name"))):
         return {"status": "historical_chart_unbound"}
-    claim_result, history = await asyncio.gather(
-        claim_search(ecw_backend, source), prebooking_ecw.completed_procedure_history(source, day))
-    claim_status, ids = claim_result
+    chart_review = {}
     codes = {row["code"] for row in lines}
+    claim_result, history = await asyncio.gather(
+        claim_search(ecw_backend, source, day=day, codes=codes, review=chart_review),
+        prebooking_ecw.completed_procedure_history(source, day))
+    claim_status, ids = claim_result
     scope = {"billing_npi": context.get("billing_npi"), "tin": context.get("tin"),
              "member_id": details["member_id"], "patient_first": details["given_name"],
              "patient_last": details["family_name"], "claim_identifiers": ids}
@@ -114,7 +116,7 @@ async def diagnostic_history(practice: str, details: dict, registered: dict, pay
             if (line["code"] == item.get("code") and line.get("modifiers", []) == item.get("modifiers", [])
                     and str(line["units"]) == str(item.get("paid_units"))):
                 remittances.append({"code": line["code"], "historical_pr_codes": item.get("prior_cost_share", [])})
-    return {"status": "diagnostic_history_reviewed", "claim_search": claim_status,
+    return {"status": "diagnostic_history_reviewed", "claim_search": claim_status, **chart_review,
             "completed_procedures": sum(bool(codes.intersection(row.get("coded_services") or [])) for row in history),
             "remittance_search": result.get("status"), "transactions_checked": result.get("transactions_checked"),
             "partial": result.get("partial"), "prior_evidence": remittances, "matched_references": references,

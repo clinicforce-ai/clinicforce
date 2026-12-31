@@ -25,6 +25,7 @@ class DocumentRecovery:
         self.rate_evidence = None
         self.rate_key = None
         self.claim_scope = None
+        self.diagnostic_claims = False
         self.claim_key = None
         self.reviewed_documents = set()
         self.claim_evidence = None
@@ -203,9 +204,13 @@ class DocumentRecovery:
                     self.product[field] = next(iter(values))
         details["_prebooking_rate_product"] = self.product
         home = self.payload.get("_prebooking_home_checks") or {}
-        diagnostic = bool(home and gaps & {"cost_sharing", "deductible", "service_coverage", "out_of_pocket", "calculation_evidence"})
-        history_lines = [line for line in lines if line["id"] in home] if diagnostic else lines
-        needs_claims = diagnostic or gaps & {"clinic_rate", "payer_allowance"}
+        from app.insurance import cpt_rules
+        diagnostic_lines = [line for line in lines if line["id"] in home
+                            or cpt_rules.service_definition(line["code"]).get("role") == "diagnostic_test"]
+        self.diagnostic_claims = bool(diagnostic_lines and gaps & {
+            "cost_sharing", "deductible", "service_coverage", "out_of_pocket", "calculation_evidence"})
+        history_lines = diagnostic_lines if self.diagnostic_claims else lines
+        needs_claims = self.diagnostic_claims or gaps & {"clinic_rate", "payer_allowance"}
         self.claim_scope = (details, registered, context, history_lines, getattr(client, "transport", None)) if context and needs_claims else None
         self.rate_query = (prebooking_public_rates.scope(self.payer, self.product, context, self.day, lines, network)
                            if gaps & {"clinic_rate", "payer_allowance"} and context and execution and execution.job_id else None)
@@ -214,7 +219,7 @@ class DocumentRecovery:
             self.rate_key, self.rate_status, self.rate_evidence = key, None, None
         import hashlib
         chart = (registered.get("source") or {}).get("_patient_id")
-        claim_key = hashlib.sha256(repr((chart, self.product, context, history_lines, self.day, home)).encode()).hexdigest()
+        claim_key = hashlib.sha256(repr((chart, self.product, context, history_lines, self.day, home, self.diagnostic_claims)).encode()).hexdigest()
         if claim_key != self.claim_key:
             self.claim_key, self.claim_evidence = claim_key, None
 
@@ -232,13 +237,18 @@ class DocumentRecovery:
     async def historical_claims(self):
         from app.insurance import prebooking_claim_evidence
         details, registered, context, lines, transport = self.claim_scope
-        if self.payload.get("_prebooking_home_checks") and any(line["id"] in self.payload["_prebooking_home_checks"] for line in lines):
+        if self.diagnostic_claims:
             self.claim_evidence = await prebooking_claim_evidence.diagnostic_history(
                 self.practice, details, registered, self.payer, context, lines, self.day, product=self.product,
                 transport=transport)
         else:
             self.claim_evidence = await prebooking_claim_evidence.read(self.practice, details, registered,
                 self.payer, context, lines, self.day, product=self.product, transport=transport)
+        if self.diagnostic_claims:
+            collection_event("prebooking_ecw_claim_access", stage="financial_evidence", source="ecw",
+                             outcome=self.claim_evidence.get("claim_search") or self.claim_evidence.get("status"),
+                             reason_code=self.claim_evidence.get("charge_search"),
+                             count=self.claim_evidence.get("encounters_checked"))
         collection_event("prebooking_historical_claim_evidence", stage="financial_evidence", source="historical_claims",
                          outcome=self.claim_evidence.get("status"), count=self.claim_evidence.get("transactions_checked"))
         return None
