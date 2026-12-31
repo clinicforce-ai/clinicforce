@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 
-from app.insurance import commercial, cpt_rules, fep_focus_diagnostics, identity, nmct_visit_policy
+from app.insurance import commercial, cpt_rules, fep_focus_diagnostics, identity, nmct_visit_policy, prebooking_category_limits
 from app.insurance.stedi_benefits import accumulators
 from app.insurance import published_plan_benefits, prebooking_evidence, prebooking_published_terms, prebooking_invariants, prebooking_scenarios
 from app.insurance.prebooking_evidence import ESTIMATION_REFERENCE_BASES
@@ -158,6 +158,7 @@ def price_lines(codes: list[dict], rates: list[dict], benefits: dict, rules: dic
             if family_rules:
                 line_rules['_prebooking_family_rules'] = family_rules
             accumulators.apply(applied, line_payload, stc or '30', code['code'], service_date, {**line_rules, 'office_service_types': office_types, 'visit_context': visit_context})
+            prebooking_category_limits.record(applied, payload, line_payload, code['code'], stc, service_date, rules.get('place_of_service'))
         if rules.get("prospective_accumulators") and ((payload or {}).get("_prebooking_plan_research") or (payload or {}).get("_prebooking_document_rules")):
             prebooking_published_terms.apply(applied, payload, payload.get("_prebooking_plan_research") or {},
                                              code["code"], service_date, rules, direct)

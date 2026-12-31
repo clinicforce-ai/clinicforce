@@ -248,6 +248,8 @@ def _scoped_financial_questions(result: dict, key: str) -> list[str]:
                 text = "Does the reported remaining deductible apply to the selected service?"
             elif terms.get("deductible_applicability") in {None, "UNKNOWN"} and terms.get("deductible_remaining_cents") is None:
                 text = "Does the deductible apply to this service? If so, what balance remains and which accumulator controls?"
+        elif (terms.get("accumulator_evidence") or {}).get("category_oop"):
+            text = "Do the reported category out-of-pocket balances apply to this procedure? Which limit controls?"
         elif terms.get("oop_remaining_cents") is None and terms.get("oop_annual_cents") is not None:
             text = "What amount remains under the applicable out-of-pocket limit for these charges?"
         if not text and (result.get("collection") or {}).get("basis") == "independent_component":

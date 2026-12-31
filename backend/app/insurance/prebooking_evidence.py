@@ -306,6 +306,10 @@ def invariant_calculation_inputs(terms: dict, allowed: int | None, selected: lis
         if bound is not None:
             values[f"{kind}_remaining_cents"] = bound
             issues.append(f"Confirm whether the family or individual {name} controls this service.")
+    from app.insurance import prebooking_category_limits
+    if category := prebooking_category_limits.nonbinding_floor(terms, upper):
+        values["oop_remaining_cents"] = category[0]
+        issues.append("Confirm the remaining individual out-of-pocket maximum.")
     floor, ignored = nonbinding_oop_conflict(terms, upper)
     if floor is not None:
         values["oop_remaining_cents"] = floor

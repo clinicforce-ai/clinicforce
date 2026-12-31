@@ -18,6 +18,9 @@ _FINANCIAL_ISSUES = {
 
 def _nonbinding_oop(terms: dict, upper: int) -> tuple[int, list[str]] | None:
     """Require all potentially controlling current caps to cover the visit."""
+    from app.insurance import prebooking_category_limits
+    if category := prebooking_category_limits.nonbinding_floor(terms, upper):
+        return category
     if terms.get('separate_copay_limit') or terms.get('family_oop_zero_applies'):
         return None
     levels = ((terms.get('accumulator_evidence') or {}).get('oop') or {}).get('in_network') or {}
