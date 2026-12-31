@@ -20,6 +20,10 @@ def restore_execution(execution, saved):
 
 def rate_research_menu(tools, gaps, recovery, revision, accept_arrival, requested_evidence):
     rate_gaps = {'clinic_rate', 'payer_allowance'}
+    pending_diagnostics = {name: tools[name] for name in ("review_home_plan_benefits", "read_historical_claim_evidence")
+                           if name in tools and (name, revision(name)) not in recovery.scopes}
+    if "review_home_plan_benefits" in pending_diagnostics:
+        return pending_diagnostics
     if not gaps & rate_gaps:
         return {}
     if requested_evidence in tools and (requested_evidence, revision(requested_evidence)) not in recovery.scopes:

@@ -17,23 +17,14 @@ from app.insurance.ecw.ecw_card_packets import (CARD_INSPECTION_LOCK, compact_ca
     insurance_document_hint, scanned_card_pages)
 from app.insurance.ecw.ecw_card_vision import visual_card_pages
 from app.insurance.ecw.ecw_fields import _concept_labels, _name, _norm, _reference
+from app.insurance.ecw.ecw_claims import claim_search
 from app.insurance.ecw.ecw_coverage import saved_eligibility_summary
 
 async def fetch_claim_identifiers(backend: ModuleType, source: dict, *, transport: httpx.AsyncBaseTransport | None = None) -> list[str]:
     """Correlate remittances to this eCW patient, including same-name dependents."""
-    if not source.get('_patient_id'):
-        return []
-    try:
-        client_id, issuer = backend.settings()
-        async with httpx.AsyncClient(timeout=8, follow_redirects=False, transport=transport) as client:
-            token = await backend._access_token(client, client_id, issuer, backend.SCOPES + ('system/Claim.read',))
-            rows, _, _ = await backend._optional_search(client, issuer, token, 'Claim', {'patient': source['_patient_id']}, timeout_seconds=8)
-        return list({str(item['value']) for row in rows
-                     if _reference(row.get('patient')) == 'Patient/' + source['_patient_id']
-                     and row.get('status') not in {'cancelled', 'entered-in-error'}
-                     for item in row.get('identifier', []) if item.get('value')})
-    except (backend.EcwBackendError, httpx.HTTPError):
-        return []
+    _, ids = await claim_search(backend, source, transport=transport)
+    return ids
+
 
 async def fetch_saved_eligibility(backend: ModuleType, source: dict, service_date: str, *, transport: httpx.AsyncBaseTransport | None = None) -> dict:
     """Read optional saved evidence without letting missing scopes block a visit."""

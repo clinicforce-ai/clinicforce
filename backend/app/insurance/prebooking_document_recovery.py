@@ -28,7 +28,18 @@ class DocumentRecovery:
         self.claim_key = None
         self.reviewed_documents = set()
         self.claim_evidence = None
+        self.home_review = None
         self.product = commercial.plan_details(payload)
+
+    async def review_home_benefits(self):
+        from app.insurance import prebooking_home_benefits
+        codes = [row["code"] for row in self.payload["_prebooking_home_checks"].values()]
+        self.home_review, results = await run_in_threadpool(
+            prebooking_home_benefits.research, self.payload, self.day, codes)
+        self.results.update(results)
+        collection_event("prebooking_document_catalog", stage="financial_evidence", source="home_plan",
+                         outcome=self.home_review["status"], count=len(results))
+        return None
 
     async def catalog_clinic(self):
         self.clinic = await run_in_threadpool(prebooking_library.document_catalog,
@@ -191,7 +202,11 @@ class DocumentRecovery:
                 if len(values) == 1 and not self.product.get(field):
                     self.product[field] = next(iter(values))
         details["_prebooking_rate_product"] = self.product
-        self.claim_scope = (details, registered, context, lines, getattr(client, "transport", None)) if context and gaps & {"clinic_rate", "payer_allowance"} else None
+        home = self.payload.get("_prebooking_home_checks") or {}
+        diagnostic = bool(home and gaps & {"cost_sharing", "deductible", "service_coverage", "out_of_pocket", "calculation_evidence"})
+        history_lines = [line for line in lines if line["id"] in home] if diagnostic else lines
+        needs_claims = diagnostic or gaps & {"clinic_rate", "payer_allowance"}
+        self.claim_scope = (details, registered, context, history_lines, getattr(client, "transport", None)) if context and needs_claims else None
         self.rate_query = (prebooking_public_rates.scope(self.payer, self.product, context, self.day, lines, network)
                            if gaps & {"clinic_rate", "payer_allowance"} and context and execution and execution.job_id else None)
         key = prebooking_public_rates.fingerprint(self.rate_query) if self.rate_query else None
@@ -199,7 +214,7 @@ class DocumentRecovery:
             self.rate_key, self.rate_status, self.rate_evidence = key, None, None
         import hashlib
         chart = (registered.get("source") or {}).get("_patient_id")
-        claim_key = hashlib.sha256(repr((chart, self.product, context, lines, self.day)).encode()).hexdigest()
+        claim_key = hashlib.sha256(repr((chart, self.product, context, history_lines, self.day, home)).encode()).hexdigest()
         if claim_key != self.claim_key:
             self.claim_key, self.claim_evidence = claim_key, None
 
@@ -217,8 +232,13 @@ class DocumentRecovery:
     async def historical_claims(self):
         from app.insurance import prebooking_claim_evidence
         details, registered, context, lines, transport = self.claim_scope
-        self.claim_evidence = await prebooking_claim_evidence.read(self.practice, details, registered,
-            self.payer, context, lines, self.day, product=self.product, transport=transport)
+        if self.payload.get("_prebooking_home_checks") and any(line["id"] in self.payload["_prebooking_home_checks"] for line in lines):
+            self.claim_evidence = await prebooking_claim_evidence.diagnostic_history(
+                self.practice, details, registered, self.payer, context, lines, self.day, product=self.product,
+                transport=transport)
+        else:
+            self.claim_evidence = await prebooking_claim_evidence.read(self.practice, details, registered,
+                self.payer, context, lines, self.day, product=self.product, transport=transport)
         collection_event("prebooking_historical_claim_evidence", stage="financial_evidence", source="historical_claims",
                          outcome=self.claim_evidence.get("status"), count=self.claim_evidence.get("transactions_checked"))
         return None
@@ -233,10 +253,16 @@ class DocumentRecovery:
             return await reprice()
         return None
 
-    def actions(self, *, historical_claims=None) -> dict:
+    def actions(self, *, historical_claims=None, prioritize_home=False, scopes=()) -> dict:
         tools = {}
+        if prioritize_home and self.payload.get("_prebooking_home_checks") and self.home_review is None:
+            tools["review_home_plan_benefits"] = self.review_home_benefits
         if self.claim_scope and self.claim_evidence is None:
             tools["read_historical_claim_evidence"] = historical_claims or self.historical_claims
+        if prioritize_home and self.payload.get("_prebooking_home_checks"):
+            pending = {name: action for name, action in tools.items() if (name, self.revision(name)) not in scopes}
+            if pending:
+                return pending
         if self.rate_query and self.rate_status in {None, "pending"}:
             tools["research_public_rates"] = self.research_rates
         if self.clinic is None:
@@ -259,7 +285,7 @@ class DocumentRecovery:
         return tools
 
     def facts(self) -> dict:
-        return {"public_rate_research": self.rate_status, "public_rate_evidence": self.rate_evidence, "historical_claim_evidence": self.claim_evidence, "clinic_documents": {key: {"kind": row["kind"], "effective_from": row.get("effective_from")}
+        return {"home_plan_research": self.home_review, "public_rate_research": self.rate_status, "public_rate_evidence": self.rate_evidence, "historical_claim_evidence": self.claim_evidence, "clinic_documents": {key: {"kind": row["kind"], "effective_from": row.get("effective_from")}
                                      for key, row in (self.clinic or {}).items()},
                 "public_documents": self.public or {}, "validated_document_rules": self.rules, "document_evidence": {handle: {key: value for key, value in result.items()
                     if key not in {"cover", "first_page"}} for handle, result in self.results.items()}}
@@ -268,7 +294,7 @@ class DocumentRecovery:
         return {"clinic": self.clinic, "public": self.public, "public_general_searched": self.public_general_searched, "results": self.results,
                 "searched": {source: sorted(handles) for source, handles in self.searched.items()}, "applied": self.applied,
                 "rate_status": self.rate_status, "rate_evidence": self.rate_evidence, "rate_key": self.rate_key,
-                "claim_evidence": self.claim_evidence, "claim_key": self.claim_key}
+                "claim_evidence": self.claim_evidence, "claim_key": self.claim_key, "home_review": self.home_review}
 
     def restore(self, prior: dict) -> None:
         self.clinic, self.public = prior.get("clinic"), prior.get("public")
@@ -280,10 +306,13 @@ class DocumentRecovery:
         self.rate_key = prior.get("rate_key")
         self.claim_key = prior.get("claim_key")
         self.claim_evidence = prior.get("claim_evidence")
+        self.home_review = prior.get("home_review")
         self.searched = {source: set((prior.get("searched") or {}).get(source, []))
                          for source in ("clinic", "public")}
 
     def revision(self, name: str) -> str:
+        if name == "review_home_plan_benefits":
+            return str(sorted((self.payload.get("_prebooking_home_checks") or {}).keys()))
         if name == "find_public_documents":
             return str((self.public is not None, self.public_general_searched))
         if name == "read_historical_claim_evidence":

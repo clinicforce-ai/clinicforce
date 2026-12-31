@@ -266,6 +266,8 @@ def finish_recovery(current, recovery, documents, diagnostics, evidence, generic
         "document_rules": list((evidence.get("_prebooking_document_rules") or {}).values()),
         "public_rate_research": documents.rate_status,
         "historical_claim_research": (documents.claim_evidence or {}).get("status"),
+        "home_benefit_research": getattr(documents, "home_review", None),
+        "diagnostic_history": documents.claim_evidence if getattr(documents, "home_review", None) else None,
         "equivalent_procedure_responses": sorted(generic_categories),
         "home_plan_checks": list((evidence.get("_prebooking_home_checks") or {}).values()),
     }

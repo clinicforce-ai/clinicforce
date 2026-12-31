@@ -70,19 +70,38 @@ def apply(terms: dict, payload: dict, research: dict, code: str, day: str, rules
         return
     if (specific and specific.get("network") == terms.get("network_status") and specific.get("year") == day[:4]
             and specific.get("pos") == rules.get("place_of_service")):
-        if specific.get("kind") == "service_noncoverage":
+        if specific.get("kind") == "deductible_applicability":
+            applies = specific["deductible_applies"]
+            if (rule and rule.get("deductible_applies") != applies
+                    or terms.get("deductible_applies") not in {None, applies}
+                    or terms.get("deductible_conflict_ids")):
+                terms.setdefault("review_reasons", []).append("The applicable deductible rule differs across sources.")
+                terms["requires_review"] = True
+                return
+            if not rule:
+                terms["deductible_applies"] = applies
+                terms["deductible_applicability"] = "APPLIES" if applies else "DOES_NOT_APPLY"
+                terms["prospective_public_plan_rule"] = {"category": code, "sources": specific["sources"]}
+                resolved = {"Confirm whether the deductible applies to this service."}
+                if not applies:
+                    resolved.add("Confirm the remaining individual deductible that applies to this visit.")
+                terms["review_reasons"] = [r for r in terms.get("review_reasons", []) if r not in resolved]
+                return
+            specific = None
+        if specific and specific.get("kind") == "service_noncoverage":
             if rule:
                 terms.setdefault("review_reasons", []).append("Retrieved plan documents disagree on this service.")
                 terms["requires_review"] = True
                 return
             _apply_noncoverage(terms, payload, specific, code, day)
             return
-        if rule and any(rule.get(key) != specific.get(key) for key in (
+        if specific and rule and any(rule.get(key) != specific.get(key) for key in (
                 "copay_cents", "coinsurance_percent", "deductible_applies", "period")):
             terms.setdefault("review_reasons", []).append("Retrieved plan documents disagree on this service.")
             terms["requires_review"] = True
             return
-        rule, category, sources = specific, specific["category"], specific["sources"]
+        if specific:
+            rule, category, sources = specific, specific["category"], specific["sources"]
     if not rule:
         return
     plan_deductible = research.get("annual_deductible_cents") if terms.get("network_status") == "in_network" else None

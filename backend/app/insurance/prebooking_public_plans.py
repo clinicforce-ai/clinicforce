@@ -33,6 +33,10 @@ PUBLISHERS = {
     "aetna": ("aetna.com", "https://www.aetna.com/medicare.html"),
     "unitedhealthcare": ("uhc.com", "https://www.uhc.com/medicare"),
     "cigna": ("cigna.com", "https://www.cigna.com/individuals-families"),
+    "bcbsil": ("bcbsil.com", "https://www.bcbsil.com/producer/sbc-documents"),
+    "bluecrossandblueshieldofillinois": ("bcbsil.com", "https://www.bcbsil.com/producer/sbc-documents"),
+    "bluecrossblueshieldofillinois": ("bcbsil.com", "https://www.bcbsil.com/producer/sbc-documents"),
+    "bluecrossblueshieldillinois": ("bcbsil.com", "https://www.bcbsil.com/producer/sbc-documents"),
     "bcbstx": ("bcbstx.com", "https://www.bcbstx.com/medicare"),
     "bluecrossandblueshieldoftexas": ("bcbstx.com", "https://www.bcbstx.com/medicare"),
     "bluecrossblueshieldoftexas": ("bcbstx.com", "https://www.bcbstx.com/medicare"),
@@ -370,7 +374,7 @@ def search_pages(pages: list[str], topic: str, section: str = "general") -> list
     if not pattern:
         return []
     hits = []
-    section_patterns = {"specialist": r"specialist|physician office", "diagnostic": r"diagnostic|electrodiagnostic|nerve conduction",
+    section_patterns = {"specialist": r"specialist|physician office", "diagnostic": r"diagnostic|electrodiagnostic|nerve conduction|EEG|electroencephal|CPT",
                         "primary_care": r"primary care|PCP", "telehealth": r"telehealth|virtual", "general": ""}
     scope_pattern = section_patterns.get(section, "")
     seen = set()

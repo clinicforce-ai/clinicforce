@@ -395,7 +395,7 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
             documents.payload = evidence
             documents.set_topics(gaps, lines, provider, (context or {}).get("place_of_service"))
             documents.configure_rates(gaps, context or {}, lines, details, registered, client, (current or {}).get("network_status"))
-            tools.update(documents.actions(historical_claims=lambda: documents.historical_claims_and_reprice(details, retry_calculation)))
+            tools.update(documents.actions(historical_claims=lambda: documents.historical_claims_and_reprice(details, retry_calculation), prioritize_home=not portal, scopes=recovery.scopes))
             if documents.validated_rules(evidence, (evidence.get("_prebooking_plan_research") or {}).get("plan_id") or plan_identity.get("cms_plan_id"), lines, provider,
                                         (context or {}).get("place_of_service"), (current or {}).get("network_status")):
                 tools["apply_document_rule"] = apply_document_rule

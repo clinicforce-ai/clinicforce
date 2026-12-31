@@ -17,7 +17,7 @@ from psycopg import Error as DatabaseError
 from app.insurance import prebooking_runtime
 from app.logs.collection_audit import collection_event
 
-_RETRYABLE_READS = {"discover_plan_identity", "research_plan_documents", "find_public_documents",
+_RETRYABLE_READS = {"review_home_plan_benefits", "discover_plan_identity", "research_plan_documents", "find_public_documents",
                     "read_public_document", "find_library_documents", "search_library_document",
                     "read_clinical_library", "read_financial_policy", "read_historical_claim_evidence",
                     "read_clinical_orders", "discover_provider_contact"}
@@ -114,7 +114,7 @@ class Recovery:
             try:
                 with execution.tool_exchange(step_ref, chosen) if execution else nullcontext():
                     if execution and self.stage == "financial_evidence":
-                        result = await asyncio.wait_for(available[chosen](), timeout=min(75 if chosen == "discover_plan_identity" else 65 if chosen == "check_medicare_protection" else 50 if chosen == "research_plan_documents" else 25, execution.seconds_left()))
+                        result = await asyncio.wait_for(available[chosen](), timeout=min(75 if chosen == "discover_plan_identity" else 65 if chosen == "check_medicare_protection" else 50 if chosen in {"research_plan_documents", "read_historical_claim_evidence"} else 25, execution.seconds_left()))
                     else:
                         result = await available[chosen]()
             except asyncio.TimeoutError:
