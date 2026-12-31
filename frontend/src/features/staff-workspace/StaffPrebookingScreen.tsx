@@ -34,11 +34,7 @@ import {
 } from '../../services/api/prebooking-eligibility'
 type Payer = Awaited<ReturnType<typeof getPrebookingOptions>>['payers'][number]
 type VisitType = 'new' | 'established' | 'unknown'
-const empty: PrebookingEstimateIdentity = {
-  payer_id: '',
-  birth_date: '',
-  member_id: '',
-}
+const empty: PrebookingEstimateIdentity = { payer_id: '', birth_date: '', member_id: '' }
 export default function StaffPrebookingScreen({
   onBack,
   onOpenIssues,
@@ -85,70 +81,76 @@ export default function StaffPrebookingScreen({
     setEcwIntake(null)
     setEcwStatus('unavailable')
   }
-  const showResult = useCallback((estimate: PrebookingEstimate) => {
-    if (!estimate.recovery_pending) {
-      planningContinuation.current = estimate.planning_resume_job_id
-        ? { id: estimate.planning_resume_job_id, date: estimate.checked_on }
-        : null
-      if (hasPending()) {
-        // Finish the older check, but never apply its services, price or copay.
-        if (
-          estimate.collection.decision === 'unavailable' ||
-          estimate.recovery_reason === 'birth_date_mismatch'
-        ) {
-          cancel()
-          setError(estimate.collection.reason)
+  const showResult = useCallback(
+    (estimate: PrebookingEstimate) => {
+      if (!estimate.recovery_pending) {
+        planningContinuation.current = estimate.planning_resume_job_id
+          ? { id: estimate.planning_resume_job_id, date: estimate.checked_on }
+          : null
+        if (hasPending()) {
+          // Finish the older check, but never apply its services, price or copay.
+          if (
+            estimate.collection.decision === 'unavailable' ||
+            estimate.recovery_reason === 'birth_date_mismatch'
+          ) {
+            cancel()
+            setError(estimate.collection.reason)
+          }
+          setResult(null)
+          return
         }
-        setResult(null)
-        return
       }
-    }
-    setCardSession((value) => value + 1)
-    setEcwIntake(null)
-    setEcwStatus(
-      estimate.patient_registration && estimate.patient_given_name && estimate.patient_family_name
-        ? 'loading'
-        : 'unavailable',
-    )
-    if (!estimate.recovery_pending && estimate.collection.decision !== 'unavailable') {
-      const payerId = estimate.payer_route_id
-      const memberId = estimate.patient_registration?.member_id
-      if (
-        (estimate.eligibility_verification === 'verified_active' ||
-          estimate.eligibility_verification === 'verified_inactive') &&
-        payerId &&
-        memberId &&
-        !estimate.planning_question
-      ) {
-        setInsurer(estimate.payer)
-        setForm((current) => ({
-          ...current,
-          payer_id: payerId,
-          member_id: memberId,
-          payer_eligibility_support: null,
-        }))
-      }
-      const scope = estimate.visit_classification
-      if (scope) {
-        if (scope.effective !== 'unknown') setVisitType(scope.effective)
-        setSelected(
-          Object.fromEntries(scope.selected_services.map(({ code, units }) => [code, units])),
-        )
-        setPlan((current) =>
-          current ? reconciledPlan(current, scope, estimate.clinical_order_status) : current,
-        )
-        if (scope.correction) setAutoCorrectionFrom(scope.requested)
-      }
-    }
-    if (estimate.planning_question) {
-      setPlan((current) =>
-        current
-          ? { ...current, planning: { ...current.planning, question: estimate.planning_question! } }
-          : current,
+      setCardSession((value) => value + 1)
+      setEcwIntake(null)
+      setEcwStatus(
+        estimate.patient_registration && estimate.patient_given_name && estimate.patient_family_name
+          ? 'loading'
+          : 'unavailable',
       )
-    }
-    setResult(estimate)
-  }, [hasPending, cancel])
+      if (!estimate.recovery_pending && estimate.collection.decision !== 'unavailable') {
+        const payerId = estimate.payer_route_id
+        const memberId = estimate.patient_registration?.member_id
+        if (
+          (estimate.eligibility_verification === 'verified_active' ||
+            estimate.eligibility_verification === 'verified_inactive') &&
+          payerId &&
+          memberId &&
+          !estimate.planning_question
+        ) {
+          setInsurer(estimate.payer)
+          setForm((current) => ({
+            ...current,
+            payer_id: payerId,
+            member_id: memberId,
+            payer_eligibility_support: null,
+          }))
+        }
+        const scope = estimate.visit_classification
+        if (scope) {
+          if (scope.effective !== 'unknown') setVisitType(scope.effective)
+          setSelected(
+            Object.fromEntries(scope.selected_services.map(({ code, units }) => [code, units])),
+          )
+          setPlan((current) =>
+            current ? reconciledPlan(current, scope, estimate.clinical_order_status) : current,
+          )
+          if (scope.correction) setAutoCorrectionFrom(scope.requested)
+        }
+      }
+      if (estimate.planning_question) {
+        setPlan((current) =>
+          current
+            ? {
+                ...current,
+                planning: { ...current.planning, question: estimate.planning_question! },
+              }
+            : current,
+        )
+      }
+      setResult(estimate)
+    },
+    [hasPending, cancel],
+  )
   const recovery = usePrebookingRecovery(
     recoveryPending ? result?.recovery_job_id : null,
     false,
