@@ -81,9 +81,18 @@ def pending_service_lines(lines, current, unresolved):
     # Match the selected line order, rather than treating repeated CPTs as
     # interchangeable. A priced modifier/unit combination cannot clear another.
     prices = (current or {}).get("lines") or []
-    return [line for index, line in enumerate(lines)
-            if index >= len(prices) or type(prices[index].get("patient_cents")) is not int
-            or visit_estimate.service_type(line["code"], {}) in unresolved]
+    pending = [line for index, line in enumerate(lines)
+               if index >= len(prices) or type(prices[index].get("patient_cents")) is not int
+               or visit_estimate.service_type(line["code"], {}) in unresolved]
+    collection = (current or {}).get("collection") or {}
+    if collection.get("basis") != "independent_component" or not collection.get("amount_cents"):
+        return pending
+    # Only skip a settled component when its scheduling checks are settled too.
+    from app.insurance import cpt_rules, prebooking_booking
+    scope = current.get("_pricing_scope") or {}
+    return [line for line in pending if cpt_rules.service_definition(line["code"])["group"] != "visit"
+            or visit_estimate.service_type(line["code"], {}) in unresolved
+            or prebooking_booking._service_checks([line], scope, current.get("network_status"))]
 
 
 def pending_categories(lines, context, attempts, evidence, current):

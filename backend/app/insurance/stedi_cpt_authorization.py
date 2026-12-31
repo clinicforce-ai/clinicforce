@@ -29,6 +29,28 @@ def visit_coverage_bound(benefits: dict, service_date: str) -> bool:
                 and (not end or end >= service_date))
 
 
+def authorization_only(payload: dict, code: str, pos: str, day: str) -> dict:
+    """Keep exact CB indicators separate from coverage, cost sharing and accumulators."""
+    from app.insurance.stedi_benefits.fields import _dates_apply, _network_indicator, _procedure, _stedi_entries
+
+    decisions = {}
+    for row in _stedi_entries(payload):
+        if (row.get("code") != "CB" or _procedure(row) != code or row.get("diagnosis")
+                or not _dates_apply(row.get('dates') or {}, day) or row.get("placesOfService") and not any(
+                    item.get("code") == pos for item in row["placesOfService"] if isinstance(item, dict))):
+            continue
+        tier = {"Y": "in_network", "IN_NETWORK": "in_network", "N": "out_of_network",
+                "OUT_OF_NETWORK": "out_of_network"}.get(_network_indicator(row))
+        if not tier:
+            continue
+        indicator = row.get("authOrCertIndicator") or row.get("priorAuthIndicator")
+        status = {"Y": "required", "REQUIRED": "required", "N": "not_required",
+                  "NOT_REQUIRED": "not_required"}.get(indicator, "unknown")
+        decisions.setdefault(tier, set()).add(status)
+    return {tier: next(iter(values)) for tier, values in decisions.items()
+            if len(values) == 1 and "unknown" not in values}
+
+
 def decisions(payload: dict, codes: list[str], pos: str, network: str) -> dict[str, str]:
     """A broad service row or a conflicting tier never decides an exact CPT."""
     if not re.fullmatch(r"\d{2}", pos) or network not in {'in_network', 'out_of_network'}:

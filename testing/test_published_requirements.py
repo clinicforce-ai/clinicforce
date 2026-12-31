@@ -623,3 +623,39 @@ def test_combined_bcbstx_office_and_testing_keeps_only_diagnostic_authorization_
     rows["0"]["benefits"]["requirements"] = {"authorization": {"payer_signal": "required"}}
     checks = prebooking_booking._service_checks(result["codes"], {"priced_rows": rows, "requirement_evidence": evidence}, "in_network")
     assert any(office in question for question in checks)
+
+
+def test_mixed_ppo_office_and_eeg_use_separate_scheduling_and_research_scopes():
+    from app.insurance import prebooking_booking, prebooking_financial_tools, prebooking_payer_call
+    result, context = case("BCBSTX", "PREFERRED PROVIDER OPTION PLUS MEDICAL", "95724", "99204", day="2026-12-31")
+    rows = {"0": {"benefits": {"active": True}}, "1": {"benefits": {"active": True,
+            "service_coverage_confirmed": True, "copay_cents": 4000, "oop_remaining_cents": 384316}}}
+    scope = {"priced_rows": rows, "requirement_evidence": evaluate(result, context, [])}
+    lines = result["codes"]
+    checks = prebooking_booking._service_checks(lines, scope, "in_network")
+    assert len(checks) == 3 and all("95724" in check for check in checks)
+    from app.insurance import prebooking_benefit_review
+    assert prebooking_benefit_review.display_estimate_issues(
+        ["Please enter rate for CPT 95724 from the BCBSTX fee schedule."], ["clinic_rate"]
+    ) == ["No fee found for CPT 95724 in the BCBSTX fee schedule."]
+    estimate = {"_pricing_scope": scope, "collection": {"basis": "independent_component", "amount_cents": 4000, "decision": "partial"},
+                "financial_gaps": ["cost_sharing", "deductible", "out_of_pocket", "payer_requirements"]}
+    assert prebooking_financial_tools.pending_service_lines(lines, estimate, set()) == lines[:1]
+    assert prebooking_payer_call._unresolved_services(estimate, lines) == lines[:1]
+    estimate["lines"] = [{**line, **rows[line["id"]]} for line in lines]
+    estimate["lines"][1]["allowed_cents"] = 15160
+    estimate["financial_gaps"].append("clinic_rate")
+    call = prebooking_payer_call.guidance(estimate, {"displayName": "BCBSTX", "stediId": "QDTRP"},
+                                         lines, "2026-12-31", pos="11")
+    assert "95724" in call["script"] and "99204" not in call["script"]
+    steps = prebooking_payer_call.next_steps(estimate, call)
+    rate = next(step["action"] for step in steps if step["why"] == "clinic_rate")
+    assert "95724" in rate and "99204" not in rate
+    rows["1"]["benefits"]["requirements"] = {"authorization": {"payer_signal": "required"}}
+    assert prebooking_financial_tools.pending_service_lines(lines, estimate, set()) == lines
+    assert prebooking_payer_call._unresolved_services(estimate, lines) == lines
+    del rows["1"]["benefits"]["requirements"]
+    for change in ({"service_date": "2027-01-01"}, {"pos": "22"}, {"plans": ["HMO"]}):
+        scope["requirement_evidence"] = evaluate(result, {**context, **change}, [])
+        checks = prebooking_booking._service_checks(lines, scope, "in_network")
+        assert any("99204" in check and "authorization" in check for check in checks)

@@ -66,6 +66,13 @@ def _payer_evidence(result: dict, kind: str, codes: set[str], context: dict) -> 
         terms = line.get('benefits') or {}
         signal = ((terms.get('requirements') or {}).get(kind) or {}).get('payer_signal') or terms.get(kind + '_signal')
         if (kind == 'authorization' and signal == 'not_required'
+                and terms.get('authorization_basis') == 'Exact Stedi CPT authorization indicator'
+                and len(codes) == 1 and benefits.get('network_status') == 'in_network'
+                and stedi_cpt_authorization.visit_coverage_bound(benefits, context.get('service_date') or '')
+                and payer_identity_verified(identity)):
+            return {'status': 'Not required', 'reason': 'The payer explicitly clears authorization for this CPT and setting.',
+                    'sources': [payer_source], 'cpt_specific': True}
+        if (kind == 'authorization' and signal == 'not_required'
                 and 'absent indicator' in str(terms.get('authorization_basis') or '').lower()):
             signal = None
         if signal in {'required', 'not_required'}:
@@ -308,7 +315,7 @@ def evaluate(result: dict, context: dict, documents: list[dict], *, include_proc
                 output[kind] = {'status': 'Required',
                                 'reason': f"Required for CPT {', '.join(item['code'] for item in required)}."
                                           + (f" No applicable rule was returned for CPT {', '.join(unresolved)}." if unresolved else ''),
-                                'sources': sources,
+                                'sources': sources, 'procedure_specific': True,
                                 **({'approval_status': 'Not verified'} if kind == 'authorization' else {})}
         if unconfirmed_codes:
             for kind in KINDS:

@@ -592,3 +592,48 @@ def test_retained_balance_is_reused_only_for_the_bound_visit(monkeypatch, case):
     finally:
         prebooking_runtime.current.reset(token)
     assert ("30" in result.get("_service_payloads", {})) == (case == "matched")
+
+
+def test_shared_stc_98_does_not_transfer_office_and_eeg_benefits():
+    from app.insurance import commercial
+    assert prebooking_evidence.inquiry_categories({"code": "95724"}) == {"98"}
+    base = {"serviceTypeCodes": ["98"], "inPlanNetworkIndicatorCode": "Y"}
+    office = {**base, "code": "B", "benefitAmount": "40", "timeQualifierCode": "27", "coverageLevelCode": "IND"}
+    payload = {"benefitsInformation": [{**base, "code": "1", "serviceTypeCodes": ["30", "98"]}, office]}
+
+    def terms(code):
+        return commercial.normalize_stedi_271(payload, "98", True, procedure_code=code, place_of_service="11")
+
+    assert terms("99204")["copay_cents"] == 4000
+    assert terms("95724")["copay_cents"] is None
+    assert terms("95724")["service_coverage_confirmed"] is not True
+    payload["benefitsInformation"].append({**office, "benefitAmount": "20", "messages": ["Diagnostic EEG"]})
+    assert terms("95724")["copay_cents"] == 2000
+    assert terms("99204")["copay_cents"] == 4000
+
+
+def test_authorization_only_cpt_preserves_category_terms_and_unknown_indicators(monkeypatch):
+    from app.insurance import commercial, prebooking_bootstrap, stedi_cpt_authorization
+    from testing.test_prebooking_financial_agent import DAY, NPI, PERSON, PAYER, payer_response
+    monkeypatch.setattr(prebooking_bootstrap, "today", lambda: DAY)
+    primary, category, fresh = payer_response("30"), payer_response("98"), payer_response("30")
+    category["plans"][0]["benefits"]["coPayment"] = [
+        {"service": {"system": "STC", "value": "98"}, "amount": "40", "timePeriod": "VISIT",
+         "network": {"indicator": "IN_NETWORK"}, "coverageLevel": "INDIVIDUAL"}]
+    primary["_service_payloads"] = {"98": category}
+    row = {"code": "CB", "service": {"system": "CPT", "value": "99204"}, "authOrCertIndicator": "U",
+           "inPlanNetworkIndicatorCode": "Y", "placesOfService": [{"code": "11"}]}
+    fresh["benefitsInformation"] = [row]
+    assert not stedi_cpt_authorization.authorization_only(fresh, "99204", "11", DAY)
+    row["authOrCertIndicator"] = "N"
+    assert not stedi_cpt_authorization.authorization_only(fresh, "99204", "22", DAY)
+    assert not stedi_cpt_authorization.authorization_only(fresh, "95724", "11", DAY)
+    assert stedi_cpt_authorization.authorization_only(fresh, "99204", "11", DAY) == {"in_network": "not_required"}
+    row["authOrCertIndicator"] = "Y"
+    bound = prebooking_evidence.bind_cpt({"outcome": "complete", "payload": fresh}, primary, PERSON, PAYER, NPI,
+                                        DAY, {"code": "99204"}, "11")
+    assert bound["_prebooking_cpt_authorization"] == {"in_network": "required"}
+    terms = commercial.normalize_stedi_271(bound, "98", True, procedure_code="99204", place_of_service="11", service_date=DAY)
+    assert terms["copay_cents"] == 4000
+    fresh["benefitsInformation"].append({**row, "authOrCertIndicator": "N"})
+    assert not stedi_cpt_authorization.authorization_only(fresh, "99204", "11", DAY)

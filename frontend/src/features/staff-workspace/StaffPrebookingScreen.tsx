@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { ArrowLeft } from 'lucide-react'
 import { ApiError } from '../../services/api/client'
-import StaffPrebookingPlan from './StaffPrebookingPlan'
+import StaffPrebookingPlan, { PrebookingSubmit } from './StaffPrebookingPlan'
 import {
   correctedPlan,
   defaultSelection,
@@ -34,11 +34,7 @@ import {
 } from '../../services/api/prebooking-eligibility'
 type Payer = Awaited<ReturnType<typeof getPrebookingOptions>>['payers'][number]
 type VisitType = 'new' | 'established' | 'unknown'
-const empty: PrebookingEstimateIdentity = {
-  payer_id: '',
-  birth_date: '',
-  member_id: '',
-}
+const empty: PrebookingEstimateIdentity = { payer_id: '', birth_date: '', member_id: '' }
 export default function StaffPrebookingScreen({
   onBack,
   onOpenIssues,
@@ -74,7 +70,10 @@ export default function StaffPrebookingScreen({
   const onCardReceived = useCallback(() => setCardRefresh((value) => value + 1), [])
   const today = new Date().toLocaleDateString('en-CA')
   usePrebookingEcwLookup(result?.recovery_pending ? null : result, setEcwIntake, setEcwStatus)
-  const recheck = usePrebookingPlanRecheck(() => void check())
+  const recoveryPending = Boolean(result?.recovery_pending)
+  const formLocked = Boolean(busy) || recoveryPending
+  const recheck = usePrebookingPlanRecheck(() => void check(), formLocked)
+  const { hasPending, cancel } = recheck
   function clearResult() {
     recheck.cancel()
     setCardSession((value) => value + 1)
@@ -82,59 +81,76 @@ export default function StaffPrebookingScreen({
     setEcwIntake(null)
     setEcwStatus('unavailable')
   }
-  const showResult = useCallback((estimate: PrebookingEstimate) => {
-    if (!estimate.recovery_pending) {
-      planningContinuation.current = estimate.planning_resume_job_id
-        ? { id: estimate.planning_resume_job_id, date: estimate.checked_on }
-        : null
-    }
-    setCardSession((value) => value + 1)
-    setEcwIntake(null)
-    setEcwStatus(
-      estimate.patient_registration && estimate.patient_given_name && estimate.patient_family_name
-        ? 'loading'
-        : 'unavailable',
-    )
-    if (!estimate.recovery_pending && estimate.collection.decision !== 'unavailable') {
-      const payerId = estimate.payer_route_id
-      const memberId = estimate.patient_registration?.member_id
-      if (
-        (estimate.eligibility_verification === 'verified_active' ||
-          estimate.eligibility_verification === 'verified_inactive') &&
-        payerId &&
-        memberId &&
-        !estimate.planning_question
-      ) {
-        setInsurer(estimate.payer)
-        setForm((current) => ({
-          ...current,
-          payer_id: payerId,
-          member_id: memberId,
-          payer_eligibility_support: null,
-        }))
+  const showResult = useCallback(
+    (estimate: PrebookingEstimate) => {
+      if (!estimate.recovery_pending) {
+        planningContinuation.current = estimate.planning_resume_job_id
+          ? { id: estimate.planning_resume_job_id, date: estimate.checked_on }
+          : null
+        if (hasPending()) {
+          // Finish the older check, but never apply its services, price or copay.
+          if (
+            estimate.collection.decision === 'unavailable' ||
+            estimate.recovery_reason === 'birth_date_mismatch'
+          ) {
+            cancel()
+            setError(estimate.collection.reason)
+          }
+          setResult(null)
+          return
+        }
       }
-      const scope = estimate.visit_classification
-      if (scope) {
-        if (scope.effective !== 'unknown') setVisitType(scope.effective)
-        setSelected(
-          Object.fromEntries(scope.selected_services.map(({ code, units }) => [code, units])),
-        )
-        setPlan((current) =>
-          current ? reconciledPlan(current, scope, estimate.clinical_order_status) : current,
-        )
-        if (scope.correction) setAutoCorrectionFrom(scope.requested)
-      }
-    }
-    if (estimate.planning_question) {
-      setPlan((current) =>
-        current
-          ? { ...current, planning: { ...current.planning, question: estimate.planning_question! } }
-          : current,
+      setCardSession((value) => value + 1)
+      setEcwIntake(null)
+      setEcwStatus(
+        estimate.patient_registration && estimate.patient_given_name && estimate.patient_family_name
+          ? 'loading'
+          : 'unavailable',
       )
-    }
-    setResult(estimate)
-  }, [])
-  const recoveryPending = Boolean(result?.recovery_pending)
+      if (!estimate.recovery_pending && estimate.collection.decision !== 'unavailable') {
+        const payerId = estimate.payer_route_id
+        const memberId = estimate.patient_registration?.member_id
+        if (
+          (estimate.eligibility_verification === 'verified_active' ||
+            estimate.eligibility_verification === 'verified_inactive') &&
+          payerId &&
+          memberId &&
+          !estimate.planning_question
+        ) {
+          setInsurer(estimate.payer)
+          setForm((current) => ({
+            ...current,
+            payer_id: payerId,
+            member_id: memberId,
+            payer_eligibility_support: null,
+          }))
+        }
+        const scope = estimate.visit_classification
+        if (scope) {
+          if (scope.effective !== 'unknown') setVisitType(scope.effective)
+          setSelected(
+            Object.fromEntries(scope.selected_services.map(({ code, units }) => [code, units])),
+          )
+          setPlan((current) =>
+            current ? reconciledPlan(current, scope, estimate.clinical_order_status) : current,
+          )
+          if (scope.correction) setAutoCorrectionFrom(scope.requested)
+        }
+      }
+      if (estimate.planning_question) {
+        setPlan((current) =>
+          current
+            ? {
+                ...current,
+                planning: { ...current.planning, question: estimate.planning_question! },
+              }
+            : current,
+        )
+      }
+      setResult(estimate)
+    },
+    [hasPending, cancel],
+  )
   const recovery = usePrebookingRecovery(
     recoveryPending ? result?.recovery_job_id : null,
     false,
@@ -145,7 +161,6 @@ export default function StaffPrebookingScreen({
     result?.collection.decision === 'unavailable' &&
     result.collection.basis !== 'eligibility_unresolved'
   const completedResult = recoveryPending || estimateUnavailable ? null : result
-  const formLocked = Boolean(busy) || recoveryPending
   useEffect(() => {
     getPrebookingContexts()
       .then(({ contexts: choices }) => {
@@ -201,11 +216,16 @@ export default function StaffPrebookingScreen({
     setSelectionEdited(false)
     clearResult()
   }
-  function toggle(code: string, group?: PrebookingPlan['groups'][number]) {
+  function serviceChanged() {
     setSelectionEdited(true)
-    setSelected((current) => toggledSelection(current, code, group))
-    clearResult()
+    setError('')
+    // Keep polling the existing job until its receipt can be reused.
+    if (!formLocked) clearResult()
     recheck.schedule()
+  }
+  function toggle(code: string, group?: PrebookingPlan['groups'][number]) {
+    setSelected((current) => toggledSelection(current, code, group))
+    serviceChanged()
   }
   async function check(
     event?: FormEvent<HTMLFormElement>,
@@ -268,6 +288,7 @@ export default function StaffPrebookingScreen({
       )
       showResult(estimate)
     } catch (caught) {
+      cancel()
       if (caught instanceof ApiError && caught.status === 409) planningContinuation.current = null
       setError(prebookingErrorMessage(caught))
     } finally {
@@ -391,22 +412,18 @@ export default function StaffPrebookingScreen({
             plan={plan}
             selected={selected}
             busy={formLocked}
+            planning={busy === 'planning'}
             onToggle={toggle}
             onUnits={(code, units) => {
               setSelected({ ...selected, [code]: units })
-              setSelectionEdited(true)
-              clearResult()
-              recheck.schedule()
+              serviceChanged()
             }}
             studyCountOverride={studyCorrection}
             onStudyCount={(count) => {
               try {
                 setSelected(withStudyCount(selected, count, plan))
                 setStudyCorrection(count)
-                setSelectionEdited(true)
-                clearResult()
-                setError('')
-                recheck.schedule()
+                serviceChanged()
               } catch (cause) {
                 setError(
                   cause instanceof Error ? cause.message : 'Could not select the study count.',
@@ -415,31 +432,12 @@ export default function StaffPrebookingScreen({
             }}
             onConfirm={() => {
               setPlan(correctedPlan(plan))
-              setSelectionEdited(true)
-              clearResult()
-              recheck.schedule()
+              serviceChanged()
             }}
             onAnswer={(answer) => void check(undefined, answer)}
           />
         )}
-        <button
-          className="staff-primary prebooking-submit"
-          disabled={formLocked || result?.recovery_reason === 'birth_date_mismatch'}
-        >
-          {busy === 'planning'
-            ? 'Finding visit services…'
-            : busy === 'checking'
-              ? 'Checking with insurer…'
-              : recoveryPending
-                ? 'Estimate in progress…'
-                : recheck.scheduled
-                  ? 'Updating estimate…'
-                  : result?.recovery_reason === 'birth_date_mismatch'
-                    ? 'Confirm date of birth below'
-                    : result
-                      ? 'Update estimate'
-                      : 'Check insurance and estimate visit'}
-        </button>
+        <PrebookingSubmit busy={busy} queued={recheck.scheduled} result={result} />
         <p className="staff-small staff-muted">
           ClinicForce proposes services from the reason. Service and quantity edits automatically
           update the estimate. No patient or appointment is saved.
@@ -454,6 +452,7 @@ export default function StaffPrebookingScreen({
         <PrebookingRecoveryStatus
           phase={phase}
           {...recovery}
+          copay={recheck.scheduled ? undefined : recovery.copay}
           onClose={() => {
             clearResult()
             setError('Review Stedi activity before starting another check for this patient.')

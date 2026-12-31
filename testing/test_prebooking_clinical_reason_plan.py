@@ -109,3 +109,20 @@ def test_drug_supply_must_be_documented_even_with_clinician_quantity_confirmatio
     assert not prebooking.provisional_scope(reason + ", clinic supplies", "front_desk_correction", selected_rows)
     assert prebooking.provisional_scope(reason + ", specialty pharmacy supplies", "front_desk_correction", selected_rows)
     assert not prebooking.provisional_scope(reason + ", specialty pharmacy supplies", "front_desk_correction", selected_rows[:1])
+
+
+def test_migraine_suggestions_cannot_mislabel_multi_day_video_eeg():
+    from app.insurance import prebooking_visit_plan
+    groups = [{"label": "EEG testing", "codes": [
+        {"code": "95724", "description": "Routine EEG 20–40 minutes"},
+        {"code": "95812", "description": "EEG 1 hour"},
+        {"code": "95816", "description": "EEG 1–2 hours"}]}]
+    result = prebooking_visit_plan.build("migraine", "new", {"groups": groups}, POLICY)
+    assert selected(result) == [("99204", 1)]
+    eeg = result["groups"][1]
+    assert eeg["selection_mode"] == "single"
+    assert [(item["code"], item["label"]) for item in eeg["codes"]] == [
+        ("95812", "Extended EEG · 41–60 minutes"), ("95816", "Routine EEG · awake and drowsy")]
+    explicit = prebooking_visit_plan.build("CPT 95724", "new", {"groups": groups}, POLICY)
+    assert selected(explicit) == [("95724", 1)]
+    assert "video EEG" in explicit["groups"][0]["codes"][0]["label"]

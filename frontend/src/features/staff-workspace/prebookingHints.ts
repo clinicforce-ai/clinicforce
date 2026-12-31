@@ -73,9 +73,10 @@ export function specificEstimateIssues(result: PrebookingEstimate) {
 }
 
 export function remainingEstimateFacts(result: PrebookingEstimate) {
-  const missingRates = result.lines.filter(
-    (line) => line.allowed_cents == null || isPrebookingRateReference(line.rate_basis),
-  )
+  const unpriced = result.lines.filter((line) => line.allowed_cents == null)
+  const missingRates = unpriced.length
+    ? unpriced
+    : result.lines.filter((line) => isPrebookingRateReference(line.rate_basis))
   const codes = [
     ...new Set((missingRates.length ? missingRates : result.lines).map((line) => line.code)),
   ]
@@ -93,7 +94,8 @@ export function remainingEstimateFacts(result: PrebookingEstimate) {
     ? `The ${result.payer} fee for ${services} remains unmatched. ${rateScopeIssues}`
     : `ClinicForce could not match an applicable fee for ${services} to ${result.payer}${result.plan_name ? ` (${result.plan_name})` : ''} for this visit.`
   const confirmedOfficeCopay =
-    result.collection.basis === 'office_copay' && (result.collection.amount_cents ?? 0) > 0
+    ['office_copay', 'independent_component'].includes(result.collection.basis) &&
+    (result.collection.amount_cents ?? 0) > 0
   const officeRule = result.collection.office_copay_rule
   const facts: Record<string, { label: string; detail: string }> = {
     clinic_rate: {

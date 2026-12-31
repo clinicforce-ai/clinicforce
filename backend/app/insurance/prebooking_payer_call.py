@@ -209,6 +209,19 @@ _QUESTION_IMPACTS = {
 }
 
 
+def _unresolved_services(result: dict, selected: list[dict]) -> list[dict]:
+    """Keep a supported office component out of questions about a different service."""
+    collection = result.get("collection") or {}
+    if collection.get("basis") != "independent_component" or not collection.get("amount_cents"):
+        return selected
+    from app.insurance import cpt_rules, prebooking_booking
+    scope = result.get("_pricing_scope") or {}
+    unresolved = [row for row in selected if cpt_rules.service_definition(row["code"])["group"] != "visit"
+                  or ("payer_requirements" in (result.get("financial_gaps") or [])
+                      and prebooking_booking._service_checks([row], scope, result.get("network_status")))]
+    return unresolved or selected
+
+
 def _scoped_financial_questions(result: dict, key: str) -> list[str]:
     rows = [row for row in result.get("lines") or [] if row.get("code") and row.get("benefits")]
     if key not in {"cost_sharing", "deductible", "out_of_pocket"} or not rows:
@@ -237,6 +250,11 @@ def _scoped_financial_questions(result: dict, key: str) -> list[str]:
                 text = "Does the deductible apply to this service? If so, what balance remains and which accumulator controls?"
         elif terms.get("oop_remaining_cents") is None and terms.get("oop_annual_cents") is not None:
             text = "What amount remains under the applicable out-of-pocket limit for these charges?"
+        if not text and (result.get("collection") or {}).get("basis") == "independent_component":
+            if key == "cost_sharing" and terms.get("copay_cents") is None and terms.get("coinsurance_percent") is None:
+                text = "Which copay or coinsurance applies at this office, and is it separate from the visit copay?"
+            elif key == "out_of_pocket" and terms.get("oop_remaining_cents") is None:
+                text = "Which out-of-pocket limit applies and what balance remains?"
         if text:
             questions.setdefault(text, []).append(row["code"])
     return [f"For {', '.join(dict.fromkeys(codes))}: {question}" for question, codes in questions.items()]
@@ -261,6 +279,10 @@ def guidance(result: dict, payer: dict, selected: list[dict], service_date: str,
         missing.remove("clinic_rate")
     if not missing:
         return None
+    if set(missing) <= {"cost_sharing", "deductible", "out_of_pocket", "service_coverage", "payer_requirements"}:
+        selected = _unresolved_services(result, selected)
+        codes = {row["code"] for row in selected}
+        result = {**result, "lines": [row for row in result.get("lines") or [] if row.get("code") in codes]}
     question_set = _QUESTIONS
     if result.get("original_medicare") or stedi_payers.original_medicare_route(payer):
         question_set = {**_QUESTIONS,
@@ -393,7 +415,7 @@ _LOCAL_ACTIONS = {
     "calculation_evidence": ("Open an estimation support case with the check ID.", "Calculator input or reconciliation failure"),
     "clinic_collection_policy": ("Route the approved estimate through the clinic’s claim-first billing workflow.", "Upfront collection policy for this payer and visit"),
     "payer_cost_estimator": ("Retrieve the payer’s required Explanation of Estimate from its provider cost estimator.", "Member-specific payer estimate and reference"),
-    "clinic_rate": ("Check the clinic's active contract and approved reference schedule for the displayed CPTs and visit setting.", "Approved price, effective date, modifiers and units"),
+    "clinic_rate": ("The clinic’s fee records need a matching rate for the unpriced service.", "Approved price, effective date, modifiers and units"),
     "clinic_cash_price": ("Ask the clinic pricing owner to confirm the approved cash price for the displayed services.", "Approved visit-date cash schedule entry"),
     "identity_conflict": ("Send the secure insurance-card request to the patient.", "Current card and the matching clinic chart"),
     "identity_not_found": ("Send a secure current insurance-card request to the patient.", "Exact member ID and date of birth in an authorized identity source"),
@@ -437,6 +459,12 @@ def next_steps(result: dict, payer_call: dict | None, *, uncertain: bool = False
              for key in dict.fromkeys(keys) if key in _LOCAL_ACTIONS
              and not (support_needed and key in {"payer_route", "provider_access", "request_rejected"})
              and not (key == "clinic_rate" and payer_call and key in (payer_call.get("missing_information") or []))]
+    for step in steps:
+        if step["why"] == "clinic_rate":
+            codes = list(dict.fromkeys(row["code"] for row in result.get("lines") or []
+                                       if row.get("code") and row.get("allowed_cents") is None))
+            if codes:
+                step["action"] = f"Clinic pricing needs a matching rate for CPT {', '.join(codes)}."
     if support_needed:
         steps.append(_support_step(result))
     if result.get("patient_question"):

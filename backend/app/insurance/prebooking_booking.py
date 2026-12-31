@@ -32,10 +32,16 @@ def _service_checks(selected: list[dict], scope: dict, network: str) -> list[str
             if requirement.get("cleared"):
                 continue
             published = verified_requirements.get(kind) or {}
+            if published.get("status") == "Verification required" or published.get("procedure_specific") is True:
+                scoped = next((item for item in verified_requirements.get("procedures") or []
+                               if item.get("id") == (service.get("id") or code) and item.get("code") == code), {})
+                if scoped and (published.get("procedure_specific") or scoped[kind].get("status") in {"Required", "Not required"}):
+                    published = scoped[kind]
             if kind == "referral" and published.get("referral_obtained") == "YES":
                 continue
             if (requirement.get("required") == "required" or requirement.get("payer_signal") == "required"
-                    or kind == "referral" and (terms.get("referral_signal") == "required" or published.get("status") == "Required")
+                    or terms.get(kind + "_signal") == "required"
+                    or published.get("status") == "Required" and published.get("approval_status") != "Verified"
                     or requirement.get("status") in {"denied", "expired", "pending", "conflict"}):
                 reasons.append(f"Confirm a current {kind} for CPT {code} before scheduling that service.")
             else:
@@ -137,7 +143,7 @@ def contract_blocker(result: dict, benefits: dict, comparison: dict, practice_id
                    "location_id": provider.get("location_id"), "pos": provider["place_of_service"]}
         requirements = contract_requirements.evaluate(
             {**result, "benefits": benefits, "identity": comparison, "benefit_source": "Stedi"},
-            context, [document] if document else [], include_procedures=False)
+            context, [document] if document else [], include_procedures=len(result.get('codes') or []) > 1)
     except (ValueError, TypeError, KeyError, RuntimeError, DatabaseError):
         return None
     from app.insurance.requirements.uhc_texas import prospective_ppo_office

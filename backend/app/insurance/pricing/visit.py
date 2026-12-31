@@ -135,6 +135,10 @@ def price_lines(codes: list[dict], rates: list[dict], benefits: dict, rules: dic
             for kind in ('referral', 'authorization'):
                 raw_benefits[kind + '_signal'] = 'not_required'
                 raw_benefits[kind + '_basis'] = 'NMCT routine office visit policy'
+        authorization = ((line_payload or {}).get("_prebooking_cpt_authorization") or {}).get(benefits.get("network_status"))
+        if authorization and raw_benefits.get("authorization_signal") != "required":
+            raw_benefits["authorization_signal"] = authorization
+            raw_benefits["authorization_basis"] = "Exact Stedi CPT authorization indicator"
         applied = resolve_requirements(raw_benefits, review, service_date, units)
         line_rules = dict(rules)
         if applied.get('cost_share'):
