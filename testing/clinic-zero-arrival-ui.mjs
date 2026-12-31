@@ -99,7 +99,16 @@ const dateWindow = {
 }
 const dateWindowModel = deriveCommercialEstimateView({ result: dateWindow, appointments: [],
   selectedVisit: '', busy: null, error: null, readOnly: true, recovering: false })
-assert.equal(dateWindowModel.policyStatus, 'Payer date window · recheck in visit month')
+assert.equal(dateWindowModel.policyStatus, 'Payer date window · staff review')
+for (const day of ['02', '03']) {
+  const model = deriveCommercialEstimateView({
+    result: { ...dateWindow, service_date: `2026-12-${day}` }, appointments: [],
+    selectedVisit: '', busy: null, error: null, readOnly: true, recovering: false,
+  })
+  assert.equal(model.policyStatus, day === '02'
+    ? 'Payer date window · staff review'
+    : 'Payer date window · recheck in visit month')
+}
 assert.equal(dateWindowModel.networkLabel, 'Network not checked')
 assert.equal(dateWindowModel.amount, '$0.00')
 const dateWindowHeadline = renderToStaticMarkup(React.createElement(ArrivalAmountSummary,
