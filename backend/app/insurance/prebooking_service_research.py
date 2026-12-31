@@ -24,6 +24,7 @@ def review(current: dict, evidence: dict, lines: list[dict], day: str, context: 
                            "member_check": decision.get("member_specific_check"),
                            "reason": decision.get("reason"),
                            "sources": [source.get("label") for source in decision.get("sources") or []]}
+        facts["home_plan_check"] = (evidence.get("_prebooking_home_checks") or {}).get(line_id)
         if facts["inquiry"] and terms.get("authorization_signal") in {"required", "not_required"}:
             facts["inquiry"] = {**facts["inquiry"], "authorization": terms["authorization_signal"]}
         services.append(facts)

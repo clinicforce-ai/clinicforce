@@ -129,7 +129,7 @@ async def reprice(calculate: Callable, *, practice_id: str, details: dict, conte
                 uncertain = True
                 break
             equivalent = observe_reply(reply, "targeted_service_inquiry", category or "30")
-            bound = prebooking_evidence.bind_cpt(reply, evidence, details, payer, provider["npi"], service_date, line, pos)
+            evidence, bound = await prebooking_financial_tools.procedure_evidence(reply, evidence, details, payer, provider, service_date, line, pos, client, check_ids, current)
             if not bound and prebooking_recovery.procedure_scope_rejected(reply):
                 generic_categories.add(category or "30")
                 diagnostics["procedure_inquiries"] = "payer_rejects_procedure_scope"

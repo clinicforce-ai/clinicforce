@@ -77,6 +77,15 @@ def observe_reply(reply, tool, primary, evidence, details, payer, provider_npi, 
     return evidence, equivalent
 
 
+async def procedure_evidence(reply, evidence, details, payer, provider, day, line, pos, client, ids, current):
+    from app.insurance import prebooking_home_plan
+
+    bound = prebooking_evidence.bind_cpt(reply, evidence, details, payer, provider["npi"], day, line, pos)
+    if bound or reply.get("outcome") != "complete":
+        return evidence, bound
+    return await prebooking_home_plan.recover(client, details, payer, provider, day, line, pos, ids, evidence, current)
+
+
 def pending_service_lines(lines, current, unresolved):
     combined = ((current or {}).get("_pricing_scope") or {}).get("combined_copay")
     if combined:
@@ -120,8 +129,11 @@ def prioritize_exact_service(tools: dict, estimate: dict | None, gaps: set[str])
     result = estimate or {}
     scope = result.get("_pricing_scope") or {}
     benefits = scope.get("benefits") or {}
+    partial = (result.get("collection") or {}).get("basis") == "independent_component"
+    home = (benefits.get("plan_details") or {}).get("verification_payer")
     if ("targeted_service_inquiry" not in tools
-            or prebooking_benefit_review.supported_collection(result) or scope.get("arrival_scenarios")
+            or prebooking_benefit_review.supported_collection(result) and not (partial and home)
+            or scope.get("arrival_scenarios")
             or not gaps & {"cost_sharing", "deductible", "out_of_pocket", "service_coverage", "calculation_evidence"}
             or gaps & {"billing_protection", "secondary_coverage", "provider_network", "plan_product", "network_tier"}
             or not identity.patient_benefits_bound(scope.get("comparison") or {})

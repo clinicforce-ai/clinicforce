@@ -59,7 +59,7 @@ TOOLS = {
     "inspect_raw_271": "Check attached raw X12 for omitted financial rows. Prefer this before more payer traffic.",
     "read_retained_service_benefits": "Read existing date-matched payer responses for the proposed services without submitting an inquiry.",
     "targeted_category_inquiry": "Request a supported missing service category and verify payer, patient, plan, provider, and visit date.",
-    "targeted_service_inquiry": "Check the selected CPT, visit date and POS. A payer may return authorization-only rows. Keep them for scheduling, use applicable service-category evidence for benefits, and never repeat an unchanged request.",
+    "targeted_service_inquiry": "Check the selected CPT, visit date and POS. If the issuer returns authorization only, the workflow checks the verified home route and retained history. Keep the supported office copay and never repeat an unchanged request.",
     "propose_financial_scenario": "Recommend one calculator-backed financial scenario for independent review. Continue recovering facts that can materially change collection.",
     "request_financial_evidence": "Ask the insurance researcher to perform one available source check that could change the permitted arrival amount.",
     "continue_financial_review": "Return the case to the insurance researcher when the offered sources would not materially change the arrival decision.",
