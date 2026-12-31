@@ -44,8 +44,10 @@ async def load_previsit_appointment(session: dict, value, request, review_servic
         _api.collection_event('previsit_failed', practice_id=session['practice_id'], intake_id=(session.get('intake') or {}).get('id'),
                          stage='appointment', reason_code='appointment_mismatch')
         raise _api.HTTPException(409, "The selected upcoming eClinicalWorks appointment could not be verified.")
-    recheck = session.get('date_window_recheck')
+    scheduled = session.get('scheduled_coverage')
+    recheck = scheduled or session.get('date_window_recheck')
     if recheck and (inputs['service_date'] != recheck['service_date']
+                    or (scheduled and source.get('_patient_id') != scheduled['ecw_patient_id'])
                     or str(source.get('appointment_status') or '').casefold() in {'finished', 'completed'}):
         if card_task:
             card_task.cancel()
@@ -54,6 +56,8 @@ async def load_previsit_appointment(session: dict, value, request, review_servic
         if card_task:
             card_task.cancel()
         raise _api.HTTPException(422, 'Confirm a telehealth appointment before recording its location and modality.')
+    if scheduled:
+        source['scheduled_coverage'] = True
     source['_request_ip_chain'] = _api._request_ip_chain(request)
     _api.collection_event('previsit_appointment_loaded', practice_id=session['practice_id'], intake_id=(session.get('intake') or {}).get('id'),
                      stage='appointment', count=len(inputs.get('lines') or []), source='ecw')

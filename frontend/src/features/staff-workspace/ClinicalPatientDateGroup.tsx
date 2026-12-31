@@ -68,10 +68,15 @@ export default function ClinicalPatientDateGroup({
                 {patient.ecw_linked &&
                   patient.clinic_patient_id &&
                   coverageStatuses[patient.clinic_patient_id]?.coverage === 'empty' &&
-                  coverageStatuses[patient.clinic_patient_id]?.selfPayDeclared === false && (
+                  coverageStatuses[patient.clinic_patient_id]?.selfPayDeclared === false &&
+                  !patient.next_day_processing?.some(
+                    (visit) =>
+                      visit.service_date === day &&
+                      ['active', 'self_pay'].includes(visit.reason_code ?? ''),
+                  ) && (
                     <span className="staff-status staff-status-attention clinical-coverage-warning">
                       <TriangleAlert size={14} aria-hidden="true" />
-                      <span>No insurance on file in eCW. Confirm self-pay.</span>
+                      <span>No insurance on file in eCW. Coverage unverified.</span>
                     </span>
                   )}
                 {patient.ecw_linked &&
@@ -86,16 +91,20 @@ export default function ClinicalPatientDateGroup({
                       {sameDayVisits.length > 1 ? `Appointment ${index + 1} · ` : ''}
                       {visit.reason_code === 'appointment_not_on_schedule'
                         ? 'Appointment removed from eCW schedule · review saved work'
-                        : (
-                            {
-                              imported: 'Imported from eCW',
-                              processing: 'Insurance processing',
-                              estimated: 'Visit estimate ready',
-                              missing_insurance: 'Insurance information missing',
-                              manual_review: 'Visit needs review',
-                              failed: 'Visit processing failed',
-                            } as const
-                          )[visit.state]}
+                        : visit.reason_code === 'active'
+                          ? 'Coverage verified'
+                          : visit.reason_code === 'self_pay'
+                            ? 'Self-pay confirmed'
+                            : (
+                                {
+                                  imported: 'Imported from eCW',
+                                  processing: 'Insurance processing',
+                                  estimated: 'Visit estimate ready',
+                                  missing_insurance: 'Insurance information missing',
+                                  manual_review: 'Visit needs review',
+                                  failed: 'Visit processing failed',
+                                } as const
+                              )[visit.state]}
                       {visit.state === 'estimated' && visit.amount_cents !== null
                         ? ` · Saved amount to collect $${(visit.amount_cents / 100).toFixed(2)}`
                         : ''}

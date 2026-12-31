@@ -11,7 +11,8 @@ from app.insurance import commercial
 
 def cash_without_coverage(source: dict) -> bool:
     """Use cash when the completed eCW coverage read has no policy or payer."""
-    return (source.get('coverage_retrieval', {}).get('status') == 'empty'
+    return (not source.get('scheduled_coverage')
+            and source.get('coverage_retrieval', {}).get('status') == 'empty'
             and source.get('active_coverages') == 0
             and (source.get('saved_eligibility') or {}).get('status') != 'verified_active'
             and not source.get('payer') and not source.get('insurance_candidates'))

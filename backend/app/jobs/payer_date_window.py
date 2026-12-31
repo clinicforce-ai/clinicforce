@@ -8,7 +8,6 @@ from zoneinfo import ZoneInfo
 from fastapi.concurrency import run_in_threadpool
 
 from app.insurance import ecw_backend, store
-from app.jobs import ecw_next_day
 
 RECHECK_LEAD = timedelta(days=2)
 
@@ -58,6 +57,8 @@ def due(row: dict, today: date, zone: ZoneInfo) -> bool:
 
 
 async def run_rechecks(*, dry_run: bool = False) -> dict:
+    from app.jobs import ecw_next_day
+
     zone = ZoneInfo(os.getenv('COMMERCIAL_PRACTICE_TIMEZONE', 'America/New_York'))
     today = datetime.now(zone).date()
     practices = {value.strip() for value in os.getenv('STAFF_INTEGRATION_PRACTICE_IDS', '').split(',')

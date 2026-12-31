@@ -16,6 +16,8 @@ from fastapi.concurrency import run_in_threadpool
 
 from app.core import ecw_next_day_store, staff_store
 from app.insurance import ecw_backend, store
+from app.jobs import booked_coverage
+from app.jobs.payer_date_window import RECHECK_LEAD
 
 
 def target_day(value: str | None, zone: str) -> date:
@@ -52,18 +54,30 @@ def _lock(practice_id: str, day: str):
 
 
 async def _estimate(practice_id: str, issuer: str, visit: dict, imported: dict, *,
-                    recheck: dict | None = None) -> tuple[str, str | None, int | None, str | None]:
+                    recheck: dict | None = None, scheduled_coverage: bool = False,
+                    prior: dict | None = None) -> tuple[str, str | None, int | None, str | None]:
     """Reuse the same saved-case and payer logic as the staff previsit POST."""
     from app.api.routers.commercial_flow.commercial_estimate_route import previsit_for_session
     from app.api.routers.commercial_estimator import PrevisitInput, _previsit_result
-    intake = await run_in_threadpool(staff_store.get_intake, imported['intake_id'], practice_id)
+    intake_id = prior['intake_id'] if prior else imported['intake_id']
+    intake = await run_in_threadpool(staff_store.get_intake, intake_id, practice_id)
     if not intake or not intake.get('patient') or (
-            recheck and intake['patient'].get('id') != imported['patient_id']):
+            (recheck or scheduled_coverage) and intake['patient'].get('id') != imported['patient_id']):
         return 'failed', None, None, 'intake_unavailable'
     session = {'practice_id': practice_id, 'intake_id': intake['id'], 'patient_id': imported['patient_id'],
                'share_manifest_id': '', 'intake': intake, 'direct_stedi_origin': True,
                'staff': {'id': 'ecw-next-day-job', 'display_name': 'eCW next-day job',
                          'practice_name': practice_id, 'role': 'staff'}}
+    if scheduled_coverage:
+        session['staff'].update(id='two-day-coverage-job', display_name='Two-day coverage check')
+        session['scheduled_coverage'] = {'service_date': visit['date'], 'ecw_patient_id': visit['patient_id']}
+        if prior:
+            saved = prior['case']
+            latest = await run_in_threadpool(store.get_case, saved['id'], imported['patient_id'], '',
+                                             practice_id=practice_id, intake_id=intake_id, staff_actor=session['staff'])
+            if not latest or latest.get('revision') != saved.get('revision'):
+                return 'manual_review', None, None, 'saved_visit_changed'
+            session['scheduled_coverage'].update(id=saved['id'], revision=saved.get('revision', 0))
     if recheck:
         case = await run_in_threadpool(store.get_case, recheck['id'], imported['patient_id'], '',
                                        practice_id=practice_id, intake_id=intake['id'], staff_actor=session['staff'])
@@ -78,7 +92,7 @@ async def _estimate(practice_id: str, issuer: str, visit: dict, imported: dict, 
     request = Request({'type': 'http', 'method': 'POST', 'path': '/internal/ecw-next-day',
                        'headers': [], 'client': None})
     background = BackgroundTasks()
-    value = PrevisitInput(appointment_id=visit['id'], refresh_benefits=bool(recheck))
+    value = PrevisitInput(appointment_id=visit['id'], refresh_benefits=bool(recheck or prior))
     result = await previsit_for_session(value, session, request, background)
     if background.tasks:
         await background()
@@ -87,10 +101,14 @@ async def _estimate(practice_id: str, issuer: str, visit: dict, imported: dict, 
     case_id = result.get('check_id')
     if case_id:
         case = await run_in_threadpool(store.get_case, case_id, imported['patient_id'], '',
-                                       practice_id=practice_id, intake_id=imported['intake_id'],
+                                       practice_id=practice_id, intake_id=intake_id,
                                        staff_actor=session['staff'])
         if case and case.get('source_mode') == 'commercial_previsit':
             result = _previsit_result(case, practice_id)
+    if scheduled_coverage:
+        if not case_id or not case or not case.get('previsit_context'):
+            return 'manual_review', case_id, None, 'estimate_response_unavailable'
+        return _coverage_outcome(case, result)
     amount = (result.get('collection_guidance') or {}).get('amount_cents')
     if type(amount) is int and amount >= 0:
         return 'estimated', case_id, amount, None
@@ -99,6 +117,24 @@ async def _estimate(practice_id: str, issuer: str, visit: dict, imported: dict, 
     if not result.get('ecw_coverage_active'):
         return 'missing_insurance', case_id, None, 'coverage_unavailable'
     return 'manual_review', case_id, None, 'amount_unresolved'
+
+
+def _coverage_outcome(case: dict, result: dict) -> tuple[str, str, int | None, str]:
+    """A numeric estimate alone cannot establish eligibility or self-pay."""
+    if result.get('eligibility_request_state') in {'pending', 'indeterminate'} or (
+            result.get('recovery') or {}).get('state') in {'pending', 'indeterminate'}:
+        return 'manual_review', case['id'], None, 'payer_result_uncertain'
+    status = booked_coverage.coverage_status(result, case)
+    amount = (result.get('collection_guidance') or {}).get('amount_cents')
+    if status in {'active', 'self_pay'}:
+        if type(amount) is int and amount >= 0:
+            return 'estimated', case['id'], amount, status
+        return 'manual_review', case['id'], None, status
+    if result.get('eligibility_timing'):
+        return 'manual_review', case['id'], None, 'staff_hold'
+    if not result.get('ecw_coverage_active'):
+        return 'missing_insurance', case['id'], None, 'coverage_unverified'
+    return 'manual_review', case['id'], None, 'coverage_unverified'
 
 
 def _saved_visit(practice_id: str, patient_id: str, visit: dict) -> tuple[str, str, int | None, str | None] | None:
@@ -120,15 +156,20 @@ def _saved_visit(practice_id: str, patient_id: str, visit: dict) -> tuple[str, s
     return 'manual_review', case['id'], None, 'saved_estimate_requires_review'
 
 
-async def run(day_value: str | None = None, *, dry_run: bool = False) -> dict:
+async def run(day_value: str | None = None, *, dry_run: bool = False, two_day: bool = False) -> dict:
     zone = _clinic_zone()
-    day = target_day(day_value, zone)
+    today = datetime.now(ZoneInfo(zone)).date()
+    if two_day and day_value and not dry_run:
+        raise ValueError('A two-day coverage run can only target a different date in dry-run mode.')
+    day = today + RECHECK_LEAD if two_day and not day_value else target_day(day_value, zone)
     started = time.monotonic()
     summary = {'target_date': day.isoformat(), 'discovered': 0, 'new_patients': 0,
                'reused_patients': 0, 'visits_synchronized': 0, 'workflows_executed': 0,
                'estimated': 0, 'manual_review': 0, 'failed': 0, 'skipped_duplicate': 0,
                'outside_clinic': 0, 'removed_from_schedule': 0, 'dry_run': dry_run}
-    if day.weekday() == 6:
+    if two_day:
+        summary.update(active=0, self_pay=0)
+    if not two_day and day.weekday() == 6:
         summary['result'] = 'closed_sunday'
         summary['duration_ms'] = int((time.monotonic() - started) * 1000)
         return summary
@@ -144,6 +185,9 @@ async def run(day_value: str | None = None, *, dry_run: bool = False) -> dict:
         scoped = [row for row in visits if locations.intersection(row['location_ids'])]
         summary['outside_clinic'] = len(visits) - len(scoped)
         if dry_run:
+            if two_day:
+                summary.update(await run_in_threadpool(
+                    booked_coverage.preview, practice_id, scoped, day - RECHECK_LEAD, ZoneInfo(zone)))
             summary['visits_synchronized'] = len(scoped)
             summary['result'] = 'dry_run_complete'
             return summary
@@ -175,20 +219,30 @@ async def run(day_value: str | None = None, *, dry_run: bool = False) -> dict:
                         else 'skipped_duplicate'] += 1
                 continue
             try:
-                saved = await run_in_threadpool(_saved_visit, practice_id, imported['patient_id'], visit)
+                prior = None
+                if two_day:
+                    action, prior = await run_in_threadpool(
+                        booked_coverage.decision, practice_id, imported['patient_id'], visit, today, ZoneInfo(zone))
+                    saved = None
+                    if action in {'active', 'self_pay'}:
+                        case = prior['case']
+                        saved = _coverage_outcome(case, case['previsit_context']['result'])
+                    elif action != 'check':
+                        saved = ('manual_review', prior['case']['id'], None, action)
+                else:
+                    saved = await run_in_threadpool(_saved_visit, practice_id, imported['patient_id'], visit)
                 if saved:
                     state, case_id, amount, reason = saved
-                    await run_in_threadpool(ecw_next_day_store.set_visit_state, practice_id, issuer, visit['id'], state,
-                                            case_id=case_id, amount_cents=amount, reason_code=reason)
                     summary['skipped_duplicate'] += 1
-                    if state == 'estimated': summary['estimated'] += 1
-                    else: summary['manual_review'] += 1
-                    continue
-                await run_in_threadpool(ecw_next_day_store.set_visit_state, practice_id, issuer, visit['id'], 'processing')
-                summary['workflows_executed'] += 1
-                state, case_id, amount, reason = await _estimate(practice_id, issuer, visit, imported)
+                else:
+                    await run_in_threadpool(ecw_next_day_store.set_visit_state, practice_id, issuer, visit['id'], 'processing')
+                    summary['workflows_executed'] += 1
+                    options = {'scheduled_coverage': True, 'prior': prior} if two_day else {}
+                    state, case_id, amount, reason = await _estimate(practice_id, issuer, visit, imported, **options)
                 await run_in_threadpool(ecw_next_day_store.set_visit_state, practice_id, issuer, visit['id'], state,
                                         case_id=case_id, amount_cents=amount, reason_code=reason)
+                if two_day and reason in {'active', 'self_pay'}:
+                    summary[reason] += 1
                 summary['estimated' if state == 'estimated' else 'failed' if state == 'failed'
                         else 'manual_review'] += 1
             except Exception:
@@ -216,13 +270,15 @@ async def run(day_value: str | None = None, *, dry_run: bool = False) -> dict:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description='Import an eCW roster or refresh saved payer date rejections.')
+    parser = argparse.ArgumentParser(description='Import an eCW roster or check upcoming coverage.')
     parser.add_argument('--date', help='Target appointment day (YYYY-MM-DD); default is tomorrow locally.')
+    parser.add_argument('--two-day-coverage', action='store_true',
+                        help='Check coverage for the booked roster two calendar days ahead.')
     parser.add_argument('--recheck-date-windows', action='store_true',
                         help='Recheck saved payer date rejections for the current month instead of importing visits.')
     parser.add_argument('--dry-run', action='store_true', help='Count visits only; no patient writes or paid calls.')
     options = parser.parse_args()
-    if options.recheck_date_windows and options.date:
+    if options.recheck_date_windows and (options.date or options.two_day_coverage):
         parser.error('Date-window rechecks use the current clinic date.')
     started = time.monotonic()
     # The shared backend ECS task definition checks localhost:8000/healthz.
@@ -242,7 +298,7 @@ def main() -> None:
                 from app.jobs.payer_date_window import run_rechecks
                 result = asyncio.run(run_rechecks(dry_run=options.dry_run))
             else:
-                result = asyncio.run(run(options.date, dry_run=options.dry_run))
+                result = asyncio.run(run(options.date, dry_run=options.dry_run, two_day=options.two_day_coverage))
         except Exception as exc:
             try:
                 requested_day = None if options.recheck_date_windows else target_day(options.date, _clinic_zone()).isoformat()

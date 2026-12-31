@@ -463,14 +463,14 @@ def _previsit_result(case: dict, practice_id: str | None = None) -> dict:
     pricing_unavailable = (result.get('payment_mode') != 'cash' and insurance_guidance.get('amount_cents') is None
         and case.get('previsit', {}).get('request_state') in {'complete', 'rejected', 'not_requested'}
         and not recovery)
-    if (not result.get('nmct_fixed_office_copay_advance_enabled') and not united_healthcare and not original_medicare and (result.get('benefits') or {}).get('active') is not True and not coverage_conflict
+    if (not source.get('scheduled_coverage') and not result.get('nmct_fixed_office_copay_advance_enabled') and not united_healthcare and not original_medicare and (result.get('benefits') or {}).get('active') is not True and not coverage_conflict
             and not timing and recovery.get('state') in {'complete', 'rejected'}
             and recovery.get('outcome') != 'recovered'
             and recovery.get('exhausted') is not False
             and explicit_payment_mode is None):
         result['payment_mode'] = 'cash'
         result['cash_fallback'] = {}
-    elif (not result.get('nmct_fixed_office_copay_advance_enabled') and not united_healthcare and not original_medicare and (result.get('benefits') or {}).get('active') is not True and not coverage_conflict
+    elif (not source.get('scheduled_coverage') and not result.get('nmct_fixed_office_copay_advance_enabled') and not united_healthcare and not original_medicare and (result.get('benefits') or {}).get('active') is not True and not coverage_conflict
             and not timing and (pricing_unavailable or (recovery.get('state') == 'complete' and recovery.get('outcome') == 'recovered'
             and insurance_guidance.get('amount_cents') is None))
             and explicit_payment_mode is None):

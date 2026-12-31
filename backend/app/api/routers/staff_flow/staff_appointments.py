@@ -50,7 +50,7 @@ class CoverageStatusResponse(BaseModel):
 
 @router.post('/patients/ecw-coverage-status', response_model=CoverageStatusResponse,
              description='Read coverage for selected patients in the clinical list. A completed empty eCW Coverage search '
-                         'can prompt staff to confirm self-pay only when the registration Self Pay checkbox is explicitly '
+                         'can prompt staff to verify coverage when the registration Self Pay checkbox is explicitly '
                          'unchecked. The current FHIR read cannot verify that checkbox, so it returns null. '
                          'The operation is read-only and does not submit an eligibility inquiry.')
 async def patient_coverage_status(body: CoverageStatusRequest, request: Request):

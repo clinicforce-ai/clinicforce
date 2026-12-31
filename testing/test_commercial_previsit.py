@@ -70,7 +70,7 @@ class PrevisitFlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(_previsit_result(case)['payment_mode'], 'cash')
 
     async def test_confirmed_card_read_overlaps_ecw_appointment_read(self):
-        from fastapi import HTTPException
+        from fastapi import BackgroundTasks, HTTPException
         from app.insurance.ecw_backend import EcwBackendError
 
         session = {'practice_id': 'clinic', 'patient_id': 'patient', 'share_manifest_id': '',
@@ -100,7 +100,7 @@ class PrevisitFlowTest(unittest.IsolatedAsyncioTestCase):
             read.assert_awaited_once_with(session, 'ecw-patient', allow_pending_reference=True)
 
     async def test_saved_visit_refresh_reads_original_date_only_for_same_appointment(self):
-        from fastapi import HTTPException
+        from fastapi import BackgroundTasks, HTTPException
         from app.insurance.ecw_backend import EcwBackendError
 
         session = {'practice_id': 'clinic', 'patient_id': 'patient', 'share_manifest_id': 'share',
@@ -703,6 +703,13 @@ PCP $0 Specialist $50''')])
         self.assertIn('NPI', failure['action'])
         self.assertIn('not establish inactive coverage', failure['detail'])
 
+    async def test_scheduled_empty_coverage_uses_discovery_instead_of_assuming_cash(self):
+        await self._flow((date.today() + timedelta(days=2)).isoformat(), empty_coverage=True,
+                         empty_office=True, scheduled_check=True)
+
+    async def test_scheduled_self_pay_uses_explicit_evidence_without_a_payer_call(self):
+        await self._flow((date.today() + timedelta(days=2)).isoformat(), self_pay=True, scheduled_check=True)
+
     async def test_explicit_self_pay_skips_stedi_and_defaults_to_cash(self):
         await self._flow(date.today().isoformat(), self_pay=True)
 
@@ -848,7 +855,7 @@ PCP $0 Specialist $50''')])
     async def test_newer_conflicting_ecw_check_refreshes_cached_stedi_evidence(self):
         await self._flow(date.today().isoformat(), newer_ecw=True)
 
-    async def _flow(self, service_date, reject=False, retry_basic=False, payer_missing=False, refresh=False, newer_ecw=False, too_early=False, self_pay=False, coverage_start=None, saved_hold=False, enrollment_missing=False, ecw_saved=False, ecw_incomplete=False, medicare_secondary=False, billing_note=None, member_id_missing=False, card_fields=None, card_conflict=False, card_status=None, pos=None, scheduled_code=None, emg_review=False, expect_preliminary=False, visit_type='new', combined_emg=False, secondary_mismatch=False, cash_office=False, telehealth=False, confirmed_card=False, aetna_payer_id=None, cash_package=False, two_coverages=False, empty_coverage=False, empty_office=False, stale_cash_selection=False, four_area_reason_only=False, duplicate_full_study=False, plus_followup=False, card_payer_match=False, payer_correction=False):
+    async def _flow(self, service_date, reject=False, retry_basic=False, payer_missing=False, refresh=False, newer_ecw=False, too_early=False, self_pay=False, coverage_start=None, saved_hold=False, enrollment_missing=False, ecw_saved=False, ecw_incomplete=False, medicare_secondary=False, billing_note=None, member_id_missing=False, card_fields=None, card_conflict=False, card_status=None, pos=None, scheduled_code=None, emg_review=False, expect_preliminary=False, visit_type='new', combined_emg=False, secondary_mismatch=False, cash_office=False, telehealth=False, confirmed_card=False, aetna_payer_id=None, cash_package=False, two_coverages=False, empty_coverage=False, empty_office=False, stale_cash_selection=False, four_area_reason_only=False, duplicate_full_study=False, plus_followup=False, card_payer_match=False, payer_correction=False, scheduled_check=False):
         if empty_office:
             self.cash_current.return_value = {'id': 'synthetic-office-cash', 'filename': 'synthetic.csv',
                 'effective_from': '2026-01-01', 'rows': [{'code': '99203', 'cash_cents': 25000,
@@ -879,6 +886,8 @@ PCP $0 Specialist $50''')])
                    "share_manifest_id": "", "staff": {"id": "staff", "display_name": "Staff", "practice_name": "Clinic"},
                    "intake": {"updated_at": "version", "patient": {"given_name": "Pat", "family_name": "Example",
                                                                    "birth_date": "1980-01-01"}, "fields": {}}}
+        if scheduled_check:
+            session['scheduled_coverage'] = {'service_date': service_date, 'ecw_patient_id': 'p'}
         if confirmed_card:
             session['intake']['patient']['ecw_patient_id'] = 'p'
         inputs = {"service_date": service_date, "visit_type": visit_type,
@@ -1064,7 +1073,19 @@ PCP $0 Specialist $50''')])
                                                    for code, amount in [('95909', 12644), ('95886', 8918), ('99213', 7615)]]
                                                if combined_emg else []))
             setting = {'telehealth_pos': '10', 'telehealth_modality': 'audio_video'} if telehealth else {}
-            result = await previsit_estimate(PrevisitInput(appointment_id="visit-1", refresh_benefits=refresh if too_early else False, **setting), MagicMock())
+            from fastapi import BackgroundTasks
+            background = BackgroundTasks() if scheduled_check else None
+            result = await previsit_estimate(PrevisitInput(appointment_id="visit-1", refresh_benefits=refresh if too_early else False, **setting), MagicMock(), background)
+            if scheduled_check and empty_coverage:
+                self.assertEqual(result['payment_mode'], 'insurance')
+                self.assertEqual(case['previsit_discovery']['request_state'], 'pending')
+                self.assertTrue(case['previsit_discovery']['recovery_requested'])
+                self.assertEqual(case['previsit_context']['source']['scheduled_coverage'], True)
+                self.assertEqual(len(background.tasks), 1)
+                case['previsit_discovery'].update(request_state='complete', exhausted=True, outcome='no_match')
+                self.assertEqual(_previsit_result(case, 'clinic')['payment_mode'], 'insurance')
+                client.post.assert_not_awaited()
+                return
             if payer_correction:
                 original, fresh = [call.kwargs['json'] for call in client.post.await_args_list]
                 self.assertEqual(original['subscriber']['name']['person']['lastName'], 'Example')
@@ -1093,7 +1114,6 @@ PCP $0 Specialist $50''')])
                 self.assertEqual(result['requested_service_types'], ['98'])
                 return
             if cash_package:
-                from fastapi import HTTPException
                 with patch('app.api.routers.commercial_estimator.store.get_case', return_value=case):
                     with self.assertRaises(HTTPException) as invalid:
                         await update_visit_review('case-1', VisitReviewInput(

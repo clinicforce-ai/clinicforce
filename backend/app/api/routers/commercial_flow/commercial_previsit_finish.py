@@ -203,6 +203,8 @@ def _finish_previsit(result: dict, case: dict, inputs: dict, source: dict, paylo
     auto_units = result['service_plan'].get('recommended_units') or {}
     units = {**auto_units, **(review.get('confirmed_units') or {})}
     result['available_codes'] = [{**row, 'units': units.get(row['id'], row.get('units'))} for row in available]
+    if source.get('scheduled_coverage'):
+        result['scheduled_coverage'] = True
     result['billing_note'] = _api.ecw_billing.collection_note(source.get('appointment_fields') or [])
     note_self_pay = (result['billing_note'] or {}).get('kind') == 'self_pay'
     route_connections = [row for row in _api.commercial_store.list_connections(session['practice_id'])

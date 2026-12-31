@@ -228,6 +228,9 @@ async def reuse_previsit_case(api: ModuleType, *, case: dict, result: dict,
                               body: dict | None = None, basic_body: dict | None = None, payer: dict | None = None) -> dict | None:
     """Return an existing or held case result when another request is unsafe."""
     saved = case.get("previsit") or {}
+    scheduled = session.get('scheduled_coverage')
+    if scheduled and case['id'] == scheduled.get('id') and case.get('revision', 0) != scheduled['revision']:
+        raise api.HTTPException(409, 'The saved visit changed before the scheduled payer check.')
     recheck = session.get('date_window_recheck')
     if recheck and (case['id'] != recheck['id'] or str(case.get('revision', 0)) != recheck['revision']
                     or saved.get('request_state') != 'rejected'):

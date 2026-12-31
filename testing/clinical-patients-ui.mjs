@@ -252,7 +252,7 @@ try {
   await page.goto(process.env.UI_URL || 'http://127.0.0.1:5182/?staff')
   if (process.env.SELF_PAY_WARNING_CASE) {
     const rows = page.locator('.clinical-visit-group[open] .clinical-patient-row')
-    const warning = 'No insurance on file in eCW. Confirm self-pay.'
+    const warning = 'No insurance on file in eCW. Coverage unverified.'
     await rows.filter({ hasText: 'Patient 06' }).locator('.staff-status-attention').getByText(warning).waitFor({ timeout: 8_000 })
     await rows.filter({ hasText: 'Patient 02' }).getByText('Could not check eCW coverage.').waitFor()
     for (const patient of ['Patient 01', 'Patient 02', 'Patient 03', 'Patient 05', 'Patient 07', 'Patient 08']) {
