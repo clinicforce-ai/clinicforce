@@ -58,7 +58,11 @@ function result(inquiry, id) {
     const office = estimate.lines.find(line => line.code === '99204')
     Object.assign(office, { role: 'visit', service_type: '98', allowed_cents: 15160,
       rate_basis: 'bcbstx_rate_fallback', benefits: { copay_cents: 4000, copay_scope: 'office',
-        coinsurance_percent: '0', oop_remaining_cents: 384316 } })
+        coinsurance_percent: '0', oop_remaining_cents: null, oop_balance_scope: 'family_rule_unverified',
+        accumulator_evidence: { oop: { in_network: {
+          individual: { annual_cents: 400000, remaining_cents: 384316, conflict: false },
+          family: { annual_cents: 800000, remaining_cents: 760072, conflict: false },
+        } } } } })
     estimate.planning_provisional = false
     estimate.collection = { ...estimate.collection, amount_cents: 4000, decision: 'partial',
       basis: eeg ? 'independent_component' : 'office_copay', reason: 'Collect the supported office copay once.' }
@@ -182,6 +186,11 @@ try {
   const limitation = await page.locator('.prebooking-unavailable').innerText()
   assert.match(limitation, /95816/)
   assert.doesNotMatch(limitation, /99204/)
+  const benefits = await page.locator('.prebooking-benefit-section').first().innerText()
+  for (const value of ['$4,000.00', '$3,843.16', '$8,000.00', '$7,600.72']) {
+    assert.ok(benefits.includes('CPT 99204: ' + value), value)
+    assert.ok(!benefits.includes('CPT 95816: ' + value), value)
+  }
   if (process.env.PREBOOKING_SCREENSHOT) await page.screenshot({ path: process.env.PREBOOKING_SCREENSHOT, fullPage: true })
   console.log('PASS optional defaults, EMG count/limbs, injection complexity and medication units, debounced automatic re-estimation and scoped continuation')
 } finally { releaseCheck(); releasePoll(); releaseInjection(); await browser.close() }

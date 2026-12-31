@@ -402,6 +402,10 @@ def replay(case: dict, practice: str, *, baseline: bool = False, agent: bool = F
     else:
         result = _estimate_from_payer(practice, details, context, payer, provider, payload, day, lines)
     pricing_evidence = [{"code": row.get("code"), "allowed_cents": row.get("allowed_cents"),
+        "oop_balance_scope": (row.get("benefits") or {}).get("oop_balance_scope"),
+        "oop_by_tier": {tier: {level: {key: balance.get(key) for key in ("annual_cents", "remaining_cents", "conflict")}
+                               for level, balance in levels.items()}
+                        for tier, levels in (((row.get("benefits") or {}).get("accumulator_evidence") or {}).get("oop") or {}).items()},
         "issue_count": len(row.get("issues") or []),
         "rate_basis": row.get("allowed_basis"), "rate_status": (row.get("rate_resolution") or {}).get("status"),
         "terms": {key: (row.get("benefits") or {}).get(key) for key in (

@@ -250,6 +250,7 @@ def test_partial_office_collection_keeps_researching_diagnostic_approvals(execut
 
     assert run(set()) is None and not calls
     assert run({"clinic_rate", "cost_sharing"}) is None
+    assert (stall.ROLE, "review_service_requirements") in calls
     assert (stall.ROLE, "check_visit_approval") in calls
     assert (stall.ROLE, "review_applicable_policy") in calls
     assert {"source": "check_visit_approval", "outcome": "order_without_approval"} in parent.stall_history["financial"]["actions"]

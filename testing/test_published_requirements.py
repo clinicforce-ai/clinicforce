@@ -633,7 +633,21 @@ def test_mixed_ppo_office_and_eeg_use_separate_scheduling_and_research_scopes():
     scope = {"priced_rows": rows, "requirement_evidence": evaluate(result, context, [])}
     lines = result["codes"]
     checks = prebooking_booking._service_checks(lines, scope, "in_network")
-    assert len(checks) == 3 and all("95724" in check for check in checks)
+    assert len(checks) == 2 and all("95724" in check for check in checks)
+    assert all("referral" not in check for check in checks)
+    assert any("authorization" in check for check in checks)
+    assert any("coverage" in check for check in checks)
+    from app.insurance import prebooking_service_research, stedi_cpt_authorization
+    facts = stedi_cpt_authorization.inquiry_facts({"x12": "EB*CB**********U*Y*CJ:95724~"})
+    research = prebooking_service_research.review({"_pricing_scope": scope, "network_status": "in_network"},
+        {"_prebooking_inquiry_facts": facts}, lines[:1], "2026-12-31", {"place_of_service": "11"})
+    [service] = research["services"]
+    assert service["inquiry"]["scope"] == "authorization_only"
+    assert service["inquiry"]["authorization"] == "unknown"
+    assert service["coverage"] is None
+    assert service["referral"]["status"] == "Not required"
+    assert service["authorization"]["status"] == "Verification required"
+    assert service["authorization"]["member_check"] is True
     from app.insurance import prebooking_benefit_review
     assert prebooking_benefit_review.display_estimate_issues(
         ["Please enter rate for CPT 95724 from the BCBSTX fee schedule."], ["clinic_rate"]
@@ -659,3 +673,4 @@ def test_mixed_ppo_office_and_eeg_use_separate_scheduling_and_research_scopes():
         scope["requirement_evidence"] = evaluate(result, {**context, **change}, [])
         checks = prebooking_booking._service_checks(lines, scope, "in_network")
         assert any("99204" in check and "authorization" in check for check in checks)
+        assert any("95724" in check and "referral" in check for check in checks)

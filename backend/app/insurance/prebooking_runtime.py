@@ -24,6 +24,7 @@ TOOLS = {
     "check_local_identity": "Inspect bound retained identity and card candidates for this member.",
     "review_retained_inquiries": "Compare the original dated requests with bound raw 271 responses. Distinguish a rejected scope, missing rows, a mismatched service date and genuine contradictions.",
     "check_chart_coverage": "Find the current patient-bound policy and saved eligibility in eCW. Look for a material correction to the member or subscriber, including a different verified policy.",
+    "review_service_requirements": "Review each remaining service against its dated 271 scope, payer product rules and clinic requirements. Separate active medical coverage, PCP referral and prior authorization.",
     "check_visit_approval": "Look for the exact visit's referral or authorization in clinic records. An order alone is not approval.",
     "check_program_protection": "Review applicable retained HETS and public-program protection evidence for this visit. Do not infer clearance from a missing optional field.",
     "review_applicable_policy": "Read the applicable payer rules and clinic collection policy. Determine which remaining facts could change the arrival amount.",
@@ -154,6 +155,8 @@ def _converse(messages: list[dict], names: list[str]) -> dict:
             "A zero balance must be documented. An order is not a referral approval. "
             "When a supported arrival amount exists, retain it and investigate only the remaining services. "
             "Check dated referral and authorization evidence, payer plan rules, and service-specific rates. "
+            "Use the service requirement findings to identify the outstanding question. An unknown authorization indicator "
+            "does not establish clearance. Missing codes on a nonexhaustive list do not establish coverage. "
             "Do not treat a referral order as approval or an authorization-only response as financial evidence. "
             "Use resolve_stall to hand off only a verified correction or identify the remaining dependency. "
             "Never invent a value, extend a benefit to another date, repeat a submission or bypass a protection. "

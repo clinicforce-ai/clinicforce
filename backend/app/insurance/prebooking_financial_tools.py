@@ -63,6 +63,12 @@ def observe_reply(reply, tool, primary, evidence, details, payer, provider_npi, 
         return evidence, False
     if prebooking_secondary.medicare_member_identifier(fresh, details):
         evidence = {**evidence, "_prebooking_protection_payload": fresh}
+    if tool == "targeted_service_inquiry":
+        from app.insurance import stedi_cpt_authorization
+        facts = stedi_cpt_authorization.inquiry_facts(fresh)
+        if facts:
+            evidence = {**evidence, "_prebooking_inquiry_facts": {
+                **(evidence.get("_prebooking_inquiry_facts") or {}), **facts}}
     digest = prebooking_evidence.signature(fresh)
     equivalent = digest in signatures
     signatures.add(digest)
