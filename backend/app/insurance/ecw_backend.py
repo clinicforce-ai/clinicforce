@@ -175,8 +175,7 @@ async def _response_json(response: httpx.Response, message: str) -> dict[str, An
         raise EcwBackendError(message)
     return payload
 
-async def _access_token(client: httpx.AsyncClient, client_id: str, issuer: str,
-                        scopes: tuple[str, ...] = SCOPES, *, required_resource: str | None = None) -> str:
+async def capability_statement(client: httpx.AsyncClient, issuer: str) -> dict:
     try:
         with _stage("metadata") as facts:
             metadata_response = await asyncio.wait_for(
@@ -187,6 +186,14 @@ async def _access_token(client: httpx.AsyncClient, client_id: str, issuer: str,
     except asyncio.TimeoutError as exc:
         raise EcwBackendError("eClinicalWorks metadata timed out. Retry the connection.",
                               reason_code="stage_timeout", stage="metadata") from exc
+    return metadata
+
+
+async def _access_token(client: httpx.AsyncClient, client_id: str, issuer: str,
+                        scopes: tuple[str, ...] = SCOPES, *, required_resource: str | None = None,
+                        metadata: dict | None = None) -> str:
+    if metadata is None:
+        metadata = await capability_statement(client, issuer)
     if required_resource and not any(
             row.get('type') == required_resource for rest in metadata.get('rest', []) if isinstance(rest, dict)
             for row in rest.get('resource', []) if isinstance(row, dict)):
@@ -223,6 +230,9 @@ async def _access_token(client: httpx.AsyncClient, client_id: str, issuer: str,
                 raise EcwBackendError("eClinicalWorks did not return a backend access token.", reason_code="invalid_token")
             if isinstance(token.get('scope'), str):
                 granted = set(token['scope'].split())
+                if any(scope.startswith('system/Claim.') for scope in scopes) and not set(scopes) <= granted:
+                    raise EcwBackendError('eClinicalWorks did not grant the requested claim scope.',
+                                          reason_code='oauth_invalid_scope', stage='token_exchange')
                 for resource in ('Coverage', 'CoverageEligibilityResponse', 'DocumentReference', 'Binary'):
                     scope = f'system/{resource}.read'
                     if scope in scopes:

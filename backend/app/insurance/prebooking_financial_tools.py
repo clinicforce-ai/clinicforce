@@ -22,7 +22,7 @@ def rate_research_menu(tools, gaps, recovery, revision, accept_arrival, requeste
     rate_gaps = {'clinic_rate', 'payer_allowance'}
     pending_diagnostics = {name: tools[name] for name in ("review_home_plan_benefits", "read_historical_claim_evidence")
                            if name in tools and (name, revision(name)) not in recovery.scopes}
-    if "review_home_plan_benefits" in pending_diagnostics:
+    if pending_diagnostics and gaps & {"cost_sharing", "deductible", "service_coverage", "out_of_pocket", "calculation_evidence"}:
         return pending_diagnostics
     if not gaps & rate_gaps:
         return {}
