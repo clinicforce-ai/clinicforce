@@ -155,7 +155,7 @@ def apply_unroutable_phcs_cash(result: dict, review: dict | None) -> bool:
 
 
 def finalize_cash_fallback(result: dict, review: dict | None, coverage_conflict: bool) -> None:
-    if not coverage_conflict:
+    if not coverage_conflict and not result.get('scheduled_coverage'):
         apply_unroutable_phcs_cash(result, review)
     fallback = result.get('cash_fallback')
     if fallback is not None:

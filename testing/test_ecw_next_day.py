@@ -15,7 +15,7 @@ from psycopg.conninfo import make_conninfo
 
 from app.core import ecw_next_day_store, patient_store, staff_store
 from app.insurance import ecw_backend
-from app.jobs import ecw_next_day, payer_date_window
+from app.jobs import booked_coverage, ecw_next_day, payer_date_window
 
 
 DAY = '2026-12-17'
@@ -182,6 +182,67 @@ def test_date_window_job_refreshes_each_due_visit_and_dry_run_only_counts(monkey
     summary = asyncio.run(payer_date_window.run_rechecks())
     assert (summary['result'], summary['failed'], summary['estimated']) == ('partial_failure', 1, 1)
     assert [call.kwargs['recheck'] for call in estimate.await_args_list] == rows[:2]
+
+
+def test_two_day_job_selects_unverified_visits_and_preserves_completed_or_uncertain_checks(monkeypatch):
+    zone = ZoneInfo('America/Denver')
+    now = datetime(2026, 12, 15, 6, tzinfo=zone)
+    monkeypatch.setattr(ecw_next_day, 'datetime', Mock(now=Mock(return_value=now)))
+    monkeypatch.setattr(ecw_next_day, '_config', lambda: ('clinic', 'issuer', {'office-1'}, zone.key))
+    monkeypatch.setattr(ecw_next_day, '_lock', Mock())
+    names = ['new', 'empty', 'date-window', 'rejected', 'active', 'self-pay', 'pending', 'held']
+    visits = [visit(name, name) for name in names] + [visit('other', location='outside')]
+    roster = AsyncMock(return_value=visits)
+    monkeypatch.setattr(ecw_backend, 'practice_booked_appointments', roster)
+    monkeypatch.setattr(staff_store, 'linked_ecw_patient_ids', lambda _: {key: [key] for key in names[1:]})
+    cases = {}
+    for name in names[1:]:
+        source = {'appointment_id': name, '_patient_id': name}
+        result = {'service_date': DAY, 'payment_mode': 'insurance'}
+        cases[name] = {'id': name, 'source_mode': 'commercial_previsit',
+                       'previsit_context': {'source': source, 'result': result}, 'previsit': {'request_state': 'rejected'}}
+    cases['empty']['previsit_context']['result']['payment_mode'] = 'cash'
+    cases['date-window']['previsit_context']['result']['eligibility_failure'] = {
+        'codes': ['62'], 'attempted_at': '2026-11-30T14:00:00Z'}
+    cases['active']['previsit_context']['result'].update(
+        benefits={'active': True, 'service_date_matches': True},
+        identity={'match_version': 2, 'status': 'matched', 'binding': 'matched'})
+    cases['self-pay']['previsit_context']['result']['payment_mode'] = 'cash'
+    cases['self-pay']['previsit_context']['source']['self_pay_recorded'] = True
+    cases['pending']['previsit_discovery'] = {'request_state': 'indeterminate'}
+    cases['held']['visit_review'] = {'insurance_check_from': DAY}
+    monkeypatch.setattr(ecw_next_day.store, 'patient_checks', lambda _, patient: [
+        {'case': cases[patient], 'intake_id': 'original'}] if patient in cases else [])
+    patient = AsyncMock(side_effect=lambda identifier: {'id': identifier})
+    monkeypatch.setattr(ecw_backend, 'appointment_patient', patient)
+    imported = Mock(side_effect=lambda _p, _i, row, _patient: {
+        'patient_id': row['patient_id'], 'intake_id': 'intake', 'state': 'imported', 'created': False})
+    monkeypatch.setattr(ecw_next_day_store, 'import_visit', imported)
+    monkeypatch.setattr(ecw_next_day_store, 'reconcile_missing', Mock(return_value=0))
+    monkeypatch.setattr(ecw_next_day_store, 'set_visit_state', Mock())
+    estimate = AsyncMock(return_value=('estimated', 'case', 1200, 'active'))
+    monkeypatch.setattr(ecw_next_day, '_estimate', estimate)
+    preview = asyncio.run(ecw_next_day.run(DAY, two_day=True, dry_run=True))
+    assert (preview['due'], preview['new_links'], preview['active'], preview['self_pay'],
+            preview['manual_review'], preview['outside_clinic']) == (4, 1, 1, 1, 2, 1)
+    patient.assert_not_awaited()
+    imported.assert_not_called()
+    estimate.assert_not_awaited()
+    summary = asyncio.run(ecw_next_day.run(two_day=True))
+    assert summary['workflows_executed'] == 4
+    assert [call.args[2]['id'] for call in estimate.await_args_list] == names[:4]
+    assert [call.kwargs['prior'] is None for call in estimate.await_args_list] == [True, False, False, False]
+    assert all(call.kwargs['scheduled_coverage'] for call in estimate.await_args_list)
+    assert roster.await_args.args[0] == DAY
+    with pytest.raises(ValueError):
+        asyncio.run(ecw_next_day.run('2026-12-16', two_day=True))
+
+
+def test_two_day_estimate_does_not_infer_self_pay_from_a_zero_amount():
+    case = {'id': 'case', 'previsit_context': {'source': {'coverage_retrieval': {'status': 'empty'}}}}
+    result = {'payment_mode': 'cash', 'collection_guidance': {'amount_cents': 0}}
+    assert booked_coverage.coverage_status(result, case) == 'unverified'
+    assert ecw_next_day._coverage_outcome(case, result) == ('missing_insurance', 'case', None, 'coverage_unverified')
 
 
 def test_saved_case_deduplicates_paid_work():

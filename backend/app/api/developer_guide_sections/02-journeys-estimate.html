@@ -345,23 +345,23 @@
   </div>
 </details>
 <details id="journeys-next-day">
-  <summary>How tomorrow’s visits arrive automatically</summary>
+  <summary>How scheduled visits get checked automatically</summary>
   <div>
     <ol class="journey-path">
       <li><b>6 a.m. Eastern</b>Run the job when enabled</li>
-      <li><b>Find tomorrow’s visits</b>Clinic time and configured locations</li>
+      <li><b>Find visits two days away</b>Clinic time and configured locations</li>
       <li><b>Match the eCW ID</b>Create or reuse a patient and intake</li>
       <li><b>Check the visit</b>Use the same estimate workflow as staff</li>
     </ol>
     <details><summary>Which visits get skipped or need review?</summary><div>
         <ul>
-          <li>Saturday skips Sunday. Sunday prepares Monday. Skip canceled, completed and erroneous visits.</li>
-          <li>Each appointment has its own status. Open the profile for the current estimate before collecting.</li>
+          <li>The two-day job includes weekends and skips canceled, completed and erroneous visits. The separate next-day import skips Sunday.</li>
+          <li>Each appointment shows verified coverage, confirmed self-pay, processing or a review state. A verified policy can still need a price review. Open the profile for the current estimate before collecting.</li>
           <li>Repeat runs reuse saved work. Uncertain submissions, removed visits and rescheduled visits need review.</li>
           <li>Only visits returned by the eCW search can be imported. An empty response can miss bookings.</li>
         </ul>
     </div></details>
-    <a href="https://github.com/clinicforce-ai/clinicforce/blob/main/backend/app/jobs/ecw_next_day.py">Next-day job</a>
+    <a href="https://github.com/clinicforce-ai/clinicforce/blob/main/backend/app/jobs/ecw_next_day.py">Scheduled visit checks</a>
   </div>
 </details>
 <details id="journeys-cards">
@@ -383,21 +383,21 @@
   </div>
 </details>
 <details id="journeys-coverage">
-  <summary>When does the list show a self-pay warning?</summary>
+  <summary>When does the list show a coverage warning?</summary>
   <div>
     <ol class="journey-path">
       <li><b>Check eCW Coverage</b>Confirmed links in open groups and search</li>
       <li><b>Complete and empty?</b>Look for the Self Pay checkbox</li>
-      <li><b>Explicitly unchecked?</b>Ask staff to confirm self-pay</li>
+      <li><b>Explicitly unchecked?</b>Flag unverified coverage</li>
     </ol>
     <dl class="journey-branches">
-      <div><dt>Empty + unchecked</dt><dd>No insurance on file in eCW. Confirm self-pay.</dd></div>
+      <div><dt>Empty + unchecked</dt><dd>No insurance on file in eCW. Coverage unverified.</dd></div>
       <div><dt>Checked or unknown</dt><dd>Hide the warning. The current FHIR read leaves the checkbox unknown.</dd></div>
       <div><dt>Coverage found</dt><dd>Hide the warning. Check the insurer’s reply for active benefits.</dd></div>
       <div><dt>Incomplete or failed</dt><dd>Could not check eCW coverage.</dd></div>
     </dl>
     <details><summary>How often does the list check?</summary><div>
-        <ul><li>Up to eight patients per request.</li><li>Successful results stay cached for two minutes.</li></ul>
+        <ul><li>Up to eight patients per request.</li><li>Successful results stay cached for two minutes. The list suppresses the empty-record warning for a visit with confirmed coverage or self-pay.</li></ul>
     </div></details>
   </div>
 </details>

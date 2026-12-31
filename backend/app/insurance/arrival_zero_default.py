@@ -75,7 +75,7 @@ def apply(result: dict, guidance: dict, review: dict | None = None) -> dict:
                 'source': 'practice_cash_schedule'}
             pending['check_in_decision'] = 'inactive_policy_self_pay_recommended'
             pending['reason'] += f' The clinic cash quote is ${cash_amount / 100:.2f} for the planned services; select Cash if no replacement coverage applies.'
-            if ((review or {}).get('payment_mode') is None
+            if (not result.get('scheduled_coverage') and (review or {}).get('payment_mode') is None
                     and recovery.get('state') == 'complete' and recovery.get('exhausted') is True
                     and recovery.get('outcome') in {'no_match', 'review_needed', 'inactive'}
                     and recovery.get('active_policy_count') == 0
