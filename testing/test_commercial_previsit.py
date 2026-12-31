@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from zoneinfo import ZoneInfo
 
 import httpx
+from fastapi import HTTPException
 
 from app.api.routers.commercial_estimator import PrevisitInput, VisitReviewInput, _compare_card_hints, _previsit_benefits, _previsit_result, previsit_estimate, update_visit_review
 from app.api.routers.commercial_flow.commercial_previsit_pricing import _previsit_service_types, _payer_previsit_service_types, _reviewed_service_types
@@ -14,6 +15,7 @@ from app.api.routers.commercial_flow.commercial_previsit_submit import same_memb
 from app.api.routers.commercial_flow.commercial_previsit_reuse import retain_saved_group_binding, reuse_previsit_case, support_saved_card_conflict, telehealth_setting
 from app.api.routers.commercial_flow.commercial_recovery_cards import card_candidate_for_recovery
 from app.insurance import network_participation
+from app.jobs import ecw_next_day
 
 
 class PrevisitFlowTest(unittest.IsolatedAsyncioTestCase):
@@ -801,6 +803,32 @@ PCP $0 Specialist $50''')])
     async def test_refresh_can_recheck_a_previously_rejected_policy(self):
         await self._flow(date.today().isoformat(), reject={'errors': [{'code': '72'}]}, refresh=True)
 
+    async def test_scheduled_date_window_recheck_refreshes_once_on_the_original_visit(self):
+        await self._flow(date.today().isoformat(), reject={'errors': [{'code': '62'}]}, refresh=True)
+
+    async def _check_scheduled_refresh(self, session, case, inputs, client, success_response, result):
+        service_date = inputs['service_date']
+        self.assertEqual(result['eligibility_failure']['codes'], ['62'])
+        intake = {**session['intake'], 'id': 'intake', 'workflows': {'visit': case['id']}}
+        intake['patient']['id'] = 'patient'
+        row = {'id': case['id'], 'revision': '0', 'service_date': service_date,
+               'patient_id': 'patient', 'intake_id': 'intake'}
+        client.post.return_value = success_response
+        with patch.object(ecw_next_day.staff_store, 'get_intake', return_value=intake), \
+             patch.object(ecw_next_day.store, 'get_cases', return_value=[case]), \
+             patch.object(ecw_next_day.store, 'get_case', return_value=case):
+            async def recheck():
+                return await ecw_next_day._estimate('clinic', '', {'id': 'visit-1'}, row, recheck=row)
+
+            with patch.dict(inputs, service_date='2099-01-01'):
+                with self.assertRaises(HTTPException):
+                    await recheck()
+            self.assertEqual(client.post.await_count, 1)
+            await recheck()
+            self.assertTrue(case['previsit_context']['result']['benefits']['active'])
+            await recheck()
+            self.assertEqual(client.post.await_count, 2)
+
     async def test_request_validation_failure_preserves_partial_facts(self):
         await self._flow((date.today() + timedelta(days=2)).isoformat(), reject=True)
 
@@ -1365,6 +1393,9 @@ PCP $0 Specialist $50''')])
                 self.assertNotIn('patient_max_cents', result['price_range'])
                 self.assertNotIn('private response text', json.dumps(result))
                 if isinstance(reject, dict):
+                    if result['eligibility_failure']['codes'] == ['62']:
+                        await self._check_scheduled_refresh(session, case, inputs, client, success_response, result)
+                        return
                     self.assertEqual(result['eligibility_failure']['codes'], ['72'])
                     self.assertIn('Correct the policy in eCW', result['eligibility_failure']['action'])
                     self.assertTrue(result['eligibility_failure']['attempted_at'])

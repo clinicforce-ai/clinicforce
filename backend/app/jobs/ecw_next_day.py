@@ -1,4 +1,4 @@
-"""Import tomorrow's eCW roster and run the existing commercial previsit flow."""
+"""Run commercial previsit estimates for tomorrow's roster or saved payer date rejections."""
 from __future__ import annotations
 
 import argparse
@@ -51,21 +51,35 @@ def _lock(practice_id: str, day: str):
     return connection
 
 
-async def _estimate(practice_id: str, issuer: str, visit: dict, imported: dict) -> tuple[str, str | None, int | None, str | None]:
+async def _estimate(practice_id: str, issuer: str, visit: dict, imported: dict, *,
+                    recheck: dict | None = None) -> tuple[str, str | None, int | None, str | None]:
     """Reuse the same saved-case and payer logic as the staff previsit POST."""
     from app.api.routers.commercial_flow.commercial_estimate_route import previsit_for_session
     from app.api.routers.commercial_estimator import PrevisitInput, _previsit_result
     intake = await run_in_threadpool(staff_store.get_intake, imported['intake_id'], practice_id)
-    if not intake or not intake.get('patient'):
+    if not intake or not intake.get('patient') or (
+            recheck and intake['patient'].get('id') != imported['patient_id']):
         return 'failed', None, None, 'intake_unavailable'
     session = {'practice_id': practice_id, 'intake_id': intake['id'], 'patient_id': imported['patient_id'],
                'share_manifest_id': '', 'intake': intake, 'direct_stedi_origin': True,
                'staff': {'id': 'ecw-next-day-job', 'display_name': 'eCW next-day job',
                          'practice_name': practice_id, 'role': 'staff'}}
+    if recheck:
+        case = await run_in_threadpool(store.get_case, recheck['id'], imported['patient_id'], '',
+                                       practice_id=practice_id, intake_id=intake['id'], staff_actor=session['staff'])
+        if not case or str(case.get('revision', 0)) != recheck['revision']:
+            return 'manual_review', None, None, 'saved_visit_changed'
+        current = await run_in_threadpool(_previsit_result, case, practice_id)
+        if ((current.get('benefits') or {}).get('active') is True or current.get('availity_visit_reference')
+                or (current.get('eligibility_failure') or {}).get('codes') != ['62']):
+            return 'manual_review', case['id'], None, 'saved_visit_changed'
+        session['date_window_recheck'] = recheck
+        session['staff'].update(id='date-window-job', display_name='Payer date window recheck')
     request = Request({'type': 'http', 'method': 'POST', 'path': '/internal/ecw-next-day',
                        'headers': [], 'client': None})
     background = BackgroundTasks()
-    result = await previsit_for_session(PrevisitInput(appointment_id=visit['id']), session, request, background)
+    value = PrevisitInput(appointment_id=visit['id'], refresh_benefits=bool(recheck))
+    result = await previsit_for_session(value, session, request, background)
     if background.tasks:
         await background()
     if not isinstance(result, dict):
@@ -74,7 +88,7 @@ async def _estimate(practice_id: str, issuer: str, visit: dict, imported: dict) 
     if case_id:
         case = await run_in_threadpool(store.get_case, case_id, imported['patient_id'], '',
                                        practice_id=practice_id, intake_id=imported['intake_id'],
-                                       staff_actor={'id': 'ecw-next-day-job', 'display_name': 'eCW next-day job'})
+                                       staff_actor=session['staff'])
         if case and case.get('source_mode') == 'commercial_previsit':
             result = _previsit_result(case, practice_id)
     amount = (result.get('collection_guidance') or {}).get('amount_cents')
@@ -202,10 +216,14 @@ async def run(day_value: str | None = None, *, dry_run: bool = False) -> dict:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description='Import and estimate one eCW appointment day.')
+    parser = argparse.ArgumentParser(description='Import an eCW roster or refresh saved payer date rejections.')
     parser.add_argument('--date', help='Target appointment day (YYYY-MM-DD); default is tomorrow locally.')
-    parser.add_argument('--dry-run', action='store_true', help='Discover only; no patient writes or paid calls.')
+    parser.add_argument('--recheck-date-windows', action='store_true',
+                        help='Recheck saved payer date rejections for the current month instead of importing visits.')
+    parser.add_argument('--dry-run', action='store_true', help='Count visits only; no patient writes or paid calls.')
     options = parser.parse_args()
+    if options.recheck_date_windows and options.date:
+        parser.error('Date-window rechecks use the current clinic date.')
     started = time.monotonic()
     # The shared backend ECS task definition checks localhost:8000/healthz.
     # Serve that endpoint while this one-shot command runs, then terminate.
@@ -220,10 +238,14 @@ def main() -> None:
         Thread(target=health.serve_forever, daemon=True).start()
     try:
         try:
-            result = asyncio.run(run(options.date, dry_run=options.dry_run))
+            if options.recheck_date_windows:
+                from app.jobs.payer_date_window import run_rechecks
+                result = asyncio.run(run_rechecks(dry_run=options.dry_run))
+            else:
+                result = asyncio.run(run(options.date, dry_run=options.dry_run))
         except Exception as exc:
             try:
-                requested_day = target_day(options.date, _clinic_zone()).isoformat()
+                requested_day = None if options.recheck_date_windows else target_day(options.date, _clinic_zone()).isoformat()
             except (ValueError, KeyError):
                 requested_day = options.date
             print(json.dumps({'result': 'failed', 'reason_code': type(exc).__name__,

@@ -2,9 +2,10 @@
 
 import asyncio
 import os
-from datetime import date
-from unittest.mock import AsyncMock, patch
+from datetime import date, datetime
+from unittest.mock import AsyncMock, Mock, patch
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
@@ -14,7 +15,7 @@ from psycopg.conninfo import make_conninfo
 
 from app.core import ecw_next_day_store, patient_store, staff_store
 from app.insurance import ecw_backend
-from app.jobs import ecw_next_day
+from app.jobs import ecw_next_day, payer_date_window
 
 
 DAY = '2026-12-17'
@@ -146,6 +147,34 @@ def test_imports_new_and_returning_visits_once_and_isolates_failure(monkeypatch)
     assert [identifier for identifier, state, _ in states if state == 'estimated'] == imported
 
 
+def test_date_window_uses_clinic_month_and_rechecks_only_prior_month_failures():
+    zone = ZoneInfo('America/Denver')
+    row = {'service_date': '2027-01-31', 'attempted_at': '2027-01-01T06:59:59Z'}
+    assert not payer_date_window.due(row, date(2026, 12, 31), zone)
+    assert payer_date_window.due(row, date(2027, 1, 1), zone)
+    assert payer_date_window.due(row, date(2027, 1, 31), zone)
+    assert not payer_date_window.due(row, date(2027, 2, 1), zone)
+    assert not payer_date_window.due({**row, 'attempted_at': '2027-01-01T07:00:00Z'}, date(2027, 1, 1), zone)
+    assert not payer_date_window.due({**row, 'attempted_at': None}, date(2027, 1, 1), zone)
+
+
+def test_date_window_job_refreshes_each_due_visit_and_dry_run_only_counts(monkeypatch):
+    monkeypatch.setenv('STAFF_INTEGRATION_PRACTICE_IDS', 'clinic,clinic')
+    monkeypatch.setattr(ecw_backend, 'configured', lambda: True)
+    monkeypatch.setattr(ecw_next_day, '_lock', Mock())
+    today = datetime.now(ZoneInfo('America/Denver')).date()
+    rows = [{'appointment_id': name, 'service_date': today.isoformat(), 'attempted_at': '2025-12-01T12:00:00Z'}
+            for name in ('first', 'second')]
+    monkeypatch.setattr(payer_date_window, 'candidates', lambda *_: rows)
+    estimate = AsyncMock(side_effect=[RuntimeError('synthetic interruption'), ('estimated', 'case', 1500, None)])
+    monkeypatch.setattr(ecw_next_day, '_estimate', estimate)
+    assert asyncio.run(payer_date_window.run_rechecks(dry_run=True))['due'] == 2
+    estimate.assert_not_awaited()
+    summary = asyncio.run(payer_date_window.run_rechecks())
+    assert (summary['result'], summary['failed'], summary['estimated']) == ('partial_failure', 1, 1)
+    assert [call.kwargs['recheck'] for call in estimate.await_args_list] == rows
+
+
 def test_saved_case_deduplicates_paid_work():
     saved_case = {'id': 'case-1', 'created_at': '2026-12-16T12:00:00Z',
         'source_mode': 'commercial_previsit',
@@ -253,6 +282,21 @@ def test_import_receipts_are_idempotent_and_authoritatively_linked():
             assert first['created'] is True and repeated['created'] is False and second['created'] is False
             assert first['patient_id'] == repeated['patient_id'] == second['patient_id']
             assert first['intake_id'] == repeated['intake_id'] == second['intake_id']
+            scope = {'practice_id': 'clinic', 'intake_id': first['intake_id'],
+                     'staff_actor': {'id': 'staff', 'display_name': 'Synthetic staff'}}
+            for name, codes, state in [('visit-1', ['62'], 'rejected'), ('visit-2', ['62', '72'], 'rejected'),
+                                       ('visit-3', ['62'], 'pending'), ('visit-4', ['62'], 'rejected'),
+                                       ('visit-4', [], 'complete')]:
+                workflow = {'source_mode': 'commercial_previsit', 'previsit': {'request_state': state},
+                            'previsit_context': {'source': {'appointment_id': name},
+                                'result': {'service_date': DAY, 'eligibility_failure': {
+                                    'codes': codes, 'attempted_at': '2026-11-30T19:00:00Z'}}}}
+                ecw_next_day.store.create_case(first['patient_id'], '', 'synthetic', workflow,
+                                               workflow_slot='commercial-previsit:' + uuid4().hex, **scope)
+            rows = payer_date_window.candidates('clinic', date(2026, 12, 1))
+            assert [row['appointment_id'] for row in rows] == ['visit-1']
+            assert not payer_date_window.candidates('clinic', date(2026, 11, 30))
+            assert not payer_date_window.candidates('other', date(2026, 12, 1))
             with staff_store._connection() as db:
                 patient = db.execute('SELECT identity_status,ecw_link_source,ecw_patient_id FROM staff_patients WHERE id=%s',
                                      (first['patient_id'],)).fetchone()
