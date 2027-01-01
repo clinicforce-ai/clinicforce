@@ -133,3 +133,53 @@ def test_bound_local_receipt_with_unknown_authorization_still_checks_home(visit,
     assert bound is local
     assert checked["_prebooking_home_checks"][LINE["id"]]["status"] == "member_terms_unavailable"
     client.check.assert_not_awaited()
+
+
+@pytest.mark.parametrize("category,label,expected", [
+    ("73", "Diagnostic medical procedures", True),
+    ("98", "EEG", True),
+    ("98", "Professional office visit", False),
+    ("98", "Diagnostic lab", False),
+    ("4", "Diagnostic X-ray", False),
+    ("5", "Diagnostic lab", False),
+    ("2", "Surgery", False),
+    ("98", "EEG except long-term monitoring", False),
+])
+def test_home_diagnostic_evidence_uses_only_named_service(visit, category, label, expected):
+    check, client, history, fresh = visit
+    fresh["benefitsInformation"] = [{
+        "code": "C", "serviceTypeCodes": [category], "coverageLevelCode": "IND",
+        "timeQualifierCode": "29", "benefitAmount": "100", "inPlanNetworkIndicatorCode": "Y",
+        "placesOfService": [{"code": "11"}], "messages": [label],
+    }]
+    history.return_value = [fresh]
+    _, bound = check()
+    assert bool(bound) is expected
+    client.check.assert_not_awaited()
+    if expected:
+        terms = home.commercial.normalize_stedi_271(bound, "98", True, procedure_code="95724",
+            service_date=DAY, place_of_service="11", provider_npi=NPI, visit_context={"prebooking": True})
+        assert terms["deductible_applies"] is True
+        assert terms["deductible_remaining_cents"] == 10000
+        assert terms["copay_cents"] is None
+        assert terms["service_coverage_confirmed"] is not True
+
+
+def test_diagnostic_waiver_does_not_change_office_copay(visit):
+    check, client, history, fresh = visit
+    shared = {"serviceTypeCodes": ["98"], "coverageLevelCode": "IND", "inPlanNetworkIndicatorCode": "Y",
+              "placesOfService": [{"code": "11"}]}
+    fresh["benefitsInformation"] = [
+        {**shared, "code": "F", "messages": ["EEG; deductible waived"]},
+        {**shared, "code": "B", "benefitAmount": "40", "timeQualifierCode": "27", "messages": ["Specialist Office Visit"]},
+    ]
+    history.return_value = [fresh]
+    _, bound = check()
+    assert bound
+    def normalize(code):
+        return home.commercial.normalize_stedi_271(bound, "98", True, procedure_code=code,
+            service_date=DAY, place_of_service="11", provider_npi=NPI, visit_context={"prebooking": True})
+    eeg, office = normalize("95724"), normalize("99204")
+    assert eeg["deductible_applies"] is False and eeg["copay_cents"] is None
+    assert office["copay_cents"] == 4000 and office.get("deductible_applies") is not False
+    client.check.assert_not_awaited()
