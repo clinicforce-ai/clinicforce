@@ -45,6 +45,12 @@ class DocumentRecovery:
     async def catalog_clinic(self):
         self.clinic = await run_in_threadpool(prebooking_library.document_catalog,
                                              self.practice, self.payer, self.payload)
+        from app.insurance import prebooking_home_benefits
+        if scope := prebooking_home_benefits.home_scope(self.payload):
+            home = await run_in_threadpool(prebooking_library.document_catalog, self.practice,
+                {"displayName": scope["name"], "stediId": scope["route"]}, self.payload)
+            known = {item["id"] for item in self.clinic.values()}
+            self.clinic.update({"home_" + key: item for key, item in home.items() if item["id"] not in known})
         collection_event("prebooking_document_catalog", stage="financial_evidence", source="clinic_library",
                          outcome="catalog_read", count=len(self.clinic))
         return None

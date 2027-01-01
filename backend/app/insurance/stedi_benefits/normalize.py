@@ -295,6 +295,9 @@ def normalize_stedi_271(payload: dict[str, Any], service_type_code: str, provide
                 and (row.get('quantity') or {}).get('qualifier') == 'YEARS'
                 and labels and all(re.fullmatch(r'MAX (?:DEPENDENT|STUDENT) AGE', label.strip(), re.I) for label in labels)):
             return False
+        from app.insurance.stedi_benefits.diagnostic_scope import deductible_statement
+        if deductible_statement(row, procedure_code):
+            return False
         if zero_additional_office_limit(payload, row, office=office, place_of_service=place_of_service, coinsurance=coinsurance):
             return False
         if zero_additional_diagnostic_limit(payload, row, service_type_code, place_of_service, coinsurance):

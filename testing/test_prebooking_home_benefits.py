@@ -74,3 +74,17 @@ def test_research_is_offered_when_fee_is_already_known(monkeypatch):
     menu = rate_research_menu(actions, gaps, SimpleNamespace(scopes=set()), documents.revision, None, None)
     assert set(menu) == set(actions)
     assert not documents.rate_query
+
+
+def test_group_document_names_diagnostic_tests_without_a_cpt():
+    doc = {"status": "read", "sha256": "a" * 64, "cover": "Example PPO G98765 1/1/2026 to 12/31/2026",
+           "passages": [{"page": 2, "text": "In-network office diagnostic medical tests are subject to deductible."},
+                        {"page": 3, "text": "In-network office EEG deductible waived."}]}
+    lines = [LINE, {"id": "office", "code": "99204"}, {"id": "ncs", "code": "95907"}]
+    matches = rules.candidates({"home": doc}, EVIDENCE, None, DAY, lines, {}, "11", product=PRODUCT)
+    assert [(r["code"], r["deductible_applies"]) for r in matches.values()] == [("95724", False)]
+    doc["passages"][0]["text"] = "In-network office diagnostic medical tests subject to deductible."
+    matches = rules.candidates({"home": doc}, EVIDENCE, None, DAY, lines, {}, "11", product=PRODUCT)
+    assert [(r["code"], r["deductible_applies"]) for r in matches.values()] == [
+        ("95724", True), ("95907", True), ("95724", False)]
+    assert not rules.candidates({"home": doc}, EVIDENCE, None, DAY, lines, {}, "22", product=PRODUCT)

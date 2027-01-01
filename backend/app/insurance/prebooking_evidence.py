@@ -409,7 +409,11 @@ def bind_cpt(reply: dict, primary: dict, details: dict, payer: dict,
                     place.get("code") == pos for place in row["placesOfService"] if isinstance(place, dict)))]
     from app.insurance import stedi_cpt_authorization
     authorization = stedi_cpt_authorization.authorization_only(fresh, code, pos, day)
-    if not pos_rows and not authorization:
+    from app.insurance.stedi_benefits.diagnostic_scope import diagnostic_row
+    named = [row for row in _stedi_entries(fresh) if diagnostic_row(row, code)
+             and row.get("code") in {"A", "B", "C", "F", "I"}
+             and any(place.get("code") == pos for place in row.get("placesOfService") or [] if isinstance(place, dict))]
+    if not pos_rows and not authorization and not named:
         return None
     terms = commercial.normalize_stedi_271(fresh, visit_estimate.service_type(code, {}) or "30",
         False, service_date=day, procedure_code=code, place_of_service=pos, provider_npi=npi,
@@ -421,7 +425,7 @@ def bind_cpt(reply: dict, primary: dict, details: dict, payer: dict,
     category = visit_estimate.service_type(code, {})
     if authorization:
         fresh = {**fresh, "_prebooking_cpt_authorization": authorization}
-    if category:
+    if category and not named:
         scoped = (primary.get("_service_payloads") or {}).get(category) or primary
         # An exact CPT status response may omit all financial terms. Keep the
         # independently matched category's terms; a specific CPT financial row

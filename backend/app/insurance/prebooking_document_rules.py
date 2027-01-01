@@ -11,6 +11,7 @@ from datetime import date, datetime
 
 from app.insurance import commercial, cpt_rules
 from app.insurance.provider_specialty import office_role
+from app.insurance.stedi_benefits.diagnostic_scope import label_matches
 
 
 def coverage_period_matches(cover: str, day: str) -> bool:
@@ -103,6 +104,18 @@ def _procedure_deductible(statement: str) -> dict | None:
     phrase = match[2].lower()
     return {"kind": "deductible_applicability", "network": "in_network",
             "deductible_applies": "not" not in phrase and "waived" not in phrase}
+
+
+def _diagnostic_rule(statement: str, code: str, pos: str | None) -> dict | None:
+    """Require the actual diagnostic service and office setting, not a generic test example."""
+    if pos != "11":
+        return None
+    match = re.fullmatch(r"in[- ]network (?:office|POS 11) (.+?) (?:is )?(?:subject to (?:the )?deductible|"
+                         r"not subject to (?:the )?deductible|deductible (?:applies|waived|does not apply))",
+                         " ".join(statement.split()).rstrip("."), re.I)
+    if not match or not label_matches(match[1], code):
+        return None
+    return _procedure_deductible(statement.replace(match[1], "CPT " + code, 1))
 
 
 def _family_rule(statement: str) -> dict | None:
@@ -218,12 +231,14 @@ def candidates(documents: dict, payload: dict, plan_id: str | None, day: str, li
             # Individual sentences or table rows must establish all relevant
             # conditions together. Never combine terms from separate rows.
             for sentence in re.split(r"(?<=[.!?])\s+(?=[A-Z])|\s*\|\s*", passage.get("text") or ""):
-                rule = (_noncoverage_rule(sentence, document) or _explicit_rule(sentence)
+                statement_rule = (_noncoverage_rule(sentence, document) or _explicit_rule(sentence)
                         or _procedure_deductible(sentence) or _family_rule(sentence))
-                if not rule:
-                    continue
                 for line in lines:
                     code = line["code"]
+                    diagnostic = _diagnostic_rule(sentence, code, pos) if not statement_rule else None
+                    rule = statement_rule or diagnostic
+                    if not rule:
+                        continue
                     if rule.get("kind") == "service_noncoverage":
                         if (pos != "11" or cpt_rules.service_definition(code)["group"] != "visit"
                                 or rule["category"] != {"specialist": "specialist_office", "primary_care": "primary_office"}.get(role)):
@@ -231,7 +246,7 @@ def candidates(documents: dict, payload: dict, plan_id: str | None, day: str, li
                         category = rule["category"]
                     elif rule.get("kind") == "accumulator_scope":
                         category = code
-                    elif re.search(rf"\bCPT\s+{re.escape(code)}\b", sentence, re.I):
+                    elif diagnostic or re.search(rf"\bCPT\s+{re.escape(code)}\b", sentence, re.I):
                         category = code
                     elif (pos == "11" and role == "specialist" and cpt_rules.service_definition(code)["group"] == "visit"
                           and re.search(r"\bspecialist (?:office )?(?:visit|consultation)s?\b", sentence, re.I)):

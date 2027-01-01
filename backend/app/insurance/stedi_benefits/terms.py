@@ -277,7 +277,11 @@ def deductible_applicability_signals(wanted, copay, coinsurance, procedure_code,
     waived_rows = [row for _, row in wanted if office and row.get('code') == 'F' and any(
         re.fullmatch(r'(?:Specialist Visit or Evaluation|(?:Specialist )?Office Visit)/Plan Ded Waived', note.strip(), re.I)
         for note in _benefit_notes([row.get('messages'), row.get('additionalInformation')]))]
+    from app.insurance.stedi_benefits.diagnostic_scope import deductible_statement
     deductible_signals = [(False, row) for row in waived_rows]
+    for specificity, row in wanted:
+        if specificity >= 2:
+            deductible_signals.extend((value, row) for value in deductible_statement(row, procedure_code))
     uncertain_deductible_rows = []
     for specificity, row in wanted:
         period = str(row.get('timeQualifierCode') or row.get('timeQualifier') or '').upper()
