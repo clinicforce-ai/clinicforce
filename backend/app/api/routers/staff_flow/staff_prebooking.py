@@ -49,7 +49,7 @@ async def prebooking_estimate_plan(value: PrebookingPlanRequest, request: Reques
              "When recovery continues beyond the interactive window, the response has a pending decision and null amount; poll recovery_job_id for the completed decision or explicit unavailable result. An unresolved insurance identity can include "
              "a private one-use card upload link and a staff-only continuation ID. If planned services or units cannot be confirmed, the response retains independent eligibility and asks a planning question without pricing guessed services. The owner-bound planning_resume_job_id reuses exact transaction receipts when the answer is submitted for the same patient and date. "
              "Send Accept: application/x-ndjson for phase events and a terminal result or error. "
-             "The check creates no appointment or payment.")
+             "For Original Medicare, required_patient_identity_fields identifies any missing beneficiary names. Until staff supplies them and the payer confirms coverage, a zero collection hold does not establish a zero deductible or patient share. The check creates no appointment or payment.")
 async def prebooking_estimate_check(value: PrebookingEstimateRequest, request: Request):
     staff = await _staff.require_staff(request)
     if value.billing_protection and staff.get("role") != "admin":

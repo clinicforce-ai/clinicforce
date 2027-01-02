@@ -86,8 +86,12 @@ def test_uhc_policy_requires_a_matching_payer_and_provider(policy, readable_card
     assert collection_guidance.build(result)['amount_cents'] is None
 
 
-@pytest.mark.parametrize('status, expected', [('not_qmb', 1000), ('qmb', 0), ('unconfirmed', 0)])
-def test_booked_ma_uses_retained_protection_and_reconciles_uhc_route(policy, monkeypatch, status, expected):
+@pytest.mark.parametrize('status, expected, missing_echo', [
+    ('not_qmb', 1000, False), ('qmb', 0, False), ('unconfirmed', 0, False),
+    ('not_qmb', 1000, "missing_limit"),
+    ('not_qmb', 1000, True), ('qmb', 0, True), ('unconfirmed', 0, True),
+])
+def test_booked_ma_uses_retained_protection_and_reconciles_uhc_route(policy, monkeypatch, status, expected, missing_echo):
     from app.api.routers.commercial_flow import commercial_previsit_protection as protection
     from app.api.routers.commercial_flow.commercial_previsit_card_resolution import confirm_booked_ecw_policy
 
@@ -131,6 +135,31 @@ def test_booked_ma_uses_retained_protection_and_reconciles_uhc_route(policy, mon
     case = {'previsit': {'request_state': 'complete'}, 'previsit_raw_object_key': 'key',
             'previsit_raw_sha256': 'digest', 'previsit_context': {
                 'result': result, 'inputs': inputs, 'source': source, 'payer_id': 'KMQTZ'}}
+    if missing_echo:
+        payload['id'] = 'ec_example'
+        benefits.update(service_date_matches=None, coverage_evidence={'status': 'ACTIVE'})
+        terms.update(service_date_matches=None)
+        source['rendering_provider']['npi'] = payload['provider']['npi']
+        request = {'payerId': 'KMQTZ', 'provider': payload['provider'], 'subscriber': payload['subscriber'],
+                   'encounter': {'dates': {'service': {'start': day}},
+                                 'services': [{'system': 'STC', 'value': '98'}]}}
+
+        if missing_echo == 'missing_limit':
+            benefits.update(oop_remaining_cents=None, service_coverage_confirmed=True)
+            terms.update(oop_remaining_cents=None, service_coverage_confirmed=True,
+                         network_status='in_network', deductible_applies=False)
+            terms['reported_options'][0]['network'] = 'IN_NETWORK'
+            result['codes'] = [{'id': 'office', 'code': '99213', 'units': 1}]
+            result['price_range']['lines'][0]['issues'] = ['Confirm the remaining individual out-of-pocket maximum.']
+        async def read_request(*args):
+            return request
+
+        monkeypatch.setattr(protection, 'retained_request', read_request)
+        assert protection.dated_office_request(request, payload, source, 'KMQTZ', day)
+        for change in ({'payerId': 'other'}, {'provider': {'npi': 'other'}},
+                       {'subscriber': {**payload['subscriber'], 'memberId': 'other'}},
+                       {'encounter': {**request['encounter'], 'dates': {'service': {'start': '2026-12-18'}}}}):
+            assert not protection.dated_office_request({**request, **change}, payload, source, 'KMQTZ', day)
     asyncio.run(protection.restore(case, 'practice'))
     guidance = collection_guidance.build(result)
     assert guidance['amount_cents'] == expected
@@ -140,4 +169,11 @@ def test_booked_ma_uses_retained_protection_and_reconciles_uhc_route(policy, mon
         assert not protection.bound_protection({**result, 'service_date': '2026-12-18'},
                                                result['billing_protection'], plan, 'KMQTZ')
         payment = {'payments': {'amount_cents': 300, 'reference': 'paid'}}
-        assert collection_guidance.build(result, payment)['amount_cents'] == 1000
+        assert collection_guidance.build(result, payment)['amount_cents'] == (700 if missing_echo == 'missing_limit' else 1000)
+        if missing_echo == 'missing_limit':
+            assert guidance['visit_copay_evidence']['scope'] == 'refundable_ma_office'
+            for key, value in [('oop_remaining_cents', 0), ('service_date_matches', False),
+                               ('qmb_status', 'protected'), ('oop_remaining_conflict_ids', ['conflict'])]:
+                altered = deepcopy(result)
+                altered['benefits'][key] = value
+                assert not collection_guidance.build(altered)['amount_cents']
