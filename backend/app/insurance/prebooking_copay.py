@@ -131,11 +131,16 @@ def _refundable_copay(evidence: dict, review: dict | None, kind: str, medicare: 
     policy = evidence["collection_policy"]
     payment = (review or {}).get("payments") or {}
     paid = payment.get("amount_cents", 0)
+    # A retained 270 can date an active office response with no echoed service date.
+    dated = (medicare and evidence["billing_protection"].get("verified_office_request_date")
+             == evidence.get("service_date") and bool(evidence.get("service_date"))
+             and benefits.get("service_date_matches") is None
+             and terms.get("service_date_matches") is None)
     if (not evidence.get("allow_refundable_copay") or policy.get("mode") == "collect_verified_copay"
             or evidence["place_of_service"] != "11" or line.get("units") != 1
             or price.get("conditional") or price.get("service_issues") or requirement_blocker(evidence)
             or not _missing_oop(benefits) or not _missing_oop(terms)
-            or benefits.get("service_date_matches") is not True or terms.get("service_date_matches") is not True
+            or not dated and (benefits.get("service_date_matches") is not True or terms.get("service_date_matches") is not True)
             or source.get("network") not in {"IN_NETWORK", "Y"}
             or source.get("coverage_level") not in {"INDIVIDUAL", "IND"}
             or source.get("places_of_service") and "11" not in source["places_of_service"]

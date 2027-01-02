@@ -25,6 +25,7 @@ export default function PrebookingAmount({
   scenario,
   collectionBasis,
   staffDecisionLabel,
+  missingMedicareName = false,
   autoFocus = true,
 }: {
   amount: number | null
@@ -37,6 +38,7 @@ export default function PrebookingAmount({
   scenario?: PrebookingEstimate['collection']['scenario']
   collectionBasis?: string
   staffDecisionLabel?: string
+  missingMedicareName?: boolean
   autoFocus?: boolean
 }) {
   const card = useRef<HTMLDivElement>(null)
@@ -78,9 +80,11 @@ export default function PrebookingAmount({
     >
       <span>{label}</span>
       <strong>
-        {amount != null && Number.isFinite(amount)
-          ? currency.format(amount / 100)
-          : 'Check did not return a collection decision'}
+        {missingMedicareName
+          ? 'Coverage unverified'
+          : amount != null && Number.isFinite(amount)
+            ? currency.format(amount / 100)
+            : 'Check did not return a collection decision'}
       </strong>
       {staffDecisionLabel ? (
         <span

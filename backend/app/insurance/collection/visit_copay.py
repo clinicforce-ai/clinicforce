@@ -35,6 +35,45 @@ def specialist_rows(result: dict, benefits: dict, plan: dict) -> list[dict]:
                              str(row.get('payer_note') or '').strip(), re.I)]
 
 
+def _refundable_ma_office(result, review, benefits, lines, day, pos):
+    """Use the same fixed-copay checks as pre-booking when the medical limit is absent."""
+    from app.insurance import commercial, prebooking_copay
+
+    if (not commercial.is_united_healthcare_payer(result)
+            or result.get('nmct_fixed_office_copay_advance_enabled') is not True
+            or not verified_in_network(benefits) or pos != '11' or len(lines) != 1
+            or result.get('billing_note') or result.get('agreement_exclusion')
+            or (result.get('collection_policy') or {}).get('mode') in {'disabled', 'defer_to_claim'}
+            or result.get('price_range', {}).get('mode') != 'services'
+            or result.get('selected_ids') != [lines[0].get('id')]
+            or len(result.get('codes') or []) != 1
+            or result['codes'][0].get('code') != lines[0].get('code')
+            or result['codes'][0].get('id') != lines[0].get('id')
+            or result['codes'][0].get('units') != 1
+            or result.get('billing_protection', {}).get('verified_office_request_date') != day
+            or benefits.get('oop_remaining_cents') is not None):
+        return None
+    line = lines[0]
+    terms = line.get('benefits') or {}
+    if (not str(line.get('code')).isdecimal() or not 99212 <= int(line['code']) <= 99215
+            or prebooking_copay.scope(terms, line['code']) != 'specialist'
+            or terms.get('deductible_applies') is not False or terms.get('has_secondary')
+            or terms.get('oop_remaining_cents') is not None or terms.get('oop_annual_conflict_ids')
+            or terms.get('copay_conflict_ids') or benefits.get('source_errors')
+            or terms.get('source_errors') or requirement_blocker(result)):
+        return None
+    evidence = {**result, 'benefits': {**benefits, 'verified_office_request_date': day},
+                'collection_policy': result.get('collection_policy') or {},
+                'place_of_service': pos, 'allow_refundable_copay': True}
+    decision = prebooking_copay.office_advance(evidence, review)
+    if not decision or not decision.get('_refundable_copay'):
+        return None
+    return {'amount_cents': decision['amount_cents'], 'copay_cents': terms['copay_cents'],
+            'copay_type': 'Specialist office visit', 'evidence_ids': [terms['copay_id']],
+            'payments_cents': terms['copay_cents'] - decision['amount_cents'],
+            'scope': 'refundable_ma_office'}
+
+
 def quote(result: dict, review: dict | None = None, *, clinic_visit_rule: bool = False) -> dict | None:
     """Use one supported visit-level copay, independent of the proposed CPT prices."""
     benefits = result.get('benefits') or {}
@@ -82,7 +121,7 @@ def quote(result: dict, review: dict | None = None, *, clinic_visit_rule: bool =
             or (result.get('billing_protection') or {}).get('status') == 'qmb'
             or not medicare and product != 'commercial'
             or benefits.get('medicare_part_b_secondary')
-            or medicare and (prospective or not cleared or not benefits.get('oop_id')
+            or medicare and (prospective or not cleared
                              or benefits.get('oop_balance_scope') == 'family_fallback')
             or prospective and benefits.get('separate_copay_limit')
             or card.get('conflicts') or card.get('status') in {'conflict', 'mismatch', 'multiple_cards'}
@@ -93,6 +132,9 @@ def quote(result: dict, review: dict | None = None, *, clinic_visit_rule: bool =
             or prospective and (requirement_blocker(result) or benefits.get('source_errors')
                                 or any((line.get('benefits') or {}).get('source_errors') for line in lines))):
         return None
+
+    if medicare and not benefits.get('oop_id'):
+        return _refundable_ma_office(result, review, benefits, lines, day, pos)
 
     # A selected service's own visit/day copay is already scope-resolved by
     # the calculator. If the proposed CPTs carry no positive copay, use the
@@ -197,7 +239,12 @@ def apply(result: dict, guidance: dict, review: dict | None) -> dict:
                'reason': ('Collect the full payer-reported visit copay once as a refundable advance. The proposed CPT '
                           'cost sharing is calculated separately. Apply the advance to the processed claim and refund any excess.'),
                'patient_message': 'The visit copay is a provisional advance. Final responsibility follows the services actually performed and the processed claim.'}
-    if decision['amount_cents'] == 0:
+    if decision['scope'] == 'refundable_ma_office':
+        updated['reason'] = ('Collect the specialist copay once, less verified payments. The remaining medical '
+                             'out-of-pocket balance is unknown. Reconcile after the claim and refund any excess.')
+        if not decision['amount_cents']:
+            updated.update(status='zero_advance', reason='The visit copay is already paid.')
+    elif decision['amount_cents'] == 0:
         updated.update(status='zero_advance', reason='The remaining out-of-pocket balance is $0.',
                        patient_message='No payment is due at check-in.')
     elif decision['amount_cents'] < decision['copay_cents']:

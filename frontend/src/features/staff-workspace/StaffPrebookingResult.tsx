@@ -127,25 +127,31 @@ export default function StaffPrebookingResult({
   const coverageLabel = prebookingCoverageLabel(result)
   const serviceExcluded = result.collection.basis === 'out_of_network_service_excluded'
   const noAdvance = noPayment && ['hold', 'deferred'].includes(result.collection.decision ?? '')
-  const resultLabel = noAdvance
-    ? 'Take no payment today'
-    : result.collection.basis === 'verified_zero_share'
-      ? 'Verified $0 patient responsibility'
-      : result.collection.decision === 'protected'
-        ? 'Billing protection applies'
-        : result.collection.decision === 'partial'
-          ? 'Partial collection'
-          : result.collection.decision === 'self_pay'
-            ? 'Self-pay estimate'
-            : result.collection.amount_cents == null
-              ? 'Collection amount not calculated'
-              : result.collection.decision === 'deposit'
-                ? 'Refundable clinic deposit'
-                : priced
-                  ? result.estimate_status === 'conditional'
-                    ? 'Conditional estimate'
-                    : 'Estimate ready'
-                  : 'Arrival amount ready'
+  const missingMedicareName =
+    unresolvedEligibility &&
+    Boolean(result.required_patient_identity_fields?.length) &&
+    (result.original_medicare || /medicare/i.test(result.payer))
+  const resultLabel = missingMedicareName
+    ? 'Medicare verification incomplete'
+    : noAdvance
+      ? 'Take no payment today'
+      : result.collection.basis === 'verified_zero_share'
+        ? 'Verified $0 patient responsibility'
+        : result.collection.decision === 'protected'
+          ? 'Billing protection applies'
+          : result.collection.decision === 'partial'
+            ? 'Partial collection'
+            : result.collection.decision === 'self_pay'
+              ? 'Self-pay estimate'
+              : result.collection.amount_cents == null
+                ? 'Collection amount not calculated'
+                : result.collection.decision === 'deposit'
+                  ? 'Refundable clinic deposit'
+                  : priced
+                    ? result.estimate_status === 'conditional'
+                      ? 'Conditional estimate'
+                      : 'Estimate ready'
+                    : 'Arrival amount ready'
   const chosenReferences = result.deposit_lines?.length
     ? result.deposit_lines
     : (result.pricing_reference_lines ?? [])
@@ -180,10 +186,13 @@ export default function StaffPrebookingResult({
         autoFocus={focusCollection}
         staffDecisionLabel={resultLabel}
         amount={result.collection.amount_cents}
+        missingMedicareName={missingMedicareName}
         message={
-          noAdvance
-            ? 'This amount applies at arrival. Any patient balance follows claim processing.'
-            : result.collection.reason
+          missingMedicareName
+            ? 'Enter the missing name as printed on the Medicare card and select Try again. Coverage and the deductible are still unknown. Hold collection until verification finishes.'
+            : noAdvance
+              ? 'This amount applies at arrival. Any patient balance follows claim processing.'
+              : result.collection.reason
         }
         decision={result.collection.decision}
         scenario={result.collection.scenario}
